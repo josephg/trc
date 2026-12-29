@@ -112,6 +112,12 @@ impl<'w, W: Items> Infer<'w, W> {
     pub fn shallow(&self, ty: Ty) -> Ty {
         self.a.shallow(ty)
     }
+    /// Whether the open type `var` is anywhere in `ty`.
+    pub fn mentions(&self, ty: Ty, var: Ty) -> bool {
+        let ty = self.shallow(ty);
+        ty == var
+            || self.a.terms.has(ty, Flags::VAR) && self.a.terms.children(ty).iter().any(|part| self.mentions(*part, var))
+    }
     #[inline]
     pub fn kind(&self, ty: Ty) -> TyKind {
         self.raw(self.shallow(ty))

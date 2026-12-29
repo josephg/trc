@@ -769,7 +769,15 @@ impl<W: Door> Check<'_, '_, W> {
                         TermKind::ForAll(n) => (n, ts.child(goal, 0)),
                         _ => (0, goal),
                     };
+                    // What the parameters are can't be told by the closure itself: `F: Fn(<F as Trait>::Item)`.
+                    let names_itself = |args: Ty| self.sol.ty.mentions(args, ty);
                     match ts.kind(inner) {
+                        TermKind::Trait(d) if ts.children(inner)[1..].iter().any(|arg| names_itself(*arg)) => {
+                            let kind = self.fn_kind(d);
+                            if let Some(kind) = kind {
+                                found.tell(kind, count, None)
+                            }
+                        }
                         TermKind::Trait(d) => {
                             let args = self.sol.ty.kids(inner);
                             self.tell_expected(&mut found, d, args, count)
@@ -781,6 +789,9 @@ impl<W: Door> Check<'_, '_, W> {
                                 continue;
                             }
                             let args = ts.child(alias, 1);
+                            if names_itself(args) {
+                                continue;
+                            }
                             if found.params.is_none() {
                                 (found.count, found.params) = (count, self.tuple_parts(args))
                             }
@@ -895,7 +906,14 @@ impl<W: Door> Check<'_, '_, W> {
         let (own_params, own_ret) = (self.sol.s.closures[id.index()].params, self.sol.s.closures[id.index()].ret);
         self.sol.ty.unify(own_params, tuple);
         let (bound_ret, ret) = match (ret, expected.ret) {
-            (Some(ret), _) => (ret, ret),
+            (Some(ret), expected) => {
+                // What is written may tell the bound its type, before the body is read. A mismatch is found with that.
+                if let Some(expected) = expected {
+                    let open = self.sol.ty.a.terms.open(expected, &erased);
+                    self.sol.ty.try_unify(ret, open);
+                }
+                (ret, ret)
+            }
             (None, Some(ret)) => (ret, self.sol.ty.a.terms.open(ret, &erased)),
             _ => (own_ret, own_ret),
         };
@@ -1137,7 +1155,7 @@ impl<W: Door> Check<'_, '_, W> {
         let count = self.sol.ty.len_of(len).unwrap_or(u32::MAX.into());
         // BACK: whether it is `Copy` is asked at the end.
         if count > 1 && !item && self.sol.is_copy(val.ty) != Tri::Yes {
-            self.s.repeats.push((val.ty, self.s.tape.tok(val.first).at))
+            self.s.repeats.push(Repeated { ty: val.ty, len, tok: self.s.tape.tok(val.first).at })
         }
         if count == 0 && !item && self.sol.drops(val.ty) != Tri::No {
             // It is made all the same, and dropped at once.

@@ -443,7 +443,34 @@ impl<I: Items> Asker<'_, I> {
         let parts = self.children_of(me);
         let is_wanted = |part: &Term| matches!(self.terms.kind(*part), Kind::DynAssoc(other, _) if other == id);
         let wanted: Vec<Term> = parts[1..].iter().copied().filter(is_wanted).collect();
+        if wanted.is_empty() {
+            return self.facts_above_dyn(me, id);
+        }
         wanted.into_iter().map(|part| self.dyn_fact(part, me)).collect()
+    }
+    /// The same where the type doesn't write it, as a trait above has settled it: `dyn T` with `trait T: Fn() -> u8`.
+    fn facts_above_dyn(&mut self, me: Term, id: AssocId) -> Vec<Term> {
+        let Some((_, part)) = crate::heads::main_trait(&self.terms, me) else {
+            return vec![];
+        };
+        let main = self.dyn_fact(part, me);
+        let mut facts = vec![];
+        for goal in self.supertraits(main) {
+            let goal = self.open_fact(goal);
+            let Kind::Trait(above) = self.terms.kind(goal) else {
+                continue;
+            };
+            let Some(its_trait) = self.items.trait_(above) else {
+                continue;
+            };
+            let arguments = self.children_of(goal);
+            for &clause in &its_trait.supers {
+                if self.is_about(clause.erased, id) {
+                    facts.push(self.instantiate(clause, &arguments));
+                }
+            }
+        }
+        facts
     }
 
     fn value_by_impl(

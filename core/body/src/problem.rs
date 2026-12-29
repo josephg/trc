@@ -6,6 +6,8 @@
 pub enum Missing {
     /// A constant that a type needs, as a length or an argument, and that must be worked out.
     ConstantOfType,
+    /// `[x; _]` of what has to be dropped, when it shows later that there is none.
+    RepeatedNone,
     /// A macro other than `format_args!`, which must be expanded.
     Macro,
     /// `const { .. }`

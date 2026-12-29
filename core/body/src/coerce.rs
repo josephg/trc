@@ -8,7 +8,7 @@ use crate::solve::{Solver, Tri};
 use crate::token::Symbol;
 use crate::types::{Ty, TyKind, Tys};
 use derust_traits::solve::Fit;
-use derust_traits::term::{FnHeader, Kind as TermKind};
+use derust_traits::term::{FnHeader, Primitive, Kind as TermKind};
 
 /// What is done to a value: so many dereferences, then a borrow, then a coercion.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -104,14 +104,16 @@ impl<W: Door> Solver<'_, W> {
         match self.ty.raw(ty) {
             TyKind::Ref { to, .. } | TyKind::Ptr { to, .. } => Some((to, false)),
             TyKind::Adt(adt, tys) if adt == self.lang.box_ => Some((self.ty.item(tys, 0), false)),
-            TyKind::Adt(..) | TyKind::Param(_) | TyKind::Assoc(..) | TyKind::Opaque(..) => {
+            TyKind::Adt(..) | TyKind::Param(_) | TyKind::Assoc(..) | TyKind::Opaque(..) | TyKind::Dyn(..) => {
                 let of = self.lang.deref;
                 if let TyKind::Adt(adt, _) = self.ty.raw(ty) {
                     // Most types have no impl at all, and none is for every type.
                     if !self.door.has_impls(of, adt) {
                         return None;
                     }
-                } else if self.bounds_on(ty).iter().all(|b| b.0 != of) {
+                } else if !matches!(self.ty.raw(ty), TyKind::Dyn(..))
+                    && self.bounds_on(ty).iter().all(|b| b.0 != of)
+                {
                     return None;
                 }
                 if self.has(ty, of) == Tri::No {
@@ -275,9 +277,10 @@ impl<W: Door> Solver<'_, W> {
             }
             (TyKind::Adt(p, x), TyKind::Adt(q, y)) if p == q && x.len > 0 && self.unsizes_some(x, y) => {
                 if p == self.lang.box_ {
-                    return self
-                        .unsizes(self.ty.item(x, 0), self.ty.item(y, 0))
-                        .then_some(Adj { last, ..Adj::default() });
+                    // Both have the same allocator.
+                    let is = self.unsizes(self.ty.item(x, 0), self.ty.item(y, 0))
+                        && self.ty.unify(self.ty.item(x, 1), self.ty.item(y, 1));
+                    return is.then_some(Adj { last, ..Adj::default() });
                 }
                 // `Rc`, `Pin` and the like say so by an impl.
                 let of = self.lang.coerce_unsized;
@@ -305,8 +308,10 @@ impl<W: Door> Solver<'_, W> {
             .iter()
             .zip(self.ty.list(y))
             .any(|(x, y)| match (self.ty.kind(*x), self.ty.kind(*y)) {
-                // rustc does not guess what an open type may become one of: it is taken for the very type.
-                (TyKind::Var(_), TyKind::Slice(_) | TyKind::Dyn(..)) if self.ty.is_open(*x) => false,
+                // rustc does not guess what an open type may become one of: it is taken for the very type. Only what
+                // has a size can't be an object.
+                (TyKind::Var(_), TyKind::Slice(_)) if self.ty.is_open(*x) => false,
+                (TyKind::Var(_), TyKind::Dyn(..)) if self.ty.is_open(*x) => self.must_have_size(*x),
                 (_, TyKind::Slice(_) | TyKind::Dyn(..)) => true,
                 (TyKind::Adt(p, x), TyKind::Adt(q, y)) => p == q && self.unsizes_some(x, y),
                 (TyKind::Ref { to: x, .. }, TyKind::Ref { to: y, .. }) => {
@@ -321,7 +326,7 @@ impl<W: Door> Solver<'_, W> {
             (TyKind::Array(x, _), TyKind::Slice(y)) => self.ty.try_unify(x, y),
             (TyKind::Str | TyKind::Slice(_) | TyKind::Error, TyKind::Dyn(..)) => false,
             // Of a number that is not told yet, whichever it is becomes one.
-            (TyKind::Var(_), TyKind::Dyn(..)) if self.ty.is_open(x) => false,
+            (TyKind::Var(_), TyKind::Dyn(..)) if self.ty.is_open(x) && !self.must_have_size(x) => false,
             // rustc says so also of `dyn T` to itself.
             (TyKind::Dyn(p, _), TyKind::Dyn(q, _)) if p == q => self.ty.try_unify(x, y) || self.fewer_auto(x, y),
             // A struct whose last field does that. The solver knows it.
@@ -374,7 +379,7 @@ impl<W: Door> Solver<'_, W> {
             _ => false,
         }
     }
-    /// `dyn T + Send` to `dyn T`.
+    /// `dyn T + Send` to `dyn T`, or to `dyn T + Sync` if that stands above `T`.
     fn fewer_auto(&mut self, x: Ty, y: Ty) -> bool {
         let without = |this: &Self, t: Ty| {
             this.ty.a.terms.children(t)[1..]
@@ -384,9 +389,18 @@ impl<W: Door> Solver<'_, W> {
                 .collect::<Vec<_>>()
         };
         let (a, b) = (without(self, x), without(self, y));
+        let mut autos: Vec<TraitId> = Vec::new();
+        for part in self.ty.a.terms.children(x)[1..].to_vec() {
+            match self.ty.a.terms.kind(part) {
+                TermKind::DynAuto(id) => autos.push(id),
+                TermKind::DynTrait(id, _) => autos.extend(self.door.trait_(id).supers.iter().map(|(above, _)| *above)),
+                _ => {}
+            }
+        }
         a.len() == b.len()
-            && self.ty.a.terms.children(y).iter().all(|p| {
-                !matches!(self.ty.a.terms.kind(*p), TermKind::DynAuto(_)) || self.ty.a.terms.children(x).contains(p)
+            && self.ty.a.terms.children(y).iter().all(|part| match self.ty.a.terms.kind(*part) {
+                TermKind::DynAuto(id) => autos.contains(&id),
+                _ => true,
             })
             && a.iter().zip(&b).all(|(a, b)| self.ty.try_unify(*a, *b))
     }
@@ -516,6 +530,13 @@ impl<W: Door> Solver<'_, W> {
             for mutable in [false, true] {
                 if let Some(found) = self.pick(ty, Some(mutable), candidates, false, round)? {
                     return Ok(Method { derefs, auto: Some(mutable), unsize, ..found });
+                }
+            }
+            // A `*mut T` goes where a `*const T` is asked for. rustc: `pick_const_ptr_method`.
+            if let TyKind::Ptr { mutable: true, to } = self.ty.raw(ty) {
+                let shared = self.ty.make(TyKind::Ptr { mutable: false, to });
+                if let Some(found) = self.pick(shared, None, candidates, false, round)? {
+                    return Ok(Method { derefs, auto: None, unsize, ..found });
                 }
             }
             at += 1;
@@ -722,6 +743,9 @@ impl<W: Door> Solver<'_, W> {
                     Fit::Unify => return None,
                 };
                 let args = self.ty.make_list(&args);
+                if !self.have_sizes(c.id, args) {
+                    return Some(None);
+                }
                 if of.needs.is_empty() {
                     return Some(Some(Source::Known(args)));
                 }
@@ -752,6 +776,15 @@ impl<W: Door> Solver<'_, W> {
             _ => None,
         }
     }
+    /// `false` if a parameter that must be `Sized` would be a slice, `str` or object. The first arguments of a function
+    /// may be given alone, those of its impl.
+    pub fn have_sizes(&mut self, id: FnId, args: Tys) -> bool {
+        let func = self.func(id);
+        func.sized.iter().filter(|n| **n < args.len).all(|n| {
+            let head = self.ty.head(self.ty.item(args, *n));
+            !matches!(head, TermKind::Slice | TermKind::Dyn | TermKind::Primitive(Primitive::Str))
+        })
+    }
     fn takes_by_trial(&mut self, c: &Candidate, recv: Ty) -> bool {
         let func = self.func(c.id);
         let param = func.params[0];
@@ -767,6 +800,9 @@ impl<W: Door> Solver<'_, W> {
             }
             match (func.container, c.of) {
                 (Container::Impl(id), _) => {
+                    if !sol.have_sizes(c.id, args) {
+                        return false;
+                    }
                     let needs = &sol.door.inherent_impl(id).needs;
                     sol.need(needs, args);
                 }

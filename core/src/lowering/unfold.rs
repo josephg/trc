@@ -230,7 +230,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 self.tokens(inner, Around::Other)?;
                 self.sign(Kind::Gt, end);
             }
-            kind if !is_literal && (kind.is_expr() || kind.is_pat() || kind == mac::Fragment::Ty) => {
+            // A literal of two tokens is `-3`: `$x.abs()` is of all of it.
+            kind if !is_literal
+                && (kind.is_expr() || kind.is_pat() || matches!(kind, mac::Fragment::Ty | mac::Fragment::Literal)) =>
+            {
                 self.sign(Kind::OpenNone, q);
                 self.tokens(inner, Around::Other)?;
                 self.sign(Kind::CloseNone, end);

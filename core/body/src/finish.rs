@@ -26,7 +26,15 @@ struct Taken {
 impl<W: Door> Check<'_, '_, W> {
     /// `None`: the code of the body and its closures lies in `BodyState::out`.
     pub fn finish(mut self) -> Option<Verdict<'static>> {
-        for (ty, tok) in std::mem::take(&mut self.s.repeats) {
+        let mut repeats = std::mem::take(&mut self.s.repeats);
+        // First how many each has: that a value is `Copy` may tell the length of another.
+        self.sol.settle();
+        repeats.retain(|repeated| self.sol.ty.len_of(repeated.len).is_none_or(|count| count != 1));
+        for Repeated { ty, tok, len } in repeats {
+            if self.sol.ty.len_of(len) == Some(0) && self.sol.drops(ty) != Tri::No {
+                self.error_at(Missing::RepeatedNone, tok);
+                continue;
+            }
             let args = self.sol.ty.make_list(&[ty]);
             let goal = self.sol.goal(self.sol.lang.copy, args);
             self.sol.register(goal, tok, None);

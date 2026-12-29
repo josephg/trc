@@ -383,20 +383,40 @@ impl<W: Door> Check<'_, '_, W> {
         if let Some(found) = self.inherent_member(ty, name, round) {
             return Ok((found, Source::Impl, Some(ty)));
         }
+        // By one bound or object. Of several, `T: A<u8> + A<char>`, only the use tells which is meant.
+        let mut by_bound: Option<(Member, Tys)> = None;
         for (of, goal) in self.sol.bounds_on(ty) {
-            if let Some(found) = item_named(self.sol.door.trait_(of), name.sym)
-                && !self.sol.passes_over(found, round)
-            {
-                let args = self.sol.ty.kids(goal);
-                return Ok((found, Source::Known(args), None));
+            let Some(found) = item_named(self.sol.door.trait_(of), name.sym) else { continue };
+            if self.sol.passes_over(found, round) {
+                continue;
+            }
+            let args = self.sol.ty.kids(goal);
+            match by_bound {
+                None => by_bound = Some((found, args)),
+                Some((before, one)) if before == found && self.sol.ty.list(one) != self.sol.ty.list(args) => {
+                    let own = self.sol.ty.make_list(&[ty]);
+                    by_bound = Some((found, own))
+                }
+                Some(_) => {}
             }
         }
-        if matches!(self.sol.ty.kind(ty), TyKind::Dyn(..)) {
+        if by_bound.is_none() && matches!(self.sol.ty.kind(ty), TyKind::Dyn(..)) {
             for (id, args) in self.sol.dyn_members(ty, name.sym) {
-                if !self.sol.passes_over(Member::Fn(id), round) {
-                    return Ok((Member::Fn(id), Source::Known(args), None));
+                if self.sol.passes_over(Member::Fn(id), round) {
+                    continue;
+                }
+                match by_bound {
+                    None => by_bound = Some((Member::Fn(id), args)),
+                    Some((before, _)) if before == Member::Fn(id) => {
+                        let own = self.sol.ty.make_list(&[ty]);
+                        by_bound = Some((before, own))
+                    }
+                    Some(_) => {}
                 }
             }
+        }
+        if let Some((found, args)) = by_bound {
+            return Ok((found, Source::Known(args), None));
         }
         self.member_of_scope(ty, name, round)
     }

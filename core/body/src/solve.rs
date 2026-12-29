@@ -455,6 +455,16 @@ impl<'w, W: Door> Solver<'w, W> {
             self.owed.push(Owed { what: What::Func(func, args), tok, callee })
         }
     }
+    /// Whether something asks that this open type has a size, as `Box::new(x)` does. rustc: `type_var_is_sized`.
+    pub fn must_have_size(&self, open: Ty) -> bool {
+        let open = self.ty.shallow(open);
+        let is = |ty: Ty| self.ty.shallow(ty) == open;
+        self.s.sized.iter().any(|ty| is(*ty))
+            || self.owed.iter().any(|owed| match owed.what {
+                What::Goal(_) => false,
+                What::Func(func, args) => func.sized.iter().any(|n| is(self.ty.item(args, *n))),
+            })
+    }
     /// Asks what is owed, in the order in which it came up.
     fn ask_owed(&mut self) {
         let mut owed = std::mem::take(&mut self.owed);
@@ -891,6 +901,8 @@ impl<'w, W: Door> Solver<'w, W> {
     /// lifetimes of a `for<..>` around a bound any will do, as for all that are erased.
     pub fn bounds_on(&mut self, ty: Ty) -> Vec<(TraitId, Ty)> {
         let mut found = Vec::new();
+        // What is known of its arguments is put in, as the declared bounds have it.
+        let ty = self.ty.resolve(ty);
         let any = self.ty.plain.erased;
         let within = |ts: &mut Terms, bound: Ty| match ts.kind(bound) {
             TermKind::ForAll(count) => ts.open(ts.inside_for(bound), &vec![any; count as usize]),

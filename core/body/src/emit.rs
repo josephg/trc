@@ -13,7 +13,7 @@ use crate::solve::Tri;
 use crate::told::{Level, TellId, Telling};
 use crate::types::{Ty, TyKind, Tys};
 use crate::write::ListAt;
-use derust_traits::term::{Kind as TermKind, Primitive};
+use derust_traits::term::{FnHeader, Kind as TermKind, Primitive};
 
 id_or_none!(
     /// A scope that is open, counted from the outermost one of the function.
@@ -1419,6 +1419,15 @@ impl<'w, W: Door> Check<'w, '_, W> {
 
     /// Takes one more value. It is in the join's place afterwards.
     pub fn merge_value(&mut self, m: &mut Merge, val: Val) {
+        if let Err(val) = self.try_merge(m, val) {
+            m.failed = true;
+            // Nothing more is said of the others.
+            m.now = Some(self.sol.ty.error());
+            self.mismatch(val)
+        }
+    }
+    /// The same, and gives a value back that does not go with the earlier ones.
+    pub fn try_merge(&mut self, m: &mut Merge, val: Val) -> Result<(), Val> {
         let val = match m.now {
             None => match self.coerce_to(val, m.want, false) {
                 Some((val, adj)) => {
@@ -1429,7 +1438,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 None => {
                     m.failed = true;
                     m.now = Some(m.want);
-                    return self.mismatch(val);
+                    self.mismatch(val);
+                    return Ok(());
                 }
             },
             Some(before) => match self.widen(m.plain, before, val) {
@@ -1467,12 +1477,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                     }
                     val
                 }
-                None => {
-                    m.failed = true;
-                    // Nothing more is said of the others.
-                    m.now = Some(self.sol.ty.error());
-                    return self.mismatch(val);
-                }
+                None => return Err(val),
             },
         };
         m.pushed += 1;
@@ -1481,10 +1486,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
         // Noted also where it is never reached: a closure takes it all the same.
         let op = self.use_val(val);
         if !self.s.f.live {
-            return;
+            return Ok(());
         }
         if self.sol.ty.shallow(ty) == self.sol.ty.plain.unit {
-            return;
+            return Ok(());
         }
         let is_first = m.join.is_none() && m.levels.is_empty();
         m.only = is_first.then_some(op);
@@ -1499,6 +1504,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             }
         };
         self.emit_join(ty, join, op);
+        Ok(())
     }
     fn label_like(&mut self, label: LabelId) -> LabelId {
         // The state that counts for the first one began earlier; it counts for both.
@@ -1555,9 +1561,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let (kb, kv) = (self.sol.ty.kind(before), self.sol.ty.kind(ty));
         if before != ty {
             let sig = match (kb, kv) {
-                (TyKind::FnDef(p, _), TyKind::FnDef(q, _)) if p == q => None,
+                // One function with other arguments is another type.
+                (TyKind::FnDef(p, _), TyKind::FnDef(q, _)) if p == q && self.sol.ty.try_unify(before, ty) => None,
                 (TyKind::FnDef(..), TyKind::FnDef(..) | TyKind::Closure(..))
-                | (TyKind::Closure(..), TyKind::FnDef(..) | TyKind::Closure(..)) => self.sig_pointer(before),
+                | (TyKind::Closure(..), TyKind::FnDef(..) | TyKind::Closure(..)) => self.common_pointer(before, ty),
                 _ => None,
             };
             if let Some(pointer) = sig {
@@ -1584,6 +1591,17 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let adj = self.sol.coerce(before, ty)?;
         self.flush();
         Some(Widen::Old(adj, ty, val))
+    }
+    /// The function pointer that both of these functions or closures become: an unsafe one if one of them is.
+    fn common_pointer(&mut self, a: Ty, b: Ty) -> Option<Ty> {
+        let (a, b) = (self.sig_pointer(a)?, self.sig_pointer(b)?);
+        let is_unsafe = |ty| matches!(self.sol.ty.a.terms.kind(ty), TermKind::FnPointer(header, _) if !header.safe);
+        Some(if is_unsafe(b) && !is_unsafe(a) { self.as_unsafe(a) } else { a })
+    }
+    fn as_unsafe(&mut self, pointer: Ty) -> Ty {
+        let TermKind::FnPointer(header, count) = self.sol.ty.a.terms.kind(pointer) else { return pointer };
+        let parts = self.sol.ty.a.terms.children(pointer).to_vec();
+        self.sol.ty.mk(TermKind::FnPointer(FnHeader { safe: false, ..header }, count), &parts)
     }
     /// The function pointer that a function or closure can become.
     fn sig_pointer(&mut self, ty: Ty) -> Option<Ty> {

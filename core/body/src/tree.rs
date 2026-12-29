@@ -268,6 +268,11 @@ impl<W: Door> Check<'_, '_, W> {
             let val = self.walk(self.s.nodes.nth(list, i), Cx { want: hint, extend: cx.extend, ..Cx::NONE });
             let val = match want {
                 Some(ty) => self.fit(val, ty, false),
+                // What a `!` becomes here shows later, as at every place that asks for a value.
+                None if self.sol.ty.kind(val.ty) == TyKind::Never => {
+                    let ty = self.sol.ty.var();
+                    self.fit(val, ty, false)
+                }
                 None => val,
             };
             tys.push(val.ty);
@@ -287,7 +292,8 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     fn walk_array(&mut self, id: NodeId, list: NodeList, cx: Cx, own: bool) -> Val {
-        let of = self.item_wanted(cx.want);
+        // The first element must not decide alone what an open type is: two fns become a pointer.
+        let of = self.item_wanted(cx.want).filter(|of| !self.sol.ty.is_open(*of));
         let mut elements = self.elements(of);
         elements.own = own;
         for i in 0..list.len() {
@@ -764,20 +770,34 @@ impl<W: Door> Check<'_, '_, W> {
         let mut diverges = Vec::new();
         let outer = self.s.f.diverges;
         let mut end = merge.end;
-        let mut ends = Vec::new();
+        // Of each scope that an `else` opened, where its end is, if that is not the end of its values.
+        let mut ends: Vec<Option<LabelId>> = Vec::new();
+        // rustc finds one type for `if b {..} else {..}` first and then for that and `a` in `if a {..} else if b ..`.
+        // Here the values come from the left; one that does not go with those before it waits for the rest. Before 2024
+        // each `else` leaves a scope, so there all wait.
+        let mut apart: Vec<(usize, Merge)> = Vec::new();
         for i in 0..branches.len() {
             let NodeAt { node, first: open, .. } = self.s.nodes[self.s.nodes.nth(branches, i)];
             let Node::Branch { conds, block } = node else {
                 self.jump(open);
                 let val = self.block_apart(want, cx.extend);
-                self.merge_value(&mut merge, val);
+                self.merge_value(apart.last_mut().map_or(&mut merge, |(_, rest)| rest), val);
                 break;
             };
             // What stands behind `else` has temporaries of its own, which end on both ways.
-            if i > 0 && self.is_before_2024(first) {
+            let is_before_2024 = self.is_before_2024(first);
+            if i > 0 && is_before_2024 {
                 self.open_scope();
-                end = self.label();
-                ends.push(end);
+                if !matches!(want, Want::Is(_)) {
+                    let of_rest = self.sol.ty.var();
+                    let rest = self.merge(of_rest);
+                    end = rest.end;
+                    ends.push(None);
+                    apart.push((ends.len(), rest));
+                } else {
+                    end = self.label();
+                    ends.push(Some(end));
+                }
             }
             let mut cond = self.open_cond();
             self.pass_temps_on(1, first);
@@ -786,17 +806,37 @@ impl<W: Door> Check<'_, '_, W> {
             let cond_diverges = std::mem::replace(&mut self.s.f.diverges, false);
             self.jump(block);
             let val = self.block_apart(want, cx.extend);
-            self.merge_value(&mut merge, val);
+            let now = apart.last_mut().map_or(&mut merge, |(_, rest)| rest);
+            if i == 0 || i + 1 == branches.len() || is_before_2024 {
+                self.merge_value(now, val)
+            } else if let Err(val) = self.try_merge(now, val) {
+                let of_rest = self.sol.ty.var();
+                let mut rest = self.merge(of_rest);
+                self.merge_value(&mut rest, val);
+                apart.push((0, rest));
+            }
+            if !is_before_2024 || !matches!(want, Want::Is(_)) {
+                end = apart.last().map_or(&merge, |(_, rest)| rest).end
+            }
             diverges.push((cond_diverges, self.s.f.diverges));
             self.close_cond(cond, end);
             self.s.f.diverges = false;
             if i + 1 == branches.len() {
-                self.no_else(&mut merge, first)
+                self.no_else(apart.last_mut().map_or(&mut merge, |(_, rest)| rest), first)
             }
         }
-        for end in ends.into_iter().rev() {
-            self.put(end);
-            self.close_scope();
+        // The rest ends with the scope of the `else` that it began in.
+        for depth in (0..=ends.len()).rev() {
+            if let Some(Some(end)) = depth.checked_sub(1).map(|i| ends[i]) {
+                self.put(end)
+            }
+            while let Some((_, rest)) = apart.pop_if(|(began, _)| *began == depth) {
+                let val = self.merge_done(rest);
+                self.merge_value(apart.last_mut().map_or(&mut merge, |(_, rest)| rest), val);
+            }
+            if depth > 0 {
+                self.close_scope()
+            }
         }
         let last = self.s.f.diverges;
         let all = diverges.iter().rev().fold(last, |rest, (cond, then)| *cond || *then && rest);

@@ -337,6 +337,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 0
             }
         });
+        autos.dedup();
         let mut kids = vec![lifetime];
         kids.extend(parts);
         kids.extend(autos);

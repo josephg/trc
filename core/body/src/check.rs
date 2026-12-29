@@ -121,6 +121,13 @@ pub struct Exhaust {
     pub wrong: Wrong,
 }
 
+/// A value that is repeated and must be `Copy` if there is more than one.
+pub struct Repeated {
+    pub ty: Ty,
+    pub len: Ty,
+    pub tok: u32,
+}
+
 /// All that is noted of one body. It stays with the worker, which lends it to one body after the other; `clear` empties
 /// it, so that nothing of one can be seen by the next.
 #[derive(Default)]
@@ -152,8 +159,7 @@ pub struct BodyState {
     pub ended: Vec<ClosureId>,
     pub overs: Vec<Over>,
     pub late: Vec<Late>,
-    /// Values that are repeated and must be `Copy`, with the token.
-    pub repeats: Vec<(Ty, u32)>,
+    pub repeats: Vec<Repeated>,
     pub pats: Pats,
     pub exhaust: Vec<Exhaust>,
     /// During a guard: what a name of the pattern stands for.

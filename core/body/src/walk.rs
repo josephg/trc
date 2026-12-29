@@ -622,9 +622,9 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// The value of arms, and what is wanted of each. rustc: `adjust_for_branches`.
     pub fn arms(&mut self, want: Want) -> (Merge, Want) {
-        let want = match self.wanted(want) {
-            Some(ty) => Want::Is(ty),
-            None => Want::None,
+        let want = match want {
+            Want::Unsized(ty) if !self.sol.ty.is_open(ty) => want,
+            _ => self.wanted(want).map_or(Want::None, Want::Is),
         };
         let to = match want {
             Want::Is(ty) => ty,
