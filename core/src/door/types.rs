@@ -188,6 +188,10 @@ impl<'g> Types<'g> {
         args.append(&mut values);
         // Those of the trait itself come first.
         let before = main.map_or(0, |tr| g.lifes_of(g.traits[tr].lt).len() as u32);
+        // Which lifetimes the trait itself has is not told yet.
+        if before != 0 {
+            return Err(NoType::Binder);
+        }
         let mark = self.mark(marked.into_iter(), before)?;
         Ok(g.intern(Tk::Dyn(g.mkshape(main, &items, &autos), g.intern_tuple(&args), mark)))
     }
