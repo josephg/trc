@@ -366,7 +366,7 @@ impl Fx<'_> {
                 }
             }
             Lt::Link(_) if !t.is_local() && matches!(self.g.itself(t), Some(Tk::Closure(..))) => {
-                if self.pclos.is_empty() {
+                if self.own_closure(t).is_none() {
                     self.g.needs_drop(t)
                 } else {
                     let c = self.clo_of(t);

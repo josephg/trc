@@ -330,7 +330,7 @@ impl<'g> Fx<'g> {
             return None;
         }
         let (c, a) = self.g.coro(me)?;
-        let (kind, params, ret) = if self.pclos.is_empty() {
+        let (kind, params, ret) = if self.own_closure(me).is_none() {
             let x = &self.g.clos[c];
             let a = self.g.tuple_of(a);
             (x.kind.peek(), self.g.subst(x.params.peek(), a), self.g.subst(x.ret.peek(), a))
@@ -1921,7 +1921,7 @@ impl<'g> Fx<'g> {
             _ if t == t::UNIT || self.adt_of(t).is_some_and(|a| g.derives_a_copy(a)) => vec![],
             _ if t.is_local() || g.coro(t).is_some() => return Pick::No,
             _ => match g.tys[t] {
-                Tk::Closure(..) if !self.pclos.is_empty() => self.clo_of(t).caps.clone(),
+                Tk::Closure(..) if self.own_closure(t).is_some() => self.clo_of(t).caps.clone(),
                 Tk::Closure(c, a) => {
                     let (c, a) = (&g.clos[c], g.tuple_of(a));
                     let captured = g.list(c.caps.peek());

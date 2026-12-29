@@ -297,6 +297,8 @@ impl Target for Asked<'_, '_> {
                 }
                 Some(Tk::FnDef(..)) => Form::FnName,
                 Some(Tk::FnPtr(..)) => Form::FnPointer,
+                // One of another body, among the arguments that this one is written for.
+                Some(Tk::Closure(..)) if fx.own_closure(ty).is_none() && laid => Form::Param,
                 Some(Tk::Closure(..)) => {
                     laid = false;
                     Form::Closure
