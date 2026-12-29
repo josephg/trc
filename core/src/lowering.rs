@@ -148,10 +148,10 @@ impl<'g> Fx<'g> {
             }
             return;
         }
-        self.told(at, why)
+        self.refuse(at, why)
     }
     /// The body at `at` can't be compiled.
-    fn told(&mut self, at: u32, why: NotTaken) -> ! {
+    fn refuse(&mut self, at: u32, why: NotTaken) -> ! {
         let mut errors = match &why {
             NotTaken::Wrong(errors) => {
                 errors.iter().map(|error| said(error.at, error.wrong.words(), error.wrong.code())).collect()
@@ -165,11 +165,6 @@ impl<'g> Fx<'g> {
         let first = errors.remove(0);
         self.others = errors;
         first.raise()
-    }
-    /// Writes the instructions of the constant expression with the text `at` into `Fx::b`, whose local 0 gets the value,
-    /// of type `ty`. The value, if it is a known number.
-    pub(super) fn text_of_const(&mut self, at: std::ops::Range<u32>, ty: Ty) -> Option<i64> {
-        fail(at.start, format!("derust can't compile this yet: constant of type `{}`", self.g.tyname(ty)))
     }
     /// `says`: not its text, but one that only panics with this.
     fn by_core(&mut self, f: FnId, says: Option<&str>) -> Result<(), NotTaken> {
@@ -190,13 +185,14 @@ impl<'g> Fx<'g> {
         }
         self.written(core, body)
     }
-    /// Computes the value of type `ty` that the expression `of` has, within the item that this has entered: the
-    /// instructions in `Fx::b` leave it in the first local.
-    pub(super) fn text_of_const(&mut self, of: std::ops::Range<u32>, ty: Ty) {
+    /// Writes the instructions of the constant expression with the text `of` into `Fx::b`, whose local 0 gets the value,
+    /// of type `ty`. It belongs to the item that this has entered. The value, if it is a known number.
+    pub(super) fn text_of_const(&mut self, of: std::ops::Range<u32>, ty: Ty) -> Option<i64> {
         let at = of.start;
         if let Err(why) = self.constant_by_core(of, ty) {
-            self.told(at, why)
+            self.refuse(at, why)
         }
+        None
     }
     fn constant_by_core(&mut self, of: std::ops::Range<u32>, ty: Ty) -> Result<(), NotTaken> {
         let g = self.g;

@@ -542,7 +542,10 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     /// Reads the whole value of a function, and returns it.
     pub fn body_value(&mut self, ret: Ty) {
         self.open_scope();
-        let val = self.read_whole(Want::Is(ret));
+        // What `&` in the value of a constant or static refers to lives as long as that, for ever.
+        let is_constant = self.s.f.id == ClosureId(0) && self.sol.door.body(self.body).owner == Owner::Const;
+        self.s.f.forever = is_constant.then(|| self.scope());
+        let val = self.tree_expr(Cx { extend: self.s.f.forever, ..Cx::want(Want::Is(ret)) });
         if !self.at_end_of_value() {
             self.no_rust(self.at)
         }
