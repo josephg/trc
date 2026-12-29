@@ -357,6 +357,7 @@ lang! {
         option: "core::option::Option",
         result: "core::result::Result",
         arguments: "core::fmt::Arguments",
+        c_str: "core::ffi::c_str::CStr",
         range: "core::ops::range::Range",
         range_inclusive: "core::ops::range::RangeInclusive",
         range_from: "core::ops::range::RangeFrom",
@@ -366,7 +367,6 @@ lang! {
         manually_drop: "core::mem::manually_drop::ManuallyDrop",
         phantom: "core::marker::PhantomData",
         unsafe_cell: "core::cell::UnsafeCell",
-        c_str: "core::ffi::c_str::CStr",
         control_flow: "core::ops::control_flow::ControlFlow",
     }
     of_alloc {

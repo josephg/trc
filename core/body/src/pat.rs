@@ -24,6 +24,11 @@ pub struct Lit {
 #[derive(Clone, Copy, Debug)]
 pub enum End {
     Lit(Lit),
+    Float {
+        text: Symbol,
+        is_negative: bool,
+        ty: Ty,
+    },
     Const(ConstId, Tys),
 }
 
@@ -304,14 +309,17 @@ impl<W: Door> Check<'_, '_, W> {
                 let from = if matches!(tok.kind, Kind::DotDot | Kind::DotDotEq) {
                     None
                 } else {
-                    self.pat_lit()
+                    self.pat_end()
                 };
-                if let Some(lit) = from
-                    && !matches!(self.peek(), Kind::DotDot | Kind::DotDotEq | Kind::DotDotDot)
-                {
-                    return self.pat_node(Pat::Lit(lit), start);
+                match from {
+                    _ if matches!(self.peek(), Kind::DotDot | Kind::DotDotEq | Kind::DotDotDot) => {
+                        self.pat_range(from, start)
+                    }
+                    Some(End::Lit(lit)) => self.pat_node(Pat::Lit(lit), start),
+                    // `-1.0` alone is a range of one.
+                    Some(end) => self.pat_node(Pat::Range { from: Some(end), to: Some(end), closed: true }, start),
+                    None => self.pat_node(Pat::Error, start),
                 }
-                self.pat_range(from.map(End::Lit), start)
             }
             Kind::Mut if self.peek_at(1) == Kind::Ref => {
                 self.error(Missing::MutRefPattern, start);
@@ -380,7 +388,7 @@ impl<W: Door> Check<'_, '_, W> {
         };
         self.next();
         let to = if self.peek().is_literal() || self.peek() == Kind::Minus {
-            self.pat_lit().map(End::Lit)
+            self.pat_end()
         } else if self.peek().begins_path() {
             let pat = self.pat_path();
             self.end_of(pat)
@@ -474,6 +482,22 @@ impl<W: Door> Check<'_, '_, W> {
         self.pat_of_path(path, Some((true, subs, rest)), at, false)
     }
 
+    /// A literal where a range begins or ends.
+    fn pat_end(&mut self) -> Option<End> {
+        let is_negative = self.peek() == Kind::Minus;
+        if self.peek_at(is_negative.into()) != Kind::Float {
+            return self.pat_lit().map(End::Lit);
+        }
+        self.jump(self.at + u32::from(is_negative));
+        let text = self.tok().sym;
+        self.next();
+        let ty = match *self.sol.door.literal_there(text) {
+            Literal::Float(Some(of)) => self.sol.door.global().primitive(of),
+            _ => self.sol.ty.float_var(),
+        };
+        Some(End::Float { text, is_negative, ty })
+    }
+
     fn pat_lit(&mut self) -> Option<Lit> {
         let minus = self.eat(Kind::Minus);
         let tok = self.tok();
@@ -493,10 +517,6 @@ impl<W: Door> Check<'_, '_, W> {
                 Literal::Byte(b) => Lit { value: b.into(), ty: self.sol.ty.int(crate::types::IntTy::U8) },
                 _ => return None,
             },
-            Kind::Float => {
-                self.error(Missing::FloatInRange, self.at - 1);
-                return None;
-            }
             _ => {
                 self.no_rust(self.at - 1);
                 return None;
@@ -777,6 +797,7 @@ impl<W: Door> Check<'_, '_, W> {
         for end in [from, to].into_iter().flatten() {
             let is = match end {
                 End::Lit(lit) => lit.ty,
+                End::Float { ty, .. } => ty,
                 End::Const(id, args) => {
                     let is = self.sol.const_(id).ty.erased;
                     let is = self.sol.inst(is, args);
@@ -1208,6 +1229,10 @@ impl<W: Door> Check<'_, '_, W> {
     fn value_of_end(&mut self, end: End, ty: Ty) -> Operand {
         match end {
             End::Lit(lit) => self.constant(ty, Const::Int(lit.value)),
+            End::Float { text, is_negative, .. } => {
+                let value = self.constant(ty, Const::Float(text));
+                if is_negative { self.emit_un(false, ty, value) } else { value }
+            }
             End::Const(id, args) => self.constant_item(ty, id, args),
         }
     }

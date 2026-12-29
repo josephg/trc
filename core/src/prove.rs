@@ -330,13 +330,13 @@ impl<'g> Fx<'g> {
             return None;
         }
         let (c, a) = self.g.coro(me)?;
-        let (kind, params, ret) = if self.own_closure(me).is_none() {
+        let own = self.own_closure(me);
+        let (kind, params, ret) = if let Some(x) = own {
+            (x.kind, x.params, x.ret)
+        } else {
             let x = &self.g.clos[c];
             let a = self.g.tuple_of(a);
             (x.kind.peek(), self.g.subst(x.params.peek(), a), self.g.subst(x.ret.peek(), a))
-        } else {
-            let x = self.clo_of(me);
-            (x.kind, x.params, x.ret)
         };
         let of = G::flow_tr(kind);
         if of != l && !(kind == CloKind::Gen && l == La::FUSED) {
@@ -1921,7 +1921,7 @@ impl<'g> Fx<'g> {
             _ if t == t::UNIT || self.adt_of(t).is_some_and(|a| g.derives_a_copy(a)) => vec![],
             _ if t.is_local() || g.coro(t).is_some() => return Pick::No,
             _ => match g.tys[t] {
-                Tk::Closure(..) if self.own_closure(t).is_some() => self.clo_of(t).caps.clone(),
+                Tk::Closure(..) if let Some(own) = self.own_closure(t) => own.caps.clone(),
                 Tk::Closure(c, a) => {
                     let (c, a) = (&g.clos[c], g.tuple_of(a));
                     let captured = g.list(c.caps.peek());

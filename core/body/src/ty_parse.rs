@@ -138,7 +138,6 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         match self.peek() {
             // The type goes on, but nothing of that name was found in it.
             Kind::PathSep => Wrong::NoSuchAssocType.into(),
-            Kind::Ge | Kind::ShrEq => Missing::EqBehindAngle.into(),
             _ => Wrong::Syntax.into(),
         }
     }

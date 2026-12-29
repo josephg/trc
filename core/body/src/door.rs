@@ -68,6 +68,10 @@ pub trait Door: Items {
     fn auto_trait_order(&self, id: TraitId) -> u128;
 
     fn body(&self, id: BodyId) -> &Body;
+    /// Does the body belong to the library, where our own text may call `Drop::drop` by name?
+    fn may_call_drop(&self) -> bool {
+        false
+    }
     /// Which closure begins at this offset, or whatever `Tok::at` counts. `None`: it was not found before.
     fn closure_at(&self, body: BodyId, at: u32) -> Option<ClosureItem> {
         self.body(body).closures.iter().find(|c| c.0 == at).map(|c| c.1)
@@ -430,6 +434,9 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn binds_lifetimes(&self) -> bool {
         self.door.binds_lifetimes()
+    }
+    pub fn may_call_drop(&self) -> bool {
+        self.door.may_call_drop()
     }
     pub fn body(&self, id: BodyId) -> &'w Body {
         self.door.body(id)

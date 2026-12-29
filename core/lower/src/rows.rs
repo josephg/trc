@@ -94,7 +94,7 @@ pub struct Row {
     pub packed: bool,
     /// It may have to be dropped.
     pub drops: bool,
-    /// Elements of an array, variants of an enum, parts of a tuple.
+    /// Elements of an array, variants of an enum, parts of a tuple, fields of a struct.
     pub count: u32,
 }
 
