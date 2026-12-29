@@ -10,7 +10,7 @@ use crate::rows::{Class, Form, Passing, RowId, Rows, Tail};
 use crate::target::{no, Convention, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
-    BinOp, Borrow, By, ClosureId, Code, Coercion, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
+    chain_of, BinOp, Borrow, By, ClosureId, Code, Coercion, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
 };
 use derust_body::types::{Ty as Term, Tys, TysAt};
 use derust_traits::items::ParamKind;
@@ -986,9 +986,6 @@ impl<'a, T: Target> Pass<'a, T> {
 /// In `Row::scalar`: it is a float.
 pub(crate) const FLOAT: u8 = 1 << 4;
 
-pub(crate) fn chain_of(bits: u32) -> Option<derust_body::code::DropId> {
-    bits.checked_sub(1).map(derust_body::code::DropId)
-}
 pub(crate) fn state_of(byte: u8) -> Res<DropState> {
     DropState::of_byte(byte).ok_or(Refused::NoSuchKind)
 }

@@ -192,6 +192,11 @@ pub fn chain_bits(head: Option<DropId>) -> u32 {
     head.map_or(0, |id| id.0 + 1)
 }
 
+/// The other way.
+pub fn chain_of(bits: u32) -> Option<DropId> {
+    bits.checked_sub(1).map(DropId)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum Op {

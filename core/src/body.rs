@@ -283,7 +283,7 @@ impl<'g> Fx<'g> {
         self.finish()
     }
     /// Has `t` nothing to drop but what is bounded by `Destruct`? Whether that is `[const]` is not looked at.
-    fn const_drop(&self, t: Ty) -> bool {
+    pub(super) fn const_drop(&self, t: Ty) -> bool {
         if !self.nd(t) {
             return true;
         }
@@ -332,59 +332,6 @@ impl<'g> Fx<'g> {
         }
         matches!(g.itself(t), Some(Tk::App(..) | Tk::Struct(_) | Tk::Tuple(..) | Tk::Closure(..)))
             && g.drop_fields(t).iter().any(|x| self.sure_drop(x.2))
-    }
-    /// Rejects a constant or `const fn` that drops a parameter, or only what is left of it, as rustc knows of no parts,
-    /// what surely needs it, or what a `&mut` may have changed. Other values may turn out to need none, which shows
-    /// when it runs.
-    pub(crate) fn const_drops(&mut self, tk: u32) {
-        if self.b.ndrops != 0 && !self.of_lib() {
-            self.const_drops1(tk);
-        }
-    }
-    #[cold]
-    fn const_drops1(&mut self, tk: u32) {
-        let knows_parts = self.g.writes("const_precise_live_drops");
-        let lent: Vec<usize> = self
-            .lents
-            .iter()
-            .filter_map(|p| {
-                let mut p = *p;
-                while rk(p) == TMP {
-                    let i = self.b.insts.get(ri(p))?;
-                    if !matches!(i.op(), op::FIELD | op::PADD | op::ELEM) {
-                        return None;
-                    }
-                    p = i.a;
-                }
-                matches!(rk(p), LOC | ADDR).then_some(ri(p))
-            })
-            .collect();
-        let mut wrong = vec![];
-        for i in &self.b.insts {
-            if i.op() == op::DROP
-                && !i.is_of_callee()
-                && !(knows_parts && matches!(i.left(), Left::Parts(_)))
-                && (matches!(rk(i.a), LOC | ADDR)
-                    && (self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) || lent.contains(&ri(i.a)))
-                    // Moved in parts, so there were some.
-                    || matches!(i.left(), Left::Parts(_))
-                    || self.sure_drop(self.norm(i.ty, true)))
-                && !self.const_drop(self.norm(i.ty, true))
-            {
-                let of_temp = self.temps.iter().rev().find(|temp| ri(i.a) == temp.0 as usize);
-                let tk = of_temp.map_or(tk, |temp| temp.1);
-                wrong.push((self.named_at(i.a, tk), self.tn(i.ty)));
-            }
-        }
-        wrong.sort();
-        wrong.dedup();
-        let mut errors = wrong.into_iter().map(|(at, of)| {
-            CompileError::new(at, format!("destructor of `{of}` cannot be evaluated at compile-time")).with_code(493)
-        });
-        if let Some(first) = errors.next() {
-            self.others = errors.collect();
-            first.raise();
-        }
     }
     /// The same for the type `t` of a value.
     pub(super) fn check_value(&mut self, t: Ty, tk: u32) {

@@ -131,7 +131,7 @@ impl<T: Target> Pass<'_, T> {
                     .for_each(|capture| place(code, capture.place.0, each));
             }
             Op::Exit | Op::Return => {
-                let mut chain = crate::lower::chain_of(if x.op == Op::Exit { x.a } else { x.b });
+                let mut chain = derust_body::code::chain_of(if x.op == Op::Exit { x.a } else { x.b });
                 while let Some(id) = chain {
                     let node = self.fun.drops[id.index()];
                     place(code, node.place.0, each);
