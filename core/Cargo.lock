@@ -64,6 +64,7 @@ dependencies = [
 name = "derust-traits"
 version = "0.1.0"
 dependencies = [
+ "derust-holding",
  "hashbrown",
  "rustc-hash",
 ]
@@ -73,6 +74,7 @@ name = "derust-traits-edits"
 version = "0.1.0"
 dependencies = [
  "derust-facts",
+ "derust-holding",
  "derust-traits",
  "derust-traits-world",
  "rustc-hash",

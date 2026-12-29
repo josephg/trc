@@ -2,7 +2,8 @@
 //!
 //! `Rows` stands between the solver and the implementation of `Items`, and notes each row that it hands out. The solver
 //! has no other way to a row, so none can be forgotten.
-use crate::{env::Envs, heads::*, ids::*, items::*, known::*, term::*, trial::*};
+use crate::{env::Envs, heads::*, ids::*, items::*, known::*, tables::Held, term::*, trial::*};
+use derust_holding::{Generation, Holds};
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::{
     cell::{Cell, RefCell},
@@ -12,13 +13,17 @@ use std::{
 /// One thing that was read, in eight bytes, as there are several for each answer: what kind of thing, a number of 27
 /// bits and one of 32.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Read(u64);
+pub struct Read {
+    bits: u64,
+    /// Of a term.
+    generation: Generation,
+}
 
 /// What kind of thing it is stands in the uppermost bits. A hash that multiplies carries bits only upwards, so there
 /// they would be lost for whoever takes the upper half of it.
 impl std::hash::Hash for Read {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        state.write_u64(self.0.rotate_left(5));
+        state.write_u64(self.bits.rotate_left(5));
     }
 }
 
@@ -73,7 +78,8 @@ kinds! {
 impl Read {
     fn new(kind: ReadKind, small: u32, large: u32) -> Read {
         debug_assert!(small < 1 << 27);
-        Read((kind as u64) << 59 | u64::from(small) << 32 | u64::from(large))
+        let bits = (kind as u64) << 59 | u64::from(small) << 32 | u64::from(large);
+        Read { bits, generation: Generation::default() }
     }
     pub fn bucket(of: TraitId, head: Head) -> Read {
         Self::new(ReadKind::Bucket, of.0, (FxBuildHasher.hash_one(head) >> 32) as u32)
@@ -84,22 +90,42 @@ impl Read {
     pub fn lifetimes(table: usize, id: AnswerId) -> Read {
         Self::new(ReadKind::Lifetimes, table as u32, id.0)
     }
-    /// Anything that one number names.
+    /// See `ReadKind::Mark`.
+    pub fn mark(term: Term) -> Read {
+        Read { generation: term.generation(), ..Self::new(ReadKind::Mark, 0, term.number()) }
+    }
+    /// Any other thing that one number names.
     pub fn of(kind: ReadKind, number: u32) -> Read {
         Self::new(kind, 0, number)
     }
-    pub(crate) const fn own() -> Read {
-        Read((ReadKind::Own as u64) << 59)
+    pub(crate) fn own() -> Read {
+        Self::new(ReadKind::Own, 0, 0)
     }
-    pub(crate) const fn late() -> Read {
-        Read((ReadKind::Late as u64) << 59)
+    pub(crate) fn late() -> Read {
+        Self::new(ReadKind::Late, 0, 0)
     }
 
     pub fn kind(self) -> ReadKind {
-        ReadKind::ALL[(self.0 >> 59) as usize]
+        ReadKind::ALL[(self.bits >> 59) as usize]
     }
     pub fn number(self) -> u32 {
-        self.0 as u32
+        self.bits as u32
+    }
+    /// What has to stay as long as somebody has read this: else its number would come to mean something else, and an
+    /// edit of the new one would not find the reader.
+    pub fn holds(self) -> Option<Held> {
+        match self.kind() {
+            ReadKind::Mark => Some(Held::Mark(Term::of_generation(self.number(), self.generation))),
+            ReadKind::Answer => {
+                let (table, id) = self.place_of_answer();
+                Some(Held::Answer(table, id))
+            }
+            ReadKind::Lifetimes => {
+                let (table, id) = self.place_of_answer();
+                Some(Held::Lifetimes(table, id))
+            }
+            _ => None,
+        }
     }
     /// The answer that was read, and the number of its table.
     pub fn as_answer(self) -> Option<(usize, AnswerId)> {
@@ -107,12 +133,17 @@ impl Read {
     }
     /// For those of an answer or its lifetimes.
     pub fn place_of_answer(self) -> (usize, AnswerId) {
-        ((self.0 >> 32 & 0xF) as usize, AnswerId(self.number()))
+        ((self.bits >> 32 & 0xF) as usize, AnswerId(self.number()))
+    }
+}
+impl<T: From<Held>> Holds<T> for Read {
+    fn each_held(&self, found: &mut dyn FnMut(T)) {
+        self.holds().into_iter().for_each(|held| found(held.into()));
     }
 }
 impl std::fmt::Debug for Read {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?}({}, {})", self.kind(), self.0 >> 32 & 0x7FF_FFFF, self.number())
+        write!(f, "{:?}({}, {})", self.kind(), self.bits >> 32 & 0x7FF_FFFF, self.number())
     }
 }
 
