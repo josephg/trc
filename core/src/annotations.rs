@@ -30,7 +30,6 @@ struct Spot {
 }
 
 impl Fx<'_> {
-
     fn is_unsolved(&self, ty: Ty) -> bool {
         let ty = self.sh(ty);
         ty.is_local() && self.is_var(ty) && matches!(self.lk(ty), Lt::Var)

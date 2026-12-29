@@ -183,10 +183,12 @@ impl CompileError {
     pub fn on(site: Written, msg: impl Into<String>) -> CompileError {
         CompileError::new(site.raised_at(), msg)
     }
+    #[track_caller]
     pub fn new(tok: u32, msg: impl Into<String>) -> CompileError {
+        let msg = msg.into();
         CompileError {
             tok,
-            msg: msg.into(),
+            msg,
             at: None,
             is_of_run: false,
             is_not_yet: false,
@@ -201,7 +203,10 @@ impl CompileError {
     #[cold]
     /// `what` is right, as far as we know, but derust can't compile it yet.
     pub fn not_yet(tok: u32, what: &str) -> CompileError {
-        CompileError { is_not_yet: true, ..CompileError::new(tok, format!("derust can't compile this yet: {what}")) }
+        CompileError {
+            is_not_yet: true,
+            ..CompileError::new(tok, format!("derust can't compile this yet: {what}"))
+        }
     }
     pub fn with_code(mut self, code: u16) -> CompileError {
         self.more.get_or_insert_default().code = code;

@@ -2,8 +2,8 @@
 //! what a program begins with. Each is a text in Rust, which goes the same way as all others.
 use super::*;
 use crate::attr::{PACKED, UNION};
-use crate::glob::BENCH;
 use crate::door::tokens;
+use crate::glob::BENCH;
 use derust_body::items as bi;
 use derust_body::token::{self as body, Kind, Symbols, Text, Tok, NO_MARK};
 use std::fmt::Write;
@@ -51,7 +51,9 @@ fn cut(g: &G, at: u32, text: &str, to: &mut Vec<Tok>) {
                 _ => unreachable!("it was cut as a text"),
             },
             _ if spelling == CORE => tokens::name(g.crates[0].dollar),
-            _ if spelling.starts_with(|c: char| c == '_' || c.is_alphabetic()) => tokens::name(g.syms.find(spelling).or_else(|| g.new_name(spelling)).expect("it is a name")),
+            _ if spelling.starts_with(|c: char| c == '_' || c.is_alphabetic()) => {
+                tokens::name(g.syms.find(spelling).or_else(|| g.new_name(spelling)).expect("it is a name"))
+            }
             _ => tok.sym,
         };
         Tok { kind: tok.kind, mark: NO_MARK, at, sym }
@@ -74,8 +76,12 @@ impl Shape<'_> {
         self.with(|n, _| format!("{by}{n}"))
     }
     fn with(&self, value: impl Fn(usize, &str) -> String) -> String {
-        let fields: Vec<String> =
-            self.fields.iter().enumerate().map(|(n, name)| format!("{name}: {}", value(n, name))).collect();
+        let fields: Vec<String> = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(n, name)| format!("{name}: {}", value(n, name)))
+            .collect();
         format!("{} {{ {} }}", self.path, fields.join(", "))
     }
 }
@@ -223,7 +229,13 @@ impl G {
         };
         let is_named = !matches!(kind, crate::glob::Form::Tuple | crate::glob::Form::Unit);
         let fields = self.fields.slice(first, count as usize).iter().enumerate();
-        let fields = fields.map(|(n, f)| if is_named { self.written_name(f.name) } else { n.to_string() });
+        let fields = fields.map(|(n, f)| {
+            if is_named {
+                self.written_name(f.name)
+            } else {
+                n.to_string()
+            }
+        });
         Shape { path, name: self.name(name), is_named, fields: fields.collect() }
     }
     /// With `r#`, if it is a word of the language.
@@ -248,7 +260,13 @@ impl G {
         };
         let is_packed = a.repr & PACKED != 0;
         // What a packed one has may lie where no reference can lead, so its fields are copied out.
-        let look = |name: &str| if is_packed { format!("*{name}") } else { name.to_string() };
+        let look = |name: &str| {
+            if is_packed {
+                format!("*{name}")
+            } else {
+                name.to_string()
+            }
+        };
         let part = |name: String| if is_packed { format!("(&{name})") } else { name };
         let cmp = format!("{CORE}::cmp");
         let variant = |name: &str| format!("{CORE}::intrinsics::discriminant_value({name})");
@@ -268,7 +286,9 @@ impl G {
                 (&["self"], text)
             }
             "default" => {
-                let chosen = a.is_enum().then(|| a.variants.run(a.nvariants).position(|v| self.variants[v].dflt));
+                let chosen = a
+                    .is_enum()
+                    .then(|| a.variants.run(a.nvariants).position(|v| self.variants[v].dflt));
                 let x = &shapes[chosen.flatten().unwrap_or(0)];
                 (&[], format!("{{ {} }}", x.with(|_, _| format!("{CORE}::default::Default::default()"))))
             }
@@ -280,7 +300,11 @@ impl G {
                             format!("*{a} == *{b}")
                         })
                         .collect();
-                    if fields.is_empty() { "true".into() } else { fields.join(" && ") }
+                    if fields.is_empty() {
+                        "true".into()
+                    } else {
+                        fields.join(" && ")
+                    }
                 };
                 let arms: String = shapes
                     .iter()
@@ -300,7 +324,11 @@ impl G {
             }
             "cmp" | "partial_cmp" => {
                 let is_partial = name == "partial_cmp";
-                let by = if is_partial { "PartialOrd::partial_cmp" } else { "Ord::cmp" };
+                let by = if is_partial {
+                    "PartialOrd::partial_cmp"
+                } else {
+                    "Ord::cmp"
+                };
                 let equal = if is_partial {
                     format!("{CORE}::option::Option::Some({cmp}::Ordering::Equal)")
                 } else {
@@ -316,7 +344,9 @@ impl G {
                         }
                     })
                 };
-                let arms = shapes.iter().map(|x| format!("({}, {}) => {},", x.pattern("a"), x.pattern("b"), of(x)));
+                let arms = shapes
+                    .iter()
+                    .map(|x| format!("({}, {}) => {},", x.pattern("a"), x.pattern("b"), of(x)));
                 let arms: String = arms.collect();
                 let others = if shapes.len() > 1 {
                     format!("_ => {cmp}::{by}(&{}, &{}),", variant("self"), variant("other"))

@@ -5,7 +5,7 @@ use crate::index::Tape;
 use crate::items::{Def, Generics, ParamKind, ScopeId, Space, TraitId};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
-use crate::token::{Text, Kind, Literal, Symbol};
+use crate::token::{Kind, Literal, Symbol, Text};
 use crate::types::{mutability, AssocId, IntTy, Ty, TyKind, Tys};
 use derust_traits::items::Scheme;
 use derust_traits::term::{FnHeader, Kind as TermKind};

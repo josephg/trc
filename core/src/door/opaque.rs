@@ -41,7 +41,9 @@ impl G {
     }
     /// The demands that hang on auto traits of types behind opaque ones, now that these are known.
     pub fn answer_later(&self) {
-        let Some(answers) = self.door_now().get().and_then(|door| door.as_deref()) else { return };
+        let Some(answers) = self.door_now().get().and_then(|door| door.as_deref()) else {
+            return;
+        };
         let mut questions = std::mem::take(&mut *answers.later.lock().unwrap());
         // Threads have told them in any order.
         questions.sort_by_key(|question| question.at);
@@ -55,7 +57,9 @@ impl G {
             if let (Kind::Trait(of), Some(Ok(ty))) = (asker.terms.kind(goal), ty) {
                 self.unmet(Written::at(at), TraitId::at(of.0), ty).raise()
             }
-            CompileError::new(at, "a bound is not met by what is behind an `impl Trait`").with_code(277).raise()
+            CompileError::new(at, "a bound is not met by what is behind an `impl Trait`")
+                .with_code(277)
+                .raise()
         }
     }
 }

@@ -205,10 +205,7 @@ impl<T: Target> Pass<'_, T> {
                 }
                 Way::Nothing
             }
-            Intrinsic::AtomicLoad
-            | Intrinsic::AtomicStore
-            | Intrinsic::Exchanges(_)
-            | Intrinsic::ComparesAndSwaps => {
+            Intrinsic::AtomicLoad | Intrinsic::AtomicStore | Intrinsic::Exchanges(_) | Intrinsic::ComparesAndSwaps => {
                 let row = *self.s.rows.row(of.ok_or(Refused::NotAType)?);
                 if !row.is_atomic() {
                     return Ok(None);
@@ -290,7 +287,11 @@ impl<T: Target> Pass<'_, T> {
             });
         }
         let word = self.s.rows.of_ty(self.t, self.k.usize_)?;
-        let by = if size { self.k.size_of_tail } else { self.k.align_of_tail };
+        let by = if size {
+            self.k.size_of_tail
+        } else {
+            self.k.align_of_tail
+        };
         let way = self.by_tail(by, row.ty, &[tail], word)?;
         self.one(Value { way, row: Some(word) })
     }

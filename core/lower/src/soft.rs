@@ -88,12 +88,7 @@ impl<T: Target> Pass<'_, T> {
         self.half_bits(Out::AND, half, 0x7fff)
     }
     /// `with` of an `f16`, by way of an `f32`.
-    pub fn unary_half(
-        &mut self,
-        id: RowId,
-        half: Ref,
-        with: impl Fn(&mut Self, Row, Ref) -> Res<Ref>,
-    ) -> Res<Ref> {
+    pub fn unary_half(&mut self, id: RowId, half: Ref, with: impl Fn(&mut Self, Row, Ref) -> Res<Ref>) -> Res<Ref> {
         let single = self.half_up(Value { way: Way::One(half), row: Some(id) })?;
         let (row, r) = (*self.s.rows.row(single.row()?), self.one(single)?);
         let r = with(self, row, r)?;
@@ -116,7 +111,11 @@ impl<T: Target> Pass<'_, T> {
         if row.is_half() {
             // An integer of more than 24 bits is too large for it in any case.
             let is_double = is_float(&from) && from.ty == self.k.floats[1];
-            let value = if is_double { value } else { self.cast_to(value, self.k.floats[0])? };
+            let value = if is_double {
+                value
+            } else {
+                self.cast_to(value, self.k.floats[0])?
+            };
             return self.cast_soft(value, to);
         }
         let signed = match from.form {

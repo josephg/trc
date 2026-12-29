@@ -84,8 +84,8 @@ impl Asked<'_, '_> {
         }
         fx.b.lib & !(NOCHK | DEPENDS) | if fx.unmarked(at) { NOCHK } else { DEPENDS }
     }
-    /// Tells all what is behind the opaque types of this body. Before its instructions are written, as these may hang on
-    /// such types of other bodies, and those on ours.
+    /// Tells all what is behind the opaque types of this body. Before its instructions are written, as these may hang
+    /// on such types of other bodies, and those on ours.
     pub(super) fn tell_hidden(&mut self, code: &lc::Code) -> Asks<()> {
         self.fx.hidt.clear();
         for (id, term) in &code.hidden {

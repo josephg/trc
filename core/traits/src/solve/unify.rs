@@ -62,7 +62,10 @@ impl<I: Items> Asker<'_, I> {
     }
     /// The variable for what is behind this opaque type, in the body that says it.
     pub(super) fn hidden_of(&self, opaque: Term) -> Option<Term> {
-        self.hidden.iter().find(|(own, _)| *own == opaque).map(|(_, hidden)| self.shallow(*hidden))
+        self.hidden
+            .iter()
+            .find(|(own, _)| *own == opaque)
+            .map(|(_, hidden)| self.shallow(*hidden))
     }
     /// Whether one of the two is opaque and the other just the variable for what is behind it, which must not become
     /// the opaque type itself.

@@ -12,4 +12,3 @@ pub fn indentation(g: &G, q: u32) -> String {
     let is_space = |c: &&u8| matches!(**c, b' ' | b'\t');
     g.src[start..at].iter().take_while(is_space).map(|c| *c as char).collect()
 }
-

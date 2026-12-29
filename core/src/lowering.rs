@@ -10,8 +10,8 @@ use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
     CallBy as By, Callee, Check, Class, Constants, Convention, Field, ForeignAbi, Form, FormatArg, Intrinsic, Known,
-    Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags, Tail, Target, Tells, Unary, Variant,
-    Wanted,
+    Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags, Tail, Target, Tells, Unary,
+    Variant, Wanted,
 };
 use derust_traits::items::ParamKind;
 use derust_traits::{ids, term::Term};
@@ -83,10 +83,12 @@ impl NotTaken {
             NotTaken::Refused(what, detail) => format!("{} ({detail})", of(format!("{what:?}"))),
             NotTaken::Names(error) => format!("something it names: {error}"),
             NotTaken::Feature(name) => format!("the unstable feature `{name}`"),
-            NotTaken::Wrong(errors) => {
-                errors.first().map_or(String::new(), |error| format!("called wrong: {}", error.wrong.words()))
-            }
-            NotTaken::Borrows(faults) => faults.first().map_or(String::new(), |fault| format!("called wrong: {}", fault.2)),
+            NotTaken::Wrong(errors) => errors
+                .first()
+                .map_or(String::new(), |error| format!("called wrong: {}", error.wrong.words())),
+            NotTaken::Borrows(faults) => faults
+                .first()
+                .map_or(String::new(), |fault| format!("called wrong: {}", fault.2)),
             other => of(format!("{other:?}")),
         }
     }
@@ -181,9 +183,10 @@ impl<'g> Fx<'g> {
     /// The body at `at` can't be compiled.
     fn refuse(&mut self, at: u32, why: NotTaken) -> ! {
         let mut errors = match &why {
-            NotTaken::Wrong(errors) => {
-                errors.iter().map(|error| said(error.at, error.wrong.words(), error.wrong.code())).collect()
-            }
+            NotTaken::Wrong(errors) => errors
+                .iter()
+                .map(|error| said(error.at, error.wrong.words(), error.wrong.code()))
+                .collect(),
             NotTaken::NotConst(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
             NotTaken::Borrows(faults) => faults.iter().map(|(at, code, words)| said(*at, words, Some(*code))).collect(),
             _ => {
@@ -218,8 +221,8 @@ impl<'g> Fx<'g> {
         }
         self.written(core, body)
     }
-    /// Writes the instructions of the constant expression with the text `of` into `Fx::b`, whose local 0 gets the value,
-    /// of type `ty`. It belongs to the item that this has entered. The value, if it is a known number.
+    /// Writes the instructions of the constant expression with the text `of` into `Fx::b`, whose local 0 gets the
+    /// value, of type `ty`. It belongs to the item that this has entered. The value, if it is a known number.
     pub(super) fn text_of_const(&mut self, of: std::ops::Range<u32>, ty: Ty) -> Option<i64> {
         let at = of.start;
         if let Err(why) = self.constant_by_core(of, ty) {
@@ -452,6 +455,11 @@ impl Asked<'_, '_> {
             self.detail = format!("{why:?}");
             Refused::Type
         })?;
+        // One for certain arguments is written with these from the beginning.
+        let ty = match fx.made_for {
+            Some(_) => fx.with_items(fx.as_made_for(ty)),
+            None => ty,
+        };
         Ok(self.fx.g.told_in_time(ty))
     }
 }

@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use crate::lex::Token;
-use crate::util::{Settled};
+use crate::util::Settled;
 
 /// A closure of the fn being checked. Its types may still be inferred.
 pub struct PClo {
@@ -894,16 +894,13 @@ impl Fx<'_> {
         };
         for (n, c) in l.iter().enumerate() {
             // One of an image is as it was: others may be looking at it.
-            if self.wide {
-                g.wclos.lock().unwrap().insert((self.cur.unwrap(), n as u32), c.id);
-                if !self.thunk {
-                    g.note_wide(self.cur, n as u32, c.id);
-                }
+            if let Some(args) = self.made_for {
+                g.wclos.lock().unwrap().insert((self.cur.unwrap(), n as u32, args), c.id);
             }
             if c.id < g.base.clos {
                 continue;
             }
-            if !self.wide {
+            if self.made_for.is_none() {
                 let x = &g.clos[c.id];
                 let up = x.up.peek();
                 x.sibling
@@ -939,7 +936,10 @@ impl Fx<'_> {
             x.real.set(if real == caps { caps0 } else { g.add_list(&real) });
             x.kind.set(c.kind);
         }
-        if let Some(cur) = self.cur.filter(|f| !self.wide && g.fns[*f].np != 0 && !l.is_empty()) {
+        if let Some(cur) = self
+            .cur
+            .filter(|f| self.made_for.is_none() && g.fns[*f].np != 0 && !l.is_empty())
+        {
             let of = l.iter().enumerate().map(|(n, c)| ((cur, n as u32), c.id));
             g.first_clos.lock().unwrap().extend(of);
         }

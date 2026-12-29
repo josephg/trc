@@ -50,9 +50,9 @@ pub trait Door: Items {
     fn constant_term(&self, _: ConstId) -> Option<Ty> {
         None
     }
-    /// What a constant is worth that stands in a type of a body, as an argument of a type: the `N * 2` of `[u8; N * 2]`.
-    /// It is a body of its own, which sees the items of the scope but no parameters. What is wrong with it is told by
-    /// whoever implements this. `Err`: this door can't say it yet.
+    /// What a constant is worth that stands in a type of a body, as an argument of a type: the `N * 2` of `[u8; N *
+    /// 2]`. It is a body of its own, which sees the items of the scope but no parameters. What is wrong with it is told
+    /// by whoever implements this. `Err`: this door can't say it yet.
     fn value_in(&self, _from: ScopeId, _text: &mut Text, _ty: Ty) -> Result<Ty, Missing> {
         Err(Missing::ConstantOfType)
     }

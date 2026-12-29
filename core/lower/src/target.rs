@@ -183,7 +183,8 @@ pub struct Callee {
     pub takes_result: bool,
     /// It is a C fn.
     pub foreign: Option<ForeignAbi>,
-    /// How it is called, if it is an instruction of the processor: what its first word in `Body::extra` says of that. Else
+    /// How it is called, if it is an instruction of the processor: what its first word in `Body::extra` says of that.
+    /// Else
     /// 0.
     pub how: u32,
 }

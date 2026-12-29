@@ -791,7 +791,9 @@ pub struct Room {
     /// This is the second reading of a generic body, for instances with arguments that have no size. Pointers to the
     /// parameters in `openp` are then thin or fat by instance, as values of the type of a parameter are of a class that
     /// only the instance knows: such pointers are kept in memory too.
-    pub wide: bool,
+    /// The arguments that a generic body is written for, if some of them have no size: which pointers have two words
+    /// hangs on them. Else a body is for all that have one.
+    pub made_for: Option<Ty>,
     /// A `const fn`, for constants.
     pub cread: bool,
     /// May this body have parameters without a size, and pass on such values?
@@ -1226,7 +1228,7 @@ impl<'g> Fx<'g> {
                 movev: vec![],
                 rems: (vec![], false),
                 trial: false,
-                wide: false,
+                made_for: None,
                 cread: false,
                 unsz: false,
                 thunk: false,

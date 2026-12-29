@@ -7,7 +7,7 @@ use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
 use crate::pointers::Access;
 use crate::rows::{Class, Form, Passing, RowId, Rows, Tail};
-use crate::target::{Convention, no, Known, Overflow, Refused, Target};
+use crate::target::{no, Convention, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
     BinOp, Borrow, By, ClosureId, Code, Coercion, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,

@@ -20,8 +20,8 @@ use derust_traits::terms::Terms;
 pub use numbers::FnRow;
 use numbers::ImplRow;
 use std::collections::HashSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
 use table::{Found, Table};
 
 #[path = "door/body.rs"]
@@ -252,7 +252,10 @@ impl G {
     }
     #[inline]
     fn answers(&self) -> &Answers {
-        self.door_now().get().and_then(|d| d.as_deref()).expect("`has_door` comes first")
+        self.door_now()
+            .get()
+            .and_then(|d| d.as_deref())
+            .expect("`has_door` comes first")
     }
     /// The fields of `a` are there, unless they are just being read.
     fn with_fields(&self, a: AdtId) -> &Adt {

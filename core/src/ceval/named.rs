@@ -89,7 +89,9 @@ fn eval_of_impl(g: &G, c: ConstId) {
 /// Does `read` for a constant of std, while an image of that is made. All of them are right, so an error is one of
 /// derust: the constant stays without a value, and who uses it gets the error.
 fn unless_of_std(g: &G, read: impl FnOnce()) {
-    let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)) else { return };
+    let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)) else {
+        return;
+    };
     match e.downcast_ref::<CompileError>() {
         Some(error) if g.old.making && !error.is_internal() => {
             if g.core_tells == crate::opts::CoreTells::Counts {

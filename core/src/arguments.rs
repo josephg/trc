@@ -1,7 +1,7 @@
 //! A call with too few or too many arguments: which are missing, which are too many, and what to change. As
 //! `report_arg_errors` of rustc (MIT or Apache-2.0), for calls where the others fit in their order. Only for errors.
 use super::*;
-use crate::around::{Callee};
+use crate::around::Callee;
 use crate::fail::{unless_wrong, Applicability, Edit, Remark};
 use crate::marks::Extent;
 
@@ -66,7 +66,6 @@ fn listed(names: &[String]) -> String {
 }
 
 impl Fx<'_> {
-
     /// `e` says that the call at `open` has another number of arguments than it should.
     #[cold]
     pub(super) fn with_arguments(&mut self, e: CompileError, open: u32) -> CompileError {
@@ -199,4 +198,3 @@ pub fn full_name<'a>(g: &G, from: u32, found: &'a str) -> &'a str {
         found => found,
     }
 }
-

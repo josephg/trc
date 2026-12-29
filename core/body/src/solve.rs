@@ -441,9 +441,10 @@ impl<'w, W: Door> Solver<'w, W> {
             }
         }
         let opened = &self.ty.a.hidden;
-        self.ty.a.terms.map(ty, &mut |_, part, _| {
-            opened.iter().find(|(opaque, _)| *opaque == part).map(|(_, var)| *var)
-        })
+        self.ty
+            .a
+            .terms
+            .map(ty, &mut |_, part, _| opened.iter().find(|(opaque, _)| *opaque == part).map(|(_, var)| *var))
     }
     /// The hidden types that the body has given, once all types are told, each beside its opaque one.
     pub fn hidden_types(&mut self) -> Result<Vec<(Ty, Ty)>, Wrong> {
@@ -462,7 +463,11 @@ impl<'w, W: Door> Solver<'w, W> {
             }
         }
         let is_endless = found.iter().any(|(_, ty)| self.ty.a.is_about_own(*ty));
-        if is_endless { Err(Wrong::OpaqueOfItself) } else { Ok(found) }
+        if is_endless {
+            Err(Wrong::OpaqueOfItself)
+        } else {
+            Ok(found)
+        }
     }
     /// `<args[0] as Trait<..>>::Name`, or a variable for it that waits.
     pub fn norm(&mut self, assoc: AssocId, args: Tys) -> Ty {

@@ -161,4 +161,3 @@ impl Fx<'_> {
         e.remark(help(text, vec![with(list)], Applicability::HasPlaceholders))
     }
 }
-
