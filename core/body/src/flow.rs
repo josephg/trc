@@ -8,8 +8,7 @@ use crate::emit::*;
 use crate::facts::Span;
 use crate::guards::{GuardCopy, Row};
 use crate::items::*;
-use crate::pat::When;
-use crate::pat::{Pat, PatId, PatOf};
+use crate::pat::{Pat, PatId, PatOf, When};
 use crate::problem::{Missing, Wrong};
 use crate::solve::{ClosureSig, Tri};
 use crate::token::{Kind, Tok};
@@ -135,6 +134,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.tell_place(&val, if is_wild { Tell::Mention } else { Tell::Look });
                 let pl = if is_wild {
                     if let Is::Place(pl) = val.is {
+                        self.forget_mention(pl.local);
                         pl
                     } else {
                         self.place(val, hold)
@@ -149,6 +149,13 @@ impl<W: Door> Check<'_, '_, W> {
             self.pattern_names(pat).into_iter().map(|(_, local)| local).collect()
         };
         self.end_let(locals);
+    }
+    /// `let _ = x;` does nothing with it: a closure does not take `x` for that, nor does it count for the order of what
+    /// it takes.
+    fn forget_mention(&mut self, local: LocalId) {
+        if !self.s.f.uses.iter().any(|used| self.s.out.places[used.place.index()].local == local) {
+            self.s.f.mentions.retain(|known| *known != local)
+        }
     }
     /// The variables are there while the temporaries of the statement are dropped, below them.
     fn end_let(&mut self, locals: Vec<LocalId>) {

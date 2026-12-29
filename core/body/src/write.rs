@@ -29,7 +29,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn write(&mut self, inst: Inst) -> InstId {
         let f = &mut self.s.f;
         f.code.insts.push(inst);
-        f.code.at.push(self.src);
+        f.code.at.push(self.told_at);
         InstId::new(f.code.insts.len() - 1)
     }
 

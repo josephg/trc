@@ -219,6 +219,8 @@ impl Target for Asked<'_, '_> {
             }
         };
         let passing = match class {
+            // Also what an opaque type is, in a body that has no parameters of its own.
+            Class::Memory if fx.is_param(ty) => Passing::ByInstance,
             Class::Memory => match fx.moves(ty) {
                 Ty::NONE => Passing::ByInstance,
                 as_ if as_ == ty => Passing::ByAddress,
@@ -424,7 +426,8 @@ impl Target for Asked<'_, '_> {
     }
     fn evaluate(&mut self, ty: li::Ty, body: &mut li::Body<InToday>) -> Asks<Constants> {
         let np = self.fx.cur.map_or(0, |f| self.fx.g.fns[f].np as u32);
-        let (c, args) = self.fx.const_of_lowered(np, back(ty), |b| form::taken(b, body));
+        let g = self.fx.g;
+        let (c, args) = self.fx.const_of_lowered(np, back(ty), |b| form::taken(g, b, body));
         Ok(if np == 0 {
             Constants::Object(self.fx.g.consts[c].obj.peek(), 0)
         } else {

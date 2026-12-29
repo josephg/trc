@@ -426,6 +426,8 @@ impl<W: Door> Check<'_, '_, W> {
     /// The value of a statement: nothing takes it.
     pub fn discard(&mut self, val: Val) {
         if !self.s.f.live {
+            // A closure takes it all the same.
+            self.use_val(val);
             return;
         }
         if let Is::Op(op) = val.is

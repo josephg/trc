@@ -51,7 +51,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.open_scope();
         if is_value {
             // Between the two is the scope of the block.
-            self.pass_temps_on(2, start)
+            self.pass_temps_on(2, close)
         }
         let unit = self.sol.ty.plain.unit;
         self.own_scope = is_value.then_some(node);
@@ -110,6 +110,19 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     fn walk(&mut self, id: NodeId, cx: Cx) -> Val {
+        let mut at = match self.node(id) {
+            Node::Method { name, .. } => name,
+            _ => self.first(id),
+        };
+        while self.s.tape.kind(at) == Kind::OpenNone {
+            at += 1
+        }
+        let around = std::mem::replace(&mut self.told_at, at);
+        let val = self.walk_node(id, cx);
+        self.told_at = around;
+        val
+    }
+    fn walk_node(&mut self, id: NodeId, cx: Cx) -> Val {
         // Asked now, as nodes within it may be all of scopes of their own.
         let own = self.own_scope.take() == Some(id);
         match self.node(id) {
@@ -412,7 +425,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.node_done(id, val)
     }
     fn walk_assign(&mut self, id: NodeId, op: Option<BinOp>, sign: u32, lhs: NodeId, rhs: NodeId) -> Val {
-        let begin = self.position();
+        let begin = (self.position(), self.level_within());
         let lhs = self.walk(lhs, Cx::NONE);
         let (to, want) = self.assign(lhs, op, begin, sign);
         let rhs = self.walk(rhs, Cx::want(want));
@@ -440,7 +453,8 @@ impl<W: Door> Check<'_, '_, W> {
     fn walk_index(&mut self, id: NodeId, of: NodeId, index: NodeId, cx: Cx) -> Val {
         let val = self.walk(of, Cx { hold: cx.hold, ..Cx::NONE });
         self.jump(self.first(index));
-        let base = self.index(val, cx.hold);
+        let is_plain = matches!(self.node(index), Node::Path | Node::Literal);
+        let base = self.index(val, cx.hold, is_plain);
         let index = self.walk(index, Cx::NONE);
         self.go(id);
         let val = self.index_done(base, index, cx.hold);
@@ -470,6 +484,13 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn walk_call(&mut self, id: NodeId, callee: NodeId, args: NodeList, cx: Cx, own: bool) -> Val {
         let NodeAt { first, last, .. } = self.s.nodes[id];
+        // `(Some)(&x)` is `Some(&x)`.
+        let mut callee = callee;
+        while let Node::Group(of) = self.node(callee)
+            && matches!(self.node(of), Node::Path | Node::Group(_))
+        {
+            callee = of
+        }
         let val = if matches!(self.node(callee), Node::Path) {
             let NodeAt { first: at, last: end, .. } = self.s.nodes[callee];
             let path = self.path_of_node(callee);

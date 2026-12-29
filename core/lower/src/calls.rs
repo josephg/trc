@@ -39,10 +39,7 @@ impl<T: Target> Pass<'_, T> {
                     return self.clone_of(ret);
                 }
                 let inst = self.emit(target, ret, Types::IfNeeded)?;
-                if let Some(kind) = callee.told {
-                    let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
-                    self.w.tell_at(inst, token, kind);
-                }
+                self.tell_call(inst, callee.told);
                 Ok(())
             }
             Callee::Value => {
@@ -54,6 +51,13 @@ impl<T: Target> Pass<'_, T> {
                 let value = self.operand(list[0])?;
                 self.call_value(value, &list[1..], ret, Some((by, args)))
             }
+        }
+    }
+    /// Instruction `inst` is a call whose place the called fn may tell.
+    fn tell_call(&mut self, inst: u32, kind: Option<u32>) {
+        if let Some(kind) = kind {
+            let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
+            self.w.tell_at(inst, token, kind);
         }
     }
     /// How a call names this fn with these arguments.
@@ -249,7 +253,8 @@ impl<T: Target> Pass<'_, T> {
                 } else {
                     callee.number
                 };
-                self.emit(target, ret, Types::IfNeeded)?;
+                let inst = self.emit(target, ret, Types::IfNeeded)?;
+                self.tell_call(inst, callee.told);
                 Ok(())
             }
             Form::FnPointer => {
@@ -288,8 +293,7 @@ impl<T: Target> Pass<'_, T> {
                 let target = self.generic(self.k.call_value, first);
                 let inst = self.emit(target, ret, Types::Always)?;
                 if row.form == Form::Param {
-                    let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
-                    self.w.tell_at(inst, token, told::MAYBE_CALL);
+                    self.tell_call(inst, Some(told::MAYBE_CALL));
                 }
                 if is_owed && !self.w.dead {
                     self.drop_callee(id, at)?;

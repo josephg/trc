@@ -1089,9 +1089,15 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Pat::Const(id, args) => {
                 let value = self.constant(ty, Const::Item(id, args));
-                self.compare(BinOp::Eq, pl, value, ty, fail);
+                match self.sol.ty.kind(ty) {
+                    TyKind::Ptr { .. } | TyKind::FnPtr(_) => self.compare(BinOp::Eq, pl, value, ty, fail),
+                    _ if self.is_scalar(ty) => self.compare(BinOp::Eq, pl, value, ty, fail),
+                    _ => self.test_equal(ty, pl, value, fail),
+                }
             }
-            Pat::Bytes(sym) | Pat::Str(sym) => self.test_text(sym, pl, fail),
+            Pat::Bytes(sym) if let Some(of) = self.array_behind(ty) => self.test_bytes(sym, of, pl, fail),
+            Pat::Bytes(sym) => self.test_slice_of_bytes(sym, ty, pl, fail),
+            Pat::Str(sym) => self.test_text(sym, pl, fail),
             Pat::Ctor { adt, variant, subs, .. } => {
                 self.test_variant(adt, variant, pl, fail, variant_of);
                 self.test_parts(n, subs, pl, fail, row)
@@ -1105,17 +1111,72 @@ impl<W: Door> Check<'_, '_, W> {
             Pat::Or { subs, .. } => self.test_or(n, subs, pl, fail, variant_of, row),
         }
     }
+    /// The type of the elements, if this is a reference to an array.
+    fn array_behind(&self, ty: Ty) -> Option<Ty> {
+        let TyKind::Ref { to, .. } = self.sol.ty.kind(ty) else {
+            return None;
+        };
+        match self.sol.ty.kind(to) {
+            TyKind::Array(of, _) => Some(of),
+            _ => None,
+        }
+    }
+    /// `b"ab"` for a reference to an array is `&[b'a', b'b']`.
+    fn test_bytes(&mut self, sym: Symbol, of: Ty, pl: Pl, fail: LabelId) {
+        let literal = self.sol.door.literal_there(sym);
+        let Literal::ByteStr(bytes) = &*literal else {
+            unreachable!("lexed so")
+        };
+        let array = self.project(pl, Proj::Deref);
+        for (i, byte) in bytes.iter().enumerate() {
+            let part = self.project(array, Proj::At { index: i as u32, from_end: false });
+            let value = self.constant(of, Const::Int((*byte).into()));
+            self.compare(BinOp::Eq, part, value, of, fail);
+        }
+    }
+    fn test_slice_of_bytes(&mut self, sym: Symbol, slice_ref: Ty, pl: Pl, fail: LabelId) {
+        let place = self.place_id(pl);
+        self.note_use(pl, place, How::Read);
+        let literal = self.sol.door.literal_there(sym);
+        let Literal::ByteStr(bytes) = &*literal else {
+            unreachable!("lexed so")
+        };
+        let u8_ty = self.sol.ty.int(crate::types::IntTy::U8);
+        let array = self.sol.ty.make_array(u8_ty, bytes.len() as u64);
+        let array = self.sol.ty.make_ref(false, array);
+        let View::Const(of) = self.constant(array, Const::Str(sym)).view() else {
+            unreachable!("a constant is one")
+        };
+        let value = self.constant(slice_ref, Const::Coerce { coercion: Coercion::Unsize, of });
+        let slice = self.sol.ty.make(TyKind::Slice(u8_ty));
+        self.call_eq(slice, [Operand::copy(place), value], fail);
+    }
     fn test_text(&mut self, sym: Symbol, pl: Pl, fail: LabelId) {
-        let str = self.sol.ty.plain.str;
-        let args = self.sol.ty.make_list(&[str, str]);
+        let place = self.place_id(pl);
+        self.note_use(pl, place, How::Read);
+        let value = self.constant(self.sol.ty.plain.str_ref, Const::Str(sym));
+        self.call_eq(self.sol.ty.plain.str, [Operand::copy(place), value], fail);
+    }
+    /// By `PartialEq`: a constant in a pattern has a type that derives it.
+    fn test_equal(&mut self, ty: Ty, pl: Pl, value: Operand, fail: LabelId) {
+        let View::Const(value) = value.view() else {
+            unreachable!("a constant is one")
+        };
+        let to = self.sol.ty.make_ref(false, ty);
+        let place = self.place_id(pl);
+        self.note_use(pl, place, How::Read);
+        let left = Operand::result(self.emit_borrow(Borrow::Shared, to, place));
+        let right = self.constant(to, Const::Ref(value));
+        self.call_eq(ty, [left, right], fail);
+    }
+    /// `sides`: references to two values of this type.
+    fn call_eq(&mut self, ty: Ty, sides: [Operand; 2], fail: LabelId) {
+        let args = self.sol.ty.make_list(&[ty, ty]);
         let of = self.sol.lang.eq;
         let id = self.sol.trait_fn(of, 0);
         let callee = self.new_callee(Callee::Fn { id, args, by: None });
         self.need_trait(of, args, Some(callee));
-        let place = self.place_id(pl);
-        self.note_use(pl, place, How::Read);
-        let value = self.constant(self.sol.ty.plain.str_ref, Const::Str(sym));
-        let list = self.list(&[Operand::copy(place), value]);
+        let list = self.list(&sides);
         let call = self.emit_call(self.sol.ty.plain.bool, callee, list, 2);
         self.unless(Operand::result(call), fail);
     }

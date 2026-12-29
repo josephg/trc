@@ -436,7 +436,8 @@ impl FnCode {
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct FnCode {
     pub insts: Vec<Inst>,
-    /// For each instruction, the token of the body that it comes from. Messages of a panic and a debugger need it.
+    /// For each instruction, the token of the body that its expression begins with, or the name of the method that is
+    /// called. Messages of a panic and a debugger need it.
     pub at: Vec<u32>,
     /// How the instructions follow each other, as ranges; empty: as they stand. Labels and `unwind` count as they
     /// stand. A label belongs to the range that has its instruction, so a range that ends with a label ends with a

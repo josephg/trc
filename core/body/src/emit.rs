@@ -9,6 +9,7 @@ use crate::facts::Adjust;
 use crate::items::{Def, TraitId};
 use crate::paths::PathId;
 use crate::problem::Wrong;
+use crate::sem::ArrayBorrow;
 use crate::solve::Tri;
 use crate::told::{Level, TellId, Telling};
 use crate::types::{Ty, TyKind, Tys};
@@ -66,6 +67,7 @@ pub struct Over {
     callee: CalleeId,
     temp: LocalId,
     index: bool,
+    array: Option<ArrayBorrow>,
     /// The one before it on the way.
     before: Option<OverId>,
     fact: Fact,
@@ -719,7 +721,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
     /// The calls on the way to a place were `deref` and `index`; now they are `deref_mut` and `index_mut`.
     pub fn for_writing(&mut self, mut over: Option<OverId>) {
         while let Some(id) = over {
-            let Over { borrow, call, callee, temp, index, before, fact, borrowed, mutable } = self.s.overs[id.index()];
+            let Over { borrow, call, callee, temp, index, array, before, fact, borrowed, mutable } =
+                self.s.overs[id.index()];
             if mutable {
                 return;
             }
@@ -739,23 +742,15 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 }
             }
             if let Some(borrow) = borrow {
-                let borrow = borrow.index();
-                let insts = &mut self.s.f.code.insts;
-                insts[borrow].flags = Borrow::Mut as u8;
-                let was = insts[borrow].ty;
-                let TyKind::Ref { to, .. } = self.sol.ty.kind(was) else {
-                    unreachable!("a borrow gives a reference")
-                };
-                self.s.f.code.insts[borrow].ty = self.sol.ty.make_ref(true, to);
-                let base = PlaceId(self.s.f.code.insts[borrow].a);
-                if let Some(at) = self.s.f.uses.iter().rposition(|u| u.place == base) {
-                    self.s.f.uses[at].how = How::Mut
-                }
+                self.borrow_for_writing(borrow)
             }
-            let TyKind::Ref { to, .. } = self.sol.ty.kind(self.s.out.locals[temp.index()].ty) else {
-                unreachable!("it holds a reference")
-            };
-            let ty = self.sol.ty.make_ref(true, to);
+            if let Some(ArrayBorrow { borrow, unsize, temp }) = array {
+                self.borrow_for_writing(borrow);
+                let ty = self.ref_for_writing(self.s.out.locals[temp.index()].ty);
+                self.s.out.locals[temp.index()].ty = ty;
+                self.s.f.code.insts[unsize.index()].ty = ty;
+            }
+            let ty = self.ref_for_writing(self.s.out.locals[temp.index()].ty);
             self.s.out.locals[temp.index()].ty = ty;
             if let Some(call) = call {
                 self.s.f.code.insts[call.index()].ty = ty
@@ -776,6 +771,24 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
     }
 
+    /// `&mut T` for `&T`.
+    fn ref_for_writing(&mut self, ty: Ty) -> Ty {
+        let TyKind::Ref { to, .. } = self.sol.ty.kind(ty) else {
+            unreachable!("it is a reference")
+        };
+        self.sol.ty.make_ref(true, to)
+    }
+    /// This `&` becomes `&mut`.
+    fn borrow_for_writing(&mut self, borrow: InstId) {
+        let ty = self.ref_for_writing(self.s.f.code.insts[borrow.index()].ty);
+        let inst = &mut self.s.f.code.insts[borrow.index()];
+        (inst.flags, inst.ty) = (Borrow::Mut as u8, ty);
+        let base = PlaceId(inst.a);
+        if let Some(at) = self.s.f.uses.iter().rposition(|u| u.place == base) {
+            self.s.f.uses[at].how = How::Mut
+        }
+    }
+
     /// `*Deref::deref(&val)` or `*Index::index(&val, index)`; the operands of the index wait already.
     /// `borrowed`: what `&val` is, if it was written before.
     pub fn over_call(
@@ -783,6 +796,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         val: Val,
         index: Option<Ty>,
         borrowed: Option<(Option<InstId>, Option<OverId>, Fact)>,
+        array: Option<ArrayBorrow>,
         to: Ty,
         fact: Fact,
         hold: Option<ScopeNo>,
@@ -819,7 +833,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.emit_store(ty, place, Operand::result(call));
         let over = OverId::new(self.s.overs.len());
         // BACK: whether it stays `&` is seen at the use of the place. Then a constant is there for ever, as elsewhere.
-        if let Some(borrow) = borrow
+        if let Some(borrow) = array.map(|array| array.borrow).or(borrow)
             && let Place { local, from, len } = self.s.out.places[self.s.f.code.insts[borrow.index()].a as usize]
             && let Some((at, left)) = self.constant_field(Pl { local, from, len, over: None }, val.first)
         {
@@ -832,6 +846,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             callee,
             temp,
             index: index.is_some(),
+            array,
             before,
             fact,
             borrowed: base,
@@ -859,7 +874,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let (to, over) = self.sol.deref(val.ty)?;
         self.flush();
         if over {
-            return Some(self.over_call(val, None, None, to, fact, hold));
+            return Some(self.over_call(val, None, None, None, to, fact, hold));
         }
         let is = match val.is {
             Is::Op(op) if matches!(self.sol.ty.kind(val.ty), TyKind::Ref { .. } | TyKind::Ptr { .. }) => Is::Behind(op),
@@ -1062,7 +1077,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
     /// Before edition 2024, temporaries of a block's value, and of what a `let` in a condition looks at, live as long
     /// as those of the expression around it. The innermost scope is that of such an expression, and `within` so many
-    /// scopes out is that around it. `tok`: where the expression begins.
+    /// scopes out is that around it. `tok`: one that says of which edition it is: where the
+    /// expression begins, or the end of the block.
     pub fn pass_temps_on(&mut self, within: usize, tok: u32) {
         if self.is_before_2024(tok)
             && let Some(outer) = self.scope().index().checked_sub(within)
@@ -1431,10 +1447,11 @@ impl<'w, W: Door> Check<'w, '_, W> {
         m.pushed += 1;
         m.facts.extend(val.fact);
         let ty = m.now.expect("set above");
+        // Noted also where it is never reached: a closure takes it all the same.
+        let op = self.use_val(val);
         if !self.s.f.live {
             return;
         }
-        let op = self.use_val(val);
         if self.sol.ty.shallow(ty) == self.sol.ty.plain.unit {
             return;
         }
