@@ -101,8 +101,12 @@ pub struct Known {
     /// An unsigned number as large as an address, and how many bits that has.
     pub word: Ty,
     pub pointer_bits: u32,
-    /// What a `UN` does to count the zeros at the end of a number.
-    pub counts_zeros: u32,
+    /// Fns that measure or drop a value without a size, by what comes with a pointer to it.
+    pub size_of_tail: u32,
+    pub align_of_tail: u32,
+    pub drop_with_tail: u32,
+    /// What a `SIZEOF` asks for the length of a type's name.
+    pub asks_name: u32,
     /// By `CallBy`: what stands for it among type arguments.
     pub call_by: [Ty; 3],
 }
@@ -134,9 +138,15 @@ pub enum Routine {
     SignedToSingle,
     DoubleTo,
     DoubleToSigned,
+    // Of an `f64`, on processors that have no instruction for it.
+    Floor,
+    Ceil,
+    Trunc,
+    RoundTiesEven,
+    Round,
 }
 impl Routine {
-    pub const COUNT: usize = Routine::DoubleToSigned as usize + 1;
+    pub const COUNT: usize = Routine::Round as usize + 1;
 }
 
 /// Does an operator panic if its result does not fit?
@@ -173,6 +183,9 @@ pub struct Callee {
     pub takes_result: bool,
     /// It is a C fn.
     pub foreign: Option<ForeignAbi>,
+    /// How it is called, if it is an instruction of the processor: what its first word in `Body::extra` says of that. Else
+    /// 0.
+    pub how: u32,
 }
 /// What a call has to know of a C fn or a pointer to one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -197,19 +210,118 @@ pub enum Convention {
 pub enum Intrinsic {
     /// What a `SIZEOF` with this number says of the type argument.
     Asks(u32),
+    /// What one says of the program.
+    AsksProgram(u32),
+    /// Are there checks of this kind?
+    HasChecks(Check),
     Transmute,
     /// Of the enum behind a reference.
     Discriminant,
+    /// The same as a number of 64 bits, whatever the enum has.
+    Number,
     /// The value behind a pointer.
     Read,
     /// A pointer so many elements further.
     Offset,
     /// Arithmetic that is never checked.
     Wraps(Op),
+    /// The same, and whether the result is wrong.
+    Overflowing(Sum),
+    /// By a `u32`, of which the low bits count.
+    Rotates {
+        left: bool,
+    },
+    Unary(Unary),
+    /// Rounds a float by a routine.
+    Rounds(Routine),
+    /// Drops what is behind a pointer.
+    Drops,
+    /// The size or the alignment of what is behind a pointer.
+    SizeOfValue,
+    AlignOfValue,
+    TypeName,
+    /// `Location::caller`.
+    Caller,
+    /// Whatever is behind the pointer may be read or changed here.
+    Hides,
+    AtomicLoad,
+    AtomicStore,
+    /// Changes a number in memory by this and gives what was there.
+    Exchanges(Op),
+    /// Gives what was there, and whether it was what was expected.
+    ComparesAndSwaps,
+    /// `only_compiler`: no instruction comes of it.
+    Fence {
+        only_compiler: bool,
+    },
     /// Ends the program without a word.
     Stop,
     /// Nobody gets there.
     Nowhere,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Check {
+    Overflow,
+    /// `ub_checks`: whether what may not happen does not happen.
+    Undefined,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sum {
+    Add,
+    Sub,
+    Mul,
+}
+/// What a `UN` does, by its number.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unary {
+    CountOnes,
+    LeadingZeros,
+    TrailingZeros,
+    SwapBytes,
+    ReverseBits,
+    Sqrt,
+    Abs,
+    Floor,
+    Ceil,
+    Trunc,
+    RoundTiesEven,
+    Round,
+}
+impl Unary {
+    pub const ALL: [Unary; 12] = {
+        use Unary::*;
+        [
+            CountOnes,
+            LeadingZeros,
+            TrailingZeros,
+            SwapBytes,
+            ReverseBits,
+            Sqrt,
+            Abs,
+            Floor,
+            Ceil,
+            Trunc,
+            RoundTiesEven,
+            Round,
+        ]
+    };
+}
+/// What the program's flags say of something.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Setting {
+    Is(bool),
+    /// Whoever makes the code of an instance says it: what a `SIZEOF` asks.
+    ByInstance(u32),
+}
+/// How an atomic access goes with others. What is not known here is `SeqCst`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ordering {
+    Relaxed,
+    Release,
+    Acquire,
+    AcqRel,
+    SeqCst,
 }
 
 pub struct Field {
@@ -277,6 +389,16 @@ pub trait Target {
     fn fields(&mut self, ty: Ty, variant: u32, out: &mut Vec<Field>) -> Asked<()>;
     fn variants(&mut self, ty: Ty) -> Asked<Vec<Variant>>;
     fn callee(&mut self, id: FnId) -> Asked<Callee>;
+    fn has_checks(&mut self, which: Check) -> Setting;
+    /// Which ordering a type argument stands for. `None`: it is none, or not known yet.
+    fn ordering(&mut self, ty: Ty) -> Option<Ordering>;
+    /// Does it take an instruction of its own that others see no access before or after this one?
+    fn needs_fence(&mut self, how: Ordering) -> bool;
+    fn needs_atomic_load(&mut self, how: Ordering) -> bool;
+    fn needs_atomic_store(&mut self, how: Ordering) -> bool;
+    /// The object that a `&Location` to this token leads to. `None`: only the fn's caller can tell, at run time. That
+    /// does not go for a closure in it.
+    fn location(&mut self, token: u32, in_closure: bool) -> Option<u32>;
     /// Which `Fn` trait this method is of.
     fn call_by(&mut self, method: FnId) -> CallBy;
     fn is_mut(&mut self, pointer: Ty) -> bool;

@@ -151,16 +151,21 @@ impl<W: Door> Check<'_, '_, W> {
             || self.sol.ty.is_float(ty)
             || matches!(self.sol.ty.kind(ty), TyKind::Bool | TyKind::Char)
     }
+    /// Two of these are compared without a call, as rustc has it.
+    fn compares_directly(&self, ty: Ty) -> bool {
+        self.is_scalar(ty)
+            || matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. } | TyKind::FnPtr(..) | TyKind::FnDef(..))
+    }
     fn may_be_built_in(&self, op: BinOp, ty: Ty) -> bool {
         self.sol.ty.is_int(ty) || self.is_scalar(ty) && self.built_in(op, ty, ty)
     }
     /// Are the operator and both types those that need no call?
-    fn built_in(&self, op: BinOp, lhs: Ty, rhs: Ty) -> bool {
+    pub fn built_in(&self, op: BinOp, lhs: Ty, rhs: Ty) -> bool {
         let both = |is: &dyn Fn(Ty) -> bool| is(lhs) && is(rhs);
         let bool = |ty: Ty| self.sol.ty.kind(ty) == TyKind::Bool;
         match op {
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => both(&|ty| self.sol.ty.is_int(ty)) || both(&bool),
-            _ if compares(op) => both(&|ty| self.is_scalar(ty)),
+            _ if compares(op) => both(&|ty| self.compares_directly(ty)),
             BinOp::Shl | BinOp::Shr => both(&|ty| self.sol.ty.is_int(ty)),
             _ => both(&|ty| self.sol.ty.is_int(ty)) || both(&|ty| self.sol.ty.is_float(ty)),
         }
@@ -603,8 +608,11 @@ impl<W: Door> Check<'_, '_, W> {
                 self.sol.ty.try_unify(out, left);
             }
         }
-        if (self.sol.ty.open_var(lhs).is_some() || self.is_scalar(lhs))
-            && (self.sol.ty.open_var(rhs).is_some() || self.is_scalar(rhs))
+        let may_be = |ty: Ty| {
+            let is_open = self.sol.ty.open_var(ty).is_some();
+            is_open || self.is_scalar(ty) || compares(b.op) && self.compares_directly(ty)
+        };
+        if may_be(lhs) && may_be(rhs)
         {
             // BACK: a call or built in, of types not yet known.
             if let Some(call) = call {

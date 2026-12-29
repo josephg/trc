@@ -1,13 +1,17 @@
 //! Fns of core that are one or a few instructions. Where this pass does not know better, their body is called: core
 //! has one for each of them.
 
-use crate::ir::{Op as Out, NEVER};
+use crate::calls::CallAs;
+use crate::ir::{Op as Out, Ref, Ty, NEVER, NONE};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
-use crate::rows::{Class, Form, RowId};
-use crate::target::{no, Intrinsic, Refused, Target};
-use derust_body::code::Operand;
+use crate::rows::{Class, Form, RowId, Tail};
+use crate::target::{no, Intrinsic, Ordering, Refused, Setting, Target};
+use derust_body::code::{ClosureId, Operand};
 use derust_body::types::Tys;
+
+/// What a `FNADDR` gives with this in place of a fn: where the name of a type is.
+const NAME_OF_TYPE: u32 = 2;
 
 /// An argument, if the program has declared the fn as it is.
 fn nth(list: &[Operand], n: usize) -> Res<Operand> {
@@ -35,6 +39,11 @@ impl<T: Target> Pass<'_, T> {
                 let ty = self.s.rows.row(of.ok_or(Refused::NotAType)?).ty;
                 Way::One(self.w.raw(Out::SIZEOF, 0, ty, what, 0))
             }
+            Intrinsic::AsksProgram(what) => Way::One(self.w.raw(Out::SIZEOF, 0, self.k.ints[0], what, 0)),
+            Intrinsic::HasChecks(which) => Way::One(match self.t.has_checks(which) {
+                Setting::Is(yes) => self.w.number(yes.into()),
+                Setting::ByInstance(what) => self.w.raw(Out::SIZEOF, 0, self.k.ints[0], what, 0),
+            }),
             Intrinsic::Transmute => {
                 let value = self.operand(nth(list, 0)?)?;
                 let from = value.row()?;
@@ -77,6 +86,11 @@ impl<T: Target> Pass<'_, T> {
                 self.w.bind(end);
                 Way::Memory(to, before)
             }
+            Intrinsic::Number => {
+                let ty = self.s.rows.row(of.ok_or(Refused::NotAType)?).ty;
+                let at = self.nth_one(list, 0)?;
+                Way::One(self.w.one(Out::DISC, ty, at, 0))
+            }
             Intrinsic::Read => {
                 if matches!(given.form, Form::Slice | Form::Unsized) {
                     return no(Refused::Unsized);
@@ -114,7 +128,171 @@ impl<T: Target> Pass<'_, T> {
                 let (left, right) = (self.operand(nth(list, 0)?)?, self.operand(nth(list, 1)?)?);
                 self.operate(op, left, right)?
             }
+            Intrinsic::Overflowing(sum) => {
+                let row = *self.s.rows.row(of.ok_or(Refused::NotAType)?);
+                if !row.is_small_integer() {
+                    return Ok(None);
+                }
+                let (left, right) = (self.nth_one(list, 0)?, self.nth_one(list, 1)?);
+                self.overflowing(sum, row, left, right, ret)?
+            }
+            Intrinsic::Rotates { left } => {
+                if !given.is_small_integer() {
+                    return Ok(None);
+                }
+                let (value, by) = (self.nth_one(list, 0)?, self.nth_one(list, 1)?);
+                Way::One(self.rotated(given, value, by, left)?)
+            }
+            Intrinsic::Unary(_) | Intrinsic::Rounds(_) => {
+                // Generic or for one type: of that of its argument.
+                let id = match of {
+                    Some(id) => id,
+                    None => ret,
+                };
+                let row = *self.s.rows.row(id);
+                if row.class != Class::One || row.form != Form::Other {
+                    return Ok(None);
+                }
+                let value = self.nth_one(list, 0)?;
+                Way::One(match what {
+                    Intrinsic::Unary(what) => self.unary(what, row, value)?,
+                    Intrinsic::Rounds(by) => self.rounded(by, row, value)?,
+                    _ => unreachable!("the arm is for these two"),
+                })
+            }
+            Intrinsic::Drops => {
+                let id = of.ok_or(Refused::NotAType)?;
+                let value = self.operand(nth(list, 0)?)?;
+                self.drop_behind(id, value.way)?;
+                Way::Nothing
+            }
+            Intrinsic::SizeOfValue | Intrinsic::AlignOfValue => {
+                let id = of.ok_or(Refused::NotAType)?;
+                let value = self.operand(nth(list, 0)?)?;
+                Way::One(self.measured(id, value.way, what == Intrinsic::SizeOfValue)?)
+            }
+            Intrinsic::TypeName => {
+                let ty = self.s.rows.row(of.ok_or(Refused::NotAType)?).ty;
+                let name = self.w.raw(Out::FNADDR, 0, word, NAME_OF_TYPE, ty.0);
+                Way::Two(name, self.w.raw(Out::SIZEOF, 0, ty, self.k.asks_name, 0))
+            }
+            Intrinsic::Caller => {
+                let token = self.token();
+                match self.t.location(token, self.id != ClosureId(0)) {
+                    Some(object) => Way::One(Ref::object(object)),
+                    None => return Ok(None),
+                }
+            }
+            Intrinsic::Hides => {
+                let at = self.nth_one(list, 0)?;
+                self.w.uses(at);
+                self.w.raw(Out::HIDE, 0, self.k.unit, at.0, 0);
+                Way::Nothing
+            }
+            Intrinsic::Fence { only_compiler } => {
+                let how = self.ordering(args)?;
+                if !only_compiler {
+                    self.fence(how);
+                }
+                Way::Nothing
+            }
+            Intrinsic::AtomicLoad
+            | Intrinsic::AtomicStore
+            | Intrinsic::Exchanges(_)
+            | Intrinsic::ComparesAndSwaps => {
+                let row = *self.s.rows.row(of.ok_or(Refused::NotAType)?);
+                if !row.is_atomic() {
+                    return Ok(None);
+                }
+                let at = self.nth_one(list, 0)?;
+                match what {
+                    Intrinsic::AtomicLoad => {
+                        let how = self.ordering(args)?;
+                        Way::One(self.atomic_load(row, at, how))
+                    }
+                    Intrinsic::AtomicStore => {
+                        let (value, how) = (self.nth_one(list, 1)?, self.ordering(args)?);
+                        self.atomic_store(row, at, value, how);
+                        Way::Nothing
+                    }
+                    Intrinsic::Exchanges(op) => {
+                        let by = self.nth_one(list, 1)?;
+                        Way::One(self.w.two(op, row.ty, at, by))
+                    }
+                    _ => {
+                        let (expected, new) = (self.nth_one(list, 1)?, self.nth_one(list, 2)?);
+                        self.compare_and_swap(row, at, expected, new, ret)?
+                    }
+                }
+            }
         }))
+    }
+    /// An argument that is in one register.
+    fn nth_one(&mut self, list: &[Operand], n: usize) -> Res<Ref> {
+        let value = self.operand(nth(list, n)?)?;
+        self.one(value)
+    }
+    /// The first ordering among the type arguments: that of a success, if there are two.
+    fn ordering(&mut self, args: Tys) -> Res<Ordering> {
+        for term in self.types_of(args) {
+            if let Some(row) = self.s.rows.of_argument(self.t, *term)? {
+                let ty = self.s.rows.row(row).ty;
+                if let Some(how) = self.t.ordering(ty) {
+                    return Ok(how);
+                }
+            }
+        }
+        Ok(Ordering::SeqCst)
+    }
+    /// Drops what this pointer leads to, a value of that row.
+    fn drop_behind(&mut self, of: RowId, pointer: Way) -> Res<()> {
+        let row = *self.s.rows.row(of);
+        if !row.drops {
+            return Ok(());
+        }
+        match pointer {
+            Way::One(at) => {
+                self.due_now()?;
+                self.w.drop_at(row.ty, at, 0, 0, NONE);
+                Ok(())
+            }
+            Way::Two(at, tail) => {
+                let unit = self.s.rows.of_ty(self.t, self.k.unit)?;
+                self.by_tail(self.k.drop_with_tail, row.ty, &[at, tail], unit)?;
+                Ok(())
+            }
+            _ => no(Refused::NotAScalar),
+        }
+    }
+    /// The size, or the alignment, of what this pointer leads to.
+    fn measured(&mut self, of: RowId, pointer: Way, size: bool) -> Res<Ref> {
+        let row = *self.s.rows.row(of);
+        let asks = if size { self.k.asks_size } else { self.k.asks_align };
+        let Way::Two(_, tail) = pointer else {
+            return Ok(self.w.raw(Out::SIZEOF, 0, row.ty, asks, 0));
+        };
+        if row.form == Form::Slice && row.tail == Tail::Slice {
+            let inner = self.s.rows.inner(self.t, of)?;
+            let one = self.w.raw(Out::SIZEOF, 0, self.s.rows.row(inner).ty, asks, 0);
+            return Ok(if size {
+                self.w.two(Out::WMUL, self.k.usize_, tail, one)
+            } else {
+                one
+            });
+        }
+        let word = self.s.rows.of_ty(self.t, self.k.usize_)?;
+        let by = if size { self.k.size_of_tail } else { self.k.align_of_tail };
+        let way = self.by_tail(by, row.ty, &[tail], word)?;
+        self.one(Value { way, row: Some(word) })
+    }
+    /// Calls one of the fns that know what to do with a type by what comes with a pointer to it.
+    fn by_tail(&mut self, number: u32, ty: Ty, args: &[Ref], ret: RowId) -> Res<Way> {
+        self.s.args.extend(args.iter().map(|r| (*r, Ty::NONE)));
+        let first = self.w.b.gargs.len() as u32;
+        self.w.b.gargs.push(ty);
+        let target = self.generic(number, first);
+        let (_, way) = self.emit_to(target, ret, CallAs::PLAIN, None)?;
+        Ok(way)
     }
     /// The bytes of a value as one of another type.
     fn transmuted(&mut self, value: Value, to: RowId) -> Res<Way> {
