@@ -289,7 +289,9 @@ impl<'g> Fx<'g> {
         self.ret = self.as_made_for(ret);
         self.b.ret = self.ret;
         let mut core = self.core();
-        made.tokens(g, 0, &mut core.text);
+        // It stands nowhere. That is for looking at what is around a token.
+        const AT: u32 = 8;
+        made.tokens(g, AT, &mut core.text);
         if let Err(why) = self.written(core, body) {
             fail(0, format!("internal: a body that derust has made itself, `{}`: {}", made.text, why.words()))
         }
