@@ -262,8 +262,8 @@ impl<W: Door> Check<'_, '_, W> {
                     (self.sol.ty.error(), Const::Empty)
                 }
                 Literal::CStr => {
-                    self.error(Missing::CStringLiteral, self.at);
-                    (self.sol.ty.error(), Const::Empty)
+                    let of = self.sol.ty.mk(TermKind::Adt(self.sol.lang.c_str), &[]);
+                    (self.sol.ty.make_ref(false, of), Const::Str(tok.sym))
                 }
                 Literal::Str(_) => (plain.str_ref, Const::Str(tok.sym)),
                 Literal::Char(c) => (plain.char, Const::Int(c.into())),

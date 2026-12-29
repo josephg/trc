@@ -28,8 +28,6 @@ pub enum Missing {
     Yield,
     /// `become f(x)`
     Become,
-    /// `c".."`
-    CStringLiteral,
     /// `for<'a> |x| ..`
     ClosureBinder,
     /// `use || ..`

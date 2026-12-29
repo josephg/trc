@@ -687,7 +687,9 @@ impl Target for Asked<'_, '_> {
         let token = G::text_token(text).ok_or(Refused::Literal)?;
         // Equal texts share an object, as with today's reader.
         let (object, n) = self.fx.g.str_obj(token.payload());
-        Ok((object, (token.kind() == k::STR).then_some(n)))
+        // One for C has the zero in it, and its type a length.
+        let has_length = token.kind() == k::STR || is_cstr(self.fx.g.lit(token.payload()));
+        Ok((object, has_length.then_some(n)))
     }
     fn object(&mut self, ty: li::Ty, bytes: Vec<u8>, addresses: Vec<(u32, u32)>) -> u32 {
         let g = self.fx.g;
