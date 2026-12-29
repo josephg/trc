@@ -188,7 +188,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             return erased;
         }
         let left_out = name.is_none_or(|n| self.sol.door.text(n) == "'_");
-        let found = if left_out { self.elided() } else { name.and_then(|name| self.bound(name)) };
+        let found = if left_out {
+            self.elided()
+        } else {
+            name.and_then(|name| self.bound(name))
+        };
         match found {
             None if self.is_written.is_some()
                 && !left_out
@@ -209,8 +213,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// The binder that says what a lifetime is that is left out here, how far outwards it is, and which of its
     /// lifetimes that is.
     fn elided(&mut self) -> Option<(u16, u16)> {
-        let (depth, binder) =
-            (0..).zip(self.binders.iter_mut().rev()).find(|(_, binder)| !matches!(binder.elides, Elides::Around))?;
+        let (depth, binder) = (0..)
+            .zip(self.binders.iter_mut().rev())
+            .find(|(_, binder)| !matches!(binder.elides, Elides::Around))?;
         let which = match binder.elides {
             Elides::Input(only) => only?,
             Elides::New | Elides::Around => {
@@ -375,7 +380,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let mut all = all.into_iter();
                 args.iter_mut().zip(&mut all).for_each(|(to, ty)| *to = ty);
                 assocs.iter_mut().zip(&mut all).for_each(|(assoc, ty)| assoc.2 = ty);
-                assocs.iter_mut().flat_map(|assoc| &mut assoc.1).zip(all).for_each(|(to, ty)| *to = ty);
+                assocs
+                    .iter_mut()
+                    .flat_map(|assoc| &mut assoc.1)
+                    .zip(all)
+                    .for_each(|(to, ty)| *to = ty);
                 if self.sol.door.is_auto(of) {
                     autos.push(self.sol.ty.mk(TermKind::DynAuto(of), &[]))
                 } else {

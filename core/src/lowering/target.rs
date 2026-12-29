@@ -337,9 +337,7 @@ impl Target for Asked<'_, '_> {
             _ => Passing::ByAddress,
         };
         let scalar = if class == Class::One { fx.kind(ty) } else { 0 };
-        let tail = if fx.wide && fx.open_base(ty) {
-            Tail::Open
-        } else if !g.no_size(ty) {
+        let tail = if !g.no_size(ty) {
             Tail::Sized
         } else if g.tail(ty) == crate::layouts::DYN_TAIL {
             Tail::Object

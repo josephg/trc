@@ -172,14 +172,14 @@ impl<T: Target> Pass<'_, T> {
             Intrinsic::Drops => {
                 let id = of.ok_or(Refused::NotAType)?;
                 let value = self.operand(nth(list, 0)?)?;
-                let pointer = self.as_words(value)?;
+                let pointer = value.way;
                 self.drop_behind(id, pointer)?;
                 Way::Nothing
             }
             Intrinsic::SizeOfValue | Intrinsic::AlignOfValue => {
                 let id = of.ok_or(Refused::NotAType)?;
                 let value = self.operand(nth(list, 0)?)?;
-                let pointer = self.as_words(value)?;
+                let pointer = value.way;
                 Way::One(self.measured(id, pointer, what == Intrinsic::SizeOfValue)?)
             }
             Intrinsic::TypeName => {
