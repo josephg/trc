@@ -1141,17 +1141,6 @@ impl Fx<'_> {
             });
         }
     }
-    pub(super) fn owe_callee(&mut self, ty: Ty, p: Ref) {
-        if self.unw && self.nd(ty) {
-            self.d.more = vec![Node::of_callee(ty, p)];
-        }
-    }
-    pub(super) fn drop_callee(&mut self, ty: Ty, p: Ref) {
-        self.d.more.clear();
-        if self.nd(ty) {
-            self.drop_at(ty, p, 0, NONE, Mode::OF_CALLEE);
-        }
-    }
 
     // ------------------------------------------------------------ elaboration
     /// By root path: is there anywhere a reference to the value or a part of it, through which it may become another

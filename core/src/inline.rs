@@ -712,11 +712,6 @@ impl<'g> Inl<'g> {
             }
         }
     }
-    /// See `Fx::relaxed_of`.
-    pub fn relaxed(&mut self, f: FnId) -> u64 {
-        let g = self.g;
-        self.first.get_or_insert_with(|| crate::fx::Fx::new(g)).relaxed_of(f)
-    }
     /// Has `f` `#[inline(always)]`, and is it to be done here?
     fn eager(&self, f: CallableBits) -> bool {
         !self.few && has_always(self.g, f)

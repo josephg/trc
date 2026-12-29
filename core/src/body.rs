@@ -153,89 +153,6 @@ impl<'g> Fx<'g> {
         self.settle_fat((), |s| s.func1(f));
         self.safe = false;
     }
-    /// Where the result and the parameters of the body will be.
-    #[inline(always)]
-    pub(crate) fn params(&mut self, ptys: &[Ty], fret: Ty, cabi: bool) -> Vec<V> {
-        if self.cls(fret) == Cls::Agg || cabi && self.is_fat(fret) {
-            let l = self.newlocal(t::USIZE, 0);
-            self.b.sret = mk(LOC, l);
-            self.rdst = Dst { p: self.b.sret, off: 0 };
-            if cabi || self.regs(fret) {
-                self.gret = self.b.sret;
-                self.rdst = self.memlocal(fret);
-            }
-        }
-        // First give every parameter its registers, then bind patterns.
-        let mut pls = std::mem::take(&mut self.pls);
-        pls.clear();
-        for &ty in ptys {
-            if self.unsz && self.unsized_(ty) {
-                let v = self.unsized_param(ty);
-                pls.push(v);
-                continue;
-            }
-            let v = match self.cls(ty) {
-                Cls::Unit => {
-                    if self.b.win {
-                        let l = self.newlocal(ty, 0);
-                        self.b.params.push(l);
-                    } // it takes a place
-
-                    Unit
-                }
-                Cls::Agg | Cls::Fat if cabi => {
-                    let d = self.memlocal(ty);
-                    self.b.params.push(ri(d.p) as u32);
-                    L(d.p, 0)
-                }
-                Cls::Scalar => {
-                    let l = self.newlocal(ty, 0);
-                    self.b.params.push(l);
-                    Var(l)
-                }
-                Cls::Fat => {
-                    let l = self.newlocal(t::USIZE, 0);
-                    self.newlocal(t::USIZE, 0);
-                    self.b.params.extend([l, l + 1]);
-                    Var(l)
-                }
-                Cls::Agg if self.regs(ty) => {
-                    let d = self.memlocal(ty);
-                    self.reg_param(ty, ri(d.p) as u32);
-                    L(d.p, 0)
-                }
-                Cls::Agg => {
-                    let l = self.newlocal(t::USIZE, OWNED);
-                    self.b.params.push(l);
-                    L(mk(LOC, l), 0)
-                }
-            };
-            pls.push(v);
-        }
-        pls
-    }
-    /// A parameter without a size: two locals lead to where it is.
-    #[cold]
-    pub(super) fn unsized_param(&mut self, ty: Ty) -> V {
-        let l = self.newlocal(t::USIZE, 0);
-        self.newlocal(t::USIZE, 0);
-        self.b.params.extend([l, l + 1]);
-        if self.nd(ty) && self.p != 0 {
-            fail(self.p, "unsupported: a parameter without a size that needs drop");
-        }
-        F(mk(LOC, l), mk(LOC, l + 1))
-    }
-    /// The parameter in memory local `l` arrives in registers, as far as is known.
-    pub(crate) fn reg_param(&mut self, ty: Ty, l: u32) {
-        let t = self.moves(ty);
-        if t == Ty::NONE {
-            self.b.params.push(l | PARAMT);
-        } else if self.g.is_fat(t) {
-            self.b.params.extend([l | PM_LO << 30, l | PM_HI << 30]);
-        } else if !self.g.is_unit(t) {
-            self.b.params.push(l | PM_LO << 30);
-        }
-    }
     /// The library is made without checks for overflow, as that which comes with rustc, whatever the program is made
     /// with. Those of its fns and closures that have `#[rustc_inherit_overflow_checks]`, such as `pow` and `+` as a
     /// method, do as the program does. Is it missing before the item whose name is before `q`?
@@ -359,10 +276,8 @@ impl<'g> Fx<'g> {
         }
         if self.thunk {
             let ptys: Vec<Ty> = ptys.iter().map(|ty| self.nz(self.as_made_for(*ty))).collect();
-            self.b.ret = self.nz(self.as_made_for(fret));
-            self.ret = self.b.ret;
-            let pls = self.params(&ptys, self.b.ret, fun.cabi);
-            return self.pass_on(f, &ptys, pls);
+            let ret = self.nz(self.as_made_for(fret));
+            return self.thunk(f, &ptys, ret);
         }
         self.text_of_body(f);
         self.finish()

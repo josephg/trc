@@ -374,14 +374,6 @@ impl<'g> Fx<'g> {
         let n = l.iter().rposition(|a| a.i < at.i).map_or(0, |n| n + 1);
         l.insert(n, at);
     }
-    /// The call `i` of a value of type `t` by the trait `by` may lead to a fn with `#[track_caller]`: that sees the
-    /// method of the trait, also if this body has a caller to tell of.
-    #[cold]
-    pub(crate) fn tell_method(&mut self, i: u32, t: Ty, by: CallBy) {
-        // What is behind a reference here an instance finds out, see `places::told_place`.
-        let tok = self.g.place_of_method(if t.is_local() { t::UNIT } else { t }, by);
-        self.tell_place(At { i, tok, kind: pn::MAY | crate::places::HERE });
-    }
     #[inline]
     pub(super) fn raw(&mut self, op: Op, x: Mode, ty: Ty, a: u32, b: u32) -> Ref {
         self.b.insts.push(Inst { op: op.into(), uses: 0, x, ty, a, b });

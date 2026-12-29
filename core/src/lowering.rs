@@ -26,7 +26,7 @@ mod constness;
 #[path = "lowering/form.rs"]
 mod form;
 #[path = "lowering/made.rs"]
-mod made;
+pub(super) mod made;
 #[path = "lowering/target.rs"]
 mod target;
 #[path = "lowering/unfold.rs"]
@@ -269,6 +269,32 @@ impl<'g> Fx<'g> {
         if let Err(why) = self.written(core, body) {
             self.refuse(at, why)
         }
+    }
+    /// The body with the text `made` that takes and gives these types, and belongs to no item. If there are parameters
+    /// in the types, `of` has what stands for them, and which bounds they meet: a type of another body is known to the
+    /// reader only so.
+    pub(super) fn text_of_made(&mut self, params: &[Ty], ret: Ty, made: &made::Made, of: (&[Ty], &[Bound])) {
+        let g = self.g;
+        self.reset();
+        (self.inbody, self.gener, self.ret, self.b.ret) = (true, false, ret, ret);
+        (self.b.cabi, self.b.lib) = (false, g.libopt as u8 * crate::pre::OPT);
+        if let Err(why) = self.can_be_read() {
+            self.refuse(0, why)
+        }
+        let unsized_ = of.0.iter().take(64).enumerate().filter(|(_, ty)| g.no_size(**ty));
+        let unsized_ = unsized_.fold(0, |all, (n, _)| all | 1 << n);
+        let body = g.enter_made(params, ret, &made.names, (of.0.len() as u32, unsized_, of.1));
+        self.made_for = Some(g.intern_tuple(of.0)).filter(|_| !of.0.is_empty());
+        self.ret = self.as_made_for(ret);
+        self.b.ret = self.ret;
+        let mut core = self.core();
+        // It stands nowhere. That is for looking at what is around a token.
+        const AT: u32 = 8;
+        made.tokens(g, AT, &mut core.text);
+        if let Err(why) = self.written(core, body) {
+            fail(0, format!("internal: a body that derust has made itself, `{}`: {}", made.text, why.words()))
+        }
+        self.finish()
     }
     fn can_be_read(&self) -> Result<(), NotTaken> {
         let g = self.g;

@@ -2,7 +2,7 @@
 
 use crate::door::{Defaults, Door};
 use crate::index::Tape;
-use crate::items::{Def, Generics, ParamKind, ScopeId, Space, TraitId};
+use crate::items::{Def, Generics, ParamKind, ScopeId, Space, TraitId, Unnamed};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Text, Tok};
@@ -269,7 +269,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let of = self.ty()?;
                 let ty = if self.eat(Kind::Semi) {
                     let usize_ty = self.sol.ty.int(IntTy::Usize);
-                    let len = self.constant(Some(usize_ty), true)?;
+                    let len = self.constant(Some(usize_ty), Unnamed::Length)?;
                     self.sol.ty.mk(TermKind::Array, &[of, len])
                 } else {
                     self.sol.ty.mk(TermKind::Slice, &[of])
@@ -534,18 +534,20 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
     }
     /// The length of an array, or a constant as an argument. `of`: its type, if the door has told it.
-    pub fn constant(&mut self, of: Option<Ty>, is_length: bool) -> Res<Ty> {
+    pub fn constant(&mut self, of: Option<Ty>, is: Unnamed) -> Res<Ty> {
         let from = self.at;
         match (self.simple_constant(of), self.peek()) {
-            (Ok(is), Kind::Comma | Kind::CloseBracket | Kind::CloseBrace) => return Ok(is),
-            (Ok(is), Kind::Gt | Kind::Shr | Kind::Ge | Kind::ShrEq) if !is_length => return Ok(is),
+            (Ok(value), Kind::Comma | Kind::CloseBracket | Kind::CloseBrace | Kind::CloseNone) => {
+                return Ok(value);
+            }
+            (Ok(value), Kind::Gt | Kind::Shr | Kind::Ge | Kind::ShrEq) if is == Unnamed::Argument => return Ok(value),
             // `[T; 16 / N]`
             (Ok(_) | Err(Problem::Missing(Missing::ConstantOfType)), _) => {}
             (wrong, _) => return wrong,
         }
         self.at = from;
         let ty = of.ok_or(Missing::ConstantOfType)?;
-        let end = self.end_of_constant(is_length);
+        let end = self.end_of_constant(is);
         let Tape { toks, expansions, scopes, .. } = self.tape;
         let within = scopes.iter().filter(|(at, _)| (from..end).contains(&(*at as usize)));
         let mut text = Text {
@@ -555,10 +557,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             scopes: within.map(|(at, scope)| (at - from as u32, *scope)).collect(),
         };
         self.at = end;
-        Ok(self.sol.door.value_in(self.scope, &mut text, ty)?)
+        Ok(self.sol.door.value_in(self.scope, is, &mut text, ty)?)
     }
     /// Behind the constant that is next. As an argument it is in braces, a literal or a name.
-    fn end_of_constant(&self, is_length: bool) -> usize {
+    fn end_of_constant(&self, is: Unnamed) -> usize {
         let mut at = self.at;
         loop {
             at = match self.tape.kind(at as u32) {
@@ -568,10 +570,21 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             };
             let goes_on = self.tape.kind(at as u32) == Kind::PathSep
                 || matches!(self.tape.kind(at as u32 - 1), Kind::PathSep | Kind::Minus);
-            if !is_length && !goes_on {
+            if is == Unnamed::Argument && !goes_on {
                 return at;
             }
         }
+    }
+    /// Is there but one token in the brackets that open here, or other brackets of which that holds?
+    fn holds_one_thing(&self) -> bool {
+        let (mut open, mut close) = (self.at as u32, self.tape.close(self.at as u32));
+        while matches!(self.tape.kind(open + 1), Kind::OpenBrace | Kind::OpenNone) {
+            if self.tape.close(open + 1) + 1 != close {
+                return false;
+            }
+            (open, close) = (open + 1, close - 1);
+        }
+        open + 2 == close
     }
     fn simple_constant(&mut self, of: Option<Ty>) -> Res<Ty> {
         let tok = self.tape.toks[self.at];
@@ -617,9 +630,15 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 },
                 _ => Err(Missing::ConstantOfType.into()),
             },
-            Kind::OpenBrace if self.peek_at(2) == Kind::CloseBrace => {
+            Kind::OpenNone if self.holds_one_thing() => {
                 self.at += 1;
-                let ty = self.constant(of, false)?;
+                let ty = self.constant(of, Unnamed::Argument)?;
+                self.expect(Kind::CloseNone)?;
+                Ok(ty)
+            }
+            Kind::OpenBrace if self.holds_one_thing() => {
+                self.at += 1;
+                let ty = self.constant(of, Unnamed::Argument)?;
                 self.expect(Kind::CloseBrace)?;
                 Ok(ty)
             }
@@ -785,7 +804,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     args.push(self.lifetime_left_out())
                 }
                 let arg = if kinds.get(args.len()) == Some(&ParamKind::Const) {
-                    self.constant(generics.const_type(from + args.len()), false)?
+                    self.constant(generics.const_type(from + args.len()), Unnamed::Argument)?
                 } else {
                     self.ty()?
                 };
@@ -875,7 +894,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                         args.push(self.lifetime_left_out())
                     }
                     args.push(if generics.kinds.get(args.len()) == Some(&ParamKind::Const) {
-                        self.constant(generics.const_type(args.len()), false)?
+                        self.constant(generics.const_type(args.len()), Unnamed::Argument)?
                     } else {
                         self.ty()?
                     });
