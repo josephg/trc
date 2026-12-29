@@ -487,54 +487,6 @@ impl Fx<'_> {
             self.assume(Bound { tr: s.tr, args });
         }
     }
-    /// The type of what the body of `f` returns: its result with variables for the opaque types, which must meet their
-    /// bounds.
-    #[cold]
-    pub(super) fn hide(&mut self, f: FnId) -> Ty {
-        let g = self.g;
-        let f = &g.fns[f];
-        let mut last = f.opaques.get();
-        while let Some(it) = last {
-            let x = &g.atys[it];
-            match x.stands.get() {
-                Stands::DefinesNone => {}
-                Stands::Defines(it) => self.defs.push(it),
-                _ => {
-                    let v = match self.known.iter().find(|k| k.0 == it && k.1 == Ty::NONE) {
-                        Some(k) => k.2,
-                        None => self.newvar(false),
-                    };
-                    self.hid.push((it, v, Ty::NONE));
-                }
-            }
-            last = x.before();
-        }
-        self.hides = true;
-        self.hid.reverse();
-        let gv = self.ltl.len() as u32;
-        self.ltl.extend((0..f.np as u32).map(|i| Ty::param(i)));
-        self.hiding = true;
-        let r = self.inst(f.ret, gv);
-        let mut l = vec![];
-        for i in 0..self.hid.len() {
-            if self.hid[i].2 != Ty::NONE {
-                continue;
-            }
-            let x = &g.atys[self.hid[i].0];
-            for b in g.bounds.slice(x.b0, x.nb as usize) {
-                l.push((b.tr, self.inst(b.args, gv), x.tok));
-            }
-        }
-        self.hiding = false;
-        // What its future gives is said last, unless its signature is wrong.
-        if let Some(gives) = l.last().filter(|_| f.asyn) {
-            self.aout = self.pair(gives.1).1;
-        }
-        for (tr, a, tk) in l {
-            self.oblige(tr, a, Written::at(tk));
-        }
-        r
-    }
     /// Reads the body of `f`, which has opaque types. What a call of `f` gives in there is a value of an opaque type,
     /// of which only the bounds are known. If it is taken for one of the type behind that, the body is read again, with
     /// that type for all of them: its values have another form.
