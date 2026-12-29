@@ -511,7 +511,6 @@ fn tell_with(g: &G, errs: &Errors, warnings: &[CompileError]) -> Result<(), Stop
 /// `e` ends the reading of the declarations. A lenient go is the last one; before it this error is not told yet.
 #[cold]
 fn stopped(g: &G, e: CompileError) -> Stop {
-    eprintln!("DBG {} {:?}", e.msg, g.spot(e.tok).map(|s| s.line()));
     if shared::is_full(g.win.no, 0) {
         return Stop::Room;
     }
