@@ -1,6 +1,6 @@
-//! The new way of a body: `core/body` reads and checks it through the door, and `core/lower` writes its instructions.
-//! It is asked in `Fx::func1`, for bodies as they are checked. What it can't do yet has a name, and goes to today's
-//! reader.
+//! The way of a body: `core/body` reads and checks it through the door, `core/borrows` looks at its moves and borrows,
+//! and `core/lower` writes its instructions. What can't be compiled yet has a name. In the program that is an error;
+//! a fn of std gets a body that says so when it runs, as programs reach far more of std than they use.
 use super::*;
 use crate::door::FnRow;
 use derust_body::code as lc;
@@ -27,11 +27,13 @@ mod unfold;
 
 type Asks<X> = Result<X, Refused>;
 
-/// Why today's reader has read a body.
+/// Why a body is not compiled.
 #[derive(Clone, PartialEq, Debug)]
 pub enum NotTaken {
     /// The door can't show it.
     NotShown(crate::door::NotShown),
+    /// The crate has no `core` with the items that the reader knows by their paths.
+    NoCore,
     /// It calls into C, or C calls it.
     ForeignFn,
     /// A `const fn` that does more than call others and inherent methods that are `const`: drops something, calls a
@@ -50,11 +52,37 @@ pub enum NotTaken {
     OldPanic,
     /// It calls a `macro`, which sees names that the body doesn't.
     MacroOfModule,
-    /// It has an error. Today's reader finds the words for it.
-    Wrong(lc::Error),
-    /// The borrow checker refuses it. It still calls valid programs wrong now and then, so today's reader decides, and
-    /// has the words.
-    Borrows,
+    /// It has errors.
+    Wrong(Vec<lc::Error>),
+    /// What the borrow checker says, each with its token.
+    Borrows(Vec<(u32, u16, String)>),
+}
+impl NotTaken {
+    /// The construct that can't be compiled yet, in words.
+    fn words(&self) -> String {
+        let of = |name: String| {
+            let mut words = String::new();
+            for c in name.chars() {
+                if c.is_ascii_uppercase() && !words.is_empty() {
+                    words.push(' ');
+                }
+                words.push(c.to_ascii_lowercase());
+            }
+            words
+        };
+        match self {
+            NotTaken::NotShown(what) => of(format!("{what:?}")),
+            NotTaken::Lacks(what) => of(format!("{what:?}")),
+            NotTaken::Refused(what, detail) if detail.is_empty() => of(format!("{what:?}")),
+            NotTaken::Refused(what, detail) => format!("{} ({detail})", of(format!("{what:?}"))),
+            NotTaken::Feature(name) => format!("the unstable feature `{name}`"),
+            NotTaken::Wrong(errors) => {
+                errors.first().map_or(String::new(), |error| format!("called wrong: {}", error.wrong.words()))
+            }
+            NotTaken::Borrows(faults) => faults.first().map_or(String::new(), |fault| format!("called wrong: {}", fault.2)),
+            other => of(format!("{other:?}")),
+        }
+    }
 }
 /// Unstable features whose rules are only in today's reader.
 const UNKNOWN_FEATURES: [&str; 10] = [
@@ -70,14 +98,6 @@ const UNKNOWN_FEATURES: [&str; 10] = [
     "type_alias_impl_trait",
 ];
 
-/// Who has read the body that is in `Fx::b`.
-#[derive(Clone, PartialEq, Debug)]
-pub enum ReadBy {
-    Today,
-    Core,
-    /// Today's reader, as the new one couldn't.
-    Instead(NotTaken),
-}
 /// What the new way keeps from one body to the next.
 pub struct Core<'g> {
     reader: derust_body::Worker<'g, G>,
@@ -87,21 +107,12 @@ pub struct Core<'g> {
     code: lc::Code,
     text: derust_body::token::Text,
 }
-/// By reason, how many bodies of the program went to today's reader, and how many did not: for `-Z core=tell`.
+/// By reason, how many bodies are not compiled, and how many are: for `-Z core=tell`.
 #[derive(Default)]
 pub struct Tally(std::sync::Mutex<std::collections::BTreeMap<String, u32>>);
 impl Tally {
-    fn add(&self, by: &ReadBy) {
-        let name = match by {
-            ReadBy::Today => return,
-            ReadBy::Core => "taken".into(),
-            ReadBy::Instead(NotTaken::Refused(why, detail)) if !detail.is_empty() => format!("{why:?} {detail}"),
-            ReadBy::Instead(NotTaken::Refused(why, _)) => format!("{why:?}"),
-            ReadBy::Instead(NotTaken::Lacks(what)) => format!("{what:?}"),
-            ReadBy::Instead(NotTaken::NotShown(why)) => format!("{why:?}"),
-            ReadBy::Instead(NotTaken::Wrong(_)) => "Wrong".into(),
-            ReadBy::Instead(why) => format!("{why:?}"),
-        };
+    fn add(&self, is: &Result<(), NotTaken>) {
+        let name = is.as_ref().map_or_else(NotTaken::words, |()| "taken".into());
         *self.0.lock().unwrap().entry(name).or_default() += 1;
     }
     /// A line for each.
@@ -112,25 +123,46 @@ impl Tally {
 }
 
 impl<'g> Fx<'g> {
-    /// May the new way have the body that is about to be read?
-    pub(super) fn begin_core(&mut self, f: FnId, form: reading::BodyForm) {
+    /// Reads the text of `f` and writes its instructions into `Fx::b`. All that stands before the text is done:
+    /// `Fx::b` knows its result and its checks.
+    pub(super) fn text_of_body(&mut self, f: FnId) {
         let g = self.g;
-        // Those of std wait until all that it needs is written.
-        let is_ours = f >= g.base.fns && g.fns[f].has_body() && !g.fns[f].derived() && !g.in_lib(g.fns[f].module);
-        self.asks_core = form == reading::BodyForm::Checked && is_ours && g.has_door();
-        self.read_by = ReadBy::Today;
-    }
-    pub(super) fn end_core(&mut self) {
-        if self.asks_core && self.g.core_tells == crate::opts::CoreTells::Counts {
-            self.g.core_tally.add(&self.read_by);
+        let done = self.by_core(f, None);
+        if g.core_tells == crate::opts::CoreTells::Counts {
+            g.core_tally.add(&done);
         }
-        self.asks_core = false;
+        let Err(why) = done else { return };
+        let at = g.fns[f].body();
+        if g.in_lib(g.fns[f].module) {
+            let path = format!("{}::{}", g.path_of(g.fns[f].module), g.name(g.fns[f].name));
+            if g.core_tells == crate::opts::CoreTells::Counts {
+                eprintln!("core: std {} {path}", why.words());
+            }
+            let says = format!("derust can't compile this yet: {}, in {path}", why.words());
+            if self.by_core(f, Some(&says)).is_err() {
+                // Not even its parameters or its result can be told.
+                self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
+                self.dead = true;
+            }
+            return;
+        }
+        let errors = match why {
+            NotTaken::Wrong(errors) => errors.iter().map(|error| said(error.at, error.wrong.words(), error.wrong.code())).collect(),
+            NotTaken::Borrows(faults) => {
+                faults.into_iter().map(|(at, code, words)| said(at, &words, Some(code))).collect()
+            }
+            why => vec![CompileError::new(at, format!("derust can't compile this yet: {}", why.words()))],
+        };
+        self.others = errors;
+        self.others.remove(0).raise()
     }
-    /// The body of `f` by the new way, if it can. All that stands before it is done: `Fx::b` knows its result and its
-    /// checks.
-    pub(super) fn by_core(&mut self, f: FnId) -> Result<(), NotTaken> {
+    /// `says`: not its text, but one that only panics with this.
+    fn by_core(&mut self, f: FnId, says: Option<&str>) -> Result<(), NotTaken> {
         let g = self.g;
         let fun = &g.fns[f];
+        if !g.has_door() {
+            return Err(NotTaken::NoCore);
+        }
         let body = g.can_enter(f).map_err(NotTaken::NotShown)?;
         if fun.cabi || fun.vari {
             return Err(NotTaken::ForeignFn);
@@ -158,18 +190,24 @@ impl<'g> Fx<'g> {
         });
         let open = fun.body();
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
-        unfold::Unfolder::unfold(g, &mut self.x, f, open..g.behind_tree(open), params, &mut core.text)?;
+        match says {
+            Some(says) => unfold::Unfolder::stub(g, &mut self.x, f, open, params.len(), says, &mut core.text),
+            None => unfold::Unfolder::unfold(g, &mut self.x, f, open..g.behind_tree(open), params, &mut core.text)?,
+        }
         let checked = core.reader.check_text(body, &mut core.text);
         let later = checked.later.to_vec();
         let read = match checked.verdict {
             lc::Verdict::Code(_) => Ok(()),
             lc::Verdict::Missing(what, _) => Err(NotTaken::Lacks(what)),
-            lc::Verdict::Wrong(errors) => Err(NotTaken::Wrong(errors[0])),
+            lc::Verdict::Wrong(errors) => Err(NotTaken::Wrong(errors.to_vec())),
         };
         let done = read.and_then(|()| {
             core.code = core.reader.take_code(std::mem::take(&mut core.code));
-            if !derust_borrows::check_at(g, &core.code, |n| core.reader.place(n)).is_empty() {
-                return Err(NotTaken::Borrows);
+            let faults = derust_borrows::check_at(g, &core.code, |n| core.reader.place(n));
+            if !faults.is_empty() {
+                let words = |fault| derust_borrows::words::words(g, &crate::door::survey::Called(g), &core.code, fault);
+                let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
+                return Err(NotTaken::Borrows(told.collect()));
             }
             if self.kctx && !g.calls_only_const(&core.code) {
                 return Err(NotTaken::MoreThanConst);
@@ -296,11 +334,13 @@ impl<'g> Fx<'g> {
         };
         in_body(&self.b) || self.pclos.iter().any(|closure| in_body(&closure.body))
     }
-    /// An error that only the new reader has found: it stands, in plain words.
-    pub(super) fn only_core_refuses(&self) {
-        if let ReadBy::Instead(NotTaken::Wrong(error)) = &self.read_by {
-            fail(error.at, format!("this is no valid Rust: {:?}", error.wrong))
-        }
+}
+
+fn said(at: u32, words: &str, code: Option<u16>) -> CompileError {
+    let error = CompileError::new(at, words);
+    match code {
+        Some(code) => error.with_code(code),
+        None => error,
     }
 }
 

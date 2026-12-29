@@ -110,7 +110,7 @@ pub enum Missing {
 }
 
 macro_rules! wrongs {
-    ($($(#[$doc:meta])* $name:ident $code:literal,)*) => {
+    ($($(#[$doc:meta])* $name:ident $code:literal $words:literal,)*) => {
         /// What is wrong with a body.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         pub enum Wrong {
@@ -128,90 +128,98 @@ macro_rules! wrongs {
                     $(Wrong::$name => Some($code),)*
                 }
             }
+            /// In plain words, without the names and types that it is about.
+            pub fn words(self) -> &'static str {
+                match self {
+                    Wrong::Syntax => "syntax error",
+                    Wrong::BindingMode => "`ref`, `mut` or `&` under a default binding mode",
+                    $(Wrong::$name => $words,)*
+                }
+            }
         }
     };
 }
 
 wrongs! {
     /// A `match` that leaves something out.
-    NotAllArms 4,
+    NotAllArms 4 "non-exhaustive patterns",
     /// A pattern in `let` that does not always fit.
-    CanFail 5,
-    PatternCount 23,
+    CanFail 5 "refutable pattern in local binding",
+    PatternCount 23 "this pattern has another number of fields than what it takes apart",
     /// Of a `#[non_exhaustive]` type of another crate nobody makes a value or names all fields.
-    MayGetMore 639,
-    ExplicitDrop 40,
-    FieldTwiceInPattern 25,
-    NoSuchFieldInPattern 26,
-    PatternLeavesOutField 27,
+    MayGetMore 639 "a `#[non_exhaustive]` type of another crate cannot be made or named in full here",
+    ExplicitDrop 40 "explicit use of destructor method",
+    FieldTwiceInPattern 25 "field bound multiple times in the pattern",
+    NoSuchFieldInPattern 26 "the type has no such field",
+    PatternLeavesOutField 27 "pattern does not mention all fields",
     /// A range in a pattern, of something without an order.
-    RangeOfOthers 29,
+    RangeOfOthers 29 "only `char` and numeric types are allowed in range patterns",
     /// Several items fit.
-    Ambiguous 34,
-    NoSuchCastToBool 54,
-    ClosureArgCount 57,
-    ArgCount 61,
-    FieldTwice 62,
-    FieldLeftOut 63,
-    UnionFieldCount 784,
-    AssignOpToNoPlace 67,
-    ReturnWithoutValue 69,
-    AssignToNoPlace 70,
-    GenericArgCount 107,
-    FnAsPattern 164,
-    NoSuchAssocType 220,
-    OutsideLoop 268,
+    Ambiguous 34 "multiple applicable items in scope",
+    NoSuchCastToBool 54 "cannot cast to `bool`",
+    ClosureArgCount 57 "this function takes another number of arguments",
+    ArgCount 61 "this function takes another number of arguments",
+    FieldTwice 62 "field specified more than once",
+    FieldLeftOut 63 "missing fields in initializer",
+    UnionFieldCount 784 "union expressions should have exactly one field",
+    AssignOpToNoPlace 67 "invalid left-hand side of assignment",
+    ReturnWithoutValue 69 "`return;` in a function whose return type is not `()`",
+    AssignToNoPlace 70 "invalid left-hand side of assignment",
+    GenericArgCount 107 "wrong number of generic arguments",
+    FnAsPattern 164 "expected tuple struct or tuple variant, found another item",
+    NoSuchAssocType 220 "associated type not found",
+    OutsideLoop 268 "`break` or `continue` outside of a loop",
     /// A field in a pattern or value that is not visible here.
-    PrivateField 451,
+    PrivateField 451 "field is private",
     /// A question about traits that leads to itself.
-    Endless 275,
-    TraitNotThere 277,
-    TypeNotKnown 282,
-    ImplNotKnown 283,
-    Mismatch 308,
-    IfWithoutElse 317,
-    NoAssignOp 368,
-    NoBinaryOp 369,
-    NoSuchTrait 405,
-    NotInAllAlternatives 408,
-    NameTwiceInPattern 416,
-    NoSuchStruct 422,
-    NotAValue 423,
-    NoSelf 424,
-    NoSuchName 425,
-    NoSuchLabel 426,
-    NoSuchPath 433,
-    SliceCount 527,
-    SliceTooShort 528,
-    SliceOfOthers 529,
-    BindsLikeStatic 530,
-    NoSuchPattern 531,
-    NoPattern 532,
-    NoTupleStruct 533,
-    NoSuchFieldOfVariant 559,
-    NoSuchFieldOfStruct 560,
+    Endless 275 "overflow evaluating a requirement",
+    TraitNotThere 277 "a trait bound is not satisfied",
+    TypeNotKnown 282 "type annotations needed",
+    ImplNotKnown 283 "type annotations needed",
+    Mismatch 308 "mismatched types",
+    IfWithoutElse 317 "`if` may be missing an `else` clause",
+    NoAssignOp 368 "binary assignment operation cannot be applied to this type",
+    NoBinaryOp 369 "binary operation cannot be applied to this type",
+    NoSuchTrait 405 "cannot find this trait in this scope",
+    NotInAllAlternatives 408 "variable is not bound in all patterns",
+    NameTwiceInPattern 416 "identifier is bound more than once in the same pattern",
+    NoSuchStruct 422 "cannot find this struct, variant or union type in this scope",
+    NotAValue 423 "expected value, found another item",
+    NoSelf 424 "`self` is not a value here",
+    NoSuchName 425 "cannot find this name in this scope",
+    NoSuchLabel 426 "use of undeclared label",
+    NoSuchPath 433 "failed to resolve this path",
+    SliceCount 527 "pattern requires another number of elements than the array has",
+    SliceTooShort 528 "pattern requires more elements than the array has",
+    SliceOfOthers 529 "expected an array or slice",
+    BindsLikeStatic 530 "bindings cannot shadow this item",
+    NoSuchPattern 531 "cannot find this unit struct, variant or constant in this scope",
+    NoPattern 532 "expected a pattern, found another item",
+    NoTupleStruct 533 "expected tuple struct or tuple variant, found another item",
+    NoSuchFieldOfVariant 559 "variant has no such field",
+    NoSuchFieldOfStruct 560 "struct has no such field",
     /// Only `unsafe` code may do this.
-    NeedsUnsafe 133,
-    BreakWithValue 571,
-    NotAType 573,
-    NotAStruct 574,
-    NotInTrait 576,
-    ClosureParamCount 593,
-    NoSuchMember 599,
-    NoSuchOperator 600,
-    CastToChar 604,
-    NoSuchCast 605,
-    CastNeedsStep 606,
-    NoIndex 608,
-    NoFieldOfType 609,
-    NoFieldOfNumber 610,
-    NoDeref 614,
-    MethodAsField 615,
-    NotCallable 618,
-    ClosureParamTypes 631,
-    MethodOfOpenNumber 689,
-    ContinueOfBlock 696,
-    TupleForNamed 769,
+    NeedsUnsafe 133 "this is unsafe and requires an unsafe function or block",
+    BreakWithValue 571 "`break` with value from a loop that has none",
+    NotAType 573 "expected type, found another item",
+    NotAStruct 574 "expected struct, variant or union type, found another type",
+    NotInTrait 576 "cannot find this associated item in the trait",
+    ClosureParamCount 593 "closure is expected to take another number of arguments",
+    NoSuchMember 599 "no such method or associated item for this type in the current scope",
+    NoSuchOperator 600 "cannot apply this unary operator to this type",
+    CastToChar 604 "only `u8` can be cast as `char`",
+    NoSuchCast 605 "non-primitive cast",
+    CastNeedsStep 606 "this cast is invalid",
+    NoIndex 608 "cannot index into a value of this type",
+    NoFieldOfType 609 "no such field on this type",
+    NoFieldOfNumber 610 "this is a primitive type and therefore does not have fields",
+    NoDeref 614 "this type cannot be dereferenced",
+    MethodAsField 615 "attempted to take value of a method",
+    NotCallable 618 "expected function, found a value of another type",
+    ClosureParamTypes 631 "type mismatch in closure arguments",
+    MethodOfOpenNumber 689 "cannot call a method on an ambiguous numeric type",
+    ContinueOfBlock 696 "`continue` pointing to a labeled block",
+    TupleForNamed 769 "a tuple variant or struct is written as one with names, or the other way round",
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

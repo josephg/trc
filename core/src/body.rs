@@ -438,14 +438,9 @@ impl<'g> Fx<'g> {
         if fun.cabi && !fun.win && !fun.derived() {
             self.c_vectors(ptys, fret, fun.sig - 1, false);
         }
-        if self.asks_core && !self.trial {
-            match self.by_core(f) {
-                Ok(()) => {
-                    self.read_by = ReadBy::Core;
-                    return self.finish();
-                }
-                Err(why) => self.read_by = ReadBy::Instead(why),
-            }
+        if !self.thunk && !fun.derived() {
+            self.text_of_body(f);
+            return self.finish();
         }
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk {
@@ -472,78 +467,7 @@ impl<'g> Fx<'g> {
             self.pls = pls;
             return self.finish();
         }
-        if fun.asyn {
-            let v0 = self.vars.len();
-            for (ty, v) in ptys.iter().zip(&pls) {
-                if self.dr {
-                    self.declare(*ty, *v, true);
-                }
-                self.vars.push(E::new(*ty, *v));
-            }
-            let kind = g.flow_of(fun);
-            let (out, d) = (if kind == CloKind::Async { self.aout } else { t::UNIT }, self.rdst);
-            let e = self.coroutine(
-                Flow { kind, yt: self.aout, rt: Ty::NONE },
-                fun.sig,
-                true,
-                out,
-                d,
-                None,
-                |s| {
-                    s.coro.tk = fun.body();
-                    (0..ptys.len()).map(|i| s.argument((v0 + i) as u32)).collect::<Vec<V>>()
-                },
-                |s, pls| {
-                    let u = s.undo.len();
-                    s.bind_params(fun, ptys, &pls);
-                    if (u..s.undo.len()).any(|i| s.undo[u..i].iter().any(|x| x.0 == s.undo[i].0)) {
-                        s.err("two parameters have the same name");
-                    }
-                    s.p = fun.body();
-                },
-            );
-            self.pls = pls;
-            self.ret_(e);
-            return self.finish();
-        }
-        self.bind_params(fun, ptys, &pls);
-        if fun.vari {
-            self.rest_param();
-        }
-        self.pls = pls;
-        if self.undo.iter().any(|x| x.1 != 0) {
-            self.err("two parameters have the same name");
-        }
-        self.p = fun.body();
-        let byval = !fun.home.is_own() && fun.of_trait().is_some_and(|t| !fun.sized && !g.self_sized(t));
-        let rt = self.ret;
-        let d = self.rdst;
-        let e = self.block(if rt == t::NEVER { Ty::NONE } else { rt }, d);
-        self.p = self.tail;
-        if !self.dead {
-            if self.sh(e.ty()) == t::UNIT && rt != t::UNIT {
-                self.must(rt, e.ty());
-            }
-            self.ret_(e);
-        } else if e.ty() != rt {
-            self.coerce(e, rt);
-        }
-        self.finish();
-        if !self.others.is_empty() {
-            self.others.remove(0).raise();
-        }
-        if byval && !self.unsz {
-            self.check_unsized(fun.body());
-        } else if self.gener && !self.wide && fun.np != 0 && !g.in_core(self.module) {
-            self.check_values(fun.body());
-        }
-        if self.kctx {
-            self.const_drops(fun.body());
-        }
-        if self.g.growing.peek() && !self.of_lib() {
-            self.endless_drops(fun.body());
-        }
-        self.only_core_refuses();
+        unreachable!("a body with a text was read")
     }
     /// May what the `let` at `at` declares, an array of very many elements, be as big as it is?
     #[cold]
