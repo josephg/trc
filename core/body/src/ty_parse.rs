@@ -290,9 +290,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         Ok(self.sol.ty.make_tuple(&tys))
     }
 
-    /// `dyn Trait<..> + Send + 'a`
+    /// `dyn Trait<..> + Send + 'a`; until edition 2021 the `dyn` may be missing.
     fn dyn_ty(&mut self) -> Res<Ty> {
-        self.at += 1;
+        self.eat(Kind::Dyn);
         let mut parts = Vec::new();
         let mut autos = Vec::new();
         let mut lifetime = self.sol.ty.plain.erased;
@@ -533,6 +533,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
     }
     fn path(&mut self) -> Res<Ty> {
+        let start = self.at;
         let mut def = self.first_of_path();
         let first = self.tape.toks[self.at - 1];
         if let Some(Def::Module(module)) = def
@@ -568,6 +569,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let args = self.fill_up(Defaults::Alias(d), &alias.generics, args, 0)?;
                 let ty = self.declared(alias.ty, &args);
                 self.assoc_after(ty)
+            }
+            Some(Def::Trait(_)) if self.sol.door.edition_at(first.at) < 2021 => {
+                self.at = start;
+                self.dyn_ty()
             }
             Some(_) => Err(Wrong::NotAType.into()),
             None => Err(Wrong::NoSuchName.into()),

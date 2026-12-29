@@ -37,6 +37,8 @@ pub enum NotTaken {
     ConstFn,
     /// Nobody tells yet which instruction belongs to which line.
     DebugInfo,
+    /// For wasm: the instructions come out with numbers of the wrong size.
+    SmallAddresses,
     /// The program turns on an unstable feature that the new reader knows nothing of.
     Feature(&'static str),
     Lacks(Missing),
@@ -121,6 +123,9 @@ impl<'g> Fx<'g> {
         }
         if self.kctx {
             return Err(NotTaken::ConstFn);
+        }
+        if g.pw != 8 {
+            return Err(NotTaken::SmallAddresses);
         }
         if g.lines {
             return Err(NotTaken::DebugInfo);
