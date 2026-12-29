@@ -229,6 +229,7 @@ impl Target for Asked<'_, '_> {
             const_param: crate::ceval::CPAR.bits(),
             const_param_words: [crate::ceval::CPAR_LO.bits(), crate::ceval::CPAR_HI.bits()],
             wide: out(t::U128),
+            signed_wide: out(t::I128),
             routines: std::array::from_fn(|n| FRT.nth(ROUTINES[n].1).bits()),
             asks_overflow: crate::builtin::intr::OFLOW as u32,
             asks_size: crate::builtin::intr::SIZE as u32,
@@ -605,7 +606,30 @@ impl Target for Asked<'_, '_> {
         let (c, args) = self.fx.const_of_lowered(np, back(ty), |b| form::taken(g, b, body));
         Ok((c.bits(), args.bits()))
     }
-    fn float(&mut self, text: Symbol, ty: li::Ty) -> Asks<i64> {
+    /// Named as `h2q`, `q2u8` and `qadd` in lib/intrins.rs.
+    fn soft(&mut self, what: Soft) -> Asks<u32> {
+        let g = self.fx.g;
+        let letter = |ty: Ty| match ty {
+            t::F16 => "h",
+            t::F32 => "s",
+            t::F64 => "d",
+            t::F128 => "q",
+            t::I128 => "i",
+            t::U128 => "u",
+            other => unreachable!("{other:?} is no float"),
+        };
+        let name = match what {
+            Soft::Cast { from, to } if is_int(back(to)) => format!("{}2{}", letter(back(from)), g.tyname(back(to))),
+            Soft::Cast { from, to } => format!("{}2{}", letter(back(from)), letter(back(to))),
+            Soft::Operate(op) => format!("q{}", format!("{op:?}").to_lowercase()),
+        };
+        let found = g.core_fn_at("intrinsics_", &name);
+        found.map(|f| f.bits()).ok_or_else(|| {
+            self.detail = name;
+            Refused::Intrinsic
+        })
+    }
+    fn float(&mut self, text: Symbol, ty: li::Ty) -> Asks<u128> {
         float_bits(back(ty), Door::text(self.fx.g, text)).ok_or(Refused::Literal)
     }
     fn text(&mut self, text: Symbol) -> Asks<(u32, Option<u32>)> {
@@ -680,13 +704,15 @@ impl Target for Asked<'_, '_> {
         out(self.by_number[id.0 as usize])
     }
 }
-/// The bits of a literal of one of the types that have registers.
-fn float_bits(ty: Ty, text: &str) -> Option<i64> {
+/// The bits of a literal.
+fn float_bits(ty: Ty, text: &str) -> Option<u128> {
     let text = text.replace('_', "");
-    let text = ["f32", "f64"].iter().find_map(|s| text.strip_suffix(s)).unwrap_or(&text);
+    let text = ["f16", "f32", "f64", "f128"].iter().find_map(|s| text.strip_suffix(s)).unwrap_or(&text);
     match ty {
-        t::F32 => text.parse::<f32>().ok().map(|x| x.to_bits() as i64),
-        t::F64 => text.parse::<f64>().ok().map(|x| x.to_bits() as i64),
+        t::F32 => text.parse::<f32>().ok().map(|x| x.to_bits().into()),
+        t::F64 => text.parse::<f64>().ok().map(|x| x.to_bits().into()),
+        t::F16 => Some(crate::fx::soft::parse(text, crate::fx::soft::HALF)),
+        t::F128 => Some(crate::fx::soft::parse(text, crate::fx::soft::QUAD)),
         _ => None,
     }
 }

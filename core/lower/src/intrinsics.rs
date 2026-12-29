@@ -6,7 +6,7 @@ use crate::ir::{Op as Out, Ref, Ty, NEVER, NONE};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, RowId, Tail};
-use crate::target::{no, Intrinsic, Ordering, Refused, Setting, Target};
+use crate::target::{no, Intrinsic, Ordering, Refused, Setting, Target, Unary};
 use derust_body::code::{ClosureId, Operand};
 use derust_body::types::Tys;
 
@@ -150,14 +150,23 @@ impl<T: Target> Pass<'_, T> {
                     None => ret,
                 };
                 let row = *self.s.rows.row(id);
-                if row.class != Class::One || row.form != Form::Other {
+                if row.class != Class::One || !matches!(row.form, Form::Other | Form::SoftFloat) {
                     return Ok(None);
                 }
                 let value = self.nth_one(list, 0)?;
-                Way::One(match what {
-                    Intrinsic::Unary(what) => self.unary(what, row, value)?,
-                    Intrinsic::Rounds(by) => self.rounded(by, row, value)?,
+                let (is_abs, by) = match what {
+                    Intrinsic::Rounds(routine) => (false, Err(routine)),
+                    Intrinsic::Unary(what) => (what == Unary::Abs, Ok(what)),
                     _ => unreachable!("the arm is for these two"),
+                };
+                let one = |this: &mut Self, row, value| match by {
+                    Ok(what) => this.unary(what, row, value),
+                    Err(routine) => this.rounded(routine, row, value),
+                };
+                Way::One(match (row.form, is_abs) {
+                    (Form::SoftFloat, true) => self.absolute_half(value),
+                    (Form::SoftFloat, false) => self.unary_half(id, value, one)?,
+                    _ => one(self, row, value)?,
                 })
             }
             Intrinsic::Drops => {
