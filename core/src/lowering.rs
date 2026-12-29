@@ -24,6 +24,7 @@ mod form;
 mod target;
 #[path = "lowering/unfold.rs"]
 mod unfold;
+use unfold::{Of, Unfolder};
 
 type Asks<X> = Result<X, Refused>;
 
@@ -45,7 +46,8 @@ pub enum NotTaken {
     SmallAddresses,
     /// The program turns on an unstable feature that the new reader knows nothing of.
     Feature(&'static str),
-    Lacks(Missing),
+    /// With its place.
+    Lacks(Missing, u32),
     /// `core/lower` can't write it; if it has one, the name of the fn that it is about.
     Refused(Refused, String),
     /// `panic!` with a single value, as until 2018.
@@ -72,7 +74,7 @@ impl NotTaken {
         };
         match self {
             NotTaken::NotShown(what) => of(format!("{what:?}")),
-            NotTaken::Lacks(what) => of(format!("{what:?}")),
+            NotTaken::Lacks(what, _) => of(format!("{what:?}")),
             NotTaken::Refused(what, detail) if detail.is_empty() => of(format!("{what:?}")),
             NotTaken::Refused(what, detail) => format!("{} ({detail})", of(format!("{what:?}"))),
             NotTaken::Feature(name) => format!("the unstable feature `{name}`"),
@@ -146,26 +148,78 @@ impl<'g> Fx<'g> {
             }
             return;
         }
-        let errors = match why {
-            NotTaken::Wrong(errors) => errors.iter().map(|error| said(error.at, error.wrong.words(), error.wrong.code())).collect(),
-            NotTaken::Borrows(faults) => {
-                faults.into_iter().map(|(at, code, words)| said(at, &words, Some(code))).collect()
+        self.told(at, why)
+    }
+    /// The body at `at` can't be compiled.
+    fn told(&mut self, at: u32, why: NotTaken) -> ! {
+        let mut errors = match &why {
+            NotTaken::Wrong(errors) => {
+                errors.iter().map(|error| said(error.at, error.wrong.words(), error.wrong.code())).collect()
             }
-            why => vec![CompileError::new(at, format!("derust can't compile this yet: {}", why.words()))],
+            NotTaken::Borrows(faults) => faults.iter().map(|(at, code, words)| said(*at, words, Some(*code))).collect(),
+            _ => {
+                let at = if let NotTaken::Lacks(_, at) = why { at } else { at };
+                vec![CompileError::new(at, format!("derust can't compile this yet: {}", why.words()))]
+            }
         };
+        let first = errors.remove(0);
         self.others = errors;
-        self.others.remove(0).raise()
+        first.raise()
     }
     /// `says`: not its text, but one that only panics with this.
     fn by_core(&mut self, f: FnId, says: Option<&str>) -> Result<(), NotTaken> {
         let g = self.g;
         let fun = &g.fns[f];
-        if !g.has_door() {
-            return Err(NotTaken::NoCore);
-        }
+        self.can_be_read()?;
         let body = g.can_enter(f).map_err(NotTaken::NotShown)?;
         if fun.cabi || fun.vari {
             return Err(NotTaken::ForeignFn);
+        }
+        let mut core = self.core();
+        let open = fun.body();
+        let whose = Of { body, module: fun.module, open: Some(open) };
+        let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
+        match says {
+            Some(says) => Unfolder::stub(g, &mut self.x, whose, open, params.len(), says, &mut core.text),
+            None => Unfolder::unfold(g, &mut self.x, whose, open..g.behind_tree(open), params, &mut core.text)?,
+        }
+        self.written(core, body)
+    }
+    /// Computes the value of type `ty` that the expression `of` has, within the item that this has entered: the
+    /// instructions in `Fx::b` leave it in the first local.
+    pub(super) fn text_of_const(&mut self, of: std::ops::Range<u32>, ty: Ty) {
+        let at = of.start;
+        if let Err(why) = self.constant_by_core(of, ty) {
+            self.told(at, why)
+        }
+    }
+    fn constant_by_core(&mut self, of: std::ops::Range<u32>, ty: Ty) -> Result<(), NotTaken> {
+        let g = self.g;
+        self.can_be_read()?;
+        let names: Vec<_> = self
+            .psc
+            .iter()
+            .map(|(name, is, of)| (*name, *is, (*of != cgen::NO_CONST).then_some(*of)))
+            .collect();
+        let body = g.enter_constant(crate::door::Constant {
+            toks: of.clone(),
+            ty,
+            module: self.module,
+            self_ty: self.self_ty,
+            names: &names,
+            bounds: &self.env,
+            own: crate::door::Around { of_trait: self.trown, of_impl: self.own.map(|tr| (tr, self.owna)) },
+        });
+        let mut core = self.core();
+        let whose = Of { body, module: self.module, open: None };
+        Unfolder::unfold(g, &mut self.x, whose, of, std::iter::empty(), &mut core.text)?;
+        self.b.clear();
+        self.written(core, body)
+    }
+    fn can_be_read(&self) -> Result<(), NotTaken> {
+        let g = self.g;
+        if !g.has_door() {
+            return Err(NotTaken::NoCore);
         }
         if g.pw != 8 {
             return Err(NotTaken::SmallAddresses);
@@ -173,11 +227,15 @@ impl<'g> Fx<'g> {
         if g.lines {
             return Err(NotTaken::DebugInfo);
         }
-        if let Some(feature) = UNKNOWN_FEATURES.into_iter().find(|name| g.feature(name)) {
-            return Err(NotTaken::Feature(feature));
+        match UNKNOWN_FEATURES.into_iter().find(|name| g.feature(name)) {
+            Some(feature) => Err(NotTaken::Feature(feature)),
+            None => Ok(()),
         }
-        // An error in a declaration that the body names leaves by a panic. Then this one is not used again.
-        let mut core = self.core.take().unwrap_or_else(|| {
+    }
+    /// An error in a declaration that the body names leaves by a panic. Then this one is not used again.
+    fn core(&mut self) -> Box<Core<'g>> {
+        let g = self.g;
+        self.core.take().unwrap_or_else(|| {
             let mut reader = derust_body::Worker::new(g);
             reader.note_nothing();
             reader.tell(derust_body::told::Tells::Scopes);
@@ -187,61 +245,61 @@ impl<'g> Fx<'g> {
                 code: Default::default(),
                 text: Default::default(),
             })
-        });
-        let open = fun.body();
-        let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
-        match says {
-            Some(says) => unfold::Unfolder::stub(g, &mut self.x, f, open, params.len(), says, &mut core.text),
-            None => unfold::Unfolder::unfold(g, &mut self.x, f, open..g.behind_tree(open), params, &mut core.text)?,
-        }
+        })
+    }
+    /// Checks the text that `core` has for `body`, and writes its instructions.
+    fn written(&mut self, mut core: Box<Core<'g>>, body: derust_body::items::BodyId) -> Result<(), NotTaken> {
+        let done = self.checked(&mut core, body);
+        self.core = Some(core);
+        done
+    }
+    fn checked(&mut self, core: &mut Core<'g>, body: derust_body::items::BodyId) -> Result<(), NotTaken> {
+        let g = self.g;
         let checked = core.reader.check_text(body, &mut core.text);
         let later = checked.later.to_vec();
-        let read = match checked.verdict {
-            lc::Verdict::Code(_) => Ok(()),
-            lc::Verdict::Missing(what, _) => Err(NotTaken::Lacks(what)),
-            lc::Verdict::Wrong(errors) => Err(NotTaken::Wrong(errors.to_vec())),
+        match checked.verdict {
+            lc::Verdict::Code(_) => {}
+            lc::Verdict::Missing(what, at) => return Err(NotTaken::Lacks(what, at)),
+            lc::Verdict::Wrong(errors) => return Err(NotTaken::Wrong(errors.to_vec())),
+        }
+        core.code = core.reader.take_code(std::mem::take(&mut core.code));
+        let faults = derust_borrows::check_at(g, &core.code, |n| core.reader.place(n));
+        if !faults.is_empty() {
+            let words = |fault| derust_borrows::words::words(g, &crate::door::survey::Called(g), &core.code, fault);
+            let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
+            return Err(NotTaken::Borrows(told.collect()));
+        }
+        if self.kctx && !g.calls_only_const(&core.code) {
+            return Err(NotTaken::MoreThanConst);
+        }
+        // Today's reader turns this on when it comes upon such a value.
+        self.drops_on();
+        let before = (self.opqs, self.gener);
+        let row = Door::body(g, body);
+        let mut own;
+        let lowerer = if row.generics.kinds.is_empty() {
+            &mut core.lowerer
+        } else {
+            own = Lowerer::default();
+            &mut own
         };
-        let done = read.and_then(|()| {
-            core.code = core.reader.take_code(std::mem::take(&mut core.code));
-            let faults = derust_borrows::check_at(g, &core.code, |n| core.reader.place(n));
-            if !faults.is_empty() {
-                let words = |fault| derust_borrows::words::words(g, &crate::door::survey::Called(g), &core.code, fault);
-                let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
-                return Err(NotTaken::Borrows(told.collect()));
-            }
-            if self.kctx && !g.calls_only_const(&core.code) {
-                return Err(NotTaken::MoreThanConst);
-            }
-            // Today's reader turns this on when it comes upon such a value.
-            self.drops_on();
-            let before = (self.opqs, self.gener);
-            let mut own;
-            let lowerer = if fun.np == 0 {
-                &mut core.lowerer
-            } else {
-                own = Lowerer::default();
-                &mut own
-            };
-            let reader = &core.reader;
-            for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
-                *at = reader.place(*at);
-            }
-            let done = self
-                .lower(lowerer, &core.code, Door::body(g, body))
-                .and_then(|()| self.ask_later(&later))
-                .map_err(|(why, detail)| NotTaken::Refused(why, detail));
-            let done = done.and_then(|()| {
-                let drops = self.kctx && self.b.insts.iter().any(|inst| inst.op() == op::DROP);
-                if drops { Err(NotTaken::MoreThanConst) } else { Ok(()) }
-            });
-            if done.is_err() {
-                (self.opqs, self.gener) = before;
-                self.pclos.clear();
-                self.iconsts.clear();
-            }
-            done
+        let reader = &core.reader;
+        for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
+            *at = reader.place(*at);
+        }
+        let done = self
+            .lower(lowerer, &core.code, row)
+            .and_then(|()| self.ask_later(&later))
+            .map_err(|(why, detail)| NotTaken::Refused(why, detail));
+        let done = done.and_then(|()| {
+            let drops = self.kctx && self.b.insts.iter().any(|inst| inst.op() == op::DROP);
+            if drops { Err(NotTaken::MoreThanConst) } else { Ok(()) }
         });
-        self.core = Some(core);
+        if done.is_err() {
+            (self.opqs, self.gener) = before;
+            self.pclos.clear();
+            self.iconsts.clear();
+        }
         done
     }
     /// Notes for `G::leaked` what shows when all opaque types are known.
@@ -287,9 +345,11 @@ impl<'g> Fx<'g> {
             overflow,
             checks_pointers: self.ub,
             names_constants: self.g.strict.peek(),
+            is_initializer: body.owner == derust_body::items::Owner::Const,
         };
         let types = crate::door::types::Types::new(self.g);
         let mut asked = Asked {
+            np: params.len() as u32,
             fx: self,
             types,
             by_number: vec![],
@@ -369,6 +429,8 @@ impl G {
 /// The compiler as `core/lower` sees it while it writes one body.
 struct Asked<'a, 'g> {
     fx: &'a mut Fx<'g>,
+    /// How many parameters its item has.
+    np: u32,
     types: crate::door::types::Types<'g>,
     /// The types of the closures; first `()`, for the body itself.
     by_number: Vec<Ty>,

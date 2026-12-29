@@ -24,10 +24,19 @@ enum Around {
     Other,
 }
 
+/// Whose text it is.
+#[derive(Clone, Copy)]
+pub(super) struct Of {
+    pub body: derust_body::items::BodyId,
+    pub module: ModId,
+    /// The block that is all of a fn's body: its items are known by the scope of the body itself.
+    pub open: Option<u32>,
+}
+
 pub(super) struct Unfolder<'a, 'g> {
     g: &'g G,
     x: &'a mut X<'g>,
-    f: FnId,
+    whose: Of,
     text: &'a mut Text,
     marks: Marks,
     /// How often a `cfg` has cut something out.
@@ -38,11 +47,11 @@ pub(super) struct Unfolder<'a, 'g> {
 }
 
 impl<'a, 'g> Unfolder<'a, 'g> {
-    /// Fills `text` with the tokens in `of`, those of the body of `f`, and those of the patterns of its parameters.
+    /// Fills `text` with the tokens in `of`, those of the body, and those of the patterns of its parameters.
     pub(super) fn unfold(
         g: &'g G,
         x: &'a mut X<'g>,
-        f: FnId,
+        whose: Of,
         of: Range<u32>,
         params: impl Iterator<Item = Range<u32>>,
         text: &'a mut Text,
@@ -52,8 +61,8 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         text.expansions.clear();
         text.scopes.clear();
         text.toks.reserve(of.len());
-        (x.module, x.live) = (g.fns[f].module, 0);
-        let mut unfolder = Unfolder { g, x, f, text, marks: Marks::default(), cuts: 0, other_names: false };
+        (x.module, x.live) = (whose.module, 0);
+        let mut unfolder = Unfolder { g, x, whose, text, marks: Marks::default(), cuts: 0, other_names: false };
         for param in params {
             unfolder.tokens(param, Around::Other)?;
             unfolder.sign(Kind::End, 0);
@@ -67,10 +76,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
     }
 
     /// In place of a body with so many parameters: `{ panic("..") }`, all at token `q`.
-    pub(super) fn stub(g: &'g G, x: &'a mut X<'g>, f: FnId, q: u32, params: usize, says: &str, text: &'a mut Text) {
+    pub(super) fn stub(g: &'g G, x: &'a mut X<'g>, whose: Of, q: u32, params: usize, says: &str, text: &'a mut Text) {
         *text = Text::default();
         let mut unfolder =
-            Unfolder { g, x, f, text, marks: Marks::default(), cuts: 0, other_names: false };
+            Unfolder { g, x, whose, text, marks: Marks::default(), cuts: 0, other_names: false };
         for _ in 0..params {
             unfolder.sign(Kind::Underscore, q);
             unfolder.sign(Kind::End, q);
@@ -134,10 +143,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                     if let Some(module) = g.block_at(q) {
                         self.x.module = module;
                         // Those of the body itself are known by its own scope.
-                        if q != g.fns[self.f].body() {
+                        if self.whose.open != Some(q) {
                             self.text
                                 .scopes
-                                .push((self.text.toks.len() as u32, g.scope_of_block(self.f, module)))
+                                .push((self.text.toks.len() as u32, g.scope_of_block(self.whose.body, module)))
                         }
                     }
                     self.sign(Kind::OpenBrace, q);

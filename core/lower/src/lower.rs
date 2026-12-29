@@ -68,6 +68,8 @@ pub struct Wanted<'a> {
     pub checks_pointers: bool,
     /// Constants stand in the body also if no instruction needs them, see `FnCode::required`.
     pub names_constants: bool,
+    /// It is no fn but computes the value of a constant or static, which its first local holds at the end.
+    pub is_initializer: bool,
 }
 
 impl<S: Shape> Default for Lowerer<S> {
@@ -141,7 +143,8 @@ impl<S: Shape> Lowerer<S> {
             s: &mut self.s,
             k: known,
         };
-        pass.run(fun.signature.last().copied().unwrap_or(wanted.ret))?;
+        let ret = fun.signature.last().copied().unwrap_or(wanted.ret);
+        pass.run(ret, wanted.is_initializer && n == 0)?;
         let changed = pass.changed;
         self.moved += self.s.order.moved as usize;
         Ok(changed)
@@ -192,7 +195,7 @@ pub(crate) struct Pass<'a, T: Target> {
 }
 
 impl<'a, T: Target> Pass<'a, T> {
-    fn run(&mut self, ret: Term) -> Res<()> {
+    fn run(&mut self, ret: Term, is_initializer: bool) -> Res<()> {
         self.survey()?;
         // A body that was refused may have left some.
         self.s.args.clear();
@@ -201,7 +204,12 @@ impl<'a, T: Target> Pass<'a, T> {
         self.s.values.resize(self.fun.insts.len(), Value::NONE);
         let ret = self.row_of(ret)?;
         self.ret = Some(ret);
-        self.begin_params(ret)?;
+        if is_initializer {
+            self.w.b.ret = self.k.unit;
+            self.ret_at = Some(self.w.new_memory(self.s.rows.row(ret).ty));
+        } else {
+            self.begin_params(ret)?;
+        }
         self.find_captures()?;
         self.entry = self.w.position();
         self.find_flags()?;

@@ -24,7 +24,7 @@ use table::{Found, Table};
 
 #[path = "door/body.rs"]
 mod body;
-pub use body::NotShown;
+pub use body::{Around, Constant, NotShown};
 #[path = "door/numbers.rs"]
 mod numbers;
 #[path = "door/params.rs"]
@@ -89,6 +89,8 @@ pub struct Answers {
     defaults: Found<(Defaults, u32), Option<Scheme>>,
     in_scope: Found<body::WithName, Vec<ids::TraitId>>,
     bodies: Table<body::Entered>,
+    /// The expressions of constants, in the order in which they came.
+    constants: table::Row<body::Entered>,
     /// By the module of the block.
     blocks_in_bodies: Table<body::Scope>,
     /// The number of the next closure; 0 is none. Nothing that is written hangs on which one gets which.
@@ -195,6 +197,7 @@ impl Answers {
             defaults: Found::new(),
             in_scope: Found::new(),
             bodies: Table::new(),
+            constants: table::Row::new(),
             blocks_in_bodies: Table::new(),
             closures: AtomicU32::new(1),
         })

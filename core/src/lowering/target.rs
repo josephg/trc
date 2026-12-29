@@ -448,7 +448,7 @@ impl Target for Asked<'_, '_> {
         })
     }
     fn evaluate(&mut self, ty: li::Ty, body: &mut li::Body<InToday>) -> Asks<(u32, u32)> {
-        let np = self.fx.cur.map_or(0, |f| self.fx.g.fns[f].np as u32);
+        let np = self.np;
         let g = self.fx.g;
         let (c, args) = self.fx.const_of_lowered(np, back(ty), |b| form::taken(g, b, body));
         Ok((c.bits(), args.bits()))
