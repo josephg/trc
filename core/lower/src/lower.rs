@@ -68,6 +68,10 @@ pub struct Wanted<'a> {
     pub checks_pointers: bool,
     /// Constants stand in the body also if no instruction needs them, see `FnCode::required`.
     pub names_constants: bool,
+    /// It is no fn but computes the value of a constant or static, which its first local holds at the end.
+    pub is_initializer: bool,
+    /// `Body::lines` is wanted.
+    pub notes_lines: bool,
 }
 
 impl<S: Shape> Default for Lowerer<S> {
@@ -136,12 +140,14 @@ impl<S: Shape> Lowerer<S> {
             overflow: wanted.overflow,
             checks_pointers: wanted.checks_pointers,
             names_constants: wanted.names_constants,
+            notes_lines: wanted.notes_lines,
             is_constant: false,
             t: target,
             s: &mut self.s,
             k: known,
         };
-        pass.run(fun.signature.last().copied().unwrap_or(wanted.ret))?;
+        let ret = fun.signature.last().copied().unwrap_or(wanted.ret);
+        pass.run(ret, wanted.is_initializer && n == 0)?;
         let changed = pass.changed;
         self.moved += self.s.order.moved as usize;
         Ok(changed)
@@ -186,13 +192,14 @@ pub(crate) struct Pass<'a, T: Target> {
     pub is_constant: bool,
     pub t: &'a mut T,
     pub names_constants: bool,
+    pub notes_lines: bool,
     pub s: &'a mut State,
     pub w: Writer<'a, T::Shape>,
     pub k: &'a Known,
 }
 
 impl<'a, T: Target> Pass<'a, T> {
-    fn run(&mut self, ret: Term) -> Res<()> {
+    fn run(&mut self, ret: Term, is_initializer: bool) -> Res<()> {
         self.survey()?;
         // A body that was refused may have left some.
         self.s.args.clear();
@@ -201,7 +208,12 @@ impl<'a, T: Target> Pass<'a, T> {
         self.s.values.resize(self.fun.insts.len(), Value::NONE);
         let ret = self.row_of(ret)?;
         self.ret = Some(ret);
-        self.begin_params(ret)?;
+        if is_initializer {
+            self.w.b.ret = self.k.unit;
+            self.ret_at = Some(self.w.new_memory(self.s.rows.row(ret).ty));
+        } else {
+            self.begin_params(ret)?;
+        }
         self.find_captures()?;
         self.entry = self.w.position();
         self.find_flags()?;
@@ -222,6 +234,9 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             if self.w.dead {
                 continue;
+            }
+            if self.notes_lines {
+                self.note_line();
             }
             self.step(self.fun.insts[inst as usize])?;
             self.go_on();
@@ -517,9 +532,23 @@ impl<'a, T: Target> Pass<'a, T> {
         Ok(())
     }
 
+    /// Where the instruction that is written stands in the text, 0 for one that nobody wrote.
+    pub fn token(&self) -> u32 {
+        self.fun.at.get(self.inst as usize).copied().unwrap_or(0)
+    }
     pub fn tell(&mut self, kind: u32) {
-        let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
+        let token = self.token();
         self.w.tell(token, kind);
+    }
+    fn note_line(&mut self) {
+        let (token, position) = (self.token(), self.w.position());
+        let lines = &mut self.w.b.lines;
+        if token == 0 || lines.last().is_some_and(|last| last.1 == token) {
+            return;
+        }
+        // Nothing came of the instruction before.
+        lines.pop_if(|last| last.0 == position);
+        lines.push((position, token));
     }
 
     fn return_(&mut self, x: Inst, a: Operand) -> Res<()> {

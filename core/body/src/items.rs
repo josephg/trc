@@ -246,19 +246,23 @@ pub struct Param {
 }
 
 macro_rules! lang {
-    (traits { $($trait_:ident: $trait_path:literal,)* } types { $($adt:ident: $adt_path:literal,)* }) => {
+    (traits { $($trait_:ident: $trait_path:literal,)* } types { $($adt:ident: $adt_path:literal,)* }
+     of_alloc { $($above:ident: $above_path:literal,)* }) => {
         /// The items that the language itself knows.
         #[derive(Clone, Copy, Debug)]
         pub struct Lang {
             $(pub $trait_: TraitId,)*
             $(pub $adt: AdtId,)*
+            $(pub $above: Option<AdtId>,)*
         }
         impl Lang {
-            /// Finds them by where they stand. `Err`: the one that is not there.
+            /// Finds them by where they stand. `Err`: the one that is not there. Those of alloc may be missing: core
+            /// itself is read without them.
             pub fn by_path(find: impl Fn(&str) -> Option<u32>) -> Result<Lang, &'static str> {
                 Ok(Lang {
                     $($trait_: TraitId(find($trait_path).ok_or($trait_path)?),)*
                     $($adt: AdtId(find($adt_path).ok_or($adt_path)?),)*
+                    $($above: find($above_path).map(AdtId),)*
                 })
             }
         }
@@ -321,11 +325,8 @@ lang! {
         upper_exp: "core::fmt::UpperExp",
     }
     types {
-        box_: "alloc::boxed::Box",
         option: "core::option::Option",
         result: "core::result::Result",
-        vec: "alloc::vec::Vec",
-        string: "alloc::string::String",
         arguments: "core::fmt::Arguments",
         range: "core::ops::range::Range",
         range_inclusive: "core::ops::range::RangeInclusive",
@@ -337,5 +338,10 @@ lang! {
         phantom: "core::marker::PhantomData",
         unsafe_cell: "core::cell::UnsafeCell",
         control_flow: "core::ops::control_flow::ControlFlow",
+    }
+    of_alloc {
+        box_: "alloc::boxed::Box",
+        vec: "alloc::vec::Vec",
+        string: "alloc::string::String",
     }
 }

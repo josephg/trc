@@ -53,10 +53,10 @@ impl G {
         let fun = &self.fns[f];
         fun.inner && self.blocks_of(fun).iter().any(|b| b.0 != fun.body())
     }
-    /// The scope of a block in the body of `f` that has items, which are in `block`.
-    pub fn scope_of_block(&self, f: FnId, block: ModId) -> bi::ScopeId {
+    /// The scope of a block in this body that has items, which are in `block`.
+    pub fn scope_of_block(&self, body: bi::BodyId, block: ModId) -> bi::ScopeId {
         self.answers().blocks_in_bodies.get(block.bits(), || {
-            let Scope { module, names, own, .. } = &self.entered(bi::BodyId(f.bits())).scope;
+            let Scope { module, names, own, .. } = &self.entered(body).scope;
             let outer = |m: &ModId| Some(self.modules[*m].parent).filter(|m| self.modules[*m].block);
             let blocks = std::iter::successors(Some(block), outer).collect();
             Scope { module: *module, blocks, names: names.clone(), own: *own }
@@ -83,7 +83,63 @@ impl G {
         &all[all.partition_point(|b| b.0 < open)..all.partition_point(|b| b.0 <= end)]
     }
     fn entered(&self, id: bi::BodyId) -> &Entered {
-        self.answers().bodies.get(id.0, || self.enter(FnId::at(id.0)))
+        match numbers::body_row(id) {
+            numbers::BodyRow::Fn(f) => self.answers().bodies.get(id.0, || self.enter(f)),
+            numbers::BodyRow::Constant(row) => self.answers().constants.get(row),
+        }
+    }
+    /// The number of the body that is only an expression, the value of a constant or the like.
+    pub fn enter_constant(&self, of: Constant) -> bi::BodyId {
+        let t = self.answers();
+        let Constant { toks, ty, module, self_ty, names, bounds, own } = of;
+        let last = names.iter().filter(|x| x.1.is_param()).map(|x| x.1.param_number() + 1).max();
+        let mut kinds = vec![ParamKind::Type; last.unwrap_or(0) as usize];
+        let (mut consts, mut known) = (vec![], vec![]);
+        for (sym, is, of) in names {
+            let (space, def) = match (of, is.is_param()) {
+                (Some(ty), true) => {
+                    let number = is.param_number();
+                    kinds[number as usize] = ParamKind::Const;
+                    consts.push(bi::ConstParam { number, ty: self.term(*ty) });
+                    (Space::Values, BodyDef::ConstParam(number))
+                }
+                (None, true) => (Space::Types, BodyDef::Param(is.param_number())),
+                (_, false) => (Space::Types, BodyDef::Type(same(self.term(*is)))),
+            };
+            known.push((space, tokens::name(*sym), def));
+        }
+        if let Some(me) = self_type(self_ty) {
+            let (sym, me) = (tokens::name(s::SELFTY), self.term(me));
+            known.push((Space::Types, sym, BodyDef::Type(same(me))));
+            known.push((Space::Values, sym, BodyDef::SelfCtor(me)));
+        }
+        let mut said = self.needs_of(bounds, &kinds);
+        self.sized_params(&kinds, 0, &mut said);
+        let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)));
+        let header = |(tr, args): (TraitId, Ty)| {
+            let kind = Kind::Trait(ids::TraitId(tr.bits()));
+            (ids::TraitId(tr.bits()), t.terms.make(kind, &self.terms_of(self.trargs(tr, &args))))
+        };
+        let around = || self.trait_of_impl_around(module);
+        let own_scope = own.of_impl.map(|x| x.0).or(own.of_trait).or_else(around);
+        let row = |scope| Entered {
+            body: bi::Body {
+                owner: bi::Owner::Const,
+                is_unsafe: false,
+                scope,
+                toks,
+                params: vec![],
+                ret: same(self.term(ty)),
+                env,
+                outlives: vec![],
+                generics: bi::Generics { kinds: kinds.into(), outer: 0, unnamed: 0, consts: consts.into() },
+                own_trait: own.of_impl.map(header),
+                own: vec![],
+                closures: vec![],
+            },
+            scope: Scope { module, blocks: vec![], names: known, own: own_scope },
+        };
+        numbers::of_constant(t.constants.add(|n| row(bi::ScopeId(numbers::of_constant(n).0))))
     }
     fn enter(&self, f: FnId) -> Entered {
         let t = self.answers();
@@ -217,6 +273,26 @@ pub enum NotShown {
 }
 /// In a `ScopeId`: that of a block, by its module, and not of a whole body.
 const BLOCK: u32 = 1 << 31;
+
+/// The expression that gives a constant, a length or the like its value, and what it sees of the item around it.
+pub struct Constant<'a> {
+    pub toks: std::ops::Range<u32>,
+    pub ty: Ty,
+    pub module: ModId,
+    /// `NONE`: it has no `Self`.
+    pub self_ty: Ty,
+    /// The parameters: name, what stands for it, and of a constant its type.
+    pub names: &'a [(u32, Ty, Option<Ty>)],
+    pub bounds: &'a [Bound],
+    pub own: Around,
+}
+/// The trait that a constant belongs to.
+#[derive(Clone, Copy, Default)]
+pub struct Around {
+    pub of_trait: Option<TraitId>,
+    /// That of its impl, with its arguments.
+    pub of_impl: Option<(TraitId, Ty)>,
+}
 
 /// A body, and where the names in it are looked up.
 pub struct Entered {
@@ -624,7 +700,7 @@ impl Door for G {
                 Home::Own => (bi::Container::None, false, 0),
             };
             bi::Const {
-                ty: same(self.term(x.ty.peek())),
+                ty: same(self.term(crate::ceval::type_of(self, c))),
                 generics: self.generics_at(x.module, of_trait, [list, 0]),
                 is_static: x.kind.is_static(),
                 is_mut: x.kind == ConstKind::StaticMut,

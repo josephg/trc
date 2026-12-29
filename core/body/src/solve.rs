@@ -855,7 +855,7 @@ impl<'w, W: Door> Solver<'w, W> {
             }
             TyKind::Adt(adt, tys) => {
                 let lang = self.lang;
-                if adt == lang.box_ || adt == lang.vec || adt == lang.string {
+                if [lang.box_, lang.vec, lang.string].contains(&Some(adt)) {
                     return Tri::Yes;
                 }
                 if adt == lang.manually_drop || adt == lang.phantom {

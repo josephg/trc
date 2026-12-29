@@ -452,57 +452,82 @@ impl Fx<'_> {
             self.g.val(ty, v as i64)
         }
     }
-    /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type)
-    /// and value.
+    /// An operand (`one`) or expression that must be a constant of type `want`: its type (`NEVER` for an integer of any
+    /// type, if `want` is `NONE`) and value, which is a type if it is no number.
     pub(super) fn const_num(&mut self, want: Ty, one: bool) -> (Ty, i128) {
         let g = self.g;
-        let p = self.p;
-        if g.ready.peek() == 0 && !(crate::mac::literal(self.t()) && (one || self.peek(1) == k::RB)) {
+        let want = self.norm(want, false);
+        if let Some(value) = self.written_number(want, one) {
+            return (if want == Ty::NONE { t::NEVER } else { want }, value as i128);
+        }
+        if want == Ty::NONE || want.is_local() {
+            fail(self.p, "derust can't compile this yet: a constant whose type is not known here");
+        }
+        if g.ready.peek() == 0 {
             crate::decls::impls_early(g);
         }
         // Neither parameters nor variables may be used, but for types in the `n` of `[x; n]`: rustc has always allowed
         // them there, if the value does not depend on them. A pointer to one that is `?Sized` has no size known here.
         let repeats = std::mem::take(&mut self.repeats);
-        let types = self.psc.iter().filter(|x| repeats && x.2 == NO_CONST && !self.may_open(x.1));
-        let params: Vec<_> = types.map(|&(name, ty, _)| TypeParam { name, ty }).collect();
+        let params: Vec<_> = if repeats {
+            let types = self.psc.iter().filter(|x| x.2 == NO_CONST && !self.may_open(x.1));
+            types.map(|&(name, ty, _)| TypeParam { name, ty }).collect()
+        } else {
+            vec![]
+        };
         let bounds: Vec<_> = if params.is_empty() {
             vec![]
         } else {
             self.env.iter().copied().filter(|b| !b.args.is_local()).collect()
         };
-        // Where nothing says which type it has, a number stands for one of any type.
-        let is_any = want == Ty::NONE;
-        let ty = match self.t() {
-            _ if !is_any => self.norm(want, false),
-            t if t == kw(s::TRUE) || t == kw(s::FALSE) => t::BOOL,
-            t if t.kind() == k::CHAR => t::CHAR,
-            t if t.kind() == k::BYTE => t::U8,
-            t if matches!(t.kind(), k::INT | k::INTBIG | k::MINUS) => t::I64,
-            _ => fail(p, "derust can't compile this yet: constant argument for a parameter that is not known"),
+        let is_number = self.plain(want) || is_wide(want);
+        if !is_number && !self.as_tree(want) {
+            return (t::UNIT, 0);
+        }
+        let p = self.p;
+        let around = Around {
+            self_ty: self.self_ty,
+            own: self.own,
+            owna: self.owna,
+            params: &params,
+            bounds: &bounds,
         };
-        if ty.is_local() {
-            fail(p, "type annotations needed");
-        }
-        let around = Around { self_ty: self.self_ty, own: self.own, owna: self.owna, params: &params, bounds: &bounds };
-        let constant = Unnamed { p, module: self.module, around, ty, is_operand: one };
-        if !self.plain(ty) && !is_wide(ty) {
-            if ty == t::UNIT || !self.as_tree(ty) {
-                return (t::UNIT, 0);
-            }
+        let constant = Unnamed { p, module: self.module, around, ty: want, is_operand: one };
+        let (value, behind) = if is_number {
+            constant.number(g)
+        } else {
             let (value, behind) = constant.argument(g);
-            self.p = behind;
-            return (ty, value.bits() as i128);
-        }
-        let (value, behind) = constant.number(g);
+            (value.bits() as i128, behind)
+        };
         self.p = behind;
         let names_generic = |q: u32| g.tok(q).kind() == k::LIFE || g.tok(q) == kw(s::SELFTY);
         if !repeats && (p..behind).any(names_generic) {
             self.no_generics(p);
         }
-        if g.tok(p).kind() == k::MINUS && p + 2 == behind && is_int(ty) && !is_signed(ty) {
-            fail(p, format!("cannot apply unary operator `-` to type `{}`", self.tn(ty)));
+        (want, value)
+    }
+    /// The number at the cursor, if it is written as such and nothing else belongs to it: most lengths are. The cursor
+    /// is behind it then.
+    fn written_number(&mut self, want: Ty, one: bool) -> Option<i64> {
+        let g = self.g;
+        let is_negative = self.t().kind() == k::MINUS;
+        let at = self.p + is_negative as u32;
+        let is_all = || one || matches!(g.tok(at + 1).kind(), k::RB | k::RC | k::COMMA | k::SEMI);
+        if g.tok(at).kind() != k::INT || !(want == Ty::NONE || is_int(want) && !is_wide(want)) || !is_all() {
+            return None;
         }
-        (if is_any && ty == t::I64 { t::NEVER } else { ty }, value)
+        let value = g.tok(at).payload() as i64;
+        let value = if is_negative { -value } else { value };
+        if want != Ty::NONE {
+            if is_negative && !is_signed(want) {
+                fail(self.p, format!("cannot apply unary operator `-` to type `{}`", self.tn(want)));
+            }
+            if wrap(value, g.layout(want).kind) != value {
+                fail(self.p, format!("literal out of range for `{}`", self.tn(want)));
+            }
+        }
+        self.p = at + 1;
+        Some(value)
     }
     /// A constant without a name is read, in the scope of what is around it.
     pub fn enter_around(&mut self, around: &Around) {

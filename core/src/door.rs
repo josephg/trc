@@ -24,7 +24,7 @@ use table::{Found, Table};
 
 #[path = "door/body.rs"]
 mod body;
-pub use body::NotShown;
+pub use body::{Around, Constant, NotShown};
 #[path = "door/numbers.rs"]
 mod numbers;
 #[path = "door/params.rs"]
@@ -89,6 +89,8 @@ pub struct Answers {
     defaults: Found<(Defaults, u32), Option<Scheme>>,
     in_scope: Found<body::WithName, Vec<ids::TraitId>>,
     bodies: Table<body::Entered>,
+    /// The expressions of constants, in the order in which they came.
+    constants: table::Row<body::Entered>,
     /// By the module of the block.
     blocks_in_bodies: Table<body::Scope>,
     /// The number of the next closure; 0 is none. Nothing that is written hangs on which one gets which.
@@ -195,6 +197,7 @@ impl Answers {
             defaults: Found::new(),
             in_scope: Found::new(),
             bodies: Table::new(),
+            constants: table::Row::new(),
             blocks_in_bodies: Table::new(),
             closures: AtomicU32::new(1),
         })
@@ -221,9 +224,9 @@ fn item_at(g: &G, path: &str) -> Option<u32> {
     }
     let (home, name) = path.rsplit_once("::")?;
     let name = g.syms.find(name)?;
-    let is_home = |m: ModId| g.in_lib(m) && g.path_of(g.real(m)) == home;
-    let mut traits = TraitId::at(0).run(g.base.traits.bits());
-    let mut adts = AdtId::at(0).run(g.base.adts.bits());
+    let is_home = |m: ModId| (g.in_lib(m) || g.old.making) && g.path_of(g.real(m)) == home;
+    let mut traits = TraitId::at(0).run(g.traits.len() as u32);
+    let mut adts = AdtId::at(0).run(g.adts.len() as u32);
     let of_trait = traits.find(|t| g.traits[*t].name == name && is_home(g.traits[*t].module));
     let mut of_adt = || adts.find(|a| g.adts[*a].name == name && is_home(g.adts[*a].module));
     of_trait.map(|t| t.bits()).or_else(|| of_adt().map(|a| a.bits()))

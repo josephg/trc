@@ -108,6 +108,12 @@ pub(super) fn taken(g: &G, b: &mut Body, x: &mut li::Body<InToday>) {
             None => At { i: at.inst, tok: at.token, kind: at.kind },
         });
     b.at = told.collect();
+    b.notes.lines.clear();
+    for (inst, token) in &x.lines {
+        if let Some(spot) = g.spot(*token) {
+            crate::lines::note(&mut b.notes.lines, *inst as usize, spot, 0);
+        }
+    }
     swap(&mut b.due, &mut x.due);
     b.nodes = x
         .nodes

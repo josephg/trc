@@ -9,8 +9,7 @@ impl Asked<'_, '_> {
             return Ok(());
         }
         let g = self.fx.g;
-        let np = self.fx.cur.map_or(0, |f| g.fns[f].np as u32);
-        let params = self.listed((0..np).map(Ty::param).collect());
+        let params = self.listed((0..self.np).map(Ty::param).collect());
         let after = self.fx.p;
         let tok = |n: usize| code.fns[n].at.first().copied().unwrap_or(after);
         let mut rows = vec![];
