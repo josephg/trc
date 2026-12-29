@@ -205,8 +205,9 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         self.jump(close + 1);
+        // The syntax allows it, but nothing says how many each stands for.
         if all.iter().filter(|pat| self.is_rest(**pat)).count() > 1 {
-            self.error(Wrong::Syntax, open)
+            self.error(Wrong::PatternCount, open)
         }
         self.s.pats.add_list(&all)
     }
