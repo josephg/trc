@@ -555,19 +555,19 @@ impl<W: Door> Check<'_, '_, W> {
         id
     }
     /// A unit struct or variant. It is no function, but its value may be called by its impl of `Fn`.
-    fn is_whole_value(&self, path: &Path0) -> bool {
+    fn is_whole_value(&mut self, path: &Path0) -> bool {
         let (adt, variant) = match path {
             Path0::Def(Def::Adt(adt), _) => (*adt, 0),
             Path0::Def(Def::Variant(adt, variant), _) => (*adt, *variant),
             _ => return false,
         };
-        let item = self.sol.door.adt_again(adt);
+        let item = self.sol.adt(adt);
         item.variants
             .get(variant as usize)
             .is_some_and(|variant| variant.shape == Shape::Unit)
     }
     /// A path that is called, and is no value that can be.
-    fn names_function(&self, path: &Path0) -> bool {
+    fn names_function(&mut self, path: &Path0) -> bool {
         let is_value = matches!(
             path,
             Path0::Local(_) | Path0::Missing | Path0::Error | Path0::Def(Def::Const(_) | Def::ConstParam(_), _)
