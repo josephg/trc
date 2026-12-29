@@ -270,7 +270,7 @@ impl<'g> Fx<'g> {
             return Err(NotTaken::SmallAddresses);
         }
         // What std turns on, its bodies may use: what is missing there is named one by one.
-        let is_unknown = |name: &&'static str| !g.old.making && g.feature(name);
+        let is_unknown = |name: &&'static str| !crate::inside() && g.feature(name);
         match UNKNOWN_FEATURES.into_iter().find(is_unknown) {
             Some(feature) => Err(NotTaken::Feature(feature)),
             None => Ok(()),

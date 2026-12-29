@@ -342,6 +342,11 @@ pub enum Const {
     Block(ClosureId),
     /// A constant parameter.
     Param(Ty),
+    /// `offset_of!`: how far into a value of this type a part of it begins, by variant and field.
+    Offset {
+        of: Ty,
+        way: Vec<(u32, u32)>,
+    },
     /// What `format_args!` makes, without operands.
     Format,
     /// `&[1, 2]` and the like, which live for ever: a reference to another constant.
