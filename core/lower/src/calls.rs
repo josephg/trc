@@ -252,9 +252,8 @@ impl<T: Target> Pass<'_, T> {
             } else {
                 CallBy::Shared
             });
-            let words = self.as_words(Value { way, row: Some(id) })?;
             id = self.s.rows.inner(self.t, id)?;
-            let spot = match words {
+            let spot = match way {
                 Way::One(at) => Spot::At(at, 0),
                 Way::Two(at, tail) => Spot::Long(at, tail),
                 _ => return no(Refused::NotAScalar),
