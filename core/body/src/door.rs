@@ -50,6 +50,10 @@ pub trait Door: Items {
     fn constant_term(&self, _: ConstId) -> Option<Ty> {
         None
     }
+    /// The value of a constant with these arguments. `None`: these don't say it, as they name parameters.
+    fn value(&self, _: ConstId, _args: &[Ty]) -> Option<Value> {
+        None
+    }
     /// What a constant is worth that stands in a type of a body, as an argument of a type: the `N * 2` of `[u8; N * 2]`.
     /// It is a body of its own, which sees the items of the scope but no parameters. What is wrong with it is told by
     /// whoever implements this. `Err`: this door can't say it yet.
@@ -348,6 +352,10 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn constant_term(&mut self, id: ConstId) -> Option<Ty> {
         self.note(Question::Const(id));
         self.door.constant_term(id)
+    }
+    /// The body names the constant, so that was noted before.
+    pub fn value(&self, id: ConstId, args: &[Ty]) -> Option<Value> {
+        self.door.value(id, args)
     }
     /// What it asks is noted for the constant, which is a body itself.
     pub fn value_in(&self, from: ScopeId, text: &mut Text, ty: Ty) -> Result<Ty, Missing> {

@@ -172,7 +172,10 @@ impl<'g> Fx<'g> {
                 eprintln!("core: std {} {path}:{line}", why.words());
             }
             let says = format!("derust can't compile this yet: {}, in {path}", why.words());
-            if self.by_core(f, Some(&says)).is_err() {
+            if let Err(why) = self.by_core(f, Some(&says)) {
+                if g.core_tells == crate::opts::CoreTells::Counts {
+                    eprintln!("core: std stub {} {path}", why.words());
+                }
                 // Not even its parameters or its result can be told.
                 self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
                 self.dead = true;
@@ -311,6 +314,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let checked = core.reader.check_text(body, &mut core.text);
         let later = checked.later.to_vec();
+        self.has = Holds::CELL.when(checked.has.cell).and(Holds::DROP.when(checked.has.drops));
         match checked.verdict {
             lc::Verdict::Code(_) => {}
             lc::Verdict::Missing(what, at) => return Err(NotTaken::Lacks(what, at)),
@@ -335,14 +339,18 @@ impl<'g> Fx<'g> {
             &mut own
         };
         let reader = &core.reader;
-        for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
-            *at = reader.place(*at);
-        }
         if self.kctx && !self.of_lib() {
-            let errors = self.not_const(&core.code);
+            let errors = self.not_const(&core.code, |at| reader.place(at));
             if !errors.is_empty() {
                 return Err(NotTaken::NotConst(errors));
             }
+        }
+        for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
+            // What macros wrote is only there while the body is read, but instances are made later.
+            *at = match reader.place(*at) {
+                place if place < crate::load::X0 => place,
+                place => g.callpos(place),
+            };
         }
         let done = self
             .lower(lowerer, &core.code, row, &core.assemblies)

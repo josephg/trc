@@ -713,6 +713,7 @@ impl<W: Door> Check<'_, '_, W> {
             kind: None,
             mentions: false,
             tok,
+            has: Qualities::default(),
         });
     }
 
@@ -794,6 +795,7 @@ impl<W: Door> Check<'_, '_, W> {
             kind: None,
             mentions: true,
             tok: self.here(),
+            has: Qualities::default(),
         });
         self.s.done.push(None);
         let inst = self.emit_closure(ty, id);
@@ -1125,6 +1127,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.s.f.mentions.push(local)
             }
         }
+        self.sol.s.closures[id.index()].has = f.has;
         self.s.done[id.index()] = Some(f);
         self.s.ended.push(id);
         let ty = self.sol.s.closures[id.index()].ty;

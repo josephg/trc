@@ -793,6 +793,8 @@ pub struct Room {
     /// only the instance knows: such pointers are kept in memory too.
     pub wide: bool,
     /// A `const fn`, for constants.
+    /// What the value of the constant that was read last has in it, by its text.
+    pub has: Holds,
     pub cread: bool,
     /// May this body have parameters without a size, and pass on such values?
     unsz: bool,
@@ -1227,6 +1229,7 @@ impl<'g> Fx<'g> {
                 rems: (vec![], false),
                 trial: false,
                 wide: false,
+                has: Holds::NOTHING,
                 cread: false,
                 unsz: false,
                 thunk: false,

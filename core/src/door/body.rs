@@ -742,9 +742,6 @@ impl Door for G {
     }
     fn qualities(&self, id: ids::ConstId) -> Result<bi::Qualities, derust_body::problem::Missing> {
         let c = ConstId::at(id.0);
-        if self.consts[c].np != 0 {
-            return Err(derust_body::problem::Missing::ConstantByValue);
-        }
         crate::ceval::need(self, c);
         let has = self.consts[c].holds.peek();
         Ok(bi::Qualities { cell: has.has(Holds::CELL), drops: has.has(Holds::DROP) })
@@ -757,6 +754,13 @@ impl Door for G {
         }
         crate::ceval::need(self, c);
         Some(self.term(self.val(x.ty.peek(), x.number()?)))
+    }
+    fn value(&self, id: ids::ConstId, args: &[Term]) -> Option<bi::Value> {
+        let args = types::Types::new(self).all(args, &mut |ty| ty).ok()?;
+        if args.iter().any(|ty| self.hasp(*ty)) {
+            return None;
+        }
+        Some(crate::ceval::as_pattern(self, ConstId::at(id.0), self.intern_tuple(&args)))
     }
     fn value_in(
         &self,

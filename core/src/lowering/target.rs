@@ -609,6 +609,10 @@ impl Target for Asked<'_, '_> {
         }
         let k = &g.consts[c];
         if !k.kind.is_static() && !self.fx.incl {
+            // A closure in the value of a constant may name that one: it asks for the value when it runs.
+            if crate::ceval::within(g, c) {
+                return Ok(Constants::Late(c.bits(), g.intern_tuple(&[]).bits()));
+            }
             crate::ceval::need(g, c);
             return Ok(match k.number() {
                 Some(n) => Constants::Number(n),
