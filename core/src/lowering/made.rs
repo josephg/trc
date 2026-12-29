@@ -88,16 +88,27 @@ impl Shape<'_> {
 
 /// Something that is called, as the first type parameter, and what it takes as those behind.
 struct Callee {
+    /// Its type: the parameter, or a box with that in it.
+    is: Ty,
     of: Vec<Ty>,
     takes: Vec<Ty>,
     bounds: Vec<Bound>,
 }
 impl Callee {
     fn new(g: &G, t: Ty, takes: Ty) -> Callee {
+        // The reader has to know of a box, as a call by value leaves its memory to free.
+        let (is, t) = match g.itself(t) {
+            Some(Tk::App(a, l)) if g.is_box(t) => {
+                let mut args = g.list(l).to_vec();
+                args[0] = Ty::param(0);
+                (g.intern_app(a, &args), g.boxed(t))
+            }
+            _ => (Ty::param(0), t),
+        };
         let mut of = vec![t];
         of.extend(g.tuple_of(takes));
         let takes = (1..of.len() as u32).map(Ty::param).collect();
-        Callee { of, takes, bounds: vec![] }
+        Callee { is, of, takes, bounds: vec![] }
     }
     /// What it takes, as one type: an empty list of arguments is another one than `()`.
     fn tuple(&self, g: &G) -> Ty {
@@ -130,7 +141,7 @@ impl Fx<'_> {
             },
         };
         let mut callable = Callee::new(g, t, takes);
-        let mut params = vec![g.ptr_to(Ty::param(0), MPTR)];
+        let mut params = vec![g.ptr_to(callable.is, MPTR)];
         params.extend(&callable.takes);
         let names: Vec<String> = (0..params.len()).map(|n| format!("a{n}")).collect();
         let args = names[1..].join(", ");
@@ -150,9 +161,9 @@ impl Fx<'_> {
         let by = CallBy::of_tag(by).unwrap_or(CallBy::FnOnce);
         let mut callable = Callee::new(g, t, takes);
         let me = match by {
-            CallBy::Fn => g.ptr_to(Ty::param(0), REF),
-            CallBy::FnMut => g.ptr_to(Ty::param(0), MUTREF),
-            CallBy::FnOnce => Ty::param(0),
+            CallBy::Fn => g.ptr_to(callable.is, REF),
+            CallBy::FnMut => g.ptr_to(callable.is, MUTREF),
+            CallBy::FnOnce => callable.is,
         };
         let args: Vec<String> = (0..callable.takes.len()).map(|n| format!("a1.{n}")).collect();
         let gives = callable.meets(g, by);
