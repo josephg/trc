@@ -52,17 +52,8 @@ impl<W: Door> Check<'_, '_, W> {
                 Some(_) => return false,
                 None => self.item_named(Space::Values, first.sym),
             }
-        } else if self.is_ctor(from, to) {
-            let back = self.at;
-            self.jump(from);
-            let path = self.read_path();
-            self.jump(back);
-            match path {
-                Path0::Def(def, _) => Some(def),
-                _ => None,
-            }
         } else {
-            None
+            self.path_def(from)
         };
         let (adt, variant) = match path {
             Some(Def::Variant(adt, n)) => (adt, n),
@@ -71,25 +62,22 @@ impl<W: Door> Check<'_, '_, W> {
         };
         self.sol.adt(adt).variants[variant as usize].shape == Shape::Unit
     }
+    /// What the path that begins there names, if it is no member of a type or trait.
+    fn path_def(&mut self, from: u32) -> Option<Def> {
+        let back = self.at;
+        self.jump(from);
+        let path = self.inside(|this| this.read_path());
+        self.jump(back);
+        match path {
+            Path0::Def(def, _) => Some(def),
+            _ => None,
+        }
+    }
     /// Is the path `from..to` a struct or variant?
     pub fn is_ctor(&mut self, from: u32, to: u32) -> bool {
         let first = self.s.tape.tok(from);
         if from + 1 < to {
-            // The last name tells: a variant or struct begins with a capital letter, a function does not.
-            let mut last = first;
-            let mut at = from;
-            while at < to {
-                match self.s.tape.kind(at) {
-                    Kind::Lt | Kind::Shl => at = self.s.tape.angle_end(at),
-                    kind => {
-                        if kind == Kind::Ident {
-                            last = self.s.tape.tok(at)
-                        }
-                        at += 1
-                    }
-                }
-            }
-            return first.kind == Kind::SelfType || self.sol.door.text(last.sym).starts_with(char::is_uppercase);
+            return !matches!(self.path_def(from), None | Some(Def::Fn(_) | Def::Const(_)));
         }
         if self.local_named(first).is_some() {
             return false;
