@@ -35,7 +35,7 @@ pub(super) struct Of {
 pub(super) struct Unfolder<'a, 'g> {
     pub(super) g: &'g G,
     pub(super) x: &'a mut X<'g>,
-    whose: Of,
+    pub(super) whose: Of,
     pub(super) text: &'a mut Text,
     /// By the number that the text has for them.
     pub(super) assemblies: &'a mut Vec<assembly::Assembly>,
@@ -95,8 +95,8 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         let from = self.text.toks.len();
         // How long the text was when a `;` was put behind a call that has none. It goes again if nothing follows.
         let mut added = None;
-        // Between the `:` and the `=` of a `let`, and before that.
-        let (mut in_type, mut in_let) = (false, false);
+        // Between a `let` and its `=`: how many `<` are open.
+        let mut angles: Option<i32> = None;
         // Where the arms of the last `match` begin.
         let mut arms = None;
         let mut q = of.start;
@@ -110,15 +110,19 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 q = end;
                 continue;
             }
-            match token.kind() {
-                k::KW if token == kw(s::LET) => (in_let, in_type) = (true, false),
-                k::COLON => in_type = in_let,
-                k::EQ | k::SEMI => (in_let, in_type) = (false, false),
+            match (token.kind(), &mut angles) {
+                (k::KW, _) if token == kw(s::LET) => angles = Some(0),
+                (_, None) => {}
+                (k::LT, Some(open)) => *open += 1,
+                (k::SHL, Some(open)) => *open += 2,
+                (k::GT, Some(open)) => *open -= 1,
+                (k::SHR, Some(open)) => *open -= 2,
+                (k::EQ, Some(0)) | (k::SEMI, _) => angles = None,
                 // `let a: S<T>= b`: here the sign is two.
-                k::GE | k::SHREQ if in_type => {
+                (k::GE, Some(1)) | (k::SHREQ, Some(2)) => {
                     self.sign(if token.kind() == k::GE { Kind::Gt } else { Kind::Shr }, q);
                     self.sign(Kind::Eq, q);
-                    (in_let, in_type) = (false, false);
+                    angles = None;
                     q += 1;
                     continue;
                 }
@@ -178,7 +182,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 }
                 _ if token == odd::TRAP => self.known(q)?,
                 _ if token == tok(k::IDENT, s::BUILTIN) && g.tok(q + 1) == k::HASH => {
-                    if matches!(g.name(g.tok(q + 2).payload()), "asm" | "naked_asm") {
+                    if matches!(g.name(g.tok(q + 2).payload()), "asm" | "naked_asm" | "global_asm") {
                         q = self.assembly(q + 2)?;
                         continue;
                     }

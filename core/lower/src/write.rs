@@ -292,6 +292,13 @@ impl<'a, S: Shape> Writer<'a, S> {
         self.b.at_local(n, |x| x.held = x.held.saturating_sub(1));
     }
     /// The value of a local in registers changes. True if somebody still waits to use the old one.
+    /// What this local has been set to, if that was done once so far.
+    pub fn only_value_of(&self, n: u32) -> Option<Ref> {
+        let insts = self.b.insts.iter().map(|inst| (*inst).into());
+        let mut set = insts.filter(|inst: &Inst| inst.op.is(Op::SET) && inst.a == n);
+        let first = set.next()?;
+        set.next().is_none().then_some(Ref(first.b))
+    }
     pub fn set(&mut self, n: u32, value: Ref) -> bool {
         if value.kind() == Kind::Result && value.n() + 1 == self.position() && n < (goes::MOST - goes::NEAR) as u32 {
             self.b.at_inst(value.n(), |inst| {

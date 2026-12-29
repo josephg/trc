@@ -159,14 +159,19 @@ impl<W: Door> Check<'_, '_, W> {
             }
             // First as a coercion, which a cast may be, then what only a cast can do.
             match self.sol.coerce(from, to) {
-                Some(Adj { last, derefs, auto, .. }) => {
-                    if let Some(inst) = *inst
-                        && (last.is_some() || derefs > 0)
-                    {
-                        let inst = self.inst(*f, inst);
-                        (inst.op, inst.flags) = (Op::Cast, last.map_or(0, |l| l as u8));
+                Some(Adj { last, derefs, .. }) => {
+                    let is_reference = matches!(self.sol.ty.kind(from), TyKind::Ref { .. });
+                    // `&*r` of a reference is the same address.
+                    if derefs > u8::from(is_reference).into() {
+                        self.error_at(Missing::LateDeref, *tok)
                     }
-                    let _ = auto;
+                    if let Some(inst) = *inst {
+                        let inst = self.inst(*f, inst);
+                        match last {
+                            Some(last) => (inst.op, inst.flags) = (Op::Coerce, last as u8),
+                            None => inst.op = Op::Cast,
+                        }
+                    }
                 }
                 None => match self.bad_cast(from, to) {
                     Some(wrong) if !(self.is_enum(from) && self.sol.ty.is_int(to)) => self.error_at(wrong, *tok),

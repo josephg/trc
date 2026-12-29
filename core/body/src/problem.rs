@@ -70,6 +70,8 @@ pub enum Missing {
     TooManyAlternatives,
     /// A `break` or the like that drops more than 65,535 values.
     TooManyDrops,
+    /// `&b as &_` where only what follows tells that it is a `&T` of a `Box<T>`.
+    LateDeref,
     /// `&C`, where only the value of `C` tells whether it lives for ever: of its type, some values change behind a `&`
     /// or are dropped.
     ConstantByValue,
