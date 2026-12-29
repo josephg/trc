@@ -252,10 +252,12 @@ impl<T: Target> Pass<'_, T> {
             } else {
                 CallBy::Shared
             });
+            let words = self.as_words(Value { way, row: Some(id) })?;
             id = self.s.rows.inner(self.t, id)?;
-            let spot = match way {
+            let spot = match words {
                 Way::One(at) => Spot::At(at, 0),
-                _ => return no(Refused::Object),
+                Way::Two(at, tail) => Spot::Long(at, tail),
+                _ => return no(Refused::NotAScalar),
             };
             place = Place { spot, row: id };
             if self.s.rows.row(id).form == Form::Pointer {
@@ -305,17 +307,21 @@ impl<T: Target> Pass<'_, T> {
                 self.emit(target, ret, how)?;
                 Ok(())
             }
-            Form::Closure | Form::Param => {
-                let at = match place.spot {
-                    Spot::At(at, offset) => self.w.address(at, offset),
-                    _ => self.w.number(1),
+            // Others have the trait by an impl, or by what is behind a `dyn`.
+            _ => {
+                let (at, tail) = match place.spot {
+                    Spot::At(at, offset) => (self.w.address(at, offset), None),
+                    Spot::Long(at, tail) => (at, Some(tail)),
+                    Spot::Nothing | Spot::Registers(_) => (self.w.number(1), None),
                 };
                 let is_owed = kind == CallBy::Once && row.drops;
                 self.s.args.push((at, Ty::NONE));
+                self.s.args.extend(tail.map(|tail| (tail, Ty::NONE)));
                 self.arguments(list)?;
                 let first = self.w.b.gargs.len() as u32;
                 self.w.b.gargs.push(row.ty);
-                if row.form == Form::Param {
+                let is_known = row.form == Form::Closure || row.form == Form::Unsized;
+                if !is_known {
                     let (_, args) = by.ok_or(Refused::NotCallable)?;
                     let tuple = self.types_of(args).last();
                     let tuple = self.row_of(*tuple.ok_or(Refused::CallWithoutArguments)?)?;
@@ -327,9 +333,10 @@ impl<T: Target> Pass<'_, T> {
                 if is_owed && self.w.unwinds {
                     self.owe_callee(id, at)?;
                 }
-                let target = self.generic(self.k.call_value, first);
+                let number = if tail.is_some() { self.k.call_unsized } else { self.k.call_value };
+                let target = self.generic(number, first);
                 let inst = self.emit(target, ret, CallAs::TYPED)?;
-                if row.form == Form::Param {
+                if !is_known {
                     self.tell_call(inst, Some(told::MAYBE_CALL));
                 }
                 if is_owed && !self.w.dead {
@@ -338,7 +345,6 @@ impl<T: Target> Pass<'_, T> {
                 self.pinned = false;
                 Ok(())
             }
-            _ => no(Refused::NotCallable),
         }
     }
 

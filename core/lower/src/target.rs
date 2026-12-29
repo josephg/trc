@@ -79,6 +79,8 @@ pub struct Known {
     pub ints: [Ty; 8],
     /// Fns that stand for something: a call of a value, of a fn pointer, a copy or `Clone`.
     pub call_value: u32,
+    /// The same with what comes with a pointer to it.
+    pub call_unsized: u32,
     pub call_pointer: u32,
     pub clone: u32,
     /// What the body has for a constant parameter; and for the low and the high word of a wide one.
