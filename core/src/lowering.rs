@@ -160,7 +160,10 @@ impl<'g> Fx<'g> {
                 eprintln!("core: std {} {path}", why.words());
             }
             let says = format!("derust can't compile this yet: {}, in {path}", why.words());
-            if self.by_core(f, Some(&says)).is_err() {
+            if let Err(why) = self.by_core(f, Some(&says)) {
+                if g.core_tells == crate::opts::CoreTells::Counts {
+                    eprintln!("core: std stub {} {path}", why.words());
+                }
                 // Not even its parameters or its result can be told.
                 self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
                 self.dead = true;
