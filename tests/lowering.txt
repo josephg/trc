@@ -87,7 +87,6 @@ COMPILE-FAIL tests/run_bugs/capture_dead.rs
 COMPILE-FAIL tests/run_bugs/closure_behind_ref.rs
 COMPILE-FAIL tests/run_bugs/cond_literal.rs
 COMPILE-FAIL tests/run_bugs/converted_on_return.rs
-COMPILE-FAIL tests/run_bugs/deref_kept_behind_pointer.rs
 COMPILE-FAIL tests/run_bugs/far_associated_types.rs
 COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
 COMPILE-FAIL tests/run_bugs/for_output.rs
@@ -127,7 +126,6 @@ COMPILE-FAIL tests/run_gaps/let_else.rs
 COMPILE-FAIL tests/run_gaps/macros.rs
 COMPILE-FAIL tests/run_gaps/match_type_from_later_arm.rs
 COMPILE-FAIL tests/run_generics/04_paren_comma.rs
-COMPILE-FAIL tests/run_generics/block_conversions.rs
 COMPILE-FAIL tests/run_generics/bound_types.rs
 COMPILE-FAIL tests/run_generics/deref_past_return.rs
 COMPILE-FAIL tests/run_generics/opaque_scope.rs
@@ -185,10 +183,8 @@ FAIL tests/run/impls_for_closures.rs
 FAIL tests/run_async/dead.rs
 FAIL tests/run_bugs/alias_binds_lifetime.rs
 FAIL tests/run_bugs/assign_array.rs
-FAIL tests/run_bugs/closure_unsized_ways.rs
 FAIL tests/run_bugs/constant_forms.rs
 FAIL tests/run_bugs/constant_parts.rs
-FAIL tests/run_bugs/constant_written.rs
 FAIL tests/run_bugs/constructor_in_parentheses.rs
 FAIL tests/run_bugs/index_changes_base.rs
 FAIL tests/run_bugs/literals.rs
@@ -199,7 +195,6 @@ FAIL tests/run_bugs/number_and_unknown.rs
 FAIL tests/run_bugs/object_of_trait_with_opaque.rs
 FAIL tests/run_bugs/opaque_without_size_kept.rs
 FAIL tests/run_bugs/places_of_many_callers.rs
-FAIL tests/run_bugs/promoted_under_star.rs
 FAIL tests/run_bugs/transmute_captures.rs
 FAIL tests/run_bugs/unsized_tuple.rs
 FAIL tests/run_closures/10_many.rs
