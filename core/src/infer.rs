@@ -373,7 +373,7 @@ impl<'g> Fx<'g> {
     }
     pub(super) fn is_fat(&self, t: Ty) -> bool {
         if !t.is_local() {
-            return self.g.is_fat(self.as_made_for(t));
+            return self.g.is_fat(t);
         }
         if mods(t) >> 3 != 0 {
             return false;

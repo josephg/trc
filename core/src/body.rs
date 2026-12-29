@@ -358,8 +358,11 @@ impl<'g> Fx<'g> {
             self.c_vectors(ptys, fret, fun.sig - 1, false);
         }
         if self.thunk {
-            let pls = self.params(ptys, fret, fun.cabi);
-            return self.pass_on(f, ptys, pls);
+            let ptys: Vec<Ty> = ptys.iter().map(|ty| self.nz(self.as_made_for(*ty))).collect();
+            self.b.ret = self.nz(self.as_made_for(fret));
+            self.ret = self.b.ret;
+            let pls = self.params(&ptys, self.b.ret, fun.cabi);
+            return self.pass_on(f, &ptys, pls);
         }
         self.text_of_body(f);
         self.finish()
