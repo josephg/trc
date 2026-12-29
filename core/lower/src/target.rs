@@ -236,7 +236,8 @@ pub trait Target {
     /// Which `Fn` trait this method is of.
     fn call_by(&mut self, method: FnId) -> CallBy;
     fn is_mut(&mut self, pointer: Ty) -> bool;
-    /// Where two types that are the same struct, but for what it ends in, differ: the ends themselves. Of others, these.
+    /// Where two types that are the same struct, but for what it ends in, differ: the ends themselves. Of others,
+    /// these.
     fn ends(&mut self, sized: Ty, unsized_: Ty) -> (Ty, Ty);
     /// `dyn Trait` itself, not what ends in it.
     fn is_object(&mut self, ty: Ty) -> bool;

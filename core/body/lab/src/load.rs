@@ -579,7 +579,8 @@ fn fill(
             Const {
                 ty: scheme(&w, ty),
                 generics,
-                is_static: kind != 'c',
+                is_static: kind != 'c', // The data don't say which are `mut`.
+                is_mut: kind != 'c',
                 container,
                 within: None,
                 unstable: None,

@@ -95,6 +95,13 @@ impl<'w, W: Door> Check<'_, 'w, W> {
     /// the part: at a field of an enum, which is there if the `match` has found the variant, and at `[i]`. So many
     /// steps from the end of `pl` are left for it.
     pub fn constant_field(&mut self, pl: Pl, tok: u32) -> Option<(ConstIx, u32)> {
+        if pl.len == 0 {
+            return None;
+        }
+        self.constant_held(pl, tok)
+    }
+    /// The same, also for all of the temporary. It keeps its value, as somebody may still write to it.
+    pub fn constant_held(&mut self, pl: Pl, tok: u32) -> Option<(ConstIx, u32)> {
         let held = self.s.holds[pl.local.index()];
         if held == Operand::NOTHING {
             return None;
@@ -217,7 +224,8 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         }
         // `union_end` says what it holds: the one field that was written.
         let ty = self.s.out.locals[local.index()].ty;
-        if self.s.loose[local.index()] && matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_union)
+        if self.s.loose[local.index()]
+            && matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_union)
         {
             self.constant_of(held, &mut Vec::new())?;
             return Err(Not::Told(Missing::UnionInConstant));

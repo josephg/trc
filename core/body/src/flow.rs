@@ -131,7 +131,9 @@ impl<W: Door> Check<'_, '_, W> {
             if is_wild && let Is::Op(_) = val.is {
                 self.discard(val);
             } else {
-                self.tell_place(&val, if is_wild { Tell::Mention } else { Tell::Look });
+                if is_wild {
+                    self.tell_place(&val, Tell::Mention)
+                }
                 let pl = if is_wild {
                     if let Is::Place(pl) = val.is {
                         self.forget_mention(pl.local);
@@ -142,6 +144,9 @@ impl<W: Door> Check<'_, '_, W> {
                 } else {
                     self.place(val, hold)
                 };
+                if !is_wild {
+                    self.tell_look(val.first, pl)
+                }
                 let from = self.s.f.sched.len();
                 self.bind_sure(pat, Val { is: Is::Place(pl), ..val }, of);
                 self.take_out(from);
@@ -153,7 +158,13 @@ impl<W: Door> Check<'_, '_, W> {
     /// `let _ = x;` does nothing with it: a closure does not take `x` for that, nor does it count for the order of what
     /// it takes.
     fn forget_mention(&mut self, local: LocalId) {
-        if !self.s.f.uses.iter().any(|used| self.s.out.places[used.place.index()].local == local) {
+        if !self
+            .s
+            .f
+            .uses
+            .iter()
+            .any(|used| self.s.out.places[used.place.index()].local == local)
+        {
             self.s.f.mentions.retain(|known| *known != local)
         }
     }
@@ -182,8 +193,8 @@ impl<W: Door> Check<'_, '_, W> {
     /// temporary that lives as long as the variables.
     pub fn let_test(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>, before: Level) -> LetElse {
         let names = self.names_len();
-        self.tell_place(&val, Tell::Look);
         let pl = self.place(val, hold);
+        self.tell_look(val.first, pl);
         self.type_pattern(pat, val.ty, PatOf::Other);
         // The names are not there in the `else`.
         let bound = self.pattern_names(pat);
@@ -238,8 +249,8 @@ impl<W: Door> Check<'_, '_, W> {
         self.unless(op, fail);
     }
     pub fn cond_let(&mut self, c: &mut Cond, pat: PatId, val: Val) {
-        self.tell_place(&val, Tell::Look);
         let pl = self.place(val, None);
+        self.tell_look(val.first, pl);
         self.type_pattern(pat, val.ty, PatOf::Other);
         let fail = self.fail_label(c);
         self.test(pat, pl, fail, &mut None, &[]);
@@ -277,8 +288,8 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = self.settle_if_open(scrut.ty);
         let outer = self.s.f.diverges;
         let tok = self.s.tape.tok(scrut.first).at;
-        self.tell_place(&scrut, Tell::Look);
         let pl = self.place(scrut, None);
+        self.tell_look(scrut.first, pl);
         if empty {
             let place = self.place_id(pl);
             self.note_use(pl, place, How::Read);
@@ -808,7 +819,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    pub fn begin_closure(&mut self, id: ClosureId, is_move: bool, want: Want) {
+    pub fn begin_closure(&mut self, id: ClosureId, first: u32, is_move: bool, want: Want) {
         let expected = self.expected_sig(want);
         if let Some(kind) = expected.kind {
             self.closure_kind(id, kind)
@@ -817,6 +828,7 @@ impl<W: Door> Check<'_, '_, W> {
         let live = self.s.f.live;
         let mut f = self.s.new_fn(id);
         (f.live, f.is_move) = (live, is_move);
+        f.code.begins = self.place_of(first);
         self.s.outer.push(std::mem::replace(&mut self.s.f, f));
         self.s.closure_names.push(self.names_len());
         self.open_scope();

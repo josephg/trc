@@ -410,7 +410,14 @@ impl<W: Door> Check<'_, '_, W> {
     }
     pub fn pattern_items(&mut self, is_tuple: bool, all: &[PatId], at: u32) -> PatId {
         let subs = self.s.pats.add_list(all);
-        self.pat_node(if is_tuple { Pat::Tuple { subs } } else { Pat::Slice { subs } }, at)
+        self.pat_node(
+            if is_tuple {
+                Pat::Tuple { subs }
+            } else {
+                Pat::Slice { subs }
+            },
+            at,
+        )
     }
     /// A path, with what stands behind it in parentheses.
     pub fn pattern_ctor(&mut self, path: Path0, subs: Option<&[PatId]>, at: u32) -> PatId {
@@ -676,6 +683,8 @@ impl<W: Door> Check<'_, '_, W> {
             }
             None => {
                 let local = self.new_local(local_ty, Some(name.sym));
+                let of = &mut self.s.out.locals[local.index()];
+                (of.mutable, of.at) = (mutable, name.at);
                 bound.push(Bound { tok: name, local, here: true });
                 local
             }
@@ -732,7 +741,11 @@ impl<W: Door> Check<'_, '_, W> {
             // A field that is not there hides that others are missing.
             let unknown = all.iter().any(|sub| !matches!(self.s.pats[*sub].field, PatField::At(_)));
             // Of a union one field is read, which is as much as there is.
-            let is_whole = if item.is_union { all.len() == 1 } else { rest || !seen.contains(&false) };
+            let is_whole = if item.is_union {
+                all.len() == 1
+            } else {
+                rest || !seen.contains(&false)
+            };
             if !is_whole && !unknown {
                 self.error_at(Wrong::PatternLeavesOutField, tok)
             }
@@ -1316,6 +1329,11 @@ impl<W: Door> Check<'_, '_, W> {
         let PatNode { pat, ty, .. } = self.s.pats[n];
         match pat {
             Pat::Bind { sub, local, how, .. } => {
+                // rustc: what is within goes first, so that `a @ B { b, .. }` may copy `b` and then move the whole.
+                let first = locals.len();
+                if let Some(sub) = sub {
+                    self.bind_in(sub, pl, when, or, locals)
+                }
                 let late = how.is_none() && self.sol.is_copy(ty) != Tri::Yes;
                 let val = self.val(ty, Is::Place(pl));
                 match when {
@@ -1340,6 +1358,8 @@ impl<W: Door> Check<'_, '_, W> {
                     }
                     When::After if !late => {}
                     _ => {
+                        // What is named there is the variable of the pattern, not a value.
+                        let known = self.s.out.spots.len();
                         let val = match how {
                             None if matches!(
                                 self.s.out.projs[..(pl.from + pl.len) as usize].last(),
@@ -1353,13 +1373,11 @@ impl<W: Door> Check<'_, '_, W> {
                             None => val,
                         };
                         self.store_new(local, val);
+                        self.bound_at(known, n);
                         if !locals.contains(&local) {
-                            locals.push(local)
+                            locals.insert(first, local)
                         }
                     }
-                }
-                if let Some(sub) = sub {
-                    self.bind_in(sub, pl, when, or, locals)
                 }
             }
             Pat::Ref { sub, .. } => {
@@ -1404,6 +1422,11 @@ impl<W: Door> Check<'_, '_, W> {
             }
             _ => {}
         }
+    }
+    /// The places told since then are used by this pattern.
+    fn bound_at(&mut self, since: usize, n: PatId) {
+        let tok = self.s.pats[n].tok;
+        self.s.out.spots[since..].iter_mut().for_each(|spot| spot.1 = tok)
     }
     /// `rest @ ..` of an array, by value: its elements one by one, as no place has just them.
     fn elements_of(&mut self, pl: Pl, ty: Ty) -> Val {
@@ -1451,6 +1474,7 @@ impl<W: Door> Check<'_, '_, W> {
             if self.s.f.live {
                 self.goto(on);
                 self.put(fail);
+                self.emit_unreachable();
                 self.s.f.live = false;
                 self.put(on);
             }

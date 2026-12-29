@@ -14,7 +14,7 @@ use crate::world::World;
 use derust_body::code::*;
 use derust_body::door::Door;
 use derust_body::token::Kind;
-use derust_body::told::{LiveScope, Tell};
+use derust_body::told::{LiveScope, Tell, Tells};
 use derust_body::types::{kind, Ty, TyKind};
 use derust_body::Worker;
 use derust_traits::term::Kind as TermKind;
@@ -202,7 +202,7 @@ impl Reader<'_> {
             }
             Op::Closure => {
                 let mut loans = Vec::new();
-                for Capture { place, by } in self.code.fns[a as usize].captures.clone() {
+                for Capture { place, by, .. } in self.code.fns[a as usize].captures.clone() {
                     let Some(text) = self.place_at(place) else { continue };
                     match by {
                         By::Ref => loans.push(self.lend("", text, lines)),
@@ -358,7 +358,7 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
                         lines.push(format!("end {name}"))
                     }
                 }
-                Tell::Look(place) => lines.extend(reader.place(*place).map(|place| format!("look {place}"))),
+                Tell::Look(place, _) => lines.extend(reader.place(*place).map(|place| format!("look {place}"))),
                 Tell::Mention(place) => lines.extend(reader.place(*place).map(|place| format!("mention {place}"))),
                 Tell::Read(place) => lines.extend(reader.place(*place).map(|place| format!("read {place}"))),
                 Tell::Typed(local, ty) => {
@@ -548,7 +548,7 @@ pub fn compare(mut world: World, files: &[String]) -> bool {
     replace_bodies(&mut world, &files[0]);
     let (world, files) = (&world, &files[1..]);
     let mut worker = Worker::new(world);
-    worker.tell(true);
+    worker.tell(Tells::All);
     let (mut compared, mut wrong) = (0, 0);
     for (n, file) in files.iter().enumerate() {
         for program in file.split("\n= ").skip(1) {
@@ -582,7 +582,7 @@ pub fn compare(mut world: World, files: &[String]) -> bool {
 /// so many there have to be.
 pub fn compare_written(world: &World, said: &[Said], least: usize) -> bool {
     let mut worker = Worker::new(world);
-    worker.tell(true);
+    worker.tell(Tells::All);
     let terms = Terms::new(world.global());
     let (mut compared, mut with_name, mut wrong) = (0, 0, 0);
     for (body, said) in world.bodies().zip(said) {

@@ -1,9 +1,11 @@
 //! What an answer says about lifetimes. `Asker::rules_of` works it out.
 use crate::{
     solve::{Relation, RelationKind},
+    tables::Held,
     term::*,
     terms::Terms,
 };
+use derust_holding::holds;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// A side of a relation between lifetimes.
@@ -17,6 +19,7 @@ pub enum Side {
     /// A parameter or an associated or opaque type as a whole.
     Type(Term),
 }
+holds! { impl<T: From<Held>> Holds<T> for enum Side { At(place), Static, Named(number), Type(term) } }
 
 impl Side {
     /// What a term is by itself, wherever it stands.
@@ -33,17 +36,7 @@ impl Side {
 /// The first lives at least as long as the second.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct Rule(pub Side, pub Side);
-
-impl Rule {
-    /// The types that it names.
-    pub fn each_term(&self, f: &mut impl FnMut(Term)) {
-        for side in [self.0, self.1] {
-            if let Side::Type(term) = side {
-                f(term);
-            }
-        }
-    }
-}
+holds! { impl<T: From<Held>> Holds<T> for struct Rule(longer, shorter) }
 
 /// Everything that follows between the sides that `sides` names, from relations over any lifetimes.
 pub fn rules_from(relations: &[Relation], sides: impl Fn(Term) -> Vec<Side>) -> Box<[Rule]> {

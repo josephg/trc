@@ -7,6 +7,7 @@ name = "derust"
 version = "0.1.0"
 dependencies = [
  "derust-body",
+ "derust-borrows",
  "derust-lower",
  "derust-plan",
  "derust-traits",
@@ -27,9 +28,18 @@ name = "derust-body-lab"
 version = "0.1.0"
 dependencies = [
  "derust-body",
+ "derust-borrows",
  "derust-traits",
  "derust-traits-world",
  "rustc-hash",
+]
+
+[[package]]
+name = "derust-borrows"
+version = "0.1.0"
+dependencies = [
+ "derust-body",
+ "derust-traits",
 ]
 
 [[package]]
@@ -74,6 +84,7 @@ dependencies = [
 name = "derust-traits"
 version = "0.1.0"
 dependencies = [
+ "derust-holding",
  "hashbrown",
  "rustc-hash",
 ]
@@ -83,6 +94,7 @@ name = "derust-traits-edits"
 version = "0.1.0"
 dependencies = [
  "derust-facts",
+ "derust-holding",
  "derust-traits",
  "derust-traits-world",
  "rustc-hash",

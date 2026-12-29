@@ -3,14 +3,17 @@
 # constants; the chains were then cut out of both texts, and 22,461 of 22,463 bodies were the same, the other two but for a field of a `Nop`. With the solver of core/traits all were the same as with the lab's.
 # On 29 December the data became those of `dump.sh`, whose items have other numbers. On the same data (two_builds.sh) only 33 bodies of `time`
 # changed, and all of them are right now: they call the trait's method, not the unstable one of core.
-bstr@1.12.1 bd92c2cbd7a3db7a
-hashbrown@0.17.2 8cfadcd488e7735b
-serde_json@1.0.157 6ad27b840fb3042b
-itertools@0.15.0 caae52a3b5b8a320
-time@0.3.55 de8ba9ff31a26bcd
-rayon@1.12.0 3742d2139afcbf88
-clap_builder@4.6.7 5a3cd7717f5b67dc
-serde_core@1.0.230 da71459c54659d8c
-regex_automata@0.4.19 c221ca0fe9320068
-syn@3.0.12 0aa33d901d592a5c
-tokio@1.54.1 b7427bbcc8fa78e9
+# Then 453 bodies changed for the borrow checker: ranges in the index of an array take the array's impl (all of them that rustc says are right since
+# then), `a && b && c` is one chain, the temporary behind `*f()` has the type of what `f` gives, a `&mut` that is cast to an open pointer is lent on, and
+# a `let` with alternatives ends in `Unreachable`. The programs of core-lower ran on them.
+bstr@1.12.1 d2cbaf993de9c52b
+hashbrown@0.17.2 1717d35f84225282
+serde_json@1.0.157 8bdf096fa2d67372
+itertools@0.15.0 3071649525938aaf
+time@0.3.55 ac282e1eef64d461
+rayon@1.12.0 fb6345d0b90ed236
+clap_builder@4.6.7 5bd9f959ac44d634
+serde_core@1.0.230 8f2cff291c262839
+regex_automata@0.4.19 17f91a9be4aea532
+syn@3.0.12 51303c53a718dc9a
+tokio@1.54.1 25b65251032cf1e1

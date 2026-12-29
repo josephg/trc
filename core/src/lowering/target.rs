@@ -238,7 +238,18 @@ impl Target for Asked<'_, '_> {
         } else {
             Tail::Slice
         };
-        let row = Row { ty: out(ty), form, class, tail, scalar, passing, laid, packed, drops: fx.nd(ty), count };
+        let row = Row {
+            ty: out(ty),
+            form,
+            class,
+            tail,
+            scalar,
+            passing,
+            laid,
+            packed,
+            drops: fx.nd(ty),
+            count,
+        };
         Ok(row)
     }
     fn inner(&mut self, ty: li::Ty) -> Asks<li::Ty> {

@@ -100,10 +100,13 @@ pub(super) fn taken(g: &G, b: &mut Body, x: &mut li::Body<InToday>) {
         Some(g.place_of_method(*args.first()?, CallBy::of_tag(*args.get(2)?)?))
     };
     // Only of a call does the first operand say what is called.
-    let told = x.told.iter().map(|at| match (at.kind == pn::MAY).then(|| as_method(at.inst)).flatten() {
-        Some(tok) => At { i: at.inst, tok, kind: pn::MAY | crate::places::HERE },
-        None => At { i: at.inst, tok: at.token, kind: at.kind },
-    });
+    let told = x
+        .told
+        .iter()
+        .map(|at| match (at.kind == pn::MAY).then(|| as_method(at.inst)).flatten() {
+            Some(tok) => At { i: at.inst, tok, kind: pn::MAY | crate::places::HERE },
+            None => At { i: at.inst, tok: at.token, kind: at.kind },
+        });
     b.at = told.collect();
     swap(&mut b.due, &mut x.due);
     b.nodes = x

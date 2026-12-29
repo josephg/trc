@@ -6,6 +6,7 @@ description = "Edits of a project and what they do to answers about traits: whet
 publish = false
 
 [dependencies]
+derust-holding = { path = "../../holding" }
 derust-traits = { path = "..", features = ["trial"] }
 derust-traits-world = { path = "../world" }
 derust-facts = { path = "../../facts", features = ["trial"] }

@@ -34,6 +34,17 @@ id!(
     TellId,
 );
 
+/// How much a body tells.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Tells {
+    #[default]
+    Nothing,
+    /// Scopes, and what is looked at: enough to know whether each value is there.
+    Scopes,
+    /// Also types with the lifetimes that are written, for which their tokens are read once more.
+    All,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tell {
     Open(LiveScope),
@@ -43,8 +54,10 @@ pub enum Tell {
     End(LocalId),
     Taken(PlaceId),
     Label(LabelId),
-    /// A `match` or a pattern is about this place, so it has to be there. Nothing need be read of it.
-    Look(Place),
+    /// A `match` or a pattern is about this place, so it has to be there. Nothing need be read of it. With the place in
+    /// the text at which its value begins. In a closure also of a variable around it, which it need not capture for
+    /// this.
+    Look(Place, u32),
     /// `let _ = place;`: it is named, and may be gone.
     Mention(Place),
     /// `place;`, of a type that is `Copy`: it is read, for nothing.
@@ -113,6 +126,7 @@ impl Level {
 #[derive(Default)]
 pub struct Telling {
     on: bool,
+    types: bool,
     /// The scopes that are open.
     scopes: Vec<LiveScope>,
     count: u32,
@@ -124,12 +138,13 @@ pub struct Telling {
 }
 
 impl Telling {
-    pub fn clear(&mut self, on: bool) {
-        let Telling { on: is_on, scopes, count, lives, taken, list } = self;
+    pub fn clear(&mut self, tells: Tells) {
+        let Telling { on, types, scopes, count, lives, taken, list } = self;
         scopes.clear();
         lives.clear();
         list.clear();
-        (*is_on, *count, *taken) = (on, 0, None);
+        (*on, *types) = (tells != Tells::Nothing, tells == Tells::All);
+        (*count, *taken) = (0, None);
     }
 }
 
@@ -140,9 +155,9 @@ impl<W: Door> Check<'_, '_, W> {
         f.telling.list.push((f.code.insts.len() as u32, tell));
         f.events.push(What::Told(id));
     }
-    /// Does somebody want to know, and is this ever reached?
+    /// Does somebody want to know of written types, and is this ever reached?
     pub fn tells_here(&self) -> bool {
-        self.s.f.telling.on && self.s.f.live
+        self.s.f.telling.types && self.s.f.live
     }
     /// A variable has this type as it is written.
     pub fn tell_type(&mut self, local: LocalId, ty: Option<Ty>) {
@@ -159,7 +174,7 @@ impl<W: Door> Check<'_, '_, W> {
             Is::Op(op) => self.tell(Tell::Valued(op, ty)),
             Is::Place(Pl { local, from, len, .. }) => self.tell(Tell::ValuedAt(Place { local, from, len }, ty)),
             // What a reference leads to that has no place of its own.
-            Is::Behind(_) => {}
+            Is::Behind(..) => {}
         }
     }
     pub fn tell_stated(&mut self, ty: Option<Ty>) {
@@ -320,6 +335,27 @@ impl<W: Door> Check<'_, '_, W> {
             self.tell(Tell::Label(label))
         }
     }
+    /// The expression that begins with this token is used by this place.
+    pub fn tell_spot(&mut self, place: PlaceId, first: u32) {
+        if self.s.f.telling.on {
+            let first = self.place_of(first);
+            self.tell_spot_at(place, first)
+        }
+    }
+    /// The same by the place in the text.
+    pub fn tell_spot_at(&mut self, place: PlaceId, first: u32) {
+        if self.s.f.telling.on {
+            debug_assert!(self.s.out.spots.last().is_none_or(|last| last.0 < place));
+            self.s.out.spots.push((place, first))
+        }
+    }
+    /// The value that a pattern is about lies there now.
+    pub fn tell_look(&mut self, first: u32, pl: Pl) {
+        if self.s.f.telling.on && self.s.f.live {
+            let first = self.place_of(first);
+            self.tell(Tell::Look(Place { local: pl.local, from: pl.from, len: pl.len }, first))
+        }
+    }
     /// The value is a place, and nothing is done with it. Not told of a variable outside of the closure: that would
     /// have to be captured for it, which it is not.
     pub fn tell_place(&mut self, val: &Val, tell: impl FnOnce(Place) -> Tell) {
@@ -338,6 +374,9 @@ impl<W: Door> Check<'_, '_, W> {
 pub fn in_running_order(f: &FnCx) -> Vec<(u32, Tell)> {
     if f.telling.list.is_empty() {
         return Vec::new();
+    }
+    if f.moved.is_empty() {
+        return f.telling.list.clone();
     }
     // Instructions and events are counted together, so that pieces of code take along what was told in them.
     let whole = Position { inst: f.code.insts.len() as u32, event: f.events.len() as u32 };

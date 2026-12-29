@@ -132,7 +132,8 @@ fn fault(terms: &Terms, code: &Code, id: usize) -> Option<String> {
                                     return Some(format!("{local:?} is taken and does not live, at {n}"));
                                 }
                             }
-                            Tell::Look(place) | Tell::Mention(place) | Tell::Read(place) => {
+                            Tell::Look(place, _) if code.locals[place.local.index()].owner.index() != id => {}
+                            Tell::Look(place, _) | Tell::Mention(place) | Tell::Read(place) => {
                                 if !now.lives.contains_key(&place.local) {
                                     return Some(format!("{:?} is looked at and does not live, at {n}", place.local));
                                 }

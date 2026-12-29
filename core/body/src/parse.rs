@@ -366,7 +366,10 @@ impl<W: Door> Check<'_, '_, W> {
             Kind::Break => {
                 self.next();
                 let name = self.parse_label();
-                Node::Break { name, of: self.starts_expr().then(|| self.inside(|this| this.parse_expr(Tight::ANY))) }
+                Node::Break {
+                    name,
+                    of: self.starts_expr().then(|| self.inside(|this| this.parse_expr(Tight::ANY))),
+                }
             }
             Kind::Continue => {
                 self.next();

@@ -30,6 +30,10 @@ pub struct Local {
     /// Whose it is: `fns[owner]`. Its parameters come first, in order, and are the first locals of that owner.
     pub owner: ClosureId,
     pub name: Option<Symbol>,
+    /// Declared `mut`.
+    pub mutable: bool,
+    /// Where a variable is declared in the text.
+    pub at: u32,
 }
 
 /// A local and a way into it. A closure names a variable of the function around it by the same place as that function
@@ -54,6 +58,43 @@ pub enum Proj {
     At { index: u32, from_end: bool },
     /// `[a, rest @ .., b]`: without `from` elements in front and `to` at the end.
     Sub { from: u32, to: u32 },
+}
+
+/// What a step of a way into a variable starts from. A borrow checker hangs on this, not on the type itself.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Within {
+    /// A tuple, or a struct or enum without a `Drop` of its own.
+    Plain,
+    /// `&T`
+    Shared,
+    /// `&mut T`
+    Unique,
+    Raw {
+        mutable: bool,
+    },
+    Static {
+        mutable: bool,
+    },
+    Box,
+    HasDrop,
+    Union,
+    Array,
+    Slice,
+}
+
+/// The way of a place that is written, lent for writing or moved, where it is more than a variable. Only if
+/// `Worker::tell` asked for it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Way {
+    pub place: PlaceId,
+    /// Where it begins in `Code::steps`, which has one entry for each step.
+    pub steps: u32,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Step {
+    pub from: Within,
+    /// The type that it starts from. That behind the last step is not told.
+    pub of: Ty,
 }
 
 id_or_none!(
@@ -133,7 +174,7 @@ pub struct Inst {
     pub b: u32,
 }
 
-const _: () = assert!(size_of::<Inst>() == 16);
+const _: () = assert!(derust_traits::Generation::ARE_CHECKED || size_of::<Inst>() == 16);
 
 impl Inst {
     /// `flags` of `Op::Un`.
@@ -375,6 +416,8 @@ pub enum By {
 pub struct Capture {
     pub place: PlaceId,
     pub by: By,
+    /// `By::Move` of a type that is `Copy`: the variable is still there afterwards.
+    pub copies: bool,
 }
 
 /// How often and how a closure may be called, the most freely first.
@@ -401,6 +444,7 @@ impl FnCode {
             kind,
             closure,
             captures,
+            begins,
             signature,
             told,
         } = self;
@@ -414,7 +458,7 @@ impl FnCode {
         captures.clear();
         signature.clear();
         told.clear();
-        (*params, *kind, *closure) = (0, None, None);
+        (*params, *kind, *closure, *begins) = (0, None, None, 0);
     }
     /// How many drops only a flag can tell of.
     pub fn flags(&self) -> usize {
@@ -456,6 +500,8 @@ pub struct FnCode {
     /// Which closure it is, as `Body::closures` names it; none for the body itself.
     pub closure: Option<ClosureItem>,
     pub captures: Vec<Capture>,
+    /// The place in the text at which the closure begins.
+    pub begins: u32,
     /// The types in the closure's signature: parameters, then the result. Empty for the body itself.
     pub signature: Vec<Ty>,
     /// Scopes and places for a borrow checker, if `Worker::tell` asked for them. See `told.rs`.
@@ -476,6 +522,53 @@ pub struct Code {
     pub cases: Vec<(u128, LabelId)>,
     /// The type arguments of callees and constants: their `Tys` are ranges of this list.
     pub tys: Vec<Ty>,
+    /// By the number of the place.
+    pub ways: Vec<Way>,
+    /// By the number of the place: the place in the text at which the expression begins that is used, lent or assigned
+    /// to there. Only if `Worker::tell` asked for it.
+    pub spots: Vec<(PlaceId, u32)>,
+    pub steps: Vec<Step>,
+}
+impl Code {
+    /// All operands of an instruction, in the order in which they are read.
+    pub fn each_operand(&self, inst: &Inst, mut f: impl FnMut(Operand)) {
+        let Inst { op, n, a, b, .. } = *inst;
+        let mut list =
+            |from: u32, count: u32| self.lists[from as usize..][..count as usize].iter().for_each(|op| f(*op));
+        match op {
+            Op::Make => list(a, b),
+            Op::Call | Op::Format => list(a, n.into()),
+            Op::Use | Op::Un | Op::Cast | Op::Coerce | Op::Repeat | Op::Return | Op::Unless | Op::Switch => {
+                f(Operand::of_bits(a))
+            }
+            Op::Bin => {
+                f(Operand::of_bits(a));
+                f(Operand::of_bits(b))
+            }
+            Op::Bounds | Op::Store | Op::Join => f(Operand::of_bits(b)),
+            Op::Nop
+            | Op::Borrow
+            | Op::Closure
+            | Op::Variant
+            | Op::Len
+            | Op::Drop
+            | Op::Jump
+            | Op::Exit
+            | Op::Unreachable => {}
+        }
+    }
+    /// See `spots`.
+    pub fn spot(&self, place: PlaceId) -> Option<u32> {
+        let at = self.spots.binary_search_by_key(&place, |spot| spot.0).ok()?;
+        Some(self.spots[at].1)
+    }
+    /// See `Way`. Empty for a variable, and for places that have none.
+    pub fn way(&self, place: PlaceId) -> &[Step] {
+        match self.ways.binary_search_by_key(&place, |way| way.place) {
+            Ok(at) => &self.steps[self.ways[at].steps as usize..][..self.places[place.index()].len as usize],
+            Err(_) => &[],
+        }
+    }
 }
 
 /// An error, as data.

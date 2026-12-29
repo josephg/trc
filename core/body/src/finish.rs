@@ -11,7 +11,7 @@ use crate::problem::{Missing, Problem, Wrong};
 use crate::sem::compares;
 use crate::solve::Tri;
 use crate::token::Mark;
-use crate::told::Tell;
+use crate::told::{Tell, Tells};
 use crate::types::{Ty, TyKind, Tys, TysAt};
 
 /// What a closure takes for one use of a variable.
@@ -70,6 +70,9 @@ impl<W: Door> Check<'_, '_, W> {
         self.settle_drops();
         if self.is_refused() {
             return Some(self.refusal());
+        }
+        if self.s.tells != Tells::Nothing {
+            self.tell_ways()
         }
         self.close_types();
         for id in 0..self.s.done.len() {
@@ -247,7 +250,8 @@ impl<W: Door> Check<'_, '_, W> {
                     by => self.sol.ty.make_ref(by == By::Mut, ty),
                 });
                 let place = PlaceId::new(self.s.out.places.len() - 1);
-                captures.push(Capture { place, by });
+                let copies = by == By::Move && self.sol.is_copy(ty) == Tri::Yes;
+                captures.push(Capture { place, by, copies });
                 // For the function around, the closure's making is a use.
                 if self.s.out.locals[local.index()].owner != done.parent
                     && let Some(parent) = &mut self.s.done[done.parent.index()]
@@ -325,6 +329,14 @@ impl<W: Door> Check<'_, '_, W> {
         {
             way.truncate(at)
         }
+        // What a raw pointer leads to is not taken: the pointer is, and to change something behind it changes nothing
+        // in the closure.
+        if let Some(at) = (0..way.len())
+            .find(|at| way[*at] == Proj::Deref && matches!(self.sol.ty.kind(types[*at]), TyKind::Ptr { .. }))
+        {
+            way.truncate(at);
+            by = By::Ref
+        }
         // Behind a shared reference, parts make no difference.
         if let Some(at) = way.iter().rposition(|p| *p == Proj::Deref)
             && matches!(self.sol.ty.kind(types[at]), TyKind::Ref { mutable: false, .. })
@@ -366,7 +378,6 @@ impl<W: Door> Check<'_, '_, W> {
         for item in late.drain(..) {
             match item {
                 Late::Copy(late) => self.settle_copy(late),
-                Late::Forever(late) => self.settle_forever(late),
                 // Settled before, as types may follow from it.
                 Late::Cast(_) => {}
                 Late::Bin(late) => self.settle_operator(late),
@@ -385,19 +396,6 @@ impl<W: Door> Check<'_, '_, W> {
                 inst.a = Operand::copy(place).bits()
             }
         }
-    }
-
-    fn settle_forever(&mut self, late: LateForever) {
-        let LateForever { f, borrow, over, at, left, tok } = late;
-        if self.s.overs[over.index()].mutable {
-            return;
-        }
-        if left > 0 {
-            return self.error_at(Missing::ElementOfConstant, tok);
-        }
-        let ty = self.inst(f, borrow).ty;
-        let to = self.constant(ty, Const::Ref(at));
-        *self.inst(f, borrow) = Inst { a: to.bits(), ..Inst::of(Op::Use, ty) };
     }
 
     fn settle_operator(&mut self, late: LateBin) {
@@ -601,6 +599,79 @@ impl<W: Door> Check<'_, '_, W> {
                 }
             }
         }
+    }
+    /// Fills `Code::ways`.
+    fn tell_ways(&mut self) {
+        let mut found = Vec::new();
+        for done in self.s.done.iter().flatten() {
+            for inst in &done.code.insts {
+                match inst.op {
+                    Op::Store => found.push(PlaceId(inst.a)),
+                    Op::Borrow if !matches!(Borrow::of_byte(inst.flags), Some(Borrow::Shared | Borrow::RawConst)) => {
+                        found.push(PlaceId(inst.a))
+                    }
+                    _ => {}
+                }
+                self.s.out.each_operand(inst, |op| {
+                    if let View::Move(place) = op.view()
+                        && op != Operand::NOTHING
+                    {
+                        found.push(place)
+                    }
+                });
+            }
+            found.extend(done.code.captures.iter().filter(|c| c.by != By::Ref).map(|c| c.place));
+        }
+        // For parts of arrays, how long they are: also where they are only read.
+        let is_sub = |place: &&Place| {
+            place.len > 0 && matches!(self.s.out.projs[(place.from + place.len - 1) as usize], Proj::Sub { .. })
+        };
+        let subs = self.s.out.places.iter().enumerate().filter(|(_, place)| is_sub(place));
+        found.extend(subs.map(|(n, _)| PlaceId::new(n)));
+        found.retain(|place| self.s.out.places[place.index()].len > 0);
+        found.sort_unstable();
+        found.dedup();
+        for id in found {
+            let place = self.s.out.places[id.index()];
+            let steps = self.s.out.steps.len() as u32;
+            let mut of = self.s.out.locals[place.local.index()].ty;
+            for step in 0..place.len {
+                let proj = self.s.out.projs[(place.from + step) as usize];
+                let holds = self.s.holds[place.local.index()].view();
+                let from = match (self.sol.ty.kind(of), holds) {
+                    (TyKind::Ref { .. }, View::Const(at))
+                        if step == 0
+                            && let Some(mutable) = self.static_at(at) =>
+                    {
+                        Within::Static { mutable }
+                    }
+                    (TyKind::Ref { mutable: false, .. }, _) => Within::Shared,
+                    (TyKind::Ref { mutable: true, .. }, _) => Within::Unique,
+                    (TyKind::Ptr { mutable, .. }, _) => Within::Raw { mutable },
+                    (TyKind::Array(..), _) => Within::Array,
+                    (TyKind::Slice(_), _) => Within::Slice,
+                    (TyKind::Adt(..), _) if proj == Proj::Deref => Within::Box,
+                    (TyKind::Adt(adt, _), _) if self.sol.has_drop(adt) => Within::HasDrop,
+                    (TyKind::Adt(adt, _), _) if self.sol.adt(adt).is_union => Within::Union,
+                    _ => Within::Plain,
+                };
+                let ty = self.sol.ty.resolve(of);
+                self.s.out.steps.push(Step { from, of: ty });
+                if step + 1 < place.len {
+                    of = self.proj_ty(of, proj)
+                }
+            }
+            self.sol.s.fresh.clear();
+            self.s.out.ways.push(Way { place: id, steps })
+        }
+    }
+    /// Is this constant the address of a static, and may that be changed?
+    pub fn static_at(&mut self, at: ConstIx) -> Option<bool> {
+        let Const::Item(id, _) = self.s.out.consts[at.index()].1 else {
+            return None;
+        };
+        let item = self.sol.const_(id);
+        item.is_static.then_some(item.is_mut)
     }
     fn close_args(&mut self, args: Tys) -> Tys {
         let at = self.s.out.tys.len() as u32;

@@ -1,6 +1,6 @@
 //! Writing instructions: values, places, scopes, labels, and what is noted for later.
 
-use crate::check::{Check, Late, LateCopy, LateForever, Sides};
+use crate::check::{Check, Late, LateCopy, Sides};
 use crate::code::*;
 use crate::coerce::Adj;
 use crate::door::Door;
@@ -9,7 +9,6 @@ use crate::facts::Adjust;
 use crate::items::{Def, TraitId};
 use crate::paths::PathId;
 use crate::problem::Wrong;
-use crate::sem::ArrayBorrow;
 use crate::solve::Tri;
 use crate::told::{Level, TellId, Telling};
 use crate::types::{Ty, TyKind, Tys};
@@ -46,8 +45,8 @@ pub enum Is {
     Op(Operand),
     /// Nothing is written until its use is known.
     Place(Pl),
-    /// What this reference leads to.
-    Behind(Operand),
+    /// What this reference or raw pointer leads to, and its type.
+    Behind(Operand, Ty),
 }
 
 /// A place while it is read. Its projections are at the end of the list or shared with a longer one.
@@ -67,13 +66,12 @@ pub struct Over {
     callee: CalleeId,
     temp: LocalId,
     index: bool,
-    array: Option<ArrayBorrow>,
     /// The one before it on the way.
     before: Option<OverId>,
     fact: Fact,
     /// The fact of what is borrowed for it, for an index.
     borrowed: Fact,
-    pub mutable: bool,
+    mutable: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -272,6 +270,8 @@ pub struct FnCx {
     pub events: Vec<What>,
     pub moved: Vec<Moved>,
     pub uses: Vec<Use>,
+    /// Where `borrow_for_call` has lent a constant for ever, and the temporary that it lies in as well.
+    pub of_constants: Vec<(InstId, PlaceId)>,
     pub mentions: Vec<LocalId>,
     pub outer_paths: Vec<(LocalId, PathId)>,
     pub is_move: bool,
@@ -304,6 +304,7 @@ impl FnCx {
             events,
             moved,
             uses,
+            of_constants,
             mentions,
             outer_paths,
             is_move,
@@ -314,12 +315,13 @@ impl FnCx {
         sched.clear();
         marks.clear();
         passed_on.clear();
-        telling.clear(false);
+        telling.clear(crate::told::Tells::Nothing);
         labels.clear();
         breaks.clear();
         events.clear();
         moved.clear();
         uses.clear();
+        of_constants.clear();
         mentions.clear();
         outer_paths.clear();
         (*id, *parent, *live, *diverges, *moving, *is_move) = (ClosureId(0), ClosureId(0), false, false, false, false);
@@ -464,7 +466,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
     // Locals and places.
 
     pub fn new_local(&mut self, ty: Ty, name: Option<crate::token::Symbol>) -> LocalId {
-        self.s.out.locals.push(Local { ty, owner: self.s.f.id, name });
+        self.s
+            .out
+            .locals
+            .push(Local { ty, owner: self.s.f.id, name, mutable: false, at: 0 });
         self.s.path.push(None);
         self.s.loose.push(false);
         self.s.holds.push(Operand::NOTHING);
@@ -592,10 +597,11 @@ impl<'w, W: Door> Check<'w, '_, W> {
     pub fn use_val(&mut self, val: Val) -> Operand {
         let pl = match val.is {
             Is::Op(op) => return op,
-            Is::Behind(_) => self.place(val, None),
+            Is::Behind(..) => self.place(val, None),
             Is::Place(pl) => pl,
         };
         let place = self.place_id(pl);
+        self.tell_spot(place, val.first);
         self.note_use(pl, place, How::Value(val.ty));
         match self.sol.is_copy(val.ty) {
             Tri::Yes => Operand::copy(place),
@@ -647,8 +653,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 }
                 pl
             }
-            Is::Behind(op) => {
-                let ty = self.sol.ty.make_ref(false, val.ty);
+            Is::Behind(op, ty) => {
                 let local = self.new_local(ty, None);
                 self.begin_life(local, hold);
                 let place = self.place_id(Pl::of(local));
@@ -669,7 +674,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             self.sol.ty.make_ref(mutable, val.ty)
         };
         let is = match val.is {
-            Is::Behind(op) if !raw => Is::Op(op),
+            Is::Behind(op, ty) if !raw && (!mutable || self.leads_to_mut(op, ty)) => Is::Op(op),
             // Of `&mut`, only the empty array lives for ever.
             Is::Op(op)
                 if (!mutable
@@ -686,7 +691,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                     let whole = self.s.out.consts[at.index()].0;
                     let to_whole = self.sol.ty.make_ref(false, whole);
                     let op = self.constant(to_whole, Const::Ref(at));
-                    let mut within = self.place(Val { ty: whole, is: Is::Behind(op), ..val }, hold);
+                    let mut within = self.place(Val { ty: whole, is: Is::Behind(op, to_whole), ..val }, hold);
                     for i in pl.from + pl.len - left..pl.from + pl.len {
                         within = self.project(within, self.s.out.projs[i as usize])
                     }
@@ -695,62 +700,74 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 }
             }
             _ => {
+                let first = val.first;
                 let pl = self.place(val, hold);
-                Is::Op(Operand::result(self.borrow_place(pl, kind, ty)))
+                if mutable {
+                    self.for_writing(pl.over)
+                }
+                let place = self.place_id(pl);
+                self.tell_spot(place, first);
+                self.note_use(pl, place, if mutable { How::Mut } else { How::Read });
+                Is::Op(Operand::result(self.emit_borrow(kind, ty, place)))
             }
         };
         Val { ty, is, ..val }
     }
-    /// The instruction for it, also where the place is in a constant: `ty` is the type of the reference.
-    fn borrow_place(&mut self, pl: Pl, kind: Borrow, ty: Ty) -> Option<InstId> {
-        let mutable = !matches!(kind, Borrow::Shared | Borrow::RawConst);
-        if mutable {
-            self.for_writing(pl.over)
+    /// Whether what this pointer leads to may be changed. If not, that is an error of the borrow checker.
+    fn leads_to_mut(&mut self, op: Operand, ty: Ty) -> bool {
+        match (op.view(), self.sol.ty.kind(ty)) {
+            (View::Const(at), _) if let Some(mutable) = self.static_at(at) => mutable,
+            (_, TyKind::Ref { mutable, .. } | TyKind::Ptr { mutable, .. }) => mutable,
+            _ => true,
         }
-        let place = self.place_id(pl);
-        self.note_use(pl, place, if mutable { How::Mut } else { How::Read });
-        self.emit_borrow(kind, ty, place)
     }
-    /// `&` of what `deref` or `index` gets: it may turn out to be `&mut`. If not, one of a constant is changed late.
-    pub fn borrow_for_call(&mut self, pl: Pl, of: Ty) -> (Option<InstId>, Ty) {
-        self.flush_waits();
-        let ty = self.sol.ty.make_ref(false, of);
-        (self.borrow_place(pl, Borrow::Shared, ty), ty)
-    }
-
     /// The calls on the way to a place were `deref` and `index`; now they are `deref_mut` and `index_mut`.
     pub fn for_writing(&mut self, mut over: Option<OverId>) {
         while let Some(id) = over {
-            let Over { borrow, call, callee, temp, index, array, before, fact, borrowed, mutable } =
-                self.s.overs[id.index()];
+            let Over { borrow, call, callee, temp, index, before, fact, borrowed, mutable } = self.s.overs[id.index()];
             if mutable {
+                return;
+            }
+            let lang = self.sol.lang;
+            let of = if index { lang.index_mut } else { lang.deref_mut };
+            if let Callee::Fn { args, .. } = self.s.out.callees[callee.index()]
+                && self.sol.holds(of, args) == Tri::No
+            {
+                // rustc says nothing here: it is an error of the borrow checker that `&` leads there.
                 return;
             }
             // BACK: calls of `deref` and `index` that were written become `deref_mut` and `index_mut`, when the use of
             // the place is seen.
             self.s.overs[id.index()].mutable = true;
-            let lang = self.sol.lang;
-            let of = if index { lang.index_mut } else { lang.deref_mut };
             let id = self.sol.trait_fn(of, 0);
             if let Callee::Fn { id: was, args, .. } = self.s.out.callees[callee.index()] {
                 self.s.out.callees[callee.index()] = Callee::Fn { id, args, by: None };
                 debug_assert_ne!(was, id);
                 self.sol.s.callees.retain(|(_, c)| *c != callee);
-                // rustc says nothing here if there is no such impl: that is an error of the borrow checker.
-                if self.sol.holds(of, args) != Tri::No {
-                    self.need_trait(of, args, Some(callee))
-                }
+                self.need_trait(of, args, Some(callee))
             }
             if let Some(borrow) = borrow {
-                self.borrow_for_writing(borrow)
+                let of_constant = self.s.f.of_constants.iter().find(|(inst, _)| *inst == borrow).copied();
+                let borrow = borrow.index();
+                let insts = &mut self.s.f.code.insts;
+                if let Some((_, place)) = of_constant {
+                    insts[borrow] = Inst { a: place.0, b: 0, ..Inst::of(Op::Borrow, insts[borrow].ty) }
+                }
+                insts[borrow].flags = Borrow::Mut as u8;
+                let was = insts[borrow].ty;
+                let TyKind::Ref { to, .. } = self.sol.ty.kind(was) else {
+                    unreachable!("a borrow gives a reference")
+                };
+                self.s.f.code.insts[borrow].ty = self.sol.ty.make_ref(true, to);
+                let base = PlaceId(self.s.f.code.insts[borrow].a);
+                if let Some(at) = self.s.f.uses.iter().rposition(|u| u.place == base) {
+                    self.s.f.uses[at].how = How::Mut
+                }
             }
-            if let Some(ArrayBorrow { borrow, unsize, temp }) = array {
-                self.borrow_for_writing(borrow);
-                let ty = self.ref_for_writing(self.s.out.locals[temp.index()].ty);
-                self.s.out.locals[temp.index()].ty = ty;
-                self.s.f.code.insts[unsize.index()].ty = ty;
-            }
-            let ty = self.ref_for_writing(self.s.out.locals[temp.index()].ty);
+            let TyKind::Ref { to, .. } = self.sol.ty.kind(self.s.out.locals[temp.index()].ty) else {
+                unreachable!("it holds a reference")
+            };
+            let ty = self.sol.ty.make_ref(true, to);
             self.s.out.locals[temp.index()].ty = ty;
             if let Some(call) = call {
                 self.s.f.code.insts[call.index()].ty = ty
@@ -771,24 +788,39 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
     }
 
-    /// `&mut T` for `&T`.
-    fn ref_for_writing(&mut self, ty: Ty) -> Ty {
-        let TyKind::Ref { to, .. } = self.sol.ty.kind(ty) else {
-            unreachable!("it is a reference")
+    /// `&val` for a call of `deref` or `index`, which may turn out to be `&mut val`. Of a constant the `&` lives for
+    /// ever, but the `&mut` is of the temporary `pl` that the constant was put in: see `for_writing`.
+    pub fn borrow_for_call(&mut self, val: Val, pl: Pl, hold: Option<ScopeNo>) -> (InstId, Val) {
+        self.flush_waits();
+        // A temporary that holds a constant: what is lent is the constant.
+        let is_temp = pl.len == 0 && self.s.out.locals[pl.local.index()].name.is_none();
+        let by_ref = if is_temp && let Some((at, _)) = self.constant_held(pl, val.first) {
+            let ty = self.sol.ty.make_ref(false, val.ty);
+            let op = self.constant(ty, Const::Ref(at));
+            Val { ty, is: Is::Op(op), ..val }
+        } else {
+            self.borrow(val, Borrow::Shared, hold)
         };
-        self.sol.ty.make_ref(true, to)
-    }
-    /// This `&` becomes `&mut`.
-    fn borrow_for_writing(&mut self, borrow: InstId) {
-        let ty = self.ref_for_writing(self.s.f.code.insts[borrow.index()].ty);
-        let inst = &mut self.s.f.code.insts[borrow.index()];
-        (inst.flags, inst.ty) = (Borrow::Mut as u8, ty);
-        let base = PlaceId(inst.a);
-        if let Some(at) = self.s.f.uses.iter().rposition(|u| u.place == base) {
-            self.s.f.uses[at].how = How::Mut
+        let Is::Op(op) = by_ref.is else {
+            unreachable!("a borrow is a value")
+        };
+        let own = |this: &Self, inst: InstId| {
+            let place = this.s.out.places[this.s.f.code.insts[inst.index()].a as usize];
+            place.local == pl.local
+        };
+        match op.view() {
+            // In code that is never reached there is none.
+            View::Value(inst) if op == Operand::NOTHING || own(self, inst) => (inst, by_ref),
+            _ => {
+                let op = self.emit_use(by_ref.ty, op);
+                let inst = op.inst().expect("it is reached, or there was no operand");
+                let place = self.place_id(pl);
+                self.tell_spot(place, val.first);
+                self.s.f.of_constants.push((inst, place));
+                (inst, Val { is: Is::Op(op), ..by_ref })
+            }
         }
     }
-
     /// `*Deref::deref(&val)` or `*Index::index(&val, index)`; the operands of the index wait already.
     /// `borrowed`: what `&val` is, if it was written before.
     pub fn over_call(
@@ -796,7 +828,6 @@ impl<'w, W: Door> Check<'w, '_, W> {
         val: Val,
         index: Option<Ty>,
         borrowed: Option<(Option<InstId>, Option<OverId>, Fact)>,
-        array: Option<ArrayBorrow>,
         to: Ty,
         fact: Fact,
         hold: Option<ScopeNo>,
@@ -807,8 +838,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
             Some(done) => done,
             None => {
                 let pl = self.place(val, hold);
-                let (borrow, _) = self.borrow_for_call(pl, val.ty);
-                (borrow, pl.over, std::mem::replace(&mut self.over_base, Fact::None))
+                let (inst, _) = self.borrow_for_call(Val { is: Is::Place(pl), ..val }, pl, hold);
+                (Some(inst), pl.over, std::mem::replace(&mut self.over_base, Fact::None))
             }
         };
         let mut ops = vec![Operand::result(borrow)];
@@ -831,28 +862,18 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.begin_life(temp, hold.or_else(|| self.temps_of(self.scope())));
         let place = self.place_id(Pl::of(temp));
         self.emit_store(ty, place, Operand::result(call));
-        let over = OverId::new(self.s.overs.len());
-        // BACK: whether it stays `&` is seen at the use of the place. Then a constant is there for ever, as elsewhere.
-        if let Some(borrow) = array.map(|array| array.borrow).or(borrow)
-            && let Place { local, from, len } = self.s.out.places[self.s.f.code.insts[borrow.index()].a as usize]
-            && let Some((at, left)) = self.constant_field(Pl { local, from, len, over: None }, val.first)
-        {
-            let tok = self.here();
-            self.s.late.push(Late::Forever(LateForever { f: self.s.f.id, borrow, over, at, left, tok }))
-        }
         self.s.overs.push(Over {
             borrow,
             call,
             callee,
             temp,
             index: index.is_some(),
-            array,
             before,
             fact,
             borrowed: base,
             mutable: false,
         });
-        let pl = Pl { over: Some(over), ..Pl::of(temp) };
+        let pl = Pl { over: Some(OverId::new(self.s.overs.len() - 1)), ..Pl::of(temp) };
         let pl = self.project(pl, Proj::Deref);
         Val { ty: to, is: Is::Place(pl), ..val }
     }
@@ -874,10 +895,12 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let (to, over) = self.sol.deref(val.ty)?;
         self.flush();
         if over {
-            return Some(self.over_call(val, None, None, None, to, fact, hold));
+            return Some(self.over_call(val, None, None, to, fact, hold));
         }
         let is = match val.is {
-            Is::Op(op) if matches!(self.sol.ty.kind(val.ty), TyKind::Ref { .. } | TyKind::Ptr { .. }) => Is::Behind(op),
+            Is::Op(op) if matches!(self.sol.ty.kind(val.ty), TyKind::Ref { .. } | TyKind::Ptr { .. }) => {
+                Is::Behind(op, val.ty)
+            }
             _ => {
                 let pl = self.place(val, hold);
                 Is::Place(self.project(pl, Proj::Deref))
