@@ -40,6 +40,16 @@ pub struct PathArgs {
     pub by_type: bool,
 }
 
+/// Where the next name of a path is looked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Within {
+    /// It is the first.
+    Scope,
+    /// The first, behind a `::`.
+    Crates,
+    Module(ModuleId),
+}
+
 /// The function or constant of this name that a trait declares.
 fn item_named(of: &Trait, name: Symbol) -> Option<Member> {
     let function = of.fns.iter().find(|f| f.0 == name).map(|f| Member::Fn(f.1));
@@ -70,10 +80,14 @@ impl<W: Door> Check<'_, '_, W> {
         let end = self.behind_args();
         (self.s.tape.kind(end) == Kind::PathSep && self.s.tape.kind(end + 1) == Kind::Ident).then_some(end)
     }
-    fn lookup(&mut self, module: Option<ModuleId>, space: Space, name: Symbol) -> Option<Def> {
-        match module {
-            None => self.item_named(space, name),
-            Some(module) => self.sol.door.within(module, space, name),
+    fn lookup(&mut self, within: Within, space: Space, name: Tok) -> Option<Def> {
+        match within {
+            Within::Scope => self.item_named(space, name.sym),
+            Within::Crates => {
+                let scope = self.scope_id();
+                self.sol.door.name_of_crate(scope, name.at, space, name.sym)
+            }
+            Within::Module(module) => self.sol.door.within(module, space, name.sym),
         }
     }
 
@@ -83,8 +97,11 @@ impl<W: Door> Check<'_, '_, W> {
         if matches!(self.peek(), Kind::Lt | Kind::Shl) {
             return self.qualified_path();
         }
-        self.eat(Kind::PathSep);
-        let mut module = None;
+        let mut within = if self.eat(Kind::PathSep) {
+            Within::Crates
+        } else {
+            Within::Scope
+        };
         loop {
             let tok = self.tok();
             self.next();
@@ -97,33 +114,33 @@ impl<W: Door> Check<'_, '_, W> {
             let types = !last || self.s.tape.kind(behind) == Kind::OpenBrace && !self.no_struct;
             if last
                 && !types
-                && module.is_none()
+                && within == Within::Scope
                 && let Some(local) = self.local_named(tok)
             {
                 return Path0::Local(local);
             }
-            let mut def = self.lookup(module, if types { Space::Types } else { Space::Values }, tok.sym);
+            let mut def = self.lookup(within, if types { Space::Types } else { Space::Values }, tok);
             // A unit struct or variant before a block, or a name of a struct where a pattern stands.
             if def.is_none() && last {
-                def = self.lookup(module, if types { Space::Values } else { Space::Types }, tok.sym)
+                def = self.lookup(within, if types { Space::Values } else { Space::Types }, tok)
             }
             if last {
                 return self.last_of_path(def, start);
             }
-            if module.is_none()
-                && let Some(Def::Module(within)) = def
+            if within == Within::Scope
+                && let Some(Def::Module(module)) = def
             {
                 let behind = (self.peek_at(1) == Kind::Ident).then(|| self.s.tape.tok(self.at + 1).sym);
                 def = self
                     .sol
-                    .plain_type(within, tok.sym, behind)
+                    .plain_type(module, tok.sym, behind)
                     .map_or(def, |plain| Some(Def::Type(plain)));
             }
-            let Some(Def::Module(within)) = def else {
+            let Some(Def::Module(module)) = def else {
                 return self.path_within(def, start);
             };
             self.expect(Kind::PathSep);
-            module = Some(within);
+            within = Within::Module(module);
         }
     }
     /// `<T as Trait<..>>::name`, `<T>::name`

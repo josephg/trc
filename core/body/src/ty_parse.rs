@@ -521,11 +521,20 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let is_there = self.peek() == Kind::PathSep && self.peek_at(1) == Kind::Ident;
         is_there.then(|| self.tape.toks[self.at + 1].sym)
     }
-    fn path(&mut self) -> Res<Ty> {
-        self.eat(Kind::PathSep);
-        let first = self.tape.toks[self.at];
+    /// What the first name of a path is, `::` before it included. It is read.
+    fn first_of_path(&mut self) -> Option<Def> {
+        let is_of_crate = self.eat(Kind::PathSep);
+        let name = self.tape.toks[self.at];
         self.at += 1;
-        let mut def = self.ask(Space::Types, first.sym);
+        if is_of_crate {
+            self.sol.door.name_of_crate(self.scope, name.at, Space::Types, name.sym)
+        } else {
+            self.ask(Space::Types, name.sym)
+        }
+    }
+    fn path(&mut self) -> Res<Ty> {
+        let mut def = self.first_of_path();
+        let first = self.tape.toks[self.at - 1];
         if let Some(Def::Module(module)) = def
             && let Some(plain) = self.sol.plain_type(module, first.sym, self.name_behind())
         {
@@ -688,10 +697,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// associated types, each with the arguments of the trait that has it.
     #[allow(clippy::type_complexity)]
     pub fn trait_ref(&mut self, self_ty: Option<Ty>) -> Res<(TraitId, Vec<Ty>, Vec<(AssocId, Vec<Ty>, Ty)>)> {
-        self.eat(Kind::PathSep);
-        let name = self.tape.toks[self.at].sym;
-        self.at += 1;
-        let mut def = self.ask(Space::Types, name);
+        let mut def = self.first_of_path();
         while let Some(Def::Module(module)) = def {
             self.expect(Kind::PathSep)?;
             let name = self.tape.toks[self.at].sym;

@@ -290,6 +290,10 @@ impl Target for Asked<'_, '_> {
         let laid = self.fx.conc(ty);
         if laid {
             g.layout(ty);
+            // Nobody can tell where a field of an `extern` type is. Today's reader has the panic for that.
+            if g.no_size(ty) && g.thin_end(ty).is_some() {
+                return Err(Refused::Unsized);
+            }
         }
         let offset = |n: u32| if laid { g.field_off(ty, n) as u32 } else { 0 };
         if let Some(Tk::Tuple(..)) = g.itself(ty) {

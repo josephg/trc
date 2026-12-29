@@ -910,11 +910,7 @@ fn shows(text: &str, lang: &Lang) -> Vec<Shows> {
         let is_align = |c: Option<char>| matches!(c, Some('<' | '^' | '>'));
         let mut chars = how.chars();
         let fill = chars.next().map_or(0, char::len_utf8);
-        let how = if is_align(chars.next()) {
-            &how[fill + 1..]
-        } else {
-            how
-        };
+        let how = if is_align(chars.next()) { &how[fill + 1..] } else { how };
         let Some(end) = how.find('}') else { break };
         rest = &how[end + 1..];
         let mut how = &how[..end];

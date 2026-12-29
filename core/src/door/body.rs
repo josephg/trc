@@ -268,6 +268,10 @@ impl Door for G {
         }
         self.body_def(self.first(scope.module, sym, ns), space)
     }
+    fn name_of_crate(&self, from: bi::ScopeId, at: u32, space: Space, name: Symbol) -> Option<BodyDef> {
+        let module = self.entered(bi::BodyId(from.0)).module;
+        self.body_def(self.colons(module, at, tokens::old(name)?, space as usize), space)
+    }
     fn within(&self, module: ModuleId, space: Space, name: Symbol) -> Option<BodyDef> {
         let sym = tokens::old(name)?;
         let m = ModId::at(module.0);

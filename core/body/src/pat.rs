@@ -49,6 +49,8 @@ pub enum Pat {
     Ctor {
         adt: AdtId,
         variant: u32,
+        /// The type arguments that were written with it.
+        args: Option<Tys>,
         subs: PatList,
         named: bool,
         rest: bool,
@@ -512,8 +514,8 @@ impl<W: Door> Check<'_, '_, W> {
     /// `subs`: what stands behind the path, `(named, subs, rest)`.
     fn pat_of_path(&mut self, path: Path0, subs: Option<(bool, PatList, bool)>, start: u32, single: bool) -> PatId {
         let pat = match path {
-            Path0::Def(Def::Variant(adt, variant), _) => Some((adt, variant)),
-            Path0::Def(Def::Adt(adt), _) if !self.sol.adt(adt).is_enum => Some((adt, 0)),
+            Path0::Def(Def::Variant(adt, variant), args) => Some((adt, variant, args)),
+            Path0::Def(Def::Adt(adt), args) if !self.sol.adt(adt).is_enum => Some((adt, 0, args)),
             Path0::Def(Def::Const(id), _) if subs.is_none() => return self.pat_node(Pat::Const(id, Tys::NONE), start),
             Path0::Member { self_ty, of, name, .. }
                 if subs.is_none()
@@ -544,7 +546,7 @@ impl<W: Door> Check<'_, '_, W> {
                 None
             }
         };
-        let Some((adt, variant)) = pat else {
+        let Some((adt, variant, args)) = pat else {
             // The names in it are bound all the same, to avoid errors that only follow.
             let subs = subs.map_or(PatList::default(), |s| s.1);
             let node = self.pat_node(Pat::Tuple { subs }, start);
@@ -574,7 +576,9 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.pats[node].broken = true;
             return node;
         }
-        self.pat_node(Pat::Ctor { adt, variant, subs, named, rest }, start)
+        let generics = &self.sol.adt(adt).generics;
+        let args = args.of_type.or_else(|| args.own.map(|own| self.args_at(own, generics, 0)));
+        self.pat_node(Pat::Ctor { adt, variant, args, subs, named, rest }, start)
     }
 
     fn has_member(&mut self, _: Ty, _: Tok) -> bool {
@@ -725,11 +729,11 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     fn type_ctor(&mut self, n: PatId, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
-        let PatNode { pat: Pat::Ctor { adt, variant, subs, named, rest }, tok, .. } = self.s.pats[n] else {
+        let PatNode { pat: Pat::Ctor { adt, variant, args, subs, named, rest }, tok, .. } = self.s.pats[n] else {
             unreachable!("only for these")
         };
         let item = self.sol.adt(adt);
-        let args = self.sol.ty.vars_for(&item.generics.kinds);
+        let args = args.unwrap_or_else(|| self.sol.ty.vars_for(&item.generics.kinds));
         let whole = self.sol.ty.make(TyKind::Adt(adt, args));
         let fits = self.sol.ty.try_unify(whole, ty);
         if !fits {

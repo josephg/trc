@@ -24,6 +24,10 @@ pub trait Door: Items {
     }
     /// What a name means in this scope and those around it, but for variables.
     fn name(&self, from: ScopeId, space: Space, name: Symbol) -> Option<Def>;
+    /// What `::name` means there, a crate or until edition 2018 an item of this one. `at`: the place of the name.
+    fn name_of_crate(&self, from: ScopeId, _at: u32, space: Space, name: Symbol) -> Option<Def> {
+        Door::name(self, from, space, name)
+    }
     /// What `module::name` means.
     fn within(&self, module: ModuleId, space: Space, name: Symbol) -> Option<Def>;
     /// Is what only `module` and those in it may see visible in this scope?
@@ -95,6 +99,7 @@ pub enum Defaults {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Question {
     Name(ScopeId, Space, Symbol),
+    NameOfCrate(ScopeId, Space, Symbol),
     Within(ModuleId, Space, Symbol),
     TraitsWith(ScopeId, Symbol),
     Inherent(Head, Symbol),
@@ -246,6 +251,7 @@ impl<'w, W: Door> Noted<'w, W> {
             Question::TraitsWith(scope, name) if self.scope == Some(scope) => self.traits_with.first(name.0),
             Question::Inherent(head, name) => self.first_inherent(head, name),
             Question::Name(..)
+            | Question::NameOfCrate(..)
             | Question::Within(..)
             | Question::TraitsWith(..)
             | Question::Qualities(_)
@@ -276,6 +282,10 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn name(&mut self, from: ScopeId, space: Space, name: Symbol) -> Option<Def> {
         self.note(Question::Name(from, space, name));
         Door::name(self.door, from, space, name)
+    }
+    pub fn name_of_crate(&mut self, from: ScopeId, at: u32, space: Space, name: Symbol) -> Option<Def> {
+        self.note(Question::NameOfCrate(from, space, name));
+        Door::name_of_crate(self.door, from, at, space, name)
     }
     pub fn within(&mut self, module: ModuleId, space: Space, name: Symbol) -> Option<Def> {
         self.note(Question::Within(module, space, name));
