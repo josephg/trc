@@ -3,7 +3,7 @@
 //! give a value that the enum has? A check that fails ends the program.
 
 use crate::ir::{told, Op as Out, Ref, Ty};
-use crate::lower::{wrapped, Pass, Res};
+use crate::lower::{wrapped, Pass, Res, FLOAT};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{RowId, Tail};
 use crate::target::{Tags, Target, Unary};
@@ -162,7 +162,8 @@ impl<T: Target> Pass<'_, T> {
     }
     /// The bits of a scalar as one of another type, both with their kinds.
     pub fn recast(&mut self, r: Ref, from: (Ty, u8), to: (Ty, u8)) -> Ref {
-        if from.1 == to.1 {
+        // All that has 8 bytes fills a register, whatever it is: an address stays one, which constants rely on.
+        if from.1 == to.1 || (from.1 | to.1) & FLOAT == 0 && from.1 & to.1 & 3 == 3 {
             return r;
         }
         match self.w.known(r) {

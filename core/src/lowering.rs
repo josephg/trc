@@ -23,6 +23,8 @@ mod assembly;
 mod closures;
 #[path = "lowering/constness.rs"]
 mod constness;
+#[path = "lowering/destructors.rs"]
+mod destructors;
 #[path = "lowering/form.rs"]
 mod form;
 #[path = "lowering/made.rs"]

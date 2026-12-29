@@ -132,14 +132,22 @@ fn tree(value: Place, deep: u32) -> Value {
     }
     if mods(ty) != 0 {
         let (kind, to) = g.deref(ty);
-        let Some((x, at)) = value.address(0).filter(|_| kind == REF) else { return Value::Other };
-        let behind = Place { g, ob: g.ob(x as usize), at, ty: to };
+        let behind = match value.address(0) {
+            _ if kind != REF => return Value::Other,
+            Some((x, at)) => Place { g, ob: g.ob(x as usize), at, ty: to },
+            // Any number will do for what has no bytes.
+            None if !g.no_size(to) && g.layout(to).size == 0 => Place::nowhere(g, to),
+            None => return Value::Other,
+        };
         return Value::One(vec![match g.kind(to) {
             _ if to == t::STR => return Value::Other,
             Tk::Slice(el) if mods(to) == 0 => elements(behind, value.word(g.pw, g.pw) as u32, el),
             _ if g.no_size(to) => return Value::Other,
             _ => tree(behind, deep + 1),
         }]);
+    }
+    if ty == t::UNIT {
+        return Value::One(vec![]);
     }
     if wide::is_wide(ty) {
         let bits = wide_at(value);

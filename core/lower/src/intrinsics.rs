@@ -323,10 +323,8 @@ impl<T: Target> Pass<'_, T> {
                     Way::One(r)
                 } else if (from.scalar ^ row.scalar) & crate::lower::FLOAT != 0 {
                     Way::One(self.w.one(Out::BITS, row.ty, r, 0))
-                } else if let Some(n) = self.w.known(r) {
-                    Way::One(self.w.number(crate::lower::wrapped(n, row.scalar)))
                 } else {
-                    Way::One(self.w.one(Out::CAST, row.ty, r, from.ty.0))
+                    Way::One(self.recast(r, (from.ty, from.scalar), (row.ty, row.scalar)))
                 }
             }
             // A number of 128 bits is two words, but none that are passed on so.
