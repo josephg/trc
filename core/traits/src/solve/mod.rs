@@ -271,6 +271,9 @@ pub struct Asker<'w, I> {
     pub sees: Option<&'w Crates>,
     /// Opaque types and coroutines that the body defines.
     pub own: Vec<Own>,
+    /// Opaque types to which the body gives the hidden one, as calls of its own function name them, each with the
+    /// variable for what is behind it.
+    pub hidden: Vec<(Term, Term)>,
     /// When impls are compared: the crate that asks.
     here: Option<CrateId>,
 
@@ -319,6 +322,7 @@ impl<'w, I: Items> Asker<'w, I> {
             settings: Settings::default(),
             sees: None,
             own: vec![],
+            hidden: vec![],
             here: None,
             variables: Variables::default(),
             for_lifetimes: ForLifetimes::default(),
@@ -357,6 +361,7 @@ impl<'w, I: Items> Asker<'w, I> {
     pub fn next_body(&mut self) {
         self.terms.clear();
         self.own.clear();
+        self.hidden.clear();
         self.variables.clear();
         self.for_lifetimes.clear();
         self.search.clear();

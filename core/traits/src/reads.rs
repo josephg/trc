@@ -252,7 +252,9 @@ impl<'w, I: Items> Rows<'w, I> {
     }
     #[inline]
     pub fn note(&self, read: Read) {
-        if self.is_on && !self.is_quiet.get() {
+        // That an answer is not for others counts also if nobody wants to know what was read.
+        let tells_own = matches!(read.kind(), ReadKind::Own | ReadKind::Group);
+        if (self.is_on || tells_own) && !self.is_quiet.get() {
             if self.trial.has(Mistake::NotNoted(read.kind())) {
                 return;
             }
@@ -299,7 +301,7 @@ impl<'w, I: Items> Rows<'w, I> {
     }
     /// Whether something noted since then is only good for the body that asks.
     pub fn is_own_since(&self, count: usize) -> bool {
-        self.is_on && self.groups.borrow().is_own(&self.reads.borrow()[count..])
+        self.groups.borrow().is_own(&self.reads.borrow()[count..])
     }
     /// Takes out what was noted since there were so many: each read once but for `without`, and in the place of groups
     /// what is in them.

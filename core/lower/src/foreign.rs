@@ -5,7 +5,7 @@ use crate::calls::CallAs;
 use crate::ir::Ty;
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Way};
-use crate::rows::{Class, Form, RowId};
+use crate::rows::{Class, Form, Passing, RowId};
 use crate::target::{Callee, ForeignAbi, Target};
 use derust_body::code::Operand;
 
@@ -34,7 +34,9 @@ impl<T: Target> Pass<'_, T> {
                     // The callee may change it, so it gets one of its own.
                     let at = self.w.new_memory(row.ty);
                     self.write(Place { spot: Spot::At(at, 0), row: id }, value)?;
-                    self.s.args.push((at, Ty::NONE));
+                    // An instance looks what it is, as it may be a scalar there.
+                    let is_open = row.class == Class::Memory && row.passing != Passing::ByAddress;
+                    self.s.args.push((at, if is_open { row.ty } else { Ty::NONE }));
                 }
             }
         }

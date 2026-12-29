@@ -29,6 +29,11 @@ impl<I: Items> Asker<'_, I> {
             }
             return true;
         }
+        if !self.hidden.is_empty() {
+            if let Some(is) = self.unify_hidden(a, b) {
+                return is;
+            }
+        }
         if kind_a == Kind::Error || kind_b == Kind::Error || self.is_nobodys_business(kind_a, kind_b) {
             return true;
         }
@@ -54,6 +59,32 @@ impl<I: Items> Asker<'_, I> {
             (Value(_) | Param(_) | Assoc(_) | Unevaluated(_) | Placeholder(_), ConstVar(j)) => self.bind(j, a),
             _ => kind_a == kind_b && self.unify_known(a, b),
         }
+    }
+    /// The variable for what is behind this opaque type, in the body that says it.
+    pub(super) fn hidden_of(&self, opaque: Term) -> Option<Term> {
+        self.hidden.iter().find(|(own, _)| *own == opaque).map(|(_, hidden)| self.shallow(*hidden))
+    }
+    /// Whether one of the two is opaque and the other just the variable for what is behind it, which must not become
+    /// the opaque type itself.
+    pub(super) fn is_opaque_and_hidden(&self, a: Term, b: Term) -> bool {
+        !self.hidden.is_empty() && (self.hidden_of(a) == Some(b) || self.hidden_of(b) == Some(a))
+    }
+    /// If one of the two is an opaque type to which this body gives the hidden one. `None`: it is a type like others
+    /// here.
+    fn unify_hidden(&mut self, a: Term, b: Term) -> Option<bool> {
+        if self.is_opaque_and_hidden(a, b) {
+            return Some(true);
+        }
+        if self.is_type_var(a) || self.is_type_var(b) {
+            return None;
+        }
+        let (hidden, other) = match (self.hidden_of(a), self.hidden_of(b)) {
+            (Some(hidden), _) => (hidden, b),
+            (_, Some(hidden)) => (hidden, a),
+            _ => return None,
+        };
+        let is_told_by_itself = self.hidden_of(hidden).is_some();
+        (!is_told_by_itself).then(|| self.unify_in(hidden, other))
     }
     /// Two terms of one kind, neither of them a variable.
     fn unify_known(&mut self, a: Term, b: Term) -> bool {
@@ -134,7 +165,8 @@ impl<I: Items> Asker<'_, I> {
         self.is_stuck = false;
         if !self.own.is_empty() {
             let (a, b) = (self.shallow(a), self.shallow(b));
-            if a != b && (self.is_own_opaque(a) || self.is_own_opaque(b)) {
+            let is_known = !self.hidden.is_empty() && (self.hidden_of(a).is_some() || self.hidden_of(b).is_some());
+            if a != b && !is_known && (self.is_own_opaque(a) || self.is_own_opaque(b)) {
                 let is_open = self.is_type_var(a) || self.is_type_var(b);
                 if is_open && self.rules == Rules::Old {
                     return self.unify(a, b);

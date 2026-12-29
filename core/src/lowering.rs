@@ -160,7 +160,7 @@ impl<'g> Fx<'g> {
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
         unfold::Unfolder::unfold(g, &mut self.x, f, open..g.behind_tree(open), params, &mut core.text)?;
         let checked = core.reader.check_text(body, &mut core.text);
-        let mut later = checked.later.to_vec();
+        let later = checked.later.to_vec();
         let read = match checked.verdict {
             lc::Verdict::Code(_) => Ok(()),
             lc::Verdict::Missing(what, _) => Err(NotTaken::Lacks(what)),
@@ -185,7 +185,6 @@ impl<'g> Fx<'g> {
                 &mut own
             };
             let reader = &core.reader;
-            later.iter_mut().for_each(|question| question.at = reader.place(question.at));
             for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
                 *at = reader.place(*at);
             }

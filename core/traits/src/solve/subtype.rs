@@ -69,6 +69,9 @@ impl<'w, I: Items> Asker<'w, I> {
         if a == b || at == Variance::Bivariant || relating.seen.get(pair).is_some() {
             return true;
         }
+        if self.is_opaque_and_hidden(a, b) {
+            return true;
+        }
         relating.seen.insert(pair, ());
         let kinds = (self.terms.kind(a), self.terms.kind(b));
         if kinds.0.is_lifetime() && kinds.1.is_lifetime() {
