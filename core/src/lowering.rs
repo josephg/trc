@@ -286,14 +286,19 @@ impl<'g> Fx<'g> {
         self.made_for = Some(g.intern_tuple(of.0)).filter(|_| !of.0.is_empty());
         self.ret = self.nz(self.as_made_for(ret));
         self.b.ret = self.ret;
-        let mut core = self.core();
-        // It stands nowhere. That is for looking at what is around a token.
-        const AT: u32 = 8;
-        made.tokens(g, AT, &mut core.text);
-        if let Err(why) = self.written(core, body) {
-            fail(0, format!("internal: a body that derust has made itself, `{}`: {}", made.text, why.words()))
-        }
-        self.finish()
+        let done = guard(|| {
+            let mut core = self.core();
+            // It stands nowhere. That is for looking at what is around a token.
+            const AT: u32 = 8;
+            made.tokens(g, AT, &mut core.text);
+            if let Err(why) = self.written(core, body) {
+                fail(0, format!("internal: a body that derust has made itself, `{}`: {}", made.text, why.words()))
+            }
+            self.finish()
+        });
+        // The next body is not for these arguments.
+        self.made_for = None;
+        done.unwrap_or_else(|error| error.raise())
     }
     fn can_be_read(&self) -> Result<(), NotTaken> {
         let g = self.g;
