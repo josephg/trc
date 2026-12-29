@@ -241,6 +241,9 @@ impl<T: Target> Pass<'_, T> {
         let mut id = value.row()?;
         let mut place = match value.way {
             Way::Memory(at, offset) => Place { spot: Spot::At(at, offset), row: id },
+            Way::Two(at, tail) if self.s.rows.row(id).form == Form::Unsized => {
+                Place { spot: Spot::Long(at, tail), row: id }
+            }
             _ => Place { spot: Spot::Nothing, row: id },
         };
         let (mut way, mut through) = (value.way, None);

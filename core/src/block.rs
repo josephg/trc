@@ -36,7 +36,7 @@ impl<'g> Fx<'g> {
 
     // ---- blocks and statements
     #[inline]
-    pub(crate) fn block(&mut self, want: Ty, dst: Dst) -> E {
+    pub(crate) fn block(&mut self, _want: Ty, _dst: Dst) -> E {
         unreachable!()
     }
     /// Is the cursor in a fragment of a macro that begins a statement?

@@ -211,7 +211,7 @@ impl<'g> Fx<'g> {
             self.assume_fn(fun);
         }
         let mut ptys = g.list(fun.params);
-        let mut nptys: Vec<Ty>;
+        let nptys: Vec<Ty>;
         if fun.np != 0 {
             fret = self.nz(fret);
             if ptys.iter().any(|t| g.hasj(*t)) {
