@@ -252,7 +252,7 @@ impl<T: Target> Pass<'_, T> {
             } else {
                 CallBy::Shared
             });
-            let words = self.as_words(Value { way, row: Some(id) })?;
+            let words = way;
             id = self.s.rows.inner(self.t, id)?;
             let spot = match words {
                 Way::One(at) => Spot::At(at, 0),
