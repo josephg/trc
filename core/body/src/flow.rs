@@ -1291,7 +1291,8 @@ impl<W: Door> Check<'_, '_, W> {
     // Structs.
 
     pub fn struct_begin(&mut self, adt: AdtId, variant: u32, args: Option<Tys>, want: Want) -> Struct {
-        if self.sol.adt(adt).variants[variant as usize].is_open {
+        let mark = self.sol.adt(adt).variants[variant as usize].is_open;
+        if self.sol.door.is_open(mark) {
             self.error(Wrong::MayGetMore, self.at)
         }
         let (ty, args) = self.struct_type(adt, args, want);

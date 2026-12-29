@@ -578,7 +578,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// Whether all fields of a tuple struct or variant are visible here, so that its name stands for a function and a
     /// pattern.
     pub fn may_construct(&self, of: &Variant, at: u32) -> bool {
-        !of.is_open && of.fields.iter().all(|field| self.is_visible_at(at, field.within))
+        !self.sol.door.is_open(of.is_open) && of.fields.iter().all(|field| self.is_visible_at(at, field.within))
     }
     /// Is an item visible for the one who has written this token: the body, or a `macro` that it calls?
     pub fn is_visible_at(&self, at: u32, within: Option<ModuleId>) -> bool {

@@ -81,8 +81,6 @@ pub enum Missing {
     LetInGuard,
     /// `match x { C => .., .. }`, where only the parts of the constant's value could tell whether all is covered.
     ConstantInMatch,
-    /// `f(a, 4)` for `f::<4>(a)`, as some fns for vectors allow.
-    ConstantAsArgument,
 }
 
 macro_rules! wrongs {

@@ -100,7 +100,7 @@ impl<W: Door> Check<'_, '_, W> {
         let is_there = is_there || pats.is_empty();
         // Nearly always each arm takes a variant whole, or all: then no type is looked at.
         let mut taken = Vec::new();
-        let is_open = matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_open);
+        let is_open = matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.is_open_adt(adt));
         if self.variants_taken(pats, &mut taken) || !is_open && !taken.is_empty() && !taken.contains(&false) {
             return true;
         }
@@ -315,10 +315,11 @@ impl<W: Door> Check<'_, '_, W> {
         let is_seen: Vec<bool> = match self.sol.ty.kind(ty) {
             TyKind::Adt(adt, _) => {
                 let variant = &self.sol.adt(adt).variants[variant as usize];
+                let is_open = self.sol.door.is_open(variant.is_open);
                 variant
                     .fields
                     .iter()
-                    .map(|f| !variant.is_open && self.sol.door.is_visible(f.within))
+                    .map(|f| !is_open && self.sol.door.is_visible(f.within))
                     .collect()
             }
             _ => Vec::new(),
@@ -415,7 +416,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         // Those that may come.
-        if self.sol.adt(adt).is_open && !self.covers(wild.clone(), rest.to_vec(), depth + 1) {
+        if self.sol.is_open_adt(adt) && !self.covers(wild.clone(), rest.to_vec(), depth + 1) {
             return false;
         }
         for n in 0..self.sol.adt(adt).variants.len() as u32 {

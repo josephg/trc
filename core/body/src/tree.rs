@@ -567,6 +567,7 @@ impl<W: Door> Check<'_, '_, W> {
                     }
                     return self.args_of_nothing(args);
                 };
+                let args = self.without_constants(function, ty_args, args);
                 let call = self.call_fn(function, ty_args, cx.want, first, (first, last));
                 // rustc: only what is named as a constructor makes temporaries live longer.
                 let extend = cx
@@ -583,6 +584,34 @@ impl<W: Door> Check<'_, '_, W> {
         let call = self.call_value(val, args.len(), last);
         let val = self.walk_args(call, args, None, id, own);
         self.done(val, first)
+    }
+    /// `f(a, 4)` for `f::<4>(a)`: takes the constants out of the arguments.
+    fn without_constants(&mut self, id: FnId, ty_args: crate::types::Tys, args: NodeList) -> NodeList {
+        let func = self.sol.func(id);
+        let places = &func.consts_as_args;
+        if places.is_empty() || args.len() as usize != func.params.len() + places.len() {
+            return args;
+        }
+        let kinds = func.generics.kinds.iter().enumerate();
+        let params: Vec<usize> = kinds.filter(|(_, kind)| **kind == ParamKind::Const).map(|(n, _)| n).collect();
+        let back = self.at;
+        let list = self.s.nodes.begin_list();
+        for n in 0..args.len() {
+            let arg = self.s.nodes.nth(args, n);
+            let param = places.iter().position(|place| *place == n).and_then(|place| params.get(place));
+            let Some(&param) = param else {
+                self.s.nodes.put_in_list(arg);
+                continue;
+            };
+            let NodeAt { first, last, .. } = self.s.nodes[arg];
+            self.jump(first);
+            let of = func.generics.const_type(param);
+            let value = self.with_types_to(Some(last + 1), |types| types.constant_up_to(of, last as usize + 1));
+            let is = self.sol.ty.item(ty_args, param as u32);
+            self.sol.ty.unify(is, value);
+        }
+        self.jump(back);
+        self.s.nodes.end_list(list)
     }
     fn without_parentheses(&self, mut id: NodeId) -> NodeId {
         while let Node::Group(of) = self.node(id) {
@@ -1071,7 +1100,7 @@ impl<W: Door> Check<'_, '_, W> {
                             self.pattern_place(places.len(), name)
                         }
                     };
-                    items.push((self.s.tape.tok(name).sym, item));
+                    items.push((self.s.tape.tok(name), item));
                 }
                 self.jump(first);
                 let path = self.inside(|this| this.read_path());

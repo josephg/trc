@@ -325,7 +325,7 @@ impl G {
             within: None,
             variadic: false,
             is_promotable: false,
-            takes_consts_as_args: false,
+            consts_as_args: Box::default(),
             is_unsafe: false,
             has_features: false,
             was_safe: false,
@@ -656,7 +656,10 @@ impl Door for G {
                 is_unsafe: x.unsaf,
                 has_features: x.feat,
                 was_safe: x.unsaf && attribute("rustc_deprecated_safe_2024").is_some(),
-                takes_consts_as_args: attribute("rustc_legacy_const_generics").is_some(),
+                consts_as_args: attribute("rustc_legacy_const_generics").map_or(Box::default(), |(from, end)| {
+                    let numbers = (from..end).map(|q| self.tok(q)).filter(|token| token.kind() == k::INT);
+                    numbers.map(|token| token.payload()).collect()
+                }),
                 needs,
                 unstable: if x.inl & crate::collect::NEWFN != 0 {
                     self.feature_of(attribute("unstable"))
@@ -709,7 +712,7 @@ impl Door for G {
                             name: tokens::name(v.name),
                             shape,
                             is_numbered: v.tok != 0,
-                            is_open: is_foreign && !crate::inside() && v.open,
+                            is_open: is_foreign && v.open,
                             fields: fields(v.fields, v.nfields, true, shape == bi::Shape::Tuple),
                             constructor: (shape == bi::Shape::Tuple).then(|| numbers::of_variant(id)),
                         }
@@ -721,7 +724,7 @@ impl Door for G {
                     name: tokens::name(x.name),
                     shape,
                     is_numbered: false,
-                    is_open: is_foreign && !crate::inside() && has_more,
+                    is_open: is_foreign && has_more,
                     fields: fields(x.fields, x.nfields, false, shape == bi::Shape::Tuple),
                     constructor: (shape == bi::Shape::Tuple).then(|| numbers::of_struct(a)),
                 }]
@@ -737,7 +740,7 @@ impl Door for G {
                 name: tokens::name(x.name),
                 generics,
                 is_enum: x.is_enum(),
-                is_open: is_foreign && !crate::inside() && has_more && x.is_enum(),
+                is_open: is_foreign && has_more && x.is_enum(),
                 is_non_exhaustive: has_more && x.is_enum(),
                 is_union: x.repr & crate::attr::UNION != 0,
                 krate: numbers::crate_number(own),
@@ -968,6 +971,9 @@ impl Door for G {
         }
         let of_crate = self.crates.iter().find(|krate| krate.root == root);
         of_crate.is_some_and(|krate| krate.named.split_terminator('\0').any(|known| known == name))
+    }
+    fn is_of_this_crate(&self, of: bi::ScopeId) -> bool {
+        self.crate_of(self.scope(of).module) == self.root.peek()
     }
     fn is_own(&self, of: bi::ScopeId, item: ids::Item) -> bool {
         let module = match item {

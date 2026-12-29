@@ -52,7 +52,6 @@ impl Machine<'_> {
             let message = site.args.get(skip).and_then(|p| self.message_at(self.get(f, *p)));
             if message.is_none() {
                 let p = g.place(self.caller);
-                eprintln!("DBG panic at {:?} caller {} depth {}", p, self.caller, self.depth);
             }
             self.panicked(message);
         }

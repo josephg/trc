@@ -137,7 +137,6 @@ pub fn eval(g: &G, c: ConstId) {
         fail(fx.p, "expected `;`");
     }
     fx.finish();
-    fx.const_drops(k.tok);
     fx.publish();
     if k.import.is_none() {
         give_value(g, c, &mut fx, v);
@@ -334,7 +333,6 @@ pub fn build(g: &G, c: ConstId) {
             fail(fx.p, "expected `;`");
         }
         fx.finish();
-        fx.const_drops(k.tok);
         k.holds.set(fx.has);
         g.kbodies.row(c).set(fx.b.keep(g));
     } else if k.home.as_trait().is_none() || g.tok(fx.p) != k::SEMI {

@@ -218,7 +218,7 @@ pub mod no {
         let x: &dyn Fn() -> i32 = &move || n;
     }
 }
-/// rustc looks at a number that the reader does not have: it says so by name.
+/// These are constants as a number in them is, which has to be worked out for that.
 pub mod by_value {
     use super::*;
     pub fn divisor() -> &'static i32 {

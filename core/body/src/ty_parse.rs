@@ -546,8 +546,23 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             (wrong, _) => return wrong,
         }
         self.at = from;
-        let ty = of.ok_or(Missing::ConstantOfType)?;
         let end = self.end_of_constant(is);
+        self.worked_out(of, is, end)
+    }
+    /// The same for one that ends before `end`, as it stands among the arguments of a call.
+    pub fn constant_up_to(&mut self, of: Option<Ty>, end: usize) -> Res<Ty> {
+        let from = self.at;
+        match self.simple_constant(of) {
+            Ok(value) if self.at == end => return Ok(value),
+            Ok(_) | Err(Problem::Missing(Missing::ConstantOfType)) => self.at = from,
+            wrong => return wrong,
+        }
+        self.worked_out(of, Unnamed::Argument, end)
+    }
+    /// The expression up to `end` is a body of its own.
+    fn worked_out(&mut self, of: Option<Ty>, is: Unnamed, end: usize) -> Res<Ty> {
+        let from = self.at;
+        let ty = of.ok_or(Missing::ConstantOfType)?;
         let Tape { toks, expansions, scopes, .. } = self.tape;
         let within = scopes.iter().filter(|(at, _)| (from..end).contains(&(*at as usize)));
         let mut text = Text {

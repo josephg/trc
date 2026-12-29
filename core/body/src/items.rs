@@ -109,8 +109,8 @@ pub struct Func {
     pub variadic: bool,
     /// `#[rustc_promotable]`: a call with constants is a constant behind a `&`.
     pub is_promotable: bool,
-    /// `#[rustc_legacy_const_generics]`: a call may have constants of its type arguments among the others.
-    pub takes_consts_as_args: bool,
+    /// `#[rustc_legacy_const_generics(..)]`: at these places a call may have its constant arguments among the others.
+    pub consts_as_args: Box<[u32]>,
     /// A call needs `unsafe`. One of a fn that is safe but wants features of the processor needs it, too, unless the
     /// caller has them.
     pub is_unsafe: bool,

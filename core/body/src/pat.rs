@@ -121,7 +121,8 @@ pub enum PatField {
     /// It has none: a `..`, or there are too many patterns.
     None,
     /// `S { name: .. }`, until the type is known, and later if there is no such field.
-    Named(Symbol),
+    /// The token is the name.
+    Named(Tok),
     At(u32),
 }
 
@@ -473,7 +474,7 @@ impl<W: Door> Check<'_, '_, W> {
         let subs = subs.map(|all| (false, self.s.pats.add_list(all), false));
         self.pat_of_path(path, subs, at, false)
     }
-    pub fn pattern_struct(&mut self, path: Path0, fields: &[(Symbol, PatId)], rest: bool, at: u32) -> PatId {
+    pub fn pattern_struct(&mut self, path: Path0, fields: &[(Tok, PatId)], rest: bool, at: u32) -> PatId {
         for (name, sub) in fields {
             self.s.pats[*sub].field = PatField::Named(*name)
         }
@@ -547,13 +548,13 @@ impl<W: Door> Check<'_, '_, W> {
                         let field = self.tok();
                         self.next();
                         self.next();
-                        (field.sym, self.read_pattern())
+                        (field, self.read_pattern())
                     } else {
                         let sub = self.pat_bind();
                         let Pat::Bind { tok, .. } = self.s.pats[sub].pat else {
                             unreachable!("made so")
                         };
-                        (tok.sym, sub)
+                        (tok, sub)
                     };
                     self.s.pats[sub].field = PatField::Named(name);
                     all.push(sub);
@@ -826,9 +827,10 @@ impl<W: Door> Check<'_, '_, W> {
         let fields = &item.variants[variant as usize].fields;
         let all = self.subs(subs);
         let of = &item.variants[variant as usize];
-        if named && of.is_open && !rest || !named && !self.may_construct(of, self.at) {
+        let is_open = self.sol.door.is_open(of.is_open);
+        if named && is_open && !rest || !named && !self.may_construct(of, self.at) {
             self.error_at(
-                if of.is_open {
+                if is_open {
                     Wrong::MayGetMore
                 } else {
                     Wrong::PrivateField
@@ -875,13 +877,17 @@ impl<W: Door> Check<'_, '_, W> {
         let mut seen = vec![false; fields.len()];
         for &sub in all {
             let name = self.s.pats[sub].field;
-            let at = fields.iter().position(|f| name == PatField::Named(f.name));
+            let at = fields.iter().position(|f| matches!(name, PatField::Named(name) if name.sym == f.name));
             let field_ty = match at {
                 Some(i) => {
                     if std::mem::replace(&mut seen[i], true) {
                         self.error_at(Wrong::FieldTwiceInPattern, self.s.pats[sub].tok)
                     }
-                    if !self.sol.door.is_visible(fields[i].within) {
+                    let from = match name {
+                        PatField::Named(name) => self.s.tape.scope_of(name.mark),
+                        PatField::None | PatField::At(_) => None,
+                    };
+                    if !self.sol.door.is_visible_from(from, fields[i].within) {
                         self.error_at(Wrong::PrivateField, self.s.pats[sub].tok)
                     }
                     self.s.pats[sub].field = PatField::At(i as u32);
