@@ -137,8 +137,13 @@ impl G {
     pub(super) fn proj_args(&self, it: ATyId, args: Ty) -> Vec<Term> {
         let (of, own) = self.own_split(it, args);
         let mut l = self.terms_of(self.trargs(self.trait_of(it), &of));
-        if self.atys[it].np != 0 {
+        let count = self.atys[it].np;
+        if count != 0 {
+            // The bounds of an `impl Trait` in the result of a trait's fn name it without the parameters of that fn:
+            // they mean those of the declaration.
+            let first = l.len() as u32;
             l.extend(self.terms_of(self.tuple_of(own)));
+            l.extend((l.len() as u32 - first..count).map(|n| self.answers().terms.make(Kind::Param(first + n), &[])));
         }
         l
     }

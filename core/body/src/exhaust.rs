@@ -1,7 +1,9 @@
 //! Do the patterns of a `match` cover all there is? By the usual matrix, a column at a time.
 
 use crate::check::Check;
+use crate::code::Proj;
 use crate::door::Door;
+use crate::emit::{Is, Val};
 use crate::items::AdtId;
 use crate::pat::{Lit, Pat, PatField, PatId, PatList, PatNode};
 use crate::solve::Within;
@@ -74,17 +76,47 @@ fn are_apart(all: &[P]) -> bool {
     all.iter().enumerate().all(|(i, p)| all[..i].iter().all(|q| p.excludes(q)))
 }
 
+/// A value that the patterns of one column are for.
+#[derive(Clone, Copy)]
+struct Column {
+    ty: Ty,
+    /// See `Exhaust::is_there`: only of such a one the variants without a value may be left out.
+    is_there: bool,
+}
+
 impl<W: Door> Check<'_, '_, W> {
-    pub fn is_covered(&mut self, pats: &[PatId], ty: Ty) -> bool {
+    pub fn is_covered(&mut self, pats: &[PatId], ty: Ty, is_there: bool) -> bool {
+        // Without arms the type alone says that there is no value.
+        let is_there = is_there || pats.is_empty();
         // Nearly always each arm takes a variant whole, or all: then no type is looked at.
         let mut taken = Vec::new();
-        if self.variants_taken(pats, &mut taken) || !taken.is_empty() && !taken.contains(&false) {
+        let is_open = matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_open);
+        if self.variants_taken(pats, &mut taken) || !is_open && !taken.is_empty() && !taken.contains(&false) {
             return true;
         }
         let rows = pats.iter().map(|pat| vec![self.lower(*pat)]).collect();
-        let covered = self.covers(rows, vec![ty], 0);
+        let covered = self.covers(rows, vec![Column { ty, is_there }], 0);
         self.sol.s.fresh.clear();
         covered
+    }
+
+    /// Whether the value of a place is one of its type. Behind a pointer or in a union it need not be. rustc:
+    /// `is_known_valid_scrutinee`.
+    pub fn is_there(&mut self, val: &Val) -> bool {
+        let pl = match val.is {
+            Is::Op(_) => return true,
+            Is::Behind(..) => return false,
+            Is::Place(pl) => pl,
+        };
+        let mut ty = self.s.out.locals[pl.local.index()].ty;
+        for i in pl.from..pl.from + pl.len {
+            let proj = self.s.out.projs[i as usize];
+            if matches!(proj, Proj::Deref) || self.is_union(ty) {
+                return false;
+            }
+            ty = self.proj_ty(ty, proj);
+        }
+        true
     }
 
     /// No value fits two choices of its `|`.
@@ -248,7 +280,29 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     fn variant_is_empty_within(&mut self, ty: Ty, variant: u32, within: &mut Within<bool>) -> bool {
-        self.fields(ty, variant).into_iter().any(|ty| self.is_empty_within(ty, within))
+        // Nobody may rely on what a private field has, or on a type of another crate that may get more fields.
+        let is_seen: Vec<bool> = match self.sol.ty.kind(ty) {
+            TyKind::Adt(adt, _) => {
+                let variant = &self.sol.adt(adt).variants[variant as usize];
+                variant
+                    .fields
+                    .iter()
+                    .map(|f| !variant.is_open && self.sol.door.is_visible(f.within))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let fields = self.fields(ty, variant).into_iter().enumerate();
+        fields
+            .filter(|(n, _)| is_seen.get(*n).copied().unwrap_or(true))
+            .any(|(_, ty)| self.is_empty_within(ty, within))
+    }
+    fn columns(&mut self, of: Column, variant: u32) -> Vec<Column> {
+        let is_there = of.is_there && !matches!(self.sol.ty.kind(of.ty), TyKind::Ref { .. });
+        self.fields(of.ty, variant)
+            .into_iter()
+            .map(|ty| Column { ty, is_there })
+            .collect()
     }
     fn fields(&mut self, ty: Ty, variant: u32) -> Vec<Ty> {
         match self.sol.ty.kind(ty) {
@@ -262,15 +316,18 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    fn covers(&mut self, rows: Vec<Vec<P>>, tys: Vec<Ty>, depth: u32) -> bool {
-        let Some(&ty) = tys.last() else { return !rows.is_empty() };
+    fn covers(&mut self, rows: Vec<Vec<P>>, tys: Vec<Column>, depth: u32) -> bool {
+        let Some(&column) = tys.last() else {
+            return !rows.is_empty();
+        };
+        let ty = column.ty;
         // The column that is looked at is the last one, as it is cheap to take away.
         let mut flat = Vec::with_capacity(rows.len());
         for row in rows {
             flatten(row, &mut flat)
         }
         let rest = &tys[..tys.len() - 1];
-        if self.is_empty(ty) {
+        if column.is_there && self.is_empty(ty) {
             return true;
         }
         if depth > 200 {
@@ -285,13 +342,13 @@ impl<W: Door> Check<'_, '_, W> {
         }
         match self.sol.ty.kind(ty) {
             TyKind::Error => true,
-            TyKind::Adt(adt, _) if self.sol.adt(adt).is_enum => self.covers_variants(adt, flat, ty, rest, depth),
+            TyKind::Adt(adt, _) if self.sol.adt(adt).is_enum => self.covers_variants(adt, flat, column, rest, depth),
             TyKind::Bool | TyKind::Char | TyKind::Int(_) => self.covers_numbers(flat, ty, rest, depth),
-            TyKind::Array(..) | TyKind::Slice(_) => self.covers_slices(flat, ty, rest, depth),
+            TyKind::Array(..) | TyKind::Slice(_) => self.covers_slices(flat, column, rest, depth),
             TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Ref { .. }
                 if flat.iter().any(|row| matches!(row.last(), Some(P::One(_)))) =>
             {
-                let fields = self.fields(ty, 0);
+                let fields = self.columns(column, 0);
                 for row in &mut flat {
                     match row.pop() {
                         Some(P::One(parts)) => row.extend(parts),
@@ -314,7 +371,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
     }
-    fn covers_variants(&mut self, adt: AdtId, flat: Vec<Vec<P>>, ty: Ty, rest: &[Ty], depth: u32) -> bool {
+    fn covers_variants(&mut self, adt: AdtId, flat: Vec<Vec<P>>, column: Column, rest: &[Column], depth: u32) -> bool {
         let mut by_variant: BTreeMap<u32, Vec<Vec<P>>> = BTreeMap::new();
         let mut wild = Vec::new();
         for mut row in flat {
@@ -326,11 +383,15 @@ impl<W: Door> Check<'_, '_, W> {
                 _ => wild.push(row),
             }
         }
+        // Those that may come.
+        if self.sol.adt(adt).is_open && !self.covers(wild.clone(), rest.to_vec(), depth + 1) {
+            return false;
+        }
         for n in 0..self.sol.adt(adt).variants.len() as u32 {
-            if self.variant_is_empty(ty, n) {
+            if column.is_there && self.variant_is_empty(column.ty, n) {
                 continue;
             }
-            let fields = self.fields(ty, n);
+            let fields = self.columns(column, n);
             let mut rows = by_variant.remove(&n).unwrap_or_default();
             rows.extend(wild.iter().map(|row| [&row[..], &vec![P::Wild; fields.len()]].concat()));
             if !self.covers(rows, [rest, &fields].concat(), depth + 1) {
@@ -341,7 +402,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// Each range that the patterns tell apart.
-    fn covers_numbers(&mut self, flat: Vec<Vec<P>>, ty: Ty, rest: &[Ty], depth: u32) -> bool {
+    fn covers_numbers(&mut self, flat: Vec<Vec<P>>, ty: Ty, rest: &[Column], depth: u32) -> bool {
         let (low, high) = self.ends(ty);
         let span = |row: &Vec<P>| match row.last() {
             Some(P::Range(a, b)) => Some((*a, *b)),
@@ -396,7 +457,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// Each length that the patterns tell apart.
-    fn covers_slices(&mut self, flat: Vec<Vec<P>>, ty: Ty, rest: &[Ty], depth: u32) -> bool {
+    fn covers_slices(&mut self, flat: Vec<Vec<P>>, column: Column, rest: &[Column], depth: u32) -> bool {
+        let ty = column.ty;
         let (TyKind::Array(of, _) | TyKind::Slice(of)) = self.sol.ty.kind(ty) else {
             unreachable!("only for these")
         };
@@ -437,7 +499,7 @@ impl<W: Door> Check<'_, '_, W> {
                 }
                 rows.push(row);
             }
-            if !self.covers(rows, [rest, &vec![of; len_now]].concat(), depth + 1) {
+            if !self.covers(rows, [rest, &vec![Column { ty: of, ..column }; len_now]].concat(), depth + 1) {
                 return false;
             }
         }

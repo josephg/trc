@@ -25,6 +25,7 @@ pub struct Cond {
 
 pub struct Match {
     pub ty: Ty,
+    is_there: bool,
     pl: Pl,
     pub want: Want,
     merge: Merge,
@@ -83,13 +84,19 @@ pub struct Expected {
     /// how many lifetimes are bound in the types
     count: u16,
     params: Option<Vec<Ty>>,
+    /// The parameters are types that only something else will tell.
+    is_open: bool,
     ret: Option<Ty>,
 }
 impl Expected {
-    fn tell(&mut self, kind: ClosureKind, count: u16, params: Option<Vec<Ty>>) {
+    fn tell_kind(&mut self, kind: ClosureKind) {
         self.kind = Some(self.kind.filter(|k| (*k as u8) < kind as u8).unwrap_or(kind));
-        if self.params.is_none() && params.is_some() {
-            (self.count, self.params) = (count, params)
+    }
+    /// The first bound tells the parameters, or the first that knows them.
+    fn tell(&mut self, kind: ClosureKind, count: u16, params: Option<Vec<Ty>>, is_open: bool) {
+        self.tell_kind(kind);
+        if params.is_some() && (self.params.is_none() || self.is_open && !is_open) {
+            (self.count, self.params, self.is_open) = (count, params, is_open)
         }
     }
 }
@@ -288,6 +295,7 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = self.settle_if_open(scrut.ty);
         let outer = self.s.f.diverges;
         let tok = self.s.tape.tok(scrut.first).at;
+        let is_there = self.is_there(&scrut);
         let pl = self.place(scrut, None);
         self.tell_look(scrut.first, pl);
         if empty {
@@ -295,7 +303,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.note_use(pl, place, How::Read);
             self.s
                 .exhaust
-                .push(Exhaust { pats: Vec::new(), ty, tok, wrong: Wrong::NotAllArms });
+                .push(Exhaust { pats: Vec::new(), ty, is_there, tok, wrong: Wrong::NotAllArms });
             self.emit_unreachable();
             self.s.f.live = false;
             self.s.f.diverges = true;
@@ -312,6 +320,7 @@ impl<W: Door> Check<'_, '_, W> {
         let merge = self.merge(to);
         Some(Match {
             ty,
+            is_there,
             pl,
             want,
             merge,
@@ -437,9 +446,13 @@ impl<W: Door> Check<'_, '_, W> {
             self.emit_unreachable();
             self.s.f.live = false;
         }
-        self.s
-            .exhaust
-            .push(Exhaust { pats: m.pats, ty: m.ty, tok: m.tok, wrong: Wrong::NotAllArms });
+        self.s.exhaust.push(Exhaust {
+            pats: m.pats,
+            ty: m.ty,
+            is_there: m.is_there,
+            tok: m.tok,
+            wrong: Wrong::NotAllArms,
+        });
         let val = self.merge_done(m.merge);
         self.s.f.diverges = m.outer || m.all_diverge;
         val
@@ -769,7 +782,15 @@ impl<W: Door> Check<'_, '_, W> {
                         TermKind::ForAll(n) => (n, ts.child(goal, 0)),
                         _ => (0, goal),
                     };
+                    // What the parameters are can't be told by the closure itself: `F: Fn(<F as Trait>::Item)`.
+                    let names_itself = |args: Ty| self.sol.ty.mentions(args, ty);
                     match ts.kind(inner) {
+                        TermKind::Trait(d) if ts.children(inner)[1..].iter().any(|arg| names_itself(*arg)) => {
+                            let kind = self.fn_kind(d);
+                            if let Some(kind) = kind {
+                                found.tell_kind(kind)
+                            }
+                        }
                         TermKind::Trait(d) => {
                             let args = self.sol.ty.kids(inner);
                             self.tell_expected(&mut found, d, args, count)
@@ -781,6 +802,9 @@ impl<W: Door> Check<'_, '_, W> {
                                 continue;
                             }
                             let args = ts.child(alias, 1);
+                            if names_itself(args) {
+                                continue;
+                            }
                             if found.params.is_none() {
                                 (found.count, found.params) = (count, self.tuple_parts(args))
                             }
@@ -798,7 +822,8 @@ impl<W: Door> Check<'_, '_, W> {
     /// it.
     fn tell_expected(&mut self, found: &mut Expected, of: TraitId, args: Tys, count: u16) {
         if let Some(kind) = self.fn_kind(of) {
-            return found.tell(kind, count, self.tuple_parts(self.sol.ty.item(args, 1)));
+            let params = self.sol.ty.item(args, 1);
+            return found.tell(kind, count, self.tuple_parts(params), self.is_open_tuple(params));
         }
         for (above, pattern) in &self.sol.trait_(of).supers {
             if let Some(kind) = self.fn_kind(*above) {
@@ -806,7 +831,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let goal = self.sol.normal(goal);
                 self.flush();
                 let params = self.sol.ty.a.terms.child(goal, 1);
-                found.tell(kind, count, self.tuple_parts(params));
+                found.tell(kind, count, self.tuple_parts(params), self.is_open_tuple(params));
             }
         }
     }
@@ -824,6 +849,11 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn is_fn_output(&self, of: AssocId) -> bool {
         self.sol.door.trait_of(of) == Some(self.sol.lang.fn_once)
+    }
+    /// Is one of these types not known at all?
+    fn is_open_tuple(&self, ty: Ty) -> bool {
+        self.tuple_parts(ty)
+            .is_some_and(|parts| parts.iter().any(|part| self.sol.ty.is_open(*part)))
     }
     fn tuple_parts(&self, ty: Ty) -> Option<Vec<Ty>> {
         match self.sol.ty.kind(ty) {
@@ -895,7 +925,14 @@ impl<W: Door> Check<'_, '_, W> {
         let (own_params, own_ret) = (self.sol.s.closures[id.index()].params, self.sol.s.closures[id.index()].ret);
         self.sol.ty.unify(own_params, tuple);
         let (bound_ret, ret) = match (ret, expected.ret) {
-            (Some(ret), _) => (ret, ret),
+            (Some(ret), expected) => {
+                // What is written may tell the bound its type, before the body is read. A mismatch is found with that.
+                if let Some(expected) = expected {
+                    let open = self.sol.ty.a.terms.open(expected, &erased);
+                    self.sol.ty.try_unify(ret, open);
+                }
+                (ret, ret)
+            }
             (None, Some(ret)) => (ret, self.sol.ty.a.terms.open(ret, &erased)),
             _ => (own_ret, own_ret),
         };
@@ -1137,7 +1174,9 @@ impl<W: Door> Check<'_, '_, W> {
         let count = self.sol.ty.len_of(len).unwrap_or(u32::MAX.into());
         // BACK: whether it is `Copy` is asked at the end.
         if count > 1 && !item && self.sol.is_copy(val.ty) != Tri::Yes {
-            self.s.repeats.push((val.ty, self.s.tape.tok(val.first).at))
+            self.s
+                .repeats
+                .push(Repeated { ty: val.ty, len, tok: self.s.tape.tok(val.first).at })
         }
         if count == 0 && !item && self.sol.drops(val.ty) != Tri::No {
             // It is made all the same, and dropped at once.
@@ -1155,6 +1194,9 @@ impl<W: Door> Check<'_, '_, W> {
     // Structs.
 
     pub fn struct_begin(&mut self, adt: AdtId, variant: u32, args: Option<Tys>, want: Want) -> Struct {
+        if self.sol.adt(adt).variants[variant as usize].is_open {
+            self.error(Wrong::MayGetMore, self.at)
+        }
         let (ty, args) = self.struct_type(adt, args, want);
         // A bound may tell a closure its types.
         let needs = &self.sol.adt(adt).needs;
@@ -1224,6 +1266,12 @@ impl<W: Door> Check<'_, '_, W> {
         if s.wrong || base.is_none() && s.fields.len() != count {
             self.unwait_many(s.fields.len());
             return Val { ty: s.ty, ..self.error_val() };
+        }
+        // `..base` names the others, too.
+        let others = self.sol.adt(s.adt).variants[s.variant as usize].fields.iter().enumerate();
+        let mut others = others.filter(|(n, _)| !s.fields.contains(&(*n as u32)));
+        if base.is_some() && others.any(|(_, field)| !self.sol.door.is_visible(field.within)) {
+            self.error(Wrong::PrivateField, first)
         }
         self.struct_done(s.ty, s.variant, &s.fields, count, base)
     }

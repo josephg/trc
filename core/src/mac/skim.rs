@@ -214,7 +214,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     {
                         fail(q, format!("unexpected token: {}", crate::wording::token(self.g, q)));
                     }
-                    q += 1 + (self.t(q).kind() == k::FLOAT && self.t(q + 1).kind() == k::INT) as u32;
+                    // In `x.0. name` and `x.0. 1` the first number has taken the second dot.
+                    let has_dot = self.t(q).kind() == k::FLOAT && self.g.tok_text(self.t(q)).ends_with('.');
+                    q += 1 + (has_dot && matches!(self.t(q + 1).kind(), k::INT | k::IDENT)) as u32;
                     if self.t(q) == k::PATH {
                         q = self.args(q + 1);
                     }

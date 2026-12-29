@@ -205,7 +205,23 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         self.jump(close + 1);
+        // The syntax allows it, but nothing says how many each stands for.
+        if all.iter().filter(|pat| self.is_rest(**pat)).count() > 1 {
+            self.error(Wrong::PatternCount, open)
+        }
         self.s.pats.add_list(&all)
+    }
+    /// Two parameters may not have one name.
+    pub fn names_differ(&mut self, params: &[PatId]) {
+        let mut names: Vec<(Tok, LocalId)> = Vec::new();
+        for &param in params {
+            for name in self.pattern_names(param) {
+                if names.iter().any(|(tok, _)| (tok.sym, tok.mark) == (name.0.sym, name.0.mark)) {
+                    self.error_at(Wrong::NameTwiceInPattern, name.0.at)
+                }
+                names.push(name)
+            }
+        }
     }
 
     pub fn read_one(&mut self) -> PatId {
@@ -245,7 +261,8 @@ impl<W: Door> Check<'_, '_, W> {
                 self.pat_node(Pat::Ref { mutable: false, sub: one }, start)
             }
             Kind::OpenParen => {
-                let comma = self.s.tape.group(start).last_comma > 0;
+                // `(x,)`; there may be commas within `P::<A, B>` too.
+                let comma = self.s.tape.kind(self.s.tape.close(start) - 1) == Kind::Comma;
                 let subs = self.read_list(start);
                 let only = self.s.pats.list(subs).first().copied();
                 match only {
@@ -311,6 +328,8 @@ impl<W: Door> Check<'_, '_, W> {
                     if self.peek().begins_path() {
                         self.error(Missing::NameInRange, self.at);
                         self.pass_range_end();
+                    } else if closed {
+                        self.error(Wrong::Syntax, self.at - 1)
                     }
                     None
                 };
@@ -515,6 +534,9 @@ impl<W: Door> Check<'_, '_, W> {
                         break;
                     }
                 }
+                if self.at != close {
+                    self.no_rust(self.at)
+                }
                 self.jump(close + 1);
                 Some((true, self.s.pats.add_list(&all), rest))
             }
@@ -528,6 +550,18 @@ impl<W: Door> Check<'_, '_, W> {
         let pat = match path {
             Path0::Def(Def::Variant(adt, variant), args) => Some((adt, variant, args)),
             Path0::Def(Def::Adt(adt), args) if !self.sol.adt(adt).is_enum => Some((adt, 0, args)),
+            Path0::Def(Def::Const(id), _) if self.sol.const_(id).is_static => {
+                // Neither a name of its own nor a pattern.
+                self.error(
+                    if single {
+                        Wrong::BindsLikeStatic
+                    } else {
+                        Wrong::NoPattern
+                    },
+                    start,
+                );
+                None
+            }
             Path0::Def(Def::Const(id), _) if subs.is_none() => return self.pat_node(Pat::Const(id, Tys::NONE), start),
             Path0::Member { self_ty, of, name, .. }
                 if subs.is_none()
@@ -753,6 +787,26 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let fields = &item.variants[variant as usize].fields;
         let all = self.subs(subs);
+        let of = &item.variants[variant as usize];
+        if named && of.is_open && !rest || !named && !self.may_construct(of) {
+            self.error_at(
+                if of.is_open {
+                    Wrong::MayGetMore
+                } else {
+                    Wrong::PrivateField
+                },
+                tok,
+            )
+        }
+        if item.is_union {
+            // Whatever looks at the field reads it.
+            for &sub in &all {
+                let is_read = !matches!(self.s.pats[sub].pat, Pat::Wild | Pat::Or { .. } | Pat::Rest | Pat::Error);
+                if is_read && !self.in_unsafe {
+                    self.error_at(Wrong::NeedsUnsafe, self.s.pats[sub].tok)
+                }
+            }
+        }
         if named {
             let seen = self.type_named(&all, fields, args, mode, bound);
             // A field that is not there hides that others are missing.
@@ -1480,9 +1534,14 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn bind_sure(&mut self, pat: PatId, val: Val, of: PatOf) {
         self.type_pattern(pat, val.ty, of);
         let ty = val.ty;
-        self.s
-            .exhaust
-            .push(Exhaust { pats: vec![pat], ty, tok: self.s.pats[pat].tok, wrong: Wrong::CanFail });
+        let is_there = self.is_there(&val);
+        self.s.exhaust.push(Exhaust {
+            pats: vec![pat],
+            ty,
+            is_there,
+            tok: self.s.pats[pat].tok,
+            wrong: Wrong::CanFail,
+        });
         if let Is::Place(pl) = val.is {
             self.bind_or(pat, pl);
         }

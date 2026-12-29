@@ -26,31 +26,44 @@ struct Taken {
 impl<W: Door> Check<'_, '_, W> {
     /// `None`: the code of the body and its closures lies in `BodyState::out`.
     pub fn finish(mut self) -> Option<Verdict<'static>> {
-        for (ty, tok) in std::mem::take(&mut self.s.repeats) {
+        let mut repeats = std::mem::take(&mut self.s.repeats);
+        // First how many each has: that a value is `Copy` may tell the length of another.
+        self.sol.settle();
+        repeats.retain(|repeated| self.sol.ty.len_of(repeated.len).is_none_or(|count| count != 1));
+        for Repeated { ty, tok, len } in repeats {
+            if self.sol.ty.len_of(len) == Some(0) && self.sol.drops(ty) != Tri::No {
+                self.error_at(Missing::RepeatedNone, tok);
+                continue;
+            }
             let args = self.sol.ty.make_list(&[ty]);
             let goal = self.sol.goal(self.sol.lang.copy, args);
             self.sol.register(goal, tok, None);
         }
         self.sol.settle();
         // Before edition 2024, what only a `!` came to is `()`.
-        self.sol.ty.fall_back();
+        self.sol.fall_back();
         self.sol.settle();
         self.check_casts();
         self.sol.settle();
         self.settle_closures();
         self.sol.settle();
         // Before edition 2024, what only a `!` came to is `()`.
-        self.sol.ty.fall_back();
+        self.sol.fall_back();
         self.sol.settle();
         self.sol.close();
+        for (of, tok) in std::mem::take(&mut self.s.destroyed) {
+            if !matches!(self.sol.ty.kind(of), TyKind::Param(_)) {
+                self.error_at(Wrong::ExplicitDrop, tok)
+            }
+        }
         for (wrong, at) in std::mem::take(&mut self.sol.s.errors) {
             self.error_at(wrong, at)
         }
         if self.s.errors.is_empty() {
             let mut exhaust = std::mem::take(&mut self.s.exhaust);
-            for Exhaust { pats, ty, tok, wrong } in exhaust.drain(..) {
+            for Exhaust { pats, ty, is_there, tok, wrong } in exhaust.drain(..) {
                 // BACK: whether patterns cover all is asked at the end, as rustc is silent about it after any error.
-                if self.is_covered(&pats, ty) {
+                if self.is_covered(&pats, ty, is_there) {
                     continue;
                 }
                 if pats.iter().any(|pat| self.has_named_value(*pat)) {
@@ -277,7 +290,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn is_raw(&self, ty: Ty) -> bool {
         matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. })
     }
-    fn is_union(&mut self, ty: Ty) -> bool {
+    pub fn is_union(&mut self, ty: Ty) -> bool {
         matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_union)
     }
     /// What a use of a variable around a closure makes it take.

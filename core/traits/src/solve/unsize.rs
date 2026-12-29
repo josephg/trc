@@ -108,8 +108,8 @@ impl<I: Items> Asker<'_, I> {
                 continue;
             }
             let mut equal: Vec<(Term, Term)> = have.iter().copied().zip(want.iter().copied()).collect();
-            // Each value of an associated type that is wanted must be there.
-            let mut has_all = true;
+            // Each value of an associated type that is wanted must be there, written or by a trait above.
+            let mut asked = vec![];
             for &part in &to_parts[1..] {
                 let Kind::DynAssoc(id, _) = self.terms.kind(part) else {
                     continue;
@@ -117,12 +117,10 @@ impl<I: Items> Asker<'_, I> {
                 let is_same = |&&own: &&Term| matches!(self.terms.kind(own), Kind::DynAssoc(other, _) if other == id);
                 match from_parts[1..].iter().find(is_same) {
                     Some(&own) => equal.push((own, part)),
-                    None => has_all = false,
+                    None => asked.push(self.dyn_fact(part, from)),
                 }
             }
-            if has_all {
-                found.push(Candidate::built_in(equal, vec![]));
-            }
+            found.push(Candidate::built_in(equal, asked));
         }
         BuiltIn::Candidates(found)
     }

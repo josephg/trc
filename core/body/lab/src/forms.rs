@@ -55,6 +55,7 @@ pub fn add_body(world: &mut World, text: &str, scope: ScopeId) -> Option<BodyId>
     let unit = world.global().unit();
     let body = Body {
         owner: Owner::Fn,
+        is_unsafe: true,
         scope,
         toks: from as u32..world.toks.len() as u32,
         params: Vec::new(),

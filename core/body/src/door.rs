@@ -28,8 +28,9 @@ pub trait Door: Items {
     fn name_of_crate(&self, from: ScopeId, _at: u32, space: Space, name: Symbol) -> Option<Def> {
         Door::name(self, from, space, name)
     }
-    /// What `module::name` means.
-    fn within(&self, module: ModuleId, space: Space, name: Symbol) -> Option<Def>;
+    /// What `module::name` means for who stands in `from`: nothing if it can't be seen from there, or if globs give
+    /// several things of that name.
+    fn within(&self, from: Option<ScopeId>, module: ModuleId, space: Space, name: Symbol) -> Option<Def>;
     /// Is what only `module` and those in it may see visible in this scope?
     fn reaches(&self, from: ScopeId, module: ModuleId) -> bool;
     /// The traits in scope that have an item of this name.
@@ -100,7 +101,7 @@ pub enum Defaults {
 pub enum Question {
     Name(ScopeId, Space, Symbol),
     NameOfCrate(ScopeId, Space, Symbol),
-    Within(ModuleId, Space, Symbol),
+    Within(Option<ScopeId>, ModuleId, Space, Symbol),
     TraitsWith(ScopeId, Symbol),
     Inherent(Head, Symbol),
     OddMethod(Symbol),
@@ -288,8 +289,8 @@ impl<'w, W: Door> Noted<'w, W> {
         Door::name_of_crate(self.door, from, at, space, name)
     }
     pub fn within(&mut self, module: ModuleId, space: Space, name: Symbol) -> Option<Def> {
-        self.note(Question::Within(module, space, name));
-        self.door.within(module, space, name)
+        self.note(Question::Within(self.scope, module, space, name));
+        self.door.within(self.scope, module, space, name)
     }
     pub fn traits_with(&mut self, from: ScopeId, name: Symbol) -> &'w [TraitId] {
         self.note(Question::TraitsWith(from, name));

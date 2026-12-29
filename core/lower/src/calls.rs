@@ -192,10 +192,10 @@ impl<T: Target> Pass<'_, T> {
         };
         Ok((r.n(), way))
     }
-    /// `Clone::clone` with its argument: of what is a scalar for sure, a load.
+    /// `Clone::clone` with its argument: of what is a scalar for sure, a load. An enum may have an impl of its own.
     fn clone_of(&mut self, ret: RowId) -> Res<()> {
         let row = *self.s.rows.row(ret);
-        if matches!(row.class, Class::One | Class::Two) && !row.drops {
+        if matches!(row.class, Class::One | Class::Two) && row.form != Form::Enum && !row.drops {
             let (at, _) = self.s.args.pop().ok_or(Refused::CallWithoutArguments)?;
             self.w.b.gcalls.pop();
             let value = self.read(Place { spot: Spot::At(at, 0), row: ret });

@@ -55,7 +55,17 @@ pub enum NotTaken {
     Borrows,
 }
 /// Unstable features whose rules are only in today's reader.
-const UNKNOWN_FEATURES: [&str; 4] = ["sized_hierarchy", "splat", "transmutability", "try_as_dyn"];
+const UNKNOWN_FEATURES: [&str; 9] = [
+    "arbitrary_self_types_pointers",
+    "sized_hierarchy",
+    "specialization",
+    "splat",
+    "trait_alias",
+    "transmutability",
+    "trivial_clone",
+    "try_as_dyn",
+    "type_alias_impl_trait",
+];
 
 /// Who has read the body that is in `Fx::b`.
 #[derive(Clone, PartialEq, Debug)]
@@ -148,7 +158,9 @@ impl<'g> Fx<'g> {
         let open = fun.body();
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
         unfold::Unfolder::unfold(g, &mut self.x, f, open..g.behind_tree(open), params, &mut core.text)?;
-        let read = match core.reader.check_text(body, &mut core.text).verdict {
+        let checked = core.reader.check_text(body, &mut core.text);
+        let later = checked.later.to_vec();
+        let read = match checked.verdict {
             lc::Verdict::Code(_) => Ok(()),
             lc::Verdict::Missing(what, _) => Err(NotTaken::Lacks(what)),
             lc::Verdict::Wrong(errors) => Err(NotTaken::Wrong(errors[0])),
@@ -172,7 +184,9 @@ impl<'g> Fx<'g> {
             for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
                 *at = reader.place(*at);
             }
-            let done = self.lower(lowerer, &core.code, Door::body(g, body));
+            let done = self
+                .lower(lowerer, &core.code, Door::body(g, body))
+                .and_then(|()| self.ask_later(&later));
             if done.is_err() {
                 (self.opqs, self.gener) = before;
                 self.pclos.clear();
@@ -182,6 +196,26 @@ impl<'g> Fx<'g> {
         });
         self.core = Some(core);
         done
+    }
+    /// Notes for `G::leaked` what shows when all opaque types are known.
+    fn ask_later(&mut self, questions: &[lc::AskLater]) -> Result<(), (Refused, String)> {
+        if questions.is_empty() {
+            return Ok(());
+        }
+        let g = self.g;
+        let mut types = crate::door::types::Types::new(g);
+        let mut leaks = vec![];
+        for question in questions {
+            let of = TraitId::at(question.of.0);
+            let ty = types
+                .of(question.ty, &mut |ty| self.with_items(ty))
+                .map_err(|why| (Refused::Type, format!("{why:?}")))?;
+            let bounds = self.env.iter().map(|b| Bound { tr: b.tr, args: self.norm(b.args, false) });
+            let bounds = bounds.filter(|b| !b.args.is_local()).collect();
+            leaks.push((question.at, of.into(), ty, bounds));
+        }
+        g.leaks.lock().unwrap().extend(leaks);
+        Ok(())
     }
     /// Writes the instructions of `code` into `b`, and those of its closures into theirs.
     fn lower(

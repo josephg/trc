@@ -1082,9 +1082,33 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn call_fn(&mut self, id: FnId, args: Tys, want: Want, first: u32, fact: (u32, u32)) -> Call {
         self.call_after(id, args, want, 0, first, fact)
     }
+    /// What stands here may only be done in `unsafe` code.
+    pub fn need_unsafe(&mut self, at: u32) {
+        if !self.in_unsafe {
+            self.error(Wrong::NeedsUnsafe, at)
+        }
+    }
+    /// The same for the use of a place, if it is not one that is only lent as a raw pointer.
+    pub fn place_needs_unsafe(&mut self, at: u32) {
+        if !matches!(self.lent.take(), Some((_, Lent::Raw))) {
+            self.need_unsafe(at)
+        }
+    }
+    fn call_allowed(&mut self, func: &Func, args: Tys, at: u32) {
+        if func.container == Container::Trait(self.sol.lang.drop) {
+            let of = self.sol.ty.item(args, 0);
+            self.s.destroyed.push((of, self.s.tape.tok(at).at))
+        }
+        if func.is_unsafe && !(func.was_safe && self.is_before_2024(at)) {
+            self.need_unsafe(at)
+        } else if func.has_features && !self.in_unsafe {
+            self.error(Missing::FeaturesOfFn, at)
+        }
+    }
     /// The same for the parameters after the first `skip`, which are given already.
     fn call_after(&mut self, id: FnId, args: Tys, want: Want, skip: usize, first: u32, fact: (u32, u32)) -> Call {
         let func = self.sol.func(id);
+        self.call_allowed(func, args, first);
         let params = self.sol.inst_all(&func.params[skip..], args);
         let ret = self.sol.inst(func.ret, args);
         self.flush();
@@ -1184,6 +1208,14 @@ impl<W: Door> Check<'_, '_, W> {
         None
     }
     fn call_pointer(&mut self, val: Val, tys: Tys, first: u32) -> Call {
+        let of = self.sol.ty.shallow(val.ty);
+        let variadic = matches!(self.sol.ty.a.terms.kind(of), TermKind::FnPointer(header, _) if header.variadic);
+        if variadic {
+            self.error(Missing::VariadicPointer, first)
+        }
+        if matches!(self.sol.ty.a.terms.kind(of), TermKind::FnPointer(header, _) if !header.safe) {
+            self.need_unsafe(first)
+        }
         let erased = vec![self.sol.ty.plain.erased; 64];
         let mut params: Vec<Ty> = self
             .sol
@@ -1197,7 +1229,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.hold(val);
         let params = self.sol.ty.make_list(&params);
         let callee = self.new_callee(Callee::Value);
-        return Call { lead: 1, ..Call::new(To::Callee(callee), params, ret, first) };
+        return Call { lead: 1, variadic, ..Call::new(To::Callee(callee), params, ret, first) };
     }
 
     /// Writes how the closure itself is given: by `&`, `&mut` or value, by its kind.
@@ -1524,7 +1556,13 @@ impl<W: Door> Check<'_, '_, W> {
         }
         if let (TyKind::Adt(adt, _), TyKind::Int(_)) = (self.sol.ty.kind(from), self.sol.ty.kind(to))
             && self.sol.adt(adt).is_enum
-            && self.sol.adt(adt).variants.iter().all(|v| v.shape == Shape::Unit)
+            && self.sol.adt(adt).variants.iter().all(|v| v.fields.is_empty())
+            && !self
+                .sol
+                .adt(adt)
+                .variants
+                .iter()
+                .any(|v| v.is_numbered && v.shape != Shape::Unit)
         {
             // The number of the variant. The enum itself is used up, if it is not `Copy`.
             let val = if self.sol.is_copy(from) == Tri::Yes {

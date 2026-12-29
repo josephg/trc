@@ -94,8 +94,12 @@ impl si::Items for G {
             let tr = self.trait_ready(of);
             let x = &self.atys[it];
             let mut kinds = self.listed_params(true, &[tr.gt]);
+            let of_trait = kinds.len();
             kinds.extend(self.listed_params(false, &[x.gt]));
-            let kinds = Self::only_kinds(&kinds);
+            // An `impl Trait` in the result of a trait's fn has the parameters of that fn, and no list of its own.
+            let mut kinds = Self::only_kinds(&kinds).into_vec();
+            kinds.resize(kinds.len().max(of_trait + x.np as usize), ParamKind::Type);
+            let kinds = kinds.into_boxed_slice();
             let w = &self.answers().terms;
             let mut all = vec![];
             self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut all);

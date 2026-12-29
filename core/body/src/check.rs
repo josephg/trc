@@ -5,20 +5,31 @@ use crate::door::Door;
 use crate::emit::*;
 use crate::facts::{Facts, Span};
 use crate::guards::GuardCopy;
-use crate::index::{Tape, END};
+use crate::index::Tape;
 use crate::items::*;
 use crate::nodes::NodeId;
 use crate::pat::{PatId, PatOf, Pats};
 use crate::paths::{PathId, Paths};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
-use crate::token::{Kind, Literal, Mark, Symbol, Text, Tok};
+use crate::token::{Kind, Literal, Mark, Symbol, Text, Tok, END};
 use crate::told::{PathPart, Written};
 use crate::ty_parse::TyParser;
 use crate::types::{AssocId, Ty, Tys};
 use crate::walk::Cx;
 use derust_traits::term::Kind as TermKind;
 use rustc_hash::FxHashMap;
+
+/// What needs no `unsafe` although it names a place that otherwise does. rustc: `UnsafetyVisitor::visit_expr`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Lent {
+    /// The left side of `=`: a field of a union, down to the first `*` or index.
+    Assigned,
+    /// `&raw const` of a `static mut`, of what is behind a raw pointer, or of a field of a union.
+    Raw,
+    /// What a field is taken of for a raw pointer: at most a field of a union needs nothing.
+    RawField,
+}
 
 /// What the surroundings know of an expression's type. rustc: `Expectation`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -117,8 +128,17 @@ struct Name {
 pub struct Exhaust {
     pub pats: Vec<PatId>,
     pub ty: Ty,
+    /// The value is there for sure: it is no place behind a pointer, nor in a union.
+    pub is_there: bool,
     pub tok: u32,
     pub wrong: Wrong,
+}
+
+/// A value that is repeated and must be `Copy` if there is more than one.
+pub struct Repeated {
+    pub ty: Ty,
+    pub len: Ty,
+    pub tok: u32,
 }
 
 /// All that is noted of one body. It stays with the worker, which lends it to one body after the other; `clear` empties
@@ -152,8 +172,9 @@ pub struct BodyState {
     pub ended: Vec<ClosureId>,
     pub overs: Vec<Over>,
     pub late: Vec<Late>,
-    /// Values that are repeated and must be `Copy`, with the token.
-    pub repeats: Vec<(Ty, u32)>,
+    pub repeats: Vec<Repeated>,
+    /// Types whose `Drop::drop` is called by name, with the token. Nobody may, but for the trait's own functions.
+    pub destroyed: Vec<(Ty, u32)>,
     pub pats: Pats,
     pub exhaust: Vec<Exhaust>,
     /// During a guard: what a name of the pattern stands for.
@@ -205,6 +226,7 @@ impl BodyState {
             overs,
             late,
             repeats,
+            destroyed,
             pats,
             exhaust,
             alias,
@@ -248,6 +270,7 @@ impl BodyState {
         overs.clear();
         late.clear();
         repeats.clear();
+        destroyed.clear();
         pats.clear();
         exhaust.clear();
         alias.clear();
@@ -333,6 +356,7 @@ impl<'w, W: Door> Kept<'w, W> {
             reads: self.sol.ty.a.take_reads(),
             asked: self.sol.door.list(),
             unstable: &self.sol.s.unstable,
+            later: &self.sol.s.later,
         }
     }
     pub fn tell(&mut self, tells: crate::told::Tells) {
@@ -371,6 +395,12 @@ pub struct Check<'w, 's, W> {
     pub over_base: Fact,
     /// The node that is all of its scope.
     pub own_scope: Option<NodeId>,
+    /// Within `unsafe { .. }`, or in an `unsafe fn`.
+    pub in_unsafe: bool,
+    /// The place that is walked next and is only assigned or gets a raw pointer, see `Lent`.
+    pub lent: Option<(NodeId, Lent)>,
+    /// The field of a union that needs `unsafe` unless its own field is taken as one of a union, too.
+    pub spared: Option<u32>,
     /// What waits next is an operand of such an expression.
     pub owns: bool,
     /// No struct literal may begin here, as in the condition of an `if`.
@@ -416,6 +446,9 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             own,
             over_base: Fact::None,
             own_scope: None,
+            in_unsafe: item.is_unsafe,
+            lent: None,
+            spared: None,
             owns: false,
             no_struct: false,
             pat_of: PatOf::Other,
@@ -441,6 +474,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         if item.owner == Owner::Fn {
             self.s.f.code.params = item.params.len() as u32;
             self.open_scope();
+            let first_name = self.names_len() as usize;
             let mut taken = Vec::new();
             let params = std::mem::take(&mut self.s.params);
             let mut patterns = params.split(|tok| tok.kind == Kind::End);
@@ -476,6 +510,15 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                     Some(name) => self.declare(name, local),
                     None => self.param_pattern(pattern, local, ty),
                 }
+            }
+            let names = &self.s.names[first_name..];
+            let twice = names.iter().enumerate().find(|(n, name)| {
+                names[..*n]
+                    .iter()
+                    .any(|before| (before.sym, before.mark) == (name.sym, name.mark))
+            });
+            if let Some((_, name)) = twice {
+                self.error_at(Wrong::NameTwiceInPattern, name.at)
             }
             self.s.params = params;
         }
@@ -592,7 +635,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
     fn unknown_construct(&self, tok: u32) -> Option<Missing> {
         let word_at = |at: u32| match self.s.tape.tok(at) {
-            Tok { kind: Kind::Ident, sym, .. } => self.sol.door.text(sym),
+            Tok { kind: Kind::Ident | Kind::Reserved, sym, .. } => self.sol.door.text(sym),
             _ => "",
         };
         let before = self.s.tape.kind(tok.saturating_sub(1));

@@ -1,4 +1,4 @@
-bodies = 12349
+bodies = 12392
 lacks AsyncBlock = 483
 lacks AsyncCall = 15
 lacks AsyncFn = 302
@@ -16,53 +16,27 @@ lacks FloatInRange = 3
 lacks ItemHidesVariable = 1
 lacks ItemsInInnerBlock = 54
 lacks LetInGuard = 5
-lacks Macro = 2946
+lacks Macro = 2952
 lacks MacroOfModule = 26
 lacks NameInRange = 7
 lacks OpaqueResult = 472
 lacks ParameterText = 5
 lacks PointerInConstant = 2
 lacks TryBlock = 11
-types = 62802453
-run/18_coercion_sites.rs: wrong: line 65, fn main: Mismatch
-run_bugs/closure_behind_ref.rs: wrong: line 5, fn main: TypeNotKnown
+lacks VariadicPointer = 3
+types = 62972620
 run_bugs/constant_parts.rs: type: G<i32, ()> came back as Ok("G<i32, ()>")
-run_bugs/converted_on_return.rs: wrong: line 46, fn converted: TraitNotThere
-run_bugs/lazy_items.rs: wrong: line 40, fn main: NoSuchCast
 run_bugs/niche_zero.rs: type: It<()> came back as Ok("It<()>")
 run_bugs/niche_zero.rs: type: [(); 3] came back as Ok("[(); 3]")
-run_bugs/object_names_unbound_item.rs: wrong: line 20, fn all: TraitNotThere
-run_bugs/programs_types.rs: wrong: line 10, fn f: Mismatch
 run_bugs/real_conflict_where.rs: type: U<T, ()> came back as Ok("U<T, ()>")
 run_bugs/tail_projection.rs: wrong: line 14, fn coerce: Mismatch
 run_bugs/tail_projection.rs: wrong: line 20, fn both: Mismatch
-run_bugs/trait_of_impl_around.rs: wrong: line 25, fn inner: NoSuchMember
-run_bugs/trait_of_impl_around.rs: wrong: line 27, fn outer: NoSuchMember
-run_bugs/trait_of_impl_around.rs: wrong: line 38, fn go: NoSuchMember
 run_bugs/wide_never_unsafe.rs: wrong: line 19, fn open: TypeNotKnown
-run_closures/13_more_infer.rs: wrong: line 121, fn main: TypeNotKnown
 run_closures/15_forms.rs: type: () came back as Ok("()")
 run_gaps/field_said_by_bound.rs: wrong: line 13, fn it: Mismatch
 run_gaps/field_said_by_bound.rs: wrong: line 16, fn it: Mismatch
 run_gaps/field_said_by_bound.rs: wrong: line 17, fn early: Mismatch
-run_generics/04_paren_comma.rs: wrong: line 60, fn main: Mismatch
-run_libc/variadic_ptr.rs: wrong: line 7, fn by: ClosureArgCount
-run_libc/variadic_ptr.rs: wrong: line 8, fn many: ClosureArgCount
-run_libc/variadic_ptr.rs: wrong: line 9, fn gen: ClosureArgCount
 run_surface/17_array_methods.rs: type: [(); 3] came back as Ok("[(); 3]")
-run_surface/30_impl_in_traits.rs: wrong: line 29, fn all: NoSuchMember
-run_surface/55_try_any.rs: wrong: line 25, fn e: ImplNotKnown
 run_surface/60_raw_self.rs: wrong: line 6, fn both: NoSuchMember
 run_surface/64_trait_alias.rs: wrong: line 35, fn f: NoSuchMember
-run_surface/call_by_supertrait_valid.rs: wrong: line 5, fn a: Mismatch
-run_surface/call_by_supertrait_valid.rs: wrong: line 6, fn b: NoSuchMember
-run_surface/call_of_changing_object_valid.rs: wrong: line 5, fn h: Mismatch
 run_surface/clones_that_are_copies.rs: wrong: line 6, fn pair: TraitNotThere
-run_surface/hole_in_type_valid.rs: wrong: line 8, fn d: Mismatch
-run_surface/item_by_supertrait_of_impl_valid.rs: wrong: line 10, fn a: NoSuchMember
-run_surface/item_by_supertrait_of_impl_valid.rs: wrong: line 11, fn b: NoSuchMember
-run_surface/item_by_supertrait_of_impl_valid.rs: wrong: line 12, fn c: NoSuchMember
-run_surface/item_by_supertrait_of_impl_valid.rs: wrong: line 15, fn j: NoSuchMember
-run_surface/one_ask_of_many_types_valid.rs: wrong: line 2, fn al: Mismatch
-run_surface/supertrait_of_object_valid.rs: wrong: line 14, fn a: Mismatch
-run_surface/use_in_block_of_macro_valid.rs: wrong: line 2, fn al: Mismatch

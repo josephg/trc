@@ -135,6 +135,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn walk_node(&mut self, id: NodeId, cx: Cx) -> Val {
         // Asked now, as nodes within it may be all of scopes of their own.
         let own = self.own_scope.take() == Some(id);
+        self.lent.take_if(|(of, _)| *of != id);
         match self.node(id) {
             Node::Error => self.error_val(),
             Node::Literal => self.walk_literal(id, cx),
@@ -240,12 +241,16 @@ impl<W: Door> Check<'_, '_, W> {
         } else {
             first
         });
+        let in_unsafe = self.in_unsafe || self.s.tape.kind(first) == Kind::Unsafe;
+        let around = std::mem::replace(&mut self.in_unsafe, in_unsafe);
         let val = self.block(cx.want, cx.extend);
+        self.in_unsafe = around;
         Val { first, last, ..val }
     }
     fn walk_group(&mut self, id: NodeId, of: NodeId, cx: Cx, own: bool) -> Val {
         let NodeAt { first, last, .. } = self.s.nodes[id];
         self.own_scope = own.then_some(of);
+        self.lent = self.lent.map(|(_, how)| (of, how));
         let val = self.ready(of, cx);
         self.go(id);
         if self.s.tape.kind(first) == Kind::OpenNone {
@@ -268,6 +273,11 @@ impl<W: Door> Check<'_, '_, W> {
             let val = self.walk(self.s.nodes.nth(list, i), Cx { want: hint, extend: cx.extend, ..Cx::NONE });
             let val = match want {
                 Some(ty) => self.fit(val, ty, false),
+                // What a `!` becomes here shows later, as at every place that asks for a value.
+                None if self.sol.ty.kind(val.ty) == TyKind::Never => {
+                    let ty = self.sol.ty.var();
+                    self.fit(val, ty, false)
+                }
                 None => val,
             };
             tys.push(val.ty);
@@ -287,7 +297,8 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     fn walk_array(&mut self, id: NodeId, list: NodeList, cx: Cx, own: bool) -> Val {
-        let of = self.item_wanted(cx.want);
+        // The first element must not decide alone what an open type is: two fns become a pointer.
+        let of = self.item_wanted(cx.want).filter(|of| !self.sol.ty.is_open(*of));
         let mut elements = self.elements(of);
         elements.own = own;
         for i in 0..list.len() {
@@ -367,18 +378,24 @@ impl<W: Door> Check<'_, '_, W> {
         self.node_done(id, val)
     }
     fn walk_deref(&mut self, id: NodeId, of: NodeId, cx: Cx) -> Val {
+        let lent = self.lent.take();
         let val = self.walk(of, Cx { hold: cx.hold, ..Cx::NONE });
         self.go(id);
+        if self.sol.ty.is_raw_pointer(val.ty) {
+            self.lent = lent;
+            self.place_needs_unsafe(self.first(id));
+        }
         let val = self.deref_of(val, self.first(id), cx.hold);
         self.node_done(id, val)
     }
     fn walk_borrow(&mut self, id: NodeId, of: NodeId, mutable: bool, double: bool, cx: Cx) -> Val {
         let mut want = Want::None;
-        if !double
-            && let Some(ty) = self.wanted(cx.want)
-            && let TyKind::Ref { to, .. } = self.sol.ty.kind(ty)
-        {
-            let to = self.sol.ty.shallow(to);
+        let behind = |this: &Self, ty: Ty| match this.sol.ty.kind(ty) {
+            TyKind::Ref { to, .. } => Some(this.sol.ty.shallow(to)),
+            _ => None,
+        };
+        let to = self.wanted(cx.want).and_then(|ty| behind(self, ty));
+        if let Some(to) = if double { to.and_then(|to| behind(self, to)) } else { to } {
             let is_place = matches!(
                 self.node(of),
                 Node::Path | Node::SelfValue | Node::Deref(_) | Node::Field { .. } | Node::Index { .. }
@@ -393,7 +410,9 @@ impl<W: Door> Check<'_, '_, W> {
         self.addr_of(val, mutable, double, hold, self.first(id))
     }
     fn walk_raw_borrow(&mut self, id: NodeId, of: NodeId, mutable: bool) -> Val {
+        self.lent = Some((of, Lent::Raw));
         let val = self.walk(of, Cx::NONE);
+        (self.lent, self.spared) = (None, None);
         self.go(id);
         let val = self.borrow(val, if mutable { Borrow::RawMut } else { Borrow::RawConst }, None);
         self.node_done(id, val)
@@ -453,7 +472,9 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn walk_assign(&mut self, id: NodeId, op: Option<BinOp>, sign: u32, lhs: NodeId, rhs: NodeId) -> Val {
         let begin = (self.position(), self.level_within());
+        self.lent = op.is_none().then_some((lhs, Lent::Assigned));
         let lhs = self.walk(lhs, Cx::NONE);
+        self.lent = None;
         let (to, want) = self.assign(lhs, op, begin, sign);
         let rhs = self.walk(rhs, Cx::want(want));
         self.go(id);
@@ -489,8 +510,21 @@ impl<W: Door> Check<'_, '_, W> {
         self.node_done(id, val)
     }
     fn walk_field(&mut self, id: NodeId, of: NodeId, name: u32, cx: Cx) -> Val {
+        let lent = self.lent.take().map(|(_, how)| how);
+        self.lent = lent.map(|how| (of, if how == Lent::Raw { Lent::RawField } else { how }));
         let val = self.walk(of, Cx { hold: cx.hold, ..Cx::NONE });
+        self.lent = None;
+        let spared = self.spared.take();
         self.go(id);
+        if self.is_union(val.ty) {
+            match lent {
+                None => self.need_unsafe(name),
+                Some(Lent::Assigned | Lent::Raw) => {}
+                Some(Lent::RawField) => self.spared = Some(name),
+            }
+        } else if let Some(at) = spared {
+            self.need_unsafe(at)
+        }
         let val = self.field(val, self.s.tape.tok(name), name, cx.hold);
         self.node_done(id, val)
     }
@@ -649,6 +683,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.jump(first);
         self.begin_closure(closure, first, node.is_move, want);
         let (pats, tys): (Vec<PatId>, Vec<Option<Ty>>) = self.s.nodes.params(node.params).iter().copied().unzip();
+        self.names_differ(&pats);
         let want = self.closure_params(closure, &pats, &tys, node.ret);
         let written = self.s.written.remove(&Written::Result(first));
         self.tell_result(written);
@@ -764,20 +799,34 @@ impl<W: Door> Check<'_, '_, W> {
         let mut diverges = Vec::new();
         let outer = self.s.f.diverges;
         let mut end = merge.end;
-        let mut ends = Vec::new();
+        // Of each scope that an `else` opened, where its end is, if that is not the end of its values.
+        let mut ends: Vec<Option<LabelId>> = Vec::new();
+        // rustc finds one type for `if b {..} else {..}` first and then for that and `a` in `if a {..} else if b ..`.
+        // Here the values come from the left; one that does not go with those before it waits for the rest. Before 2024
+        // each `else` leaves a scope, so there all wait.
+        let mut apart: Vec<(usize, Merge)> = Vec::new();
         for i in 0..branches.len() {
             let NodeAt { node, first: open, .. } = self.s.nodes[self.s.nodes.nth(branches, i)];
             let Node::Branch { conds, block } = node else {
                 self.jump(open);
                 let val = self.block_apart(want, cx.extend);
-                self.merge_value(&mut merge, val);
+                self.merge_value(apart.last_mut().map_or(&mut merge, |(_, rest)| rest), val);
                 break;
             };
             // What stands behind `else` has temporaries of its own, which end on both ways.
-            if i > 0 && self.is_before_2024(first) {
+            let is_before_2024 = self.is_before_2024(first);
+            if i > 0 && is_before_2024 {
                 self.open_scope();
-                end = self.label();
-                ends.push(end);
+                if !matches!(want, Want::Is(_)) {
+                    let of_rest = self.sol.ty.var();
+                    let rest = self.merge(of_rest);
+                    end = rest.end;
+                    ends.push(None);
+                    apart.push((ends.len(), rest));
+                } else {
+                    end = self.label();
+                    ends.push(Some(end));
+                }
             }
             let mut cond = self.open_cond();
             self.pass_temps_on(1, first);
@@ -786,17 +835,37 @@ impl<W: Door> Check<'_, '_, W> {
             let cond_diverges = std::mem::replace(&mut self.s.f.diverges, false);
             self.jump(block);
             let val = self.block_apart(want, cx.extend);
-            self.merge_value(&mut merge, val);
+            let now = apart.last_mut().map_or(&mut merge, |(_, rest)| rest);
+            if i == 0 || i + 1 == branches.len() || is_before_2024 {
+                self.merge_value(now, val)
+            } else if let Err(val) = self.try_merge(now, val) {
+                let of_rest = self.sol.ty.var();
+                let mut rest = self.merge(of_rest);
+                self.merge_value(&mut rest, val);
+                apart.push((0, rest));
+            }
+            if !is_before_2024 || !matches!(want, Want::Is(_)) {
+                end = apart.last().map_or(&merge, |(_, rest)| rest).end
+            }
             diverges.push((cond_diverges, self.s.f.diverges));
             self.close_cond(cond, end);
             self.s.f.diverges = false;
             if i + 1 == branches.len() {
-                self.no_else(&mut merge, first)
+                self.no_else(apart.last_mut().map_or(&mut merge, |(_, rest)| rest), first)
             }
         }
-        for end in ends.into_iter().rev() {
-            self.put(end);
-            self.close_scope();
+        // The rest ends with the scope of the `else` that it began in.
+        for depth in (0..=ends.len()).rev() {
+            if let Some(Some(end)) = depth.checked_sub(1).map(|i| ends[i]) {
+                self.put(end)
+            }
+            while let Some((_, rest)) = apart.pop_if(|(began, _)| *began == depth) {
+                let val = self.merge_done(rest);
+                self.merge_value(apart.last_mut().map_or(&mut merge, |(_, rest)| rest), val);
+            }
+            if depth > 0 {
+                self.close_scope()
+            }
         }
         let last = self.s.f.diverges;
         let all = diverges.iter().rev().fold(last, |rest, (cond, then)| *cond || *then && rest);
