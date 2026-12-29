@@ -20,5 +20,5 @@ mod write;
 
 pub use ir::Body;
 pub use lower::{Lowered, Lowerer, Wanted};
-pub use rows::{Class, Form, Passing, Row, Tells, Variant};
+pub use rows::{Class, Form, Passing, Row, Tail, Tells, Variant};
 pub use target::{CallBy, Callee, Constants, Field, FormatArg, Intrinsic, Known, Overflow, Refused, Routine, Target};

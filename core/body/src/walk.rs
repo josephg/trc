@@ -8,7 +8,7 @@ use crate::door::Door;
 use crate::emit::*;
 use crate::flow::Struct;
 use crate::items::*;
-use crate::pat::Pat;
+use crate::pat::{Pat, PatOf};
 use crate::path::Path0;
 use crate::problem::{Missing, Wrong};
 use crate::sem::Call;
@@ -44,12 +44,51 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.f.id != ClosureId(0) || self.peek() == Kind::End
     }
 
+    /// Is the path `from..to` a unit struct or variant, and no variable or constant?
+    pub fn is_unit_ctor(&mut self, from: u32, to: u32) -> bool {
+        let first = self.s.tape.tok(from);
+        let path = if from + 1 == to {
+            match self.local_named(first) {
+                Some(_) => return false,
+                None => self.item_named(Space::Values, first.sym),
+            }
+        } else if self.is_ctor(from, to) {
+            let back = self.at;
+            self.jump(from);
+            let path = self.read_path();
+            self.jump(back);
+            match path {
+                Path0::Def(def, _) => Some(def),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let (adt, variant) = match path {
+            Some(Def::Variant(adt, n)) => (adt, n),
+            Some(Def::Adt(adt)) if !self.sol.adt(adt).is_enum => (adt, 0),
+            _ => return first.kind == Kind::SelfType && from + 1 == to && matches!(path, Some(Def::SelfCtor(_))),
+        };
+        self.sol.adt(adt).variants[variant as usize].shape == Shape::Unit
+    }
     /// Is the path `from..to` a struct or variant?
     pub fn is_ctor(&mut self, from: u32, to: u32) -> bool {
         let first = self.s.tape.tok(from);
         if from + 1 < to {
             // The last name tells: a variant or struct begins with a capital letter, a function does not.
-            let last = self.s.tape.tok(to - 1);
+            let mut last = first;
+            let mut at = from;
+            while at < to {
+                match self.s.tape.kind(at) {
+                    Kind::Lt | Kind::Shl => at = self.s.tape.angle_end(at),
+                    kind => {
+                        if kind == Kind::Ident {
+                            last = self.s.tape.tok(at)
+                        }
+                        at += 1
+                    }
+                }
+            }
             return first.kind == Kind::SelfType || self.sol.door.text(last.sym).starts_with(char::is_uppercase);
         }
         if self.local_named(first).is_some() {
@@ -61,75 +100,6 @@ impl<W: Door> Check<'_, '_, W> {
             (None, None) => true,
             _ => false,
         }
-    }
-    /// The struct or variant at the cursor, for a value of type `ty`: its variant, and the types of its fields.
-    pub fn ctor_given(&mut self, ty: Ty) -> Option<(AdtId, u32, Vec<Ty>)> {
-        let start = self.at;
-        let path = self.inside(|this| this.read_path());
-        let Path0::Def(def, args) = path else { return None };
-        let (adt, variant) = match def {
-            Def::Adt(adt) => (adt, 0),
-            Def::Variant(adt, n) => (adt, n),
-            _ => return None,
-        };
-        let (whole, tys) = self.struct_type(adt, args.of_type, Want::None);
-        if !self.sol.ty.try_unify(whole, ty) {
-            self.error(Wrong::Mismatch, start);
-            return None;
-        }
-        let fields = &self.sol.adt(adt).variants[variant as usize].fields;
-        let parts = fields.iter().map(|f| self.sol.inst(f.ty.erased, tys)).collect();
-        self.flush();
-        Some((adt, variant, parts))
-    }
-
-    /// The name of a field and its `:`; `S { a }` is `S { a: a }`.
-    pub fn field_given(&mut self, adt: AdtId, variant: u32) -> Option<usize> {
-        let name = self.tok();
-        let n = self.sol.adt(adt).variants[variant as usize]
-            .fields
-            .iter()
-            .position(|f| f.name == name.sym);
-        if n.is_none() {
-            self.error(Wrong::NoSuchFieldInPattern, self.at)
-        }
-        if self.peek_at(1) == Kind::Colon {
-            self.next();
-            self.next();
-        }
-        n
-    }
-
-    /// The types of what a tuple or array is taken apart into; `None` if it does not fit.
-    pub fn parts_given(&self, ty: Ty, is_tuple: bool, count: usize, rest: bool) -> Option<Vec<Ty>> {
-        let parts = match self.sol.ty.kind(ty) {
-            TyKind::Tuple(tys) if is_tuple => self.sol.ty.list(tys).to_vec(),
-            TyKind::Array(of, len) if !is_tuple => vec![of; self.sol.ty.len_of(len).unwrap_or(0) as usize],
-            _ => Vec::new(),
-        };
-        (parts.len() == count || rest && parts.len() + 1 >= count).then_some(parts)
-    }
-    pub fn part_given(
-        &mut self,
-        pl: Pl,
-        parts: &[Ty],
-        is_tuple: bool,
-        i: usize,
-        count: usize,
-        rest: Option<usize>,
-    ) -> Val {
-        let n = if rest.is_some_and(|rest| i > rest) {
-            i + parts.len() - count
-        } else {
-            i
-        };
-        let proj = if is_tuple {
-            Proj::Field { variant: 0, field: n as u32 }
-        } else {
-            Proj::At { index: n as u32, from_end: false }
-        };
-        let part = self.project(pl, proj);
-        self.val(parts[n], Is::Place(part))
     }
     /// A place on the left gets its part.
     pub fn give_place(&mut self, lhs: Val, val: Val, start: u32) {
@@ -317,7 +287,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// `S { name }`
     pub fn field_by_name(&mut self, name: Tok, at: u32) -> Val {
         let val = match self.local_named(name) {
-            Some(local) => self.local_val(local),
+            Some(local) => Val { place: true, ..self.local_val(local) },
             None => {
                 let def = self.item_named(Space::Values, name.sym);
                 let path = self.last_of_path(def, at);
@@ -585,6 +555,7 @@ impl<W: Door> Check<'_, '_, W> {
             return;
         }
         let block = self.scope();
+        let before = self.level();
         self.open_scope();
         let hold = if self.binds_by_ref(pat) { Some(block) } else { None };
         let want = declared.map_or(Want::None, |ty| self.hint(ty));
@@ -597,15 +568,15 @@ impl<W: Door> Check<'_, '_, W> {
                 self.sol.ty.try_unify(ty, val.ty);
                 val
             }
-            None if hold.is_none() => Val { ty: self.sol.supertype(val.ty), ..val },
+            None if hold.is_none() => self.init_of_any(val),
             None => val,
         };
         self.tell_value(&val, written);
         if !has_else {
-            self.let_value(pat, val, hold);
+            self.let_value(pat, val, hold, PatOf::Let);
             return;
         }
-        let l = self.let_test(pat, val, hold);
+        let l = self.let_test(pat, val, hold, before);
         self.next();
         let diverges = std::mem::replace(&mut self.s.f.diverges, false);
         let start = self.at;
@@ -616,6 +587,20 @@ impl<W: Door> Check<'_, '_, W> {
             self.mismatch(Val { first: start, ..val })
         }
         self.let_bind(l);
+    }
+
+    /// The value of a `let` without a type.
+    pub fn init_of_any(&mut self, val: Val) -> Val {
+        let val = self.of_any(val);
+        Val { ty: self.sol.supertype(val.ty), ..val }
+    }
+    /// What a pattern takes apart: if it never comes, it is of whatever type the pattern says.
+    pub fn of_any(&mut self, val: Val) -> Val {
+        if self.sol.ty.kind(val.ty) != TyKind::Never {
+            return val;
+        }
+        let any = self.sol.ty.var();
+        self.fit(val, any, false)
     }
 
     // Branches.

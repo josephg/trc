@@ -56,6 +56,19 @@ impl<W: Door> Check<'_, '_, W> {
         self.jump(self.s.tape.angle_end(at + 1));
         Some(at)
     }
+    /// What stands behind the arguments that a name may have, and behind that.
+    fn kind_behind_args(&self) -> (Kind, Kind) {
+        let behind = if self.peek() == Kind::PathSep && matches!(self.peek_at(1), Kind::Lt | Kind::Shl) {
+            self.s.tape.angle_end(self.at + 1)
+        } else {
+            self.at
+        };
+        (self.s.tape.kind(behind), self.s.tape.kind(behind + 1))
+    }
+    /// Is the name before the cursor a type with something in it, as in `T::Of::name` and `T::Of::<u8>::name`?
+    fn type_goes_on(&self) -> bool {
+        self.kind_behind_args() == (Kind::PathSep, Kind::Ident)
+    }
     fn lookup(&mut self, module: Option<ModuleId>, space: Space, name: Symbol) -> Option<Def> {
         match module {
             None => self.item_named(space, name),
@@ -133,15 +146,13 @@ impl<W: Door> Check<'_, '_, W> {
         let args = self.sol.ty.make_list(&args);
         let name = self.tok();
         self.next();
-        if self.peek() == Kind::PathSep
-            && self.peek_at(1) == Kind::Ident
+        if self.type_goes_on()
             && let Some((assoc, pattern)) = self.sol.door.assoc_named(of, name.sym)
         {
             let goal = self.sol.plain_inst(pattern, args);
             let args = self.sol.ty.kids(goal);
-            let ty = self.sol.norm(assoc, args);
-            self.flush();
-            self.next();
+            let ty = self.with_types(|p| p.assoc_with(assoc, args));
+            self.expect(Kind::PathSep);
             return self.path_after(ty);
         }
         let own = self.pass_args();
@@ -271,11 +282,18 @@ impl<W: Door> Check<'_, '_, W> {
                     );
                 }
             }
-            if self.peek() == Kind::PathSep && self.peek_at(1) == Kind::Ident {
-                let is = self.with_types(|p| p.assoc_of(ty, name.sym).ok_or(Wrong::NoSuchAssocType.into()));
-                self.next();
-                ty = is;
+            if self.type_goes_on() {
+                ty = self.with_types(|p| p.assoc_of(ty, name.sym)?.ok_or(Wrong::NoSuchAssocType.into()));
+                self.expect(Kind::PathSep);
                 continue;
+            }
+            // `Self::Of { .. }`
+            if self.kind_behind_args().0 == Kind::OpenBrace && !self.no_struct {
+                let start = self.at;
+                if let Some(ty) = self.with_types(|p| p.assoc_of(ty, name.sym)) {
+                    return self.adt_def(ty);
+                }
+                self.jump(start);
             }
             let own = self.pass_args();
             return Path0::Member { self_ty: ty, of: None, name, own };

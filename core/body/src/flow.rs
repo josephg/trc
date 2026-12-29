@@ -9,7 +9,7 @@ use crate::facts::Span;
 use crate::guards::{GuardCopy, Row};
 use crate::items::*;
 use crate::pat::When;
-use crate::pat::{Pat, PatId};
+use crate::pat::{Pat, PatId, PatOf};
 use crate::problem::{Missing, Wrong};
 use crate::solve::{ClosureSig, Tri};
 use crate::token::{Kind, Tok};
@@ -101,7 +101,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// `let x;`
     pub fn let_nothing(&mut self, pat: PatId, declared: Option<Ty>) {
         let ty = declared.unwrap_or_else(|| self.sol.ty.var());
-        self.type_pattern(pat, ty);
+        self.type_pattern(pat, ty, PatOf::Let);
         for (_, local) in self.pattern_names(pat) {
             self.begin_life(local, None);
             let written = self.s.written.remove(&Written::Param(pat));
@@ -118,10 +118,10 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// `let pat = val;` The scope of its temporaries is open, and is closed here.
-    pub fn let_value(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>) {
+    pub fn let_value(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>, of: PatOf) {
         let locals = if let Pat::Bind { by_ref: None, sub: None, .. } = self.s.pats[pat].pat {
             // A name, as nearly always: no tree is looked at again.
-            self.type_pattern(pat, val.ty);
+            self.type_pattern(pat, val.ty, of);
             let Pat::Bind { local, .. } = self.s.pats[pat].pat else {
                 unreachable!("it was one")
             };
@@ -143,7 +143,7 @@ impl<W: Door> Check<'_, '_, W> {
                     self.place(val, hold)
                 };
                 let from = self.s.f.sched.len();
-                self.bind_sure(pat, Val { is: Is::Place(pl), ..val });
+                self.bind_sure(pat, Val { is: Is::Place(pl), ..val }, of);
                 self.take_out(from);
             }
             self.pattern_names(pat).into_iter().map(|(_, local)| local).collect()
@@ -171,12 +171,13 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    pub fn let_test(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>) -> LetElse {
+    /// `before`: how much there was before the statement. All of it since then has ended when the `else` begins, also a
+    /// temporary that lives as long as the variables.
+    pub fn let_test(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>, before: Level) -> LetElse {
         let names = self.names_len();
         self.tell_place(&val, Tell::Look);
         let pl = self.place(val, hold);
-        let level = self.scope_level();
-        self.type_pattern(pat, val.ty);
+        self.type_pattern(pat, val.ty, PatOf::Other);
         // The names are not there in the `else`.
         let bound = self.pattern_names(pat);
         self.forget_names(names);
@@ -185,7 +186,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.test(pat, pl, fail, &mut None, &[]);
         self.goto(on);
         self.put(fail);
-        self.drop_to(level, true);
+        self.drop_to(before, true);
         LetElse { pat, pl, on, names: bound }
     }
     pub fn let_bind(&mut self, l: LetElse) {
@@ -232,7 +233,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn cond_let(&mut self, c: &mut Cond, pat: PatId, val: Val) {
         self.tell_place(&val, Tell::Look);
         let pl = self.place(val, None);
-        self.type_pattern(pat, val.ty);
+        self.type_pattern(pat, val.ty, PatOf::Other);
         let fail = self.fail_label(c);
         self.test(pat, pl, fail, &mut None, &[]);
         self.bind(pat, pl, When::All);
@@ -305,7 +306,7 @@ impl<W: Door> Check<'_, '_, W> {
         })
     }
     pub fn arm_pattern(&mut self, m: &mut Match, pat: PatId) {
-        self.type_pattern(pat, m.ty)
+        self.type_pattern(pat, m.ty, PatOf::Other)
     }
     pub fn declare_names(&mut self, pat: PatId) {
         for (tok, local) in self.pattern_names(pat) {
@@ -368,7 +369,6 @@ impl<W: Door> Check<'_, '_, W> {
             self.other_rows(m, a, op, to)
         }
         self.s.alias.clear();
-        self.s.f.diverges = false;
     }
     /// The tests of all choices but the first, each with the guard behind it.
     fn other_rows(&mut self, m: &Match, a: &mut Arm, op: Operand, to: Position) {
@@ -453,12 +453,8 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn end_loop(&mut self, outer: bool) -> Val {
         let b = self.s.f.breaks.pop().expect("it was begun");
         self.goto(b.next.expect("of a loop"));
-        self.s.f.diverges = outer;
-        let m = b.merge.expect("of `loop`");
-        if !b.broken {
-            return Val { ty: self.sol.ty.plain.never, ..self.merge_done(m) };
-        }
-        self.merge_done(m)
+        self.s.f.diverges = outer || !b.broken;
+        self.merge_done(b.merge.expect("of `loop`"))
     }
     pub fn end_while(&mut self, c: Cond, outer: bool) -> Val {
         let b = self.s.f.breaks.pop().expect("it was begun");
@@ -507,7 +503,7 @@ impl<W: Door> Check<'_, '_, W> {
         let part = self.project(pl, Proj::Field { variant: 1, field: 0 });
         let item = self.settle_if_open(item);
         let val = self.val(item, Is::Place(part));
-        self.bind_sure(pat, val);
+        self.bind_sure(pat, val, PatOf::Other);
     }
     pub fn end_for(&mut self, outer: bool) -> Val {
         let b = self.s.f.breaks.pop().expect("it was begun");
@@ -573,7 +569,8 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.f.live = false;
             return;
         };
-        self.s.f.breaks[n].broken = true;
+        // `break return 5` does not leave the loop.
+        self.s.f.breaks[n].broken |= !self.s.f.diverges;
         let takes = self.s.f.breaks[n].merge.is_some();
         if takes {
             let val = match val {
@@ -882,7 +879,7 @@ impl<W: Door> Check<'_, '_, W> {
         let mut plain = Vec::new();
         for (&pat, &ty) in pats.iter().zip(&all) {
             if let Pat::Bind { by_ref: None, sub: None, .. } = self.s.pats[pat].pat {
-                self.type_pattern(pat, ty);
+                self.type_pattern(pat, ty, PatOf::Other);
                 let Pat::Bind { local, .. } = self.s.pats[pat].pat else {
                     unreachable!("it was one")
                 };
@@ -901,7 +898,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             if !is_plain {
                 let val = self.val(ty, Is::Place(Pl::of(local)));
-                self.bind_sure(pat, val);
+                self.bind_sure(pat, val, PatOf::Other);
             }
         }
         self.flush();

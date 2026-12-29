@@ -10,7 +10,7 @@ use crate::items::*;
 use crate::path::Path0;
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Tri;
-use crate::token::{Kind, Literal, Symbol, Tok};
+use crate::token::{Kind, Literal, Mark, Symbol, Tok};
 use crate::types::{Ty, TyKind, Tys};
 use std::cmp::Ordering;
 
@@ -89,6 +89,16 @@ id_or_none!(PatId);
 pub struct PatList {
     from: u32,
     len: u32,
+}
+
+/// What a pattern belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PatOf {
+    /// A `let` without `else`: it tells how long an array is that is not known yet.
+    Let,
+    /// `(a, b) = ..`: the same, and it does not look behind references.
+    Assign,
+    Other,
 }
 
 /// Which field of the pattern around it a pattern is for.
@@ -387,6 +397,35 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
+    // What a value is taken apart by on the left of `=`.
+
+    /// `_` or `..`
+    pub fn pattern_word(&mut self, rest: bool, at: u32) -> PatId {
+        self.pat_node(if rest { Pat::Rest } else { Pat::Wild }, at)
+    }
+    /// A name for a place. `number`: how many places there are before it.
+    pub fn pattern_place(&mut self, number: usize, at: u32) -> PatId {
+        let tok = Tok { mark: Mark::of_place(number), ..self.s.tape.tok(at) };
+        self.pat_node(Pat::Bind { tok, by_ref: None, mutable: false, sub: None, local: LocalId(0), how: None }, at)
+    }
+    pub fn pattern_items(&mut self, is_tuple: bool, all: &[PatId], at: u32) -> PatId {
+        let subs = self.s.pats.add_list(all);
+        self.pat_node(if is_tuple { Pat::Tuple { subs } } else { Pat::Slice { subs } }, at)
+    }
+    /// A path, with what stands behind it in parentheses.
+    pub fn pattern_ctor(&mut self, path: Path0, subs: Option<&[PatId]>, at: u32) -> PatId {
+        let subs = subs.map(|all| (false, self.s.pats.add_list(all), false));
+        self.pat_of_path(path, subs, at, false)
+    }
+    pub fn pattern_struct(&mut self, path: Path0, fields: &[(Symbol, PatId)], rest: bool, at: u32) -> PatId {
+        for (name, sub) in fields {
+            self.s.pats[*sub].field = PatField::Named(*name)
+        }
+        let all: Vec<_> = fields.iter().map(|field| field.1).collect();
+        let subs = self.s.pats.add_list(&all);
+        self.pat_of_path(path, Some((true, subs, rest)), at, false)
+    }
+
     fn pat_lit(&mut self) -> Option<Lit> {
         let minus = self.eat(Kind::Minus);
         let tok = self.tok();
@@ -423,7 +462,7 @@ impl<W: Door> Check<'_, '_, W> {
         let path = self.read_path();
         self.no_struct = before;
         let single = self.at == start + 1;
-        let subs = match self.peek() {
+        let written = match self.peek() {
             Kind::OpenParen => Some((false, self.read_list(self.at), false)),
             Kind::OpenBrace => {
                 let close = self.s.tape.close(self.at);
@@ -435,18 +474,18 @@ impl<W: Door> Check<'_, '_, W> {
                         rest = true;
                         break;
                     }
-                    let field = self.tok();
-                    let sub = if matches!(self.peek_at(1), Kind::Colon) {
-                        self.next();
-                        self.next();
-                        self.read_pattern()
-                    } else {
-                        self.pat_bind()
-                    };
                     // Until the type is known, the field is its name.
-                    let name = match self.s.pats[sub].pat {
-                        Pat::Bind { tok, .. } if field.kind != Kind::Ident => tok.sym,
-                        _ => field.sym,
+                    let (name, sub) = if matches!(self.peek_at(1), Kind::Colon) {
+                        let field = self.tok();
+                        self.next();
+                        self.next();
+                        (field.sym, self.read_pattern())
+                    } else {
+                        let sub = self.pat_bind();
+                        let Pat::Bind { tok, .. } = self.s.pats[sub].pat else {
+                            unreachable!("made so")
+                        };
+                        (tok.sym, sub)
                     };
                     self.s.pats[sub].field = PatField::Named(name);
                     all.push(sub);
@@ -459,6 +498,11 @@ impl<W: Door> Check<'_, '_, W> {
             }
             _ => None,
         };
+        self.pat_of_path(path, written, start, single)
+    }
+
+    /// `subs`: what stands behind the path, `(named, subs, rest)`.
+    fn pat_of_path(&mut self, path: Path0, subs: Option<(bool, PatList, bool)>, start: u32, single: bool) -> PatId {
         let pat = match path {
             Path0::Def(Def::Variant(adt, variant), _) => Some((adt, variant)),
             Path0::Def(Def::Adt(adt), _) if !self.sol.adt(adt).is_enum => Some((adt, 0)),
@@ -499,9 +543,9 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.pats[node].broken = true;
             return node;
         };
+        let alone = subs.is_none();
         let (named, subs, rest) = subs.unwrap_or((false, PatList::default(), false));
         let shape = self.sol.adt(adt).variants[variant as usize].shape;
-        let alone = !named && subs.len == 0 && self.s.tape.kind(self.at - 1) != Kind::CloseParen;
         let wrong = match shape {
             Shape::Tuple if alone && single => Some(Wrong::BindsLikeStatic),
             Shape::Tuple if alone => Some(Wrong::NoPattern),
@@ -532,8 +576,9 @@ impl<W: Door> Check<'_, '_, W> {
     // Types.
 
     /// Gives a pattern its types, makes its variables, and declares their names.
-    pub fn type_pattern(&mut self, pat: PatId, ty: Ty) {
+    pub fn type_pattern(&mut self, pat: PatId, ty: Ty, of: PatOf) {
         let mut bound = Vec::new();
+        self.pat_of = of;
         self.type_pat(pat, ty, None, &mut bound);
         for Bound { tok, local, .. } in bound {
             self.declare(tok, local)
@@ -571,7 +616,7 @@ impl<W: Door> Check<'_, '_, W> {
                 // Its own type may be a reference.
                 | Pat::Const(..)
         );
-        if peels {
+        if peels && self.pat_of != PatOf::Assign {
             while let TyKind::Ref { mutable, to } = self.sol.ty.kind(ty) {
                 ty = self.settle_if_open(to);
                 derefs += 1;
@@ -613,7 +658,9 @@ impl<W: Door> Check<'_, '_, W> {
             Some(mutable) => self.sol.ty.make_ref(mutable, ty),
             None => ty,
         };
-        self.fact_bind(name, local_ty);
+        if self.s.tape.has_mark(name.mark) {
+            self.fact_bind(name, local_ty)
+        }
         let local = match bound.iter_mut().find(|b| (b.tok.sym, b.tok.mark) == (name.sym, name.mark)) {
             // Another alternative of `|` has made it, or else it is there twice.
             Some(known) => {
@@ -684,7 +731,9 @@ impl<W: Door> Check<'_, '_, W> {
             let seen = self.type_named(&all, fields, args, mode, bound);
             // A field that is not there hides that others are missing.
             let unknown = all.iter().any(|sub| !matches!(self.s.pats[*sub].field, PatField::At(_)));
-            if !rest && !unknown && seen.contains(&false) {
+            // Of a union one field is read, which is as much as there is.
+            let is_whole = if item.is_union { all.len() == 1 } else { rest || !seen.contains(&false) };
+            if !is_whole && !unknown {
                 self.error_at(Wrong::PatternLeavesOutField, tok)
             }
         } else {
@@ -800,6 +849,11 @@ impl<W: Door> Check<'_, '_, W> {
         let all = self.subs(subs);
         let rest = all.iter().any(|s| self.is_rest(*s));
         let count = all.len() as u64 - u64::from(rest);
+        if self.pat_of != PatOf::Other && !rest && self.sol.ty.is_open(ty) {
+            let of = self.sol.ty.var();
+            let array = self.sol.ty.make_array(of, count);
+            self.sol.ty.unify(ty, array);
+        }
         let (of, len) = match self.sol.ty.kind(ty) {
             TyKind::Array(of, len) => (of, Some(len)),
             TyKind::Slice(of) => (of, None),
@@ -844,10 +898,15 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn type_or(&mut self, subs: PatList, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
         let mut first: Option<Vec<(Tok, LocalId)>> = None;
-        let from = bound.len();
+        // What stands before this pattern, or in another alternative of one around it, is known to all alternatives.
+        let outer: Vec<bool> = bound.iter().map(|b| b.here).collect();
+        let mut found = outer.clone();
         for sub in self.subs(subs) {
             // Each alternative binds the same names; those of the first are found by the others.
-            let mut own: Vec<Bound> = bound[from..].iter().map(|b| Bound { here: false, ..*b }).collect();
+            let mut own = bound.clone();
+            for (i, name) in own.iter_mut().enumerate() {
+                name.here = outer.get(i).is_some_and(|here| *here)
+            }
             let had = own.len();
             self.type_pat(sub, ty, mode, &mut own);
             let mut names = Vec::new();
@@ -871,7 +930,15 @@ impl<W: Door> Check<'_, '_, W> {
                     }
                 }
             }
+            found.resize(bound.len(), false);
+            for (found, name) in found.iter_mut().zip(&own) {
+                *found |= name.here
+            }
             bound.extend_from_slice(&own[had..]);
+            found.resize(bound.len(), true);
+        }
+        for (name, here) in bound.iter_mut().zip(found) {
+            name.here = here
         }
     }
 
@@ -1307,8 +1374,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// A pattern that has to fit: of `let`, a parameter, or `for`.
-    pub fn bind_sure(&mut self, pat: PatId, val: Val) {
-        self.type_pattern(pat, val.ty);
+    pub fn bind_sure(&mut self, pat: PatId, val: Val, of: PatOf) {
+        self.type_pattern(pat, val.ty, of);
         let ty = val.ty;
         self.s
             .exhaust
@@ -1320,11 +1387,12 @@ impl<W: Door> Check<'_, '_, W> {
     /// Binds; an alternative with bindings has to be found out first, though one is sure to fit.
     pub fn bind_or(&mut self, pat: PatId, pl: Pl) {
         if self.has_or(pat) {
+            // Made before anything is moved, so that what comes behind it knows what was.
+            let on = self.label();
             let fail = self.label();
             self.test(pat, pl, fail, &mut None, &[]);
             self.bind(pat, pl, When::All);
             if self.s.f.live {
-                let on = self.label();
                 self.goto(on);
                 self.put(fail);
                 self.s.f.live = false;

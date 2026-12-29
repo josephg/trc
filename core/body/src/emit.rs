@@ -1,6 +1,6 @@
 //! Writing instructions: values, places, scopes, labels, and what is noted for later.
 
-use crate::check::{Check, Late, LateCopy, Sides};
+use crate::check::{Check, Late, LateCopy, LateForever, Sides};
 use crate::code::*;
 use crate::coerce::Adj;
 use crate::door::Door;
@@ -71,7 +71,7 @@ pub struct Over {
     fact: Fact,
     /// The fact of what is borrowed for it, for an index.
     borrowed: Fact,
-    mutable: bool,
+    pub mutable: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -230,6 +230,8 @@ pub struct Merge {
     pub plain: bool,
     pub join: Option<JoinId>,
     pub local: LocalId,
+    /// The value, while only one goes to the join. What comes of a single arm is a constant if that value is.
+    only: Option<Operand>,
     pub end: LabelId,
     /// Earlier values that a later one made into something that `Join::changes` cannot say.
     pub levels: Vec<(LabelId, LocalId, Ty, Adj)>,
@@ -707,7 +709,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.note_use(pl, place, if mutable { How::Mut } else { How::Read });
         self.emit_borrow(kind, ty, place)
     }
-    /// `&` of what `deref` or `index` gets: it may turn out to be `&mut`, so it is never one of a constant.
+    /// `&` of what `deref` or `index` gets: it may turn out to be `&mut`. If not, one of a constant is changed late.
     pub fn borrow_for_call(&mut self, pl: Pl, of: Ty) -> (Option<InstId>, Ty) {
         self.flush_waits();
         let ty = self.sol.ty.make_ref(false, of);
@@ -815,6 +817,15 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.begin_life(temp, hold.or_else(|| self.temps_of(self.scope())));
         let place = self.place_id(Pl::of(temp));
         self.emit_store(ty, place, Operand::result(call));
+        let over = OverId::new(self.s.overs.len());
+        // BACK: whether it stays `&` is seen at the use of the place. Then a constant is there for ever, as elsewhere.
+        if let Some(borrow) = borrow
+            && let Place { local, from, len } = self.s.out.places[self.s.f.code.insts[borrow.index()].a as usize]
+            && let Some((at, left)) = self.constant_field(Pl { local, from, len, over: None }, val.first)
+        {
+            let tok = self.here();
+            self.s.late.push(Late::Forever(LateForever { f: self.s.f.id, borrow, over, at, left, tok }))
+        }
         self.s.overs.push(Over {
             borrow,
             call,
@@ -826,7 +837,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             borrowed: base,
             mutable: false,
         });
-        let pl = Pl { over: Some(OverId::new(self.s.overs.len() - 1)), ..Pl::of(temp) };
+        let pl = Pl { over: Some(over), ..Pl::of(temp) };
         let pl = self.project(pl, Proj::Deref);
         Val { ty: to, is: Is::Place(pl), ..val }
     }
@@ -1351,6 +1362,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             plain: true,
             join: None,
             local: LocalId(0),
+            only: None,
             end,
             levels: Vec::new(),
             failed: false,
@@ -1426,6 +1438,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
         if self.sol.ty.shallow(ty) == self.sol.ty.plain.unit {
             return;
         }
+        let is_first = m.join.is_none() && m.levels.is_empty();
+        m.only = is_first.then_some(op);
         let join = match m.join {
             Some(join) => join,
             None => {
@@ -1478,6 +1492,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
         // It is read once, so it can be moved also if it could be copied.
         self.begin_life(m.local, None);
+        if let Some(op) = m.only {
+            self.s.holds[m.local.index()] = op
+        }
         let place = self.place_id(Pl::of(m.local));
         self.val(ty, Is::Op(Operand::moved(place)))
     }

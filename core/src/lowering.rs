@@ -9,7 +9,7 @@ use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
     CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
-    Refused, Routine, Row, Target, Tells, Variant, Wanted,
+    Refused, Routine, Row, Tail, Target, Tells, Variant, Wanted,
 };
 use derust_traits::items::ParamKind;
 use derust_traits::{ids, term::Term};

@@ -69,7 +69,6 @@ pub struct Binary {
     pub want: Want,
     out: Option<Ty>,
     rhs: Option<Ty>,
-    borrow: Option<InstId>,
     callee: Option<CalleeId>,
     first: u32,
     at: u32,
@@ -333,8 +332,7 @@ impl<W: Door> Check<'_, '_, W> {
                 && let Is::Op(op) = val.is
                 && let View::Const(c) = op.view()
                 && let (_, Const::Int(n)) = self.s.out.consts[c.index()]
-                && self.s.tape.kind(val.first) == Kind::Int
-                && val.first == val.last
+                && self.is_written_number(val.first, val.last)
             {
                 let op = self.constant(ty, Const::Int(n.wrapping_neg()));
                 return self.val(ty, Is::Op(op));
@@ -364,6 +362,12 @@ impl<W: Door> Check<'_, '_, W> {
         self.flush();
         self.hold(Val { ty, ..val });
         self.call_known(id, args, 1, ret, at)
+    }
+
+    /// Whether these tokens are a number, in parentheses or not.
+    fn is_written_number(&self, first: u32, last: u32) -> bool {
+        let around = (first..last).take_while(|at| self.s.tape.kind(*at) == Kind::OpenParen).count() as u32;
+        self.s.tape.kind(first + around) == Kind::Int && first + 2 * around == last
     }
 
     /// The function that a callee is, which was made as one.
@@ -425,7 +429,6 @@ impl<W: Door> Check<'_, '_, W> {
             want: Want::None,
             out: None,
             rhs: None,
-            borrow: None,
             callee: None,
             first: lhs.first,
             at,
@@ -445,7 +448,6 @@ impl<W: Door> Check<'_, '_, W> {
             let pl = self.place(lhs, None);
             let by_ref = self.borrow(Val { is: Is::Place(pl), ..lhs }, Borrow::Shared, None);
             if let Is::Op(op) = by_ref.is {
-                b.borrow = op.inst();
                 self.wait(op, by_ref.ty);
             }
         } else {
@@ -548,24 +550,17 @@ impl<W: Door> Check<'_, '_, W> {
                 b.side = self.fact_adjust(b.lhs_fact, crate::facts::Adjust::Ref);
                 let pl = self.place(val, None);
                 let by_ref = self.borrow(Val { is: Is::Place(pl), ..val }, Borrow::Shared, None);
-                if let Is::Op(op) = by_ref.is {
-                    b.borrow = op.inst()
-                }
                 self.hold(by_ref);
             }
         }
         let (want, out) = (b.rhs.expect("made with the callee"), b.out.expect("made with the callee"));
         let rhs = self.fit(rhs, want, false);
         let want = self.sol.ty.shallow(want);
-        let mut borrows = None;
         let mut sides = [b.side, Fact::None];
         if compares(b.op) {
             sides[1] = self.fact_adjust(rhs.fact, crate::facts::Adjust::Ref);
             let pl = self.place(Val { ty: want, ..rhs }, None);
             let by_ref = self.borrow(Val { ty: want, is: Is::Place(pl), ..rhs }, Borrow::Shared, None);
-            if let Is::Op(op) = by_ref.is {
-                borrows = b.borrow.zip(op.inst())
-            }
             self.hold(by_ref);
         } else {
             self.hold(rhs)
@@ -598,7 +593,6 @@ impl<W: Door> Check<'_, '_, W> {
                     op: b.op,
                     lhs,
                     rhs,
-                    borrows,
                     callee,
                     fact,
                     sides,
@@ -1477,6 +1471,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// The first bound, whose type the second one has to have.
     pub fn range_from(&mut self, val: Val) -> Val {
+        let val = self.of_any(val);
         self.hold(val);
         val
     }

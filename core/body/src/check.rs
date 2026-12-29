@@ -8,7 +8,7 @@ use crate::guards::GuardCopy;
 use crate::index::{Tape, END};
 use crate::items::*;
 use crate::nodes::NodeId;
-use crate::pat::{PatId, Pats};
+use crate::pat::{PatId, PatOf, Pats};
 use crate::paths::{PathId, Paths};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
@@ -32,6 +32,7 @@ pub enum Want {
 /// What was written with a choice open.
 pub enum Late {
     Copy(LateCopy),
+    Forever(LateForever),
     Cast(LateCast),
     Bin(LateBin),
     Assign(LateAssign),
@@ -43,6 +44,16 @@ pub struct LateCopy {
     pub f: ClosureId,
     pub inst: InstId,
     pub ty: Ty,
+}
+/// Instruction `Borrow` for `deref` or `index`: of a constant, if the call stays one for reading.
+pub struct LateForever {
+    pub f: ClosureId,
+    pub borrow: InstId,
+    pub over: OverId,
+    pub at: ConstIx,
+    /// So many steps of the place are known only to the running program.
+    pub left: u32,
+    pub tok: u32,
 }
 pub struct LateCast {
     pub f: ClosureId,
@@ -58,8 +69,6 @@ pub struct LateBin {
     pub op: BinOp,
     pub lhs: Ty,
     pub rhs: Ty,
-    /// Of a comparison.
-    pub borrows: Option<(InstId, InstId)>,
     pub callee: CalleeId,
     pub fact: Option<CallFact>,
     pub sides: [Fact; 2],
@@ -345,6 +354,8 @@ pub struct Check<'w, 's, W> {
     pub owns: bool,
     /// No struct literal may begin here, as in the condition of an `if`.
     pub no_struct: bool,
+    /// Whose pattern gets its types.
+    pub pat_of: PatOf,
 }
 
 impl<'w, 's, W: Door> Check<'w, 's, W> {
@@ -383,6 +394,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             own_scope: None,
             owns: false,
             no_struct: false,
+            pat_of: PatOf::Other,
         };
         check.grow_symbols();
         check
@@ -480,7 +492,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let back = std::mem::replace(&mut self.at, from);
         let pat = self.read_pattern();
         let val = self.val(ty, Is::Place(Pl::of(local)));
-        self.bind_sure(pat, val);
+        self.bind_sure(pat, val, PatOf::Other);
         self.at = back;
         self.s.tape.truncate(size);
     }
@@ -886,6 +898,11 @@ pub trait TyLike {
 impl TyLike for Ty {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Ty {
         sol.ty.error()
+    }
+}
+impl TyLike for Option<Ty> {
+    fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
+        Some(sol.ty.error())
     }
 }
 impl TyLike for (Ty, Option<(TraitId, Vec<Ty>)>) {

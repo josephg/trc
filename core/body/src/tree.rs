@@ -9,7 +9,7 @@ use crate::flow::Cond;
 use crate::items::*;
 use crate::nodes::*;
 use crate::parse::Tight;
-use crate::pat::PatId;
+use crate::pat::{PatId, PatOf};
 use crate::path::{Path0, PathArgs};
 use crate::problem::Wrong;
 use crate::sem::{Call, To};
@@ -100,12 +100,11 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// Walks an expression where pieces of code may be put in another order.
     fn ready(&mut self, id: NodeId, cx: Cx) -> Val {
-        if let Node::Assign { op, lhs, rhs, .. } = self.node(id) {
-            if op.is_none() && self.is_pattern(lhs) || self.s.tape.kind(self.first(lhs)) == Kind::Underscore {
-                return self.take_apart(id, lhs, rhs);
+        if let Node::Assign { op, lhs, .. } = self.node(id) {
+            if op.is_some() || !self.is_pattern(lhs) {
+                self.flush_waits();
+                self.end_label();
             }
-            self.flush_waits();
-            self.end_label();
         }
         self.walk(id, cx)
     }
@@ -137,6 +136,7 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Binary { op, sign, lhs, rhs } => self.walk_binary(id, op, sign, lhs, rhs),
             Node::Logic { and, lhs, rhs } => self.walk_logic(id, and, lhs, rhs),
             Node::Range { from, to, closed } => self.walk_range(id, from, to, closed, cx),
+            Node::Assign { op: None, lhs, rhs, .. } if self.is_pattern(lhs) => self.take_apart(id, lhs, rhs),
             Node::Assign { op, sign, lhs, rhs } => self.walk_assign(id, op, sign, lhs, rhs),
             Node::Cast { of, to, sign } => self.walk_cast(id, of, to, sign, cx),
             Node::Question(of) => self.walk_question(id, of),
@@ -297,7 +297,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn walk_struct(&mut self, id: NodeId, fields: NodeList, base: Option<NodeId>, cx: Cx, own: bool) -> Val {
         let first = self.first(id);
         self.jump(first);
-        let path = self.read_path();
+        let path = self.inside(|this| this.read_path());
         let mut made = self.struct_of(path, cx.want, first);
         for i in 0..fields.len() {
             let Node::Init { name, of } = self.node(self.s.nodes.nth(fields, i)) else {
@@ -675,6 +675,7 @@ impl<W: Door> Check<'_, '_, W> {
             let id = self.s.nodes.nth(conds, i);
             if let Node::Let { pat, of } = self.node(id) {
                 let val = self.walk(of, Cx::NONE);
+                let val = self.of_any(val);
                 self.cond_let(cond, pat, val);
             } else {
                 self.open_scope();
@@ -752,7 +753,10 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn walk_match(&mut self, id: NodeId, of: NodeId, arms: NodeList, cx: Cx) -> Val {
         let first = self.first(id);
-        let of = self.walk(of, Cx::NONE);
+        let mut of = self.walk(of, Cx::NONE);
+        if arms.len() > 0 && !(0..arms.len()).any(|i| self.binds_by_ref(self.arm_node(arms, i).0)) {
+            of = self.of_any(of)
+        }
         let Some(mut m) = self.match_begin(of, cx.want, arms.len() == 0) else {
             self.go(id);
             return self.never(first);
@@ -794,10 +798,13 @@ impl<W: Door> Check<'_, '_, W> {
 
     // `(a, b) = ..`
 
-    /// On the left of a `=`: something that takes a value apart.
+    /// On the left of a `=`: something that takes a value apart, and no place.
     fn is_pattern(&mut self, id: NodeId) -> bool {
-        match self.node(id) {
-            Node::Tuple(_) | Node::Array(_) | Node::Group(_) | Node::Unit | Node::Struct { .. } => true,
+        let NodeAt { node, first, last } = self.s.nodes[id];
+        match node {
+            Node::Tuple(_) | Node::Array(_) | Node::Unit | Node::Struct { .. } => true,
+            Node::Path => self.s.tape.kind(first) == Kind::Underscore || self.is_unit_ctor(first, last + 1),
+            Node::Group(of) => self.is_dots(of) || self.is_pattern(of),
             Node::Call { callee, .. } => {
                 let NodeAt { node, first, last } = self.s.nodes[callee];
                 matches!(node, Node::Path) && self.is_ctor(first, last + 1)
@@ -805,85 +812,99 @@ impl<W: Door> Check<'_, '_, W> {
             _ => false,
         }
     }
+    /// `..`
+    fn is_dots(&self, id: NodeId) -> bool {
+        matches!(self.node(id), Node::Range { from: None, to: None, closed: false })
+    }
+    /// `(a, b.c) = value` is `{ let (x, y) = value; a = x; b.c = y; }`: all of the value is taken apart before anything
+    /// is written, and the rest of it is dropped before that, too.
     fn take_apart(&mut self, id: NodeId, lhs: NodeId, rhs: NodeId) -> Val {
-        let rhs = self.walk(rhs, Cx::NONE);
-        let pl = self.place(rhs, None);
-        self.give(lhs, pl, rhs);
+        let mut places = Vec::new();
+        let pat = self.pattern_of(lhs, &mut places);
+        let names = self.names_len();
+        self.open_scope();
+        let block = self.scope();
+        self.open_scope();
+        let rhs = self.walk(rhs, Cx { extend: Some(block), ..Cx::NONE });
+        let rhs = self.init_of_any(rhs);
+        self.let_value(pat, rhs, None, PatOf::Assign);
+        self.forget_names(names);
+        let locals = self.pattern_names(pat);
+        for (place, (_, local)) in places.into_iter().zip(locals) {
+            self.open_scope();
+            let (lhs, start) = match place {
+                Ok(node) => {
+                    let lhs = self.walk(node, Cx::NONE);
+                    self.go(node);
+                    (lhs, self.first(node))
+                }
+                Err(name) => (self.field_by_name(self.s.tape.tok(name), name), name),
+            };
+            let val = self.local_val(local);
+            self.give_place(lhs, val, start);
+            self.close_scope();
+        }
+        self.close_scope();
         self.go(id);
         let val = self.unit_val();
         self.node_done(id, val)
     }
-    /// Where a `..` stands among these.
-    fn rest_among(&self, list: NodeList) -> Option<u32> {
-        (0..list.len()).find(|i| {
-            matches!(self.node(self.s.nodes.nth(list, *i)), Node::Range { from: None, to: None, closed: false })
-        })
-    }
-    /// Gives the value `val`, which is at `pl`, to what stands on the left.
-    fn give(&mut self, id: NodeId, pl: Pl, val: Val) {
-        let val = Val { ty: self.settle_if_open(val.ty), is: Is::Place(pl), ..val };
-        match self.node(id) {
-            Node::Path if self.s.tape.kind(self.first(id)) == Kind::Underscore => {}
-            Node::Group(of) => self.give(of, pl, val),
-            Node::Struct { fields, .. } => self.give_fields(id, fields, true, pl, val),
-            Node::Call { args, .. } if self.is_pattern(id) => self.give_fields(id, args, false, pl, val),
-            Node::Unit => self.give_items(id, NodeList::default(), true, pl, val),
-            Node::Tuple(list) => self.give_items(id, list, true, pl, val),
-            Node::Array(list) => self.give_items(id, list, false, pl, val),
+    /// The pattern that the left side is. `places`: what stands where the pattern has names, in order; `Err`: `name` in
+    /// `S { name } = ..`.
+    fn pattern_of(&mut self, id: NodeId, places: &mut Vec<Result<NodeId, u32>>) -> PatId {
+        let NodeAt { node, first, last } = self.s.nodes[id];
+        match node {
+            Node::Range { from: None, to: None, closed: false } => self.pattern_word(true, first),
+            Node::Path if self.s.tape.kind(first) == Kind::Underscore => self.pattern_word(false, first),
+            Node::Group(of) if self.is_dots(of) => {
+                let rest = self.pattern_word(true, first);
+                self.pattern_items(true, &[rest], first)
+            }
+            Node::Group(of) if self.is_pattern(of) => self.pattern_of(of, places),
+            Node::Unit => self.pattern_items(true, &[], first),
+            Node::Tuple(list) | Node::Array(list) => {
+                let items = self.patterns_of(list, places);
+                self.pattern_items(matches!(node, Node::Tuple(_)), &items, first)
+            }
+            Node::Path if self.is_unit_ctor(first, last + 1) => {
+                let path = self.path_of_node(id);
+                self.pattern_ctor(path, None, first)
+            }
+            Node::Call { callee, args } if self.is_pattern(id) => {
+                let items = self.patterns_of(args, places);
+                let path = self.path_of_node(callee);
+                self.pattern_ctor(path, Some(&items), first)
+            }
+            Node::Struct { fields, base } => {
+                if let Some(base) = base {
+                    self.error(Wrong::Syntax, self.first(base))
+                }
+                let mut items = Vec::new();
+                for i in 0..fields.len() {
+                    let Node::Init { name, of } = self.node(self.s.nodes.nth(fields, i)) else {
+                        unreachable!("a struct has only these")
+                    };
+                    let item = match of {
+                        Some(of) => self.pattern_of(of, places),
+                        None => {
+                            places.push(Err(name));
+                            self.pattern_place(places.len(), name)
+                        }
+                    };
+                    items.push((self.s.tape.tok(name).sym, item));
+                }
+                self.jump(first);
+                let path = self.inside(|this| this.read_path());
+                let rest = self.s.tape.kind(last - 1) == Kind::DotDot;
+                self.pattern_struct(path, &items, rest, first)
+            }
             _ => {
-                let lhs = self.walk(id, Cx::NONE);
-                self.go(id);
-                self.give_place(lhs, val, self.first(id));
+                places.push(Ok(id));
+                self.pattern_place(places.len(), first)
             }
         }
     }
-    /// To the fields of a struct or variant.
-    fn give_fields(&mut self, id: NodeId, list: NodeList, named: bool, pl: Pl, val: Val) {
-        self.jump(self.first(id));
-        let Some((adt, variant, parts)) = self.ctor_given(val.ty) else {
-            return;
-        };
-        let count = list.len() as usize;
-        let rest = self.rest_among(list);
-        if !named && count != parts.len() && (rest.is_none() || count > parts.len() + 1) {
-            return self.error(Wrong::PatternCount, self.first(id));
-        }
-        for i in (0..list.len()).filter(|i| rest != Some(*i)) {
-            let item = self.s.nodes.nth(list, i);
-            let (n, of) = match self.node(item) {
-                Node::Init { name, of } => {
-                    self.jump(name);
-                    (self.field_given(adt, variant), of.ok_or(name))
-                }
-                _ if rest.is_some_and(|rest| i > rest) => (Some(i as usize + parts.len() - count), Ok(item)),
-                _ => (Some(i as usize), Ok(item)),
-            };
-            let Some(n) = n else { continue };
-            let part = self.project(pl, Proj::Field { variant, field: n as u32 });
-            let val = self.val(parts[n], Is::Place(part));
-            match of {
-                Ok(of) => self.give(of, part, val),
-                // `S { name } = ..`
-                Err(name) => {
-                    let lhs = self.field_by_name(self.s.tape.tok(name), name);
-                    self.give_place(lhs, val, name);
-                }
-            }
-        }
-    }
-    /// To the items of a tuple or array.
-    fn give_items(&mut self, id: NodeId, list: NodeList, is_tuple: bool, pl: Pl, val: Val) {
-        let count = list.len() as usize;
-        let rest = self.rest_among(list).map(|rest| rest as usize);
-        let Some(parts) = self.parts_given(val.ty, is_tuple, count, rest.is_some()) else {
-            return self.mismatch(Val { first: self.first(id), ..val });
-        };
-        for i in (0..count).filter(|i| rest != Some(*i)) {
-            let part = self.part_given(pl, &parts, is_tuple, i, count, rest);
-            let Is::Place(at) = part.is else {
-                unreachable!("a part of a place is one")
-            };
-            self.give(self.s.nodes.nth(list, i as u32), at, part);
-        }
+    fn patterns_of(&mut self, list: NodeList, places: &mut Vec<Result<NodeId, u32>>) -> Vec<PatId> {
+        (0..list.len()).map(|i| self.pattern_of(self.s.nodes.nth(list, i), places)).collect()
     }
 }

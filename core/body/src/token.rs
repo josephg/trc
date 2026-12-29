@@ -12,6 +12,14 @@ id!(
 
 pub const NO_MARK: Mark = Mark(0);
 
+impl Mark {
+    /// Of the name that stands for a place on the left of `(a, b.c) = ..`, by its number: nothing in the text can mean
+    /// it.
+    pub fn of_place(number: usize) -> Mark {
+        Mark(u32::MAX - number as u32)
+    }
+}
+
 /// 16 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Tok {

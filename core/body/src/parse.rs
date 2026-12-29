@@ -360,12 +360,13 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Kind::Return => {
                 self.next();
-                Node::Return(self.parse_if_there(Tight::ANY))
+                // In a condition, too, it may be a struct.
+                Node::Return(self.inside(|this| this.parse_if_there(Tight::ANY)))
             }
             Kind::Break => {
                 self.next();
                 let name = self.parse_label();
-                Node::Break { name, of: self.parse_if_there(Tight::ANY) }
+                Node::Break { name, of: self.starts_expr().then(|| self.inside(|this| this.parse_expr(Tight::ANY))) }
             }
             Kind::Continue => {
                 self.next();
