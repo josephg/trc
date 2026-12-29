@@ -145,6 +145,8 @@ impl<'g> Fx<'g> {
                 let words = derust_borrows::words::words(g, &crate::door::survey::Called(g), &core.code, fault);
                 return Err(NotTaken::Borrows(fault.at, words));
             }
+            // Today's reader turns this on when it comes upon such a value.
+            self.drops_on();
             let before = (self.opqs, self.gener);
             let mut own;
             let lowerer = if fun.np == 0 {
