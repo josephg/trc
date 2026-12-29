@@ -1,11 +1,24 @@
 //! `-Z core=check`: reads each body with `core/body` through the door, beside the reader that makes the program, and
-//! says how many it took, what it lacks, and what it calls wrong. All types go through the door and back.
+//! says how many it took, what it lacks, what it calls wrong, and what `derust-borrows` finds in the others:
+//! `core/borrows/ui.py` compares that with rustc. All types go through the door and back.
 use super::*;
 use crate::keys::Key;
 use derust_body::code::Verdict;
+use derust_body::told::Tells;
 use derust_body::Worker;
 use std::collections::BTreeMap;
 use std::fmt::Write;
+
+/// What the checker of borrows asks for its words.
+struct Called<'a>(&'a G);
+impl derust_borrows::words::Names for Called<'_> {
+    fn ty(&self, ty: derust_body::types::Ty) -> String {
+        types::Types::new(self.0).of(ty).map_or("?".into(), |ty| self.0.tyname(ty))
+    }
+    fn static_(&self, id: derust_body::items::ConstId) -> String {
+        G::name(self.0, self.0.consts[crate::door::ConstId::at(id.0)].name).to_string()
+    }
+}
 
 /// What became of a body.
 enum Read {
@@ -21,9 +34,11 @@ pub fn report(g: &G, is_valid: bool) -> String {
     if !g.has_door() {
         return "core: this crate has no core of ours\n".into();
     }
+    let mut borrows = String::new();
     let (mut taken, mut lacking) = (0, BTreeMap::<String, u32>::new());
     let mut worker = Worker::new(g);
     worker.note_nothing();
+    worker.tell(Tells::Scopes);
     for f in g.own_fns() {
         let fun = &g.fns[f];
         if !fun.has_body() || fun.derived() {
@@ -39,7 +54,14 @@ pub fn report(g: &G, is_valid: bool) -> String {
         };
         // The door reads types in declarations, too. If they are wrong, that was told, and is an error here.
         let read = guard(|| match worker.check(body, None).verdict {
-            Verdict::Code(_) => Read::Taken,
+            Verdict::Code(code) => {
+                for fault in derust_borrows::check(g, body, code) {
+                    let (line, code_) = (g.place(fault.at).0, fault.what.code());
+                    let words = derust_borrows::words::words(g, &Called(g), code, &fault);
+                    _ = writeln!(borrows, "core borrow: line {line}: E{code_:04} {words}");
+                }
+                Read::Taken
+            }
             Verdict::Missing(what, _) => Read::Lacks(what),
             Verdict::Wrong(errors) => Read::Wrong(errors[0]),
         });
@@ -58,9 +80,11 @@ pub fn report(g: &G, is_valid: bool) -> String {
                 }
                 worker = Worker::new(g);
                 worker.note_nothing();
+                worker.tell(Tells::Scopes);
             }
         }
     }
+    out += &borrows;
     _ = writeln!(out, "core bodies: {taken}");
     for (what, count) in lacking {
         _ = writeln!(out, "core lacks: {count} {what}");

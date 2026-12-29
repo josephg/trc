@@ -536,6 +536,7 @@ impl Door for G {
                 ty: same(self.term(x.ty.peek())),
                 generics: self.generics_at(x.module, of_trait, [list, 0]),
                 is_static: x.kind.is_static(),
+                is_mut: x.kind == ConstKind::StaticMut,
                 container,
                 // Not told: a constant's row does not lead to its attributes.
                 unstable: None,

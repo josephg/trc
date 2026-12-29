@@ -239,7 +239,8 @@ impl G {
                 0
             }
     }
-    /// The patterns of the parameters between the `(` at `sig` and its partner: `self` alone, else all before the `:`.
+    /// The patterns of the parameters between the `(` at `sig` and its partner: `self` or `mut self`, else all before
+    /// the `:`.
     pub fn param_patterns(&self, sig: u32) -> Option<Vec<std::ops::Range<u32>>> {
         let (mut q, end) = (sig + 1, sig + self.tok(sig).payload());
         let mut list = vec![];
@@ -253,7 +254,9 @@ impl G {
                 at_self += 1;
             }
             if self.tok(at_self) == lex::kw(s::SELF) {
-                list.push(at_self..at_self + 1);
+                // Of what stands before it only its own `mut` says something of the variable: `mut self`.
+                let is_mut = at_self == q + 1 && self.tok(q) == lex::kw(s::MUT);
+                list.push(if is_mut { q } else { at_self }..at_self + 1);
                 q = at_self + 1;
             } else {
                 let from = q;

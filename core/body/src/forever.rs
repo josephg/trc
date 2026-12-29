@@ -94,8 +94,15 @@ impl<'w, W: Door> Check<'_, 'w, W> {
     /// part is meant. The constant ends where only the running program knows the part: at a field of an enum, which is
     /// there if the `match` has found the variant, and at `[i]`. So many steps from the end of `pl` are left for it.
     pub fn constant_field(&mut self, pl: Pl, tok: u32) -> Option<(ConstIx, u32)> {
+        if pl.len == 0 {
+            return None;
+        }
+        self.constant_held(pl, tok)
+    }
+    /// The same, also for all of the temporary. It keeps its value, as somebody may still write to it.
+    pub fn constant_held(&mut self, pl: Pl, tok: u32) -> Option<(ConstIx, u32)> {
         let held = self.s.holds[pl.local.index()];
-        if held == Operand::NOTHING || pl.len == 0 {
+        if held == Operand::NOTHING {
             return None;
         }
         let first = self.s.out.consts.len();
