@@ -40,6 +40,11 @@ impl<T: Target> Pass<'_, T> {
                 }
             }
         }
+        if abi.fixed.is_some() && self.k.rest_in_memory {
+            let room = self.t.array(self.k.ints[3], rest.len().max(1) as u32);
+            let room = self.w.new_memory(room);
+            self.s.args.push((room, Ty::NONE));
+        }
         Ok(rest)
     }
     /// Writes the call of a C fn whose arguments are ready. Its type arguments stand in the body from `first` on;

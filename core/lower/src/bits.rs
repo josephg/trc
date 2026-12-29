@@ -166,11 +166,12 @@ impl<T: Target> Pass<'_, T> {
         }
         let r = match (self.w.known(a), what) {
             (Some(n), _) => self.w.number(counted(what, n, wide.1 == 3)),
-            // Whole bytes first: every processor can do that. Then what is in them.
+            // Whole bytes first. Then what is in them.
             (None, Unary::ReverseBits) => {
-                let swapped = self.w.one(Out::UN, wide.0, a, Unary::SwapBytes as u32);
-                self.reversed_in_bytes(wide, swapped)?
+                let a = self.bytes_swapped(wide, a)?;
+                self.halves_swapped(wide, a, &IN_BYTES)?
             }
+            (None, Unary::SwapBytes) => self.bytes_swapped(wide, a)?,
             (None, _) => self.w.one(Out::UN, wide.0, a, what as u32),
         };
         match what {
@@ -190,9 +191,17 @@ impl<T: Target> Pass<'_, T> {
             }
         }
     }
-    /// Swaps neighbouring bits, then pairs, then groups of four.
-    fn reversed_in_bytes(&mut self, wide: Int, mut a: Ref) -> Res<Ref> {
-        for (n, mask) in [(1, 0x5555_5555_5555_5555), (2, 0x3333_3333_3333_3333), (4, 0x0f0f_0f0f_0f0f_0f0f)] {
+    fn bytes_swapped(&mut self, wide: Int, a: Ref) -> Res<Ref> {
+        if self.k.swaps_bytes {
+            return Ok(self.w.one(Out::UN, wide.0, a, Unary::SwapBytes as u32));
+        }
+        let steps = if wide.1 == 3 { 3 } else { 2 };
+        self.halves_swapped(wide, a, &BYTES[..steps])
+    }
+    /// In groups of so many bits, of which the lower ones are told by the mask, swaps each with its neighbour.
+    fn halves_swapped(&mut self, wide: Int, mut a: Ref, steps: &[(i64, i64)]) -> Res<Ref> {
+        for &(n, mask) in steps {
+            let mask = if wide.1 == 3 { mask } else { mask as i32 as i64 };
             let high = self.with(Out::SHR, wide, a, n)?;
             let high = self.with(Out::AND, wide, high, mask)?;
             let low = self.with(Out::AND, wide, a, mask)?;
@@ -238,3 +247,6 @@ fn counted(what: Unary, n: i64, is_long: bool) -> i64 {
         }
     }
 }
+
+const IN_BYTES: [(i64, i64); 3] = [(1, 0x5555_5555_5555_5555), (2, 0x3333_3333_3333_3333), (4, 0x0f0f_0f0f_0f0f_0f0f)];
+const BYTES: [(i64, i64); 3] = [(8, 0x00ff_00ff_00ff_00ff), (16, 0x0000_ffff_0000_ffff), (32, 0xffff_ffff)];

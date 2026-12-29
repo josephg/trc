@@ -103,6 +103,10 @@ pub struct Known {
     /// An unsigned number as large as an address, and how many bits that has.
     pub word: Ty,
     pub pointer_bits: u32,
+    /// The processor can put the bytes of a number in the other order.
+    pub swaps_bytes: bool,
+    /// What a C fn takes behind its parameters lies in memory, and its address is the last argument.
+    pub rest_in_memory: bool,
     /// Fns that measure or drop a value without a size, by what comes with a pointer to it.
     pub size_of_tail: u32,
     pub align_of_tail: u32,
