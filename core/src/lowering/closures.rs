@@ -122,7 +122,7 @@ impl Asked<'_, '_> {
             row.caps.extend(&types);
             row.real.extend(&types);
             row.at = only_in;
-            g.tell_resting(closure.closure.ok_or(Refused::NoSuchValue)?, &terms);
+            g.tell_resting(closure.closure.ok_or(Refused::NoSuchValue)?, &terms, row.tok);
         }
         Ok(())
     }

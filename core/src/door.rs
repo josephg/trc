@@ -108,6 +108,8 @@ pub struct Answers {
     /// Those of bodies that are read here, and what they keep while they rest, told when their body has been read.
     coroutines: Table<si::Coroutine>,
     resting: Table<Vec<Scheme>>,
+    /// Those that keep others, with the place in the text where each begins.
+    nested: Mutex<Vec<(ids::CoroutineId, u32)>>,
 }
 
 const PRIMITIVES: [(Ty, Primitive); 20] = [
@@ -214,8 +216,10 @@ impl Answers {
             hidden: Table::new(),
             later: Mutex::default(),
             closures: AtomicU32::new(1),
-            coroutines: Table::new(),
+            nested: Mutex::default(),
             resting: Table::new(),
+            coroutines: Table::new(),
+
         })
     }
 }

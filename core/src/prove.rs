@@ -329,6 +329,7 @@ impl<'g> Fx<'g> {
         if mods(me) != 0 || me.is_local() {
             return None;
         }
+        let me = self.g.told_at_once(me);
         let (c, a) = self.g.coro(me)?;
         let own = self.own_closure(me);
         let (kind, params, ret) = if let Some(x) = own {
