@@ -8,7 +8,7 @@ use crate::door::Door;
 use crate::emit::*;
 use crate::items::*;
 use crate::path::Path0;
-use crate::problem::{Missing, Problem, Wrong};
+use crate::problem::{Missing, Wrong};
 use crate::solve::Tri;
 use crate::token::{Kind, Literal, Mark, Symbol, Tok};
 use crate::types::{Ty, TyKind, Tys};
@@ -429,11 +429,11 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// `ref`, `mut` or `&` below a reference that was not written: allowed before edition 2024, but not known here.
-    fn mode_problem(&self) -> Problem {
-        if self.sol.door.edition() < 2024 {
-            Missing::BindingModeUnderReference.into()
-        } else {
-            Wrong::BindingMode.into()
+    /// `ref`, `mut` or `&` at `tok`, where a pattern around it has gone behind a reference by itself. Since edition 2024
+    /// that is an error, before the mode began anew there.
+    fn begins_anew(&mut self, mode: Option<bool>, tok: u32) {
+        if mode.is_some() && self.sol.door.edition_at(tok) >= 2024 {
+            self.error_at(Wrong::BindingMode, tok)
         }
     }
 
@@ -714,9 +714,12 @@ impl<W: Door> Check<'_, '_, W> {
         let PatNode { pat: Pat::Bind { tok: name, by_ref, mutable, sub, .. }, tok, .. } = self.s.pats[n] else {
             unreachable!("only for these")
         };
-        if mode.is_some() && (by_ref.is_some() || mutable) {
-            self.error_at(self.mode_problem(), tok)
-        }
+        let mode = if by_ref.is_some() || mutable {
+            self.begins_anew(mode, tok);
+            None
+        } else {
+            mode
+        };
         let how = by_ref.or(mode);
         let local_ty = match how {
             Some(mutable) => self.sol.ty.make_ref(mutable, ty),
@@ -925,9 +928,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     fn type_ref(&mut self, mutable: bool, sub: PatId, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
-        if mode.is_some() {
-            self.error_at(self.mode_problem(), tok)
-        }
+        self.begins_anew(mode, tok);
         if self.sol.ty.is_open(ty) {
             let to = self.sol.ty.var();
             let is = self.sol.ty.make_ref(mutable, to);

@@ -168,9 +168,6 @@ impl<W: Door> Check<'_, '_, W> {
                     }
                     let _ = auto;
                 }
-                None if self.is_enum(from) && self.sol.ty.is_int(to) => {
-                    self.error_at(Missing::CastOfEnumToldLate, *tok)
-                }
                 None => match self.bad_cast(from, to) {
                     Some(wrong) => self.error_at(wrong, *tok),
                     None => {

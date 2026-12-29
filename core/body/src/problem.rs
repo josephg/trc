@@ -60,8 +60,6 @@ pub enum Missing {
     ImplInBody,
     /// `unsafe<'a> T`
     UnsafeBinder,
-    /// `super let`
-    SuperLet,
     /// An attribute on a statement or an expression.
     AttributeInBody,
     /// A closure that the door has no number for.
@@ -85,9 +83,7 @@ pub enum Missing {
     ElementOfConstant,
     /// `&(1 / C)`, a constant only if `C` is not 0.
     DivisorByName,
-    /// `E::A as _`, a number whose type only what follows tells.
-    CastOfEnumToldLate,
-    /// `if let` and `&& let` in the guard of an arm.
+    /// `A(x, _) | A(_, x) if let ..`: of a value that fits both, the guard may refuse only one.
     LetInGuard,
     /// `match x { C => .., .. }`, where only the parts of the constant's value could tell whether all is covered.
     ConstantInMatch,
@@ -95,8 +91,6 @@ pub enum Missing {
     ConstantAsArgument,
     /// `-1.0`, `1.0..=2.0` in a pattern.
     FloatInRange,
-    /// `ref`, `mut` or `&` in a pattern below a reference that was not written, before edition 2024.
-    BindingModeUnderReference,
 }
 
 macro_rules! wrongs {
