@@ -54,7 +54,8 @@ pub enum NotTaken {
     /// has the words.
     Borrows,
 }
-/// Unstable features whose rules are only in today's reader.
+/// Unstable features whose rules are only in today's reader. std has them on for a few of its bodies, and all the
+/// others must be read.
 const UNKNOWN_FEATURES: [&str; 10] = [
     "arbitrary_self_types_pointers",
     "extern_types",
@@ -139,7 +140,8 @@ impl<'g> Fx<'g> {
         if g.pw != 8 {
             return Err(NotTaken::SmallAddresses);
         }
-        if let Some(feature) = UNKNOWN_FEATURES.into_iter().find(|name| g.feature(name)) {
+        let is_unknown = |name: &&'static str| !g.old.making && g.feature(name);
+        if let Some(feature) = UNKNOWN_FEATURES.into_iter().find(is_unknown) {
             return Err(NotTaken::Feature(feature));
         }
         // An error in a declaration that the body names leaves by a panic. Then this one is not used again.
@@ -169,7 +171,9 @@ impl<'g> Fx<'g> {
             if !derust_borrows::check_at(g, &core.code, |n| core.reader.place(n)).is_empty() {
                 return Err(NotTaken::Borrows);
             }
-            if self.kctx && !g.calls_only_const(&core.code) {
+            // That std's may do what they do has been checked by rustc.
+            let checks_const = self.kctx && !g.in_lib(g.fns[f].module);
+            if checks_const && !g.calls_only_const(&core.code) {
                 return Err(NotTaken::MoreThanConst);
             }
             // Today's reader turns this on when it comes upon such a value.
@@ -191,7 +195,7 @@ impl<'g> Fx<'g> {
                 .and_then(|()| self.ask_later(&later))
                 .map_err(|(why, detail)| NotTaken::Refused(why, detail));
             let done = done.and_then(|()| {
-                let drops = self.kctx && self.b.insts.iter().any(|inst| inst.op() == op::DROP);
+                let drops = checks_const && self.b.insts.iter().any(|inst| inst.op() == op::DROP);
                 if drops { Err(NotTaken::MoreThanConst) } else { Ok(()) }
             });
             if done.is_err() {
