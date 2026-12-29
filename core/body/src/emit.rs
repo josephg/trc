@@ -1021,7 +1021,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         matches!(self.sol.ty.kind(ty), TyKind::Ref { .. } | TyKind::Ptr { .. }) || self.is_box(ty)
     }
     pub fn is_box(&self, ty: Ty) -> bool {
-        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if adt == self.sol.lang.box_)
+        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if Some(adt) == self.sol.lang.box_)
     }
     /// The facts of an adjustment whose code is written in another way.
     fn fact_adjusts(&mut self, fact: Option<ExprFact>, adj: Adj, from: Ty) {
@@ -1640,7 +1640,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         match self.sol.ty.a.terms.kind(ty) {
             TermKind::Primitive(p) => !matches!(p, Primitive::Str | Primitive::Never),
             TermKind::Param(_) => true,
-            TermKind::Adt(adt) => adt != self.sol.lang.box_,
+            TermKind::Adt(adt) => Some(adt) != self.sol.lang.box_,
             // Not told yet: then it is the same whatever it will be. One that was told may be a reference by now.
             TermKind::TypeVar(_) | TermKind::IntVar(_) => self.sol.ty.open_var(ty).is_some(),
             _ => false,

@@ -195,6 +195,7 @@ impl<T: Target> Pass<'_, T> {
             overflow: Overflow::Wraps,
             is_constant: true,
             checks_pointers: false,
+            notes_lines: false,
             names_constants: false,
             t: &mut *self.t,
             s: &mut *self.s,

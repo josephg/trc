@@ -37,8 +37,6 @@ pub enum NotTaken {
     /// A `const fn` that does more than call others and inherent methods that are `const`: drops something, calls a
     /// value or a trait's fn, formats. Whether it may, only today's reader knows.
     MoreThanConst,
-    /// Nobody tells yet which instruction belongs to which line.
-    DebugInfo,
     /// For wasm: the instructions come out with numbers of the wrong size.
     SmallAddresses,
     /// The program turns on an unstable feature that the new reader knows nothing of.
@@ -115,14 +113,17 @@ impl<'g> Fx<'g> {
     /// May the new way have the body that is about to be read?
     pub(super) fn begin_core(&mut self, f: FnId, form: reading::BodyForm) {
         let g = self.g;
-        // Those of std wait until all that it needs is written.
-        let is_ours = f >= g.base.fns && g.fns[f].has_body() && !g.fns[f].derived() && !g.in_lib(g.fns[f].module);
+        let is_ours = (f >= g.base.fns || g.old.making) && g.fns[f].has_body() && !g.fns[f].derived();
         self.asks_core = form == reading::BodyForm::Checked && is_ours && g.has_door();
         self.read_by = ReadBy::Today;
     }
-    pub(super) fn end_core(&mut self) {
+    pub(super) fn end_core(&mut self, _f: FnId) {
         if self.asks_core && self.g.core_tells == crate::opts::CoreTells::Counts {
             self.g.core_tally.add(&self.read_by);
+            if let (true, ReadBy::Instead(why)) = (self.g.old.making, &self.read_by) {
+                let why = format!("{why:?}");
+                eprintln!("core: std {} {}", why.replace(' ', ""), format!("{}::{}", self.g.module_path(self.g.fns[_f].module), self.g.name(self.g.fns[_f].name)));
+            }
         }
         self.asks_core = false;
     }
@@ -137,9 +138,6 @@ impl<'g> Fx<'g> {
         }
         if g.pw != 8 {
             return Err(NotTaken::SmallAddresses);
-        }
-        if g.lines {
-            return Err(NotTaken::DebugInfo);
         }
         if let Some(feature) = UNKNOWN_FEATURES.into_iter().find(|name| g.feature(name)) {
             return Err(NotTaken::Feature(feature));
@@ -249,6 +247,7 @@ impl<'g> Fx<'g> {
             overflow,
             checks_pointers: self.ub,
             names_constants: self.g.strict.peek(),
+            notes_lines: self.g.lines,
         };
         let types = crate::door::types::Types::new(self.g);
         let mut asked = Asked {

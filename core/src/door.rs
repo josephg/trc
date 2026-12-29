@@ -221,9 +221,9 @@ fn item_at(g: &G, path: &str) -> Option<u32> {
     }
     let (home, name) = path.rsplit_once("::")?;
     let name = g.syms.find(name)?;
-    let is_home = |m: ModId| g.in_lib(m) && g.path_of(g.real(m)) == home;
-    let mut traits = TraitId::at(0).run(g.base.traits.bits());
-    let mut adts = AdtId::at(0).run(g.base.adts.bits());
+    let is_home = |m: ModId| (g.in_lib(m) || g.old.making) && g.path_of(g.real(m)) == home;
+    let mut traits = TraitId::at(0).run(g.traits.len() as u32);
+    let mut adts = AdtId::at(0).run(g.adts.len() as u32);
     let of_trait = traits.find(|t| g.traits[*t].name == name && is_home(g.traits[*t].module));
     let mut of_adt = || adts.find(|a| g.adts[*a].name == name && is_home(g.adts[*a].module));
     of_trait.map(|t| t.bits()).or_else(|| of_adt().map(|a| a.bits()))

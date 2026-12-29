@@ -68,6 +68,8 @@ pub struct Wanted<'a> {
     pub checks_pointers: bool,
     /// Constants stand in the body also if no instruction needs them, see `FnCode::required`.
     pub names_constants: bool,
+    /// `Body::lines` is wanted.
+    pub notes_lines: bool,
 }
 
 impl<S: Shape> Default for Lowerer<S> {
@@ -136,6 +138,7 @@ impl<S: Shape> Lowerer<S> {
             overflow: wanted.overflow,
             checks_pointers: wanted.checks_pointers,
             names_constants: wanted.names_constants,
+            notes_lines: wanted.notes_lines,
             is_constant: false,
             t: target,
             s: &mut self.s,
@@ -186,6 +189,7 @@ pub(crate) struct Pass<'a, T: Target> {
     pub is_constant: bool,
     pub t: &'a mut T,
     pub names_constants: bool,
+    pub notes_lines: bool,
     pub s: &'a mut State,
     pub w: Writer<'a, T::Shape>,
     pub k: &'a Known,
@@ -222,6 +226,9 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             if self.w.dead {
                 continue;
+            }
+            if self.notes_lines {
+                self.note_line();
             }
             self.step(self.fun.insts[inst as usize])?;
             self.go_on();
@@ -517,9 +524,23 @@ impl<'a, T: Target> Pass<'a, T> {
         Ok(())
     }
 
+    /// Where the instruction that is written stands in the text, 0 for one that nobody wrote.
+    pub fn token(&self) -> u32 {
+        self.fun.at.get(self.inst as usize).copied().unwrap_or(0)
+    }
     pub fn tell(&mut self, kind: u32) {
-        let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
+        let token = self.token();
         self.w.tell(token, kind);
+    }
+    fn note_line(&mut self) {
+        let (token, position) = (self.token(), self.w.position());
+        let lines = &mut self.w.b.lines;
+        if token == 0 || lines.last().is_some_and(|last| last.1 == token) {
+            return;
+        }
+        // Nothing came of the instruction before.
+        lines.pop_if(|last| last.0 == position);
+        lines.push((position, token));
     }
 
     fn return_(&mut self, x: Inst, a: Operand) -> Res<()> {
