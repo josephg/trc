@@ -103,7 +103,7 @@ impl Callee {
     fn meets(&mut self, g: &G, by: CallBy) -> Ty {
         let args = g.intern_tuple(&[Ty::param(0), g.intern_tuple(&self.takes)]);
         self.bounds.push(Bound { tr: by.trait_id().into(), args });
-        g.proj(OUTPUT, args)
+        g.intern(Tk::Proj(OUTPUT, args))
     }
 }
 
