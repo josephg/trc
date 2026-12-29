@@ -1683,14 +1683,14 @@ mod tests {
             late: true,
             ..Body::default()
         };
-        b.open.get_mut().push(Ty::at(9));
         b.hops.push((1, 2));
         b
     }
     #[test]
     fn it_lies_in_an_image_as_it_is() {
         let (mut out, mut told) = (vec![], vec![]);
-        let at = a_body().ir().pack(&mut out, &mut told, 0) as usize;
+        let (body, open) = (a_body(), [Ty::at(9)]);
+        let at = Ir { open: &open, ..body.ir() }.pack(&mut out, &mut told, 0) as usize;
         let k = Ir::unpack(&out.leak()[at..], None);
         assert_eq!(
             (k.bigs, k.params, k.open, k.hops),
