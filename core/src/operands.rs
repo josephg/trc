@@ -301,32 +301,6 @@ impl Fx<'_> {
         }
         e.note(format!("required for `{indexed}` to implement `Index<{name}>`")).raise()
     }
-    /// `a[-1]`: the number at `at` is the index of a value of type `container`.
-    #[cold]
-    pub(super) fn negative_index(&self, container: Ty, at: u32) -> ! {
-        let g = self.g;
-        let name = match self.lk_any(container) {
-            Lt::Array(el, _) => format!("[{}]", self.tn(el)),
-            _ => self.tn(container),
-        };
-        let start = crate::attr::start_of(g, at - 2);
-        let value: String = {
-            let mut text = String::new();
-            g.write_text(start, at - 2, &mut text);
-            text
-        };
-        CompileError::new(at - 1, format!("negative integers cannot be used to index on a `{name}`"))
-            .marking(Extent::UpTo(at + 1))
-            .label(format!("cannot use a negative integer for indexing on `{name}`"))
-            .remark(Remark {
-                level: "help",
-                text: format!("to access an element starting from the end of the `{name}`, compute the index"),
-                ways: vec![vec![Edit { from: at - 1, to: at - 1, is_behind: false, with: format!("{value}.len() ") }]],
-                applicability: Applicability::MachineApplicable,
-                ..Remark::default()
-            })
-            .raise()
-    }
 }
 
 /// `e`, which says that the operator at `sign` does not take values of the types `left` and `right`: with those

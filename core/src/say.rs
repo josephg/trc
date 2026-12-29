@@ -87,55 +87,6 @@ impl Fx<'_> {
             self.miscalled(open, wanted);
         }
     }
-    /// `&x as *const u8`, where `x` is an integer or a float of which no more is known, or an array of such: the cast
-    /// does not tell what it is. When all else is known it must be right as it is.
-    #[cold]
-    pub(super) fn cast_later(&mut self, e: E, from: Ty, to: Ty) -> Option<E> {
-        let ((kf, a), (kt, b)) = (self.der(from), self.der(to));
-        if kf > MUTREF {
-            return None;
-        }
-        let open = |x: &Self, t: Ty| {
-            let t = x.sh(t);
-            (mods(t) == 0 && t.is_local() && matches!(x.lk(t), Lt::IntVar | Lt::FloatVar)).then_some(t)
-        };
-        let known = |x: &Self, t: Ty| {
-            let t = x.sh(t);
-            (mods(t) == 0 && !t.is_local() && (is_int(t) || is_float(t))).then_some(t)
-        };
-        let list = if let Lt::Array(el, n) = self.lk_any(a) {
-            Some((el, n))
-        } else {
-            None
-        };
-        let slice = if let Lt::Slice(el) = self.lk_any(b) {
-            Some(el)
-        } else {
-            None
-        };
-        let (is, wants) = match (list, slice) {
-            (Some((el, _)), Some(b)) => (open(self, el)?, known(self, b)?),
-            (Some((el, _)), None) if kt >= CPTR => (open(self, el)?, known(self, b)?),
-            (None, None) => (open(self, a)?, known(self, b)?),
-            _ => return None,
-        };
-        self.room.ptr_casts.push((is, wants, from, to, self.room.p - 1));
-        let (Some((_, n)), Some(_)) = (list, slice) else {
-            return Some(e.typed(to));
-        };
-        let p = self.s(e);
-        Some(E::new(to, F(p, self.len_val(n))))
-    }
-    /// All types are known: were those casts right?
-    #[cold]
-    pub(super) fn settle_casts(&mut self) {
-        for (is, wants, from, to, tk) in std::mem::take(&mut self.ptr_casts) {
-            if self.norm(is, true) == wants {
-                continue;
-            }
-            self.wrong_cast(from, to, self.start_of_cast(tk));
-        }
-    }
     /// Where the variable that is at `q`, not a field or a path, is declared by a `let` or as the parameter of a
     /// closure.
     pub(super) fn declared(&self, q: u32) -> Option<u32> {

@@ -302,15 +302,6 @@ impl Fx<'_> {
     }
 
     // ------------------------------------------------------------ fn values
-    #[cold]
-    pub(super) fn check_unsized_values(&mut self) {
-        for (ty, tk) in std::mem::take(&mut self.unsized_values) {
-            let ty = self.norm(ty, true);
-            if self.unsized_(ty) || self.may_open(ty) && !self.env_asks_size(ty) {
-                self.no_size(ty, tk);
-            }
-        }
-    }
     /// Is a value of this type a fn item, or a closure that captures nothing?
     pub(super) fn is_code(&self, t: Ty) -> bool {
         let t = self.sh(t);
@@ -324,10 +315,6 @@ impl Fx<'_> {
             }
             _ => false,
         }
-    }
-    /// Makes a fn pointer of a fn item or a closure without captures.
-    pub(super) fn reify(&mut self, e: E) -> E {
-        self.reify_as(e, Ty::NONE)
     }
     /// `want`: the type that the pointer is to have. If nothing says that, it matters which lifetimes it binds.
     fn reify_as(&mut self, e: E, want: Ty) -> E {
@@ -416,15 +403,6 @@ impl Fx<'_> {
             p += 1;
         }
         g.mkmark(&mut marks)
-    }
-    /// Where values of different fn types may meet, as in the arms of an `if`: pointers from the first on.
-    #[inline(never)]
-    pub(super) fn decay(&mut self, e: E) -> E {
-        if self.is_code(e.ty()) {
-            self.reify(e)
-        } else {
-            e
-        }
     }
     /// `e`, of type `f`, does not have type `w`: is it a fn item or closure for a fn pointer?
     #[cold]
@@ -643,70 +621,6 @@ impl Fx<'_> {
             self.unlike(tk, l[2], x).raise();
         }
         true
-    }
-    /// Casts that only fn pointers, and types not known yet, allow.
-    #[cold]
-    pub(super) fn cast_fn(&mut self, e: E, from: Ty, to: Ty) -> E {
-        if self.is_var(from) && is_int(to) {
-            self.narrow_(from);
-            self.room.later.push((from, self.room.p - 1, 0));
-            let a = self.s(e);
-            return E::new(to, S(self.e1(op::CAST, to, a, from.bits())));
-        }
-        if let Lt::FnPtr(_, _) = self.lk_any(to) {
-            return self.coerce(e, to);
-        }
-        if mods(from) | mods(to) == 0 && !from.is_prim() && !to.is_prim() && self.coerces(to, from) {
-            return self.coerce_struct(e, to, from);
-        }
-        // An enum without fields that is not held in a register, because of its alignment.
-        if let (Some(a), true) = (self.adt_of(from), is_int(to) && !from.is_local()) {
-            let x = self.g.adts[a];
-            if x.is_enum()
-                && x.drop.is_none()
-                && self
-                    .g
-                    .variants
-                    .slice(x.variants, x.nvariants as usize)
-                    .iter()
-                    .all(|v| v.nfields == 0)
-            {
-                let (p, o) = self.place(e);
-                if let Some(w) = self.wide_disc(from) {
-                    return self.wcast(E::new(w, V::M(p, o)), w, to);
-                }
-                let (v, ty) = self.disc_at(from, p, o);
-                return self.cast(E::new(ty, S(v)), to);
-            }
-        }
-        if self.lnt.is_some() && is_int(to) && matches!(self.lk_any(from), Lt::FnDef(..)) {
-            self.advise_cast();
-        }
-        let e = self.decay(e);
-        if let (Lt::FnPtr(_, _), S(r)) = (self.lk_any(e.ty()), e.v()) {
-            if is_int(to) {
-                if self.kctx {
-                    self.err("pointers cannot be cast to integers during const eval");
-                }
-                return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE.bits())));
-            }
-            if mods(to) != 0 && self.is_thin_raw(to) {
-                return E::new(to, S(r));
-            }
-        }
-        // All that would also happen without the cast.
-        if mods(from) != 0 && mods(to) != 0 {
-            return guard(|| self.coerce(e, to)).unwrap_or_else(|error| {
-                if error.msg != "mismatched types" {
-                    error.raise();
-                }
-                self.bad_cast(from, to)
-            });
-        }
-        if !self.is_var(from) && self.unify(from, to) {
-            return e.typed(to);
-        }
-        self.bad_cast(from, to)
     }
     /// Do arguments or the result of a C fn go where only its whole signature tells?
     #[inline(never)]
@@ -944,68 +858,6 @@ impl Fx<'_> {
     // ------------------------------------------------------------ captures
 
     // ------------------------------------------------------------ end of the enclosing fn
-    /// Casts to an integer that waited for the final type.
-    #[cold]
-    pub(super) fn check_later(&mut self) {
-        for (ty, tk, how) in std::mem::take(&mut self.later) {
-            let t = self.norm(ty, true);
-            let fl = how & 1 != 0;
-            if self.is_var(t) {
-                fail(tk, "type annotations needed");
-            }
-            if t == t::NEVER {
-                continue;
-            }
-            if how >= 2 {
-                if is_int(t) || fl && is_float(t) {
-                    continue;
-                }
-                fail(tk, format!("type annotations needed for a cast to `{}`", self.tn(t)));
-            }
-            let en = mods(t) == 0 && !t.is_local() && self.adt_of(t).is_some() && self.cls(t) == Cls::Scalar;
-            let thin = mods(t) != 0 && self.der(t).0 > MUTREF && self.cls(t) == Cls::Scalar;
-            let ptr = thin || matches!(self.lk_any(t), Lt::FnPtr(_, _));
-            let ok = is_int(t) || is_float(t) || !fl && (t == t::BOOL || t == t::CHAR || ptr || en);
-            if !ok {
-                fail(tk, format!("no such operation on type `{}`", self.tn(t)));
-            }
-        }
-    }
-    /// Types of one size, also in code that is never compiled. What is not known yet waits until it is.
-    #[cold]
-    pub(super) fn check_trans(&mut self) {
-        let g = self.g;
-        for (a, b, tk) in std::mem::take(&mut self.trans) {
-            let (a, b) = (self.norm(a, true), self.norm(b, true));
-            // An opaque type of this fn is what the body gives it.
-            let own = |t: Ty| {
-                if t.is_local() || mods(t) != 0 || self.hid.is_empty() {
-                    t
-                } else if let Some(Tk::Proj(it, _)) = g.itself(t) {
-                    self.hid
-                        .iter()
-                        .find(|h| h.0 == it && h.2 == Ty::NONE)
-                        .map(|h| self.norm(h.1, true))
-                        .filter(|t| !t.is_local())
-                        .unwrap_or(t)
-                } else {
-                    t
-                }
-            };
-            let (a, b) = (own(a), own(b));
-            if a == b || Ty::any_local([a, b]) {
-                continue;
-            }
-            self.made_mutable(a, b, tk);
-            if self.cmode {
-                self.address_in_const(a, b, tk);
-            }
-            self.vain_transmute(a, b, tk);
-            if !self.same_skel(a, b) {
-                g.unlike(tk, a, b);
-            }
-        }
-    }
     /// Notes a call of `simd_*` for `check_simds`. The cursor is behind it.
     #[cold]
     pub(super) fn note_simd(&mut self, fun: &Func, gv: u32) {
@@ -1027,19 +879,6 @@ impl Fx<'_> {
         self.room
             .simds
             .push((fun.name, self.room.ltl[gv as usize..][..fun.np as usize].to_vec(), name));
-    }
-    #[cold]
-    pub(super) fn check_simds(&mut self) {
-        for (name, types, tk) in std::mem::take(&mut self.simds) {
-            let types: Vec<Ty> = types.into_iter().map(|t| self.norm(t, true)).collect();
-            // What depends on parameters is not known here.
-            if !types.iter().all(|t| self.conc(*t) && !self.g.hasj(*t)) {
-                continue;
-            }
-            if let Err(e) = crate::simdcheck::check(self.g, self.g.name(name), &types) {
-                fail(tk, e);
-            }
-        }
     }
     /// Publishes the closures of the fn, now that all types are known.
     #[inline(never)]

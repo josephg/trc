@@ -10,43 +10,6 @@ impl<'g> Fx<'g> {
             (d, M(d.p, 0))
         }
     }
-    /// The lint can be allowed; where it is so in the crate is not looked at. For the library only what it says itself
-    /// counts, and for code of an image being made what a program will find later.
-    pub(super) fn lax(&self, tk: u32) -> bool {
-        let g = self.g;
-        g.syms.find("overflowing_literals").is_some_and(|n| {
-            if g.in_core(self.module) {
-                g.old.making || g.old.nsym == 0 || n < g.old.nsym
-            } else {
-                g.old.making || self.module < g.root.peek() || !g.own(tk) || *g.lax.get_or_init(|| g.allows(n))
-            }
-        })
-    }
-    /// Is the lint to be told at `tk`? In the program its level there decides, see lint.rs.
-    pub(super) fn judged(&self, tk: u32) -> bool {
-        !self.g.old.making && self.module >= self.g.root.peek() && self.g.mine(tk) || !self.lax(tk)
-    }
-    pub(super) fn fits(&self, t: Ty, v: u128, tk: u32) -> bool {
-        let l = self.g.layout(t);
-        let ok = v <= u128::MAX >> (128 - 8 * l.size as u32 + is_signed(t) as u32);
-        if !ok && self.judged(tk) {
-            denied::found(self.g, tk, crate::lint::l::overflowing_literals, self.range_text(t, v, tk));
-        }
-        ok
-    }
-    /// What is said of literal `v` at `tk`, which is too large for a `ty`.
-    #[cold]
-    fn range_text(&self, ty: Ty, v: u128, tk: u32) -> String {
-        let g = self.g;
-        let max = u128::MAX >> (128 - 8 * g.layout(ty).size as u32 + is_signed(ty) as u32);
-        if g.tok(tk + 1) == kw(s::AS) && g.tok(tk + 2) == tok(k::IDENT, s::TCHAR) {
-            "only `u8` can be cast into `char`".into()
-        } else if g.tok(tk - 1) == k::DOT2 && v - 1 == max {
-            format!("range endpoint is out of range for `{}`", g.tyname(ty))
-        } else {
-            format!("literal out of range for `{}`", g.tyname(ty))
-        }
-    }
     /// The last name of the path from `tk` to the cursor.
     #[cold]
     pub(super) fn last_name(&self, tk: u32) -> u32 {
@@ -58,83 +21,13 @@ impl<'g> Fx<'g> {
         };
         last.payload()
     }
-    #[cold]
-    pub(super) fn check_need_size(&mut self) {
-        for (arg, tk) in std::mem::take(&mut self.need_size) {
-            let arg = self.sh(arg);
-            let i = arg.param_number();
-            if i < 64 && self.own_rlx.1 >> i & 1 != 0 && !self.env_asks_size(arg) {
-                self.no_size(arg, tk);
-            }
-        }
-    }
-    /// Is `x` a struct or variant of another crate that says `#[non_exhaustive]`? Then only that crate makes one, and
-    /// patterns need a `..`.
-    #[inline]
-    pub(crate) fn closed(&self, x: Def) -> bool {
-        let g = self.g;
-        let (a, open) = if dk(x) == d::VARIANT {
-            let v = &g.variants[VariantId::of(x)];
-            (v.adt, v.open)
-        } else {
-            (AdtId::of(x), !g.adts[AdtId::of(x)].is_enum() && g.adts[AdtId::of(x)].der & crate::attr::OPEN != 0)
-        };
-        open && a < g.base.adts && g.own(self.p)
-    }
     /// The integer type of a kind.
     pub(super) fn kty(k: u8) -> Ty {
         if k & 4 != 0 { t::I8 } else { t::U8 }.nth((k & 3) as u32)
     }
-    /// The scalar of kind `k` that tells the variant.
-    pub(super) fn tag_at(&mut self, k: u8, p: Ref, o: u32) -> Ref {
-        let u = Self::kty(k);
-        let r = self.load(u, p, o);
-        if k & (BOTHW | MIXW) == 0 {
-            return r;
-        }
-        let x = self.load(u, p, o + 8);
-        if k & BOTHW != 0 {
-            return self.bin(op::OR, u, r, x);
-        }
-        // See `mixed`.
-        let (r, n) = (self.bin(op::XOR, u, r, x), self.imm(7));
-        let x = self.bin(op::ROR, u, x, n);
-        let (r, n) = (self.bin(op::XOR, u, r, x), self.imm(12));
-        let x = self.bin(op::SHR, u, x, n);
-        self.bin(op::XOR, u, r, x)
-    }
     /// The type of the discriminant of an enum, if that has 128 bits: it is at the beginning.
     pub(crate) fn wide_disc(&self, ty: Ty) -> Option<Ty> {
         self.g.adts[self.adt_of(ty)?].int_type().filter(|t| wide::is_wide(*t))
-    }
-    /// As what discriminants are compared once they have 64 bits, for the enum of variant `x`.
-    fn discty(&self, x: VariantId) -> Ty {
-        let r = self.g.adts[self.g.variants[x].adt].int_type();
-        if r.is_some_and(|r| r == t::U64 || r == t::USIZE || wide::is_wide(r)) {
-            t::U64
-        } else {
-            t::I64
-        }
-    }
-    /// The discriminant of the enum of type `ty` at `p` + `o`, and the type it has here.
-    pub(crate) fn disc_at(&mut self, ty: Ty, p: Ref, o: u32) -> (Ref, Ty) {
-        let t = self.norm(ty, false);
-        let Adt { variants: v0, nvariants, .. } = self.g.adts[self.adt_of(t).unwrap()];
-        if nvariants == 0 {
-            return (mk(IMM, 0), t::I64);
-        }
-        if !self.incl && self.conc(t) {
-            let e = self.g.enc(t);
-            if e.one != NONE {
-                return (self.imm(self.g.disc(v0.nth(e.one))), self.discty(v0));
-            }
-            if e.big == NONE {
-                let tt = Self::kty(e.kind);
-                return (self.tag_at(e.kind, p, o + e.off), tt);
-            }
-        }
-        let q = self.addr(p, o);
-        (self.e1(op::DISC, t, q, 0), self.discty(v0))
     }
     /// Makes what is at `ds`, of type `ty`, the variant `x`, if it is one. The fields may be written before or after
     /// that.

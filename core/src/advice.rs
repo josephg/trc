@@ -259,18 +259,6 @@ impl Fx<'_> {
                 "String" | "Vec" | "CString" | "MaybeUninit" | "Cell" | "UnsafeCell" | "SyncUnsafeCell"
             )
     }
-    /// A fn item was cast to an integer; the cursor is behind the type.
-    #[cold]
-    pub(super) fn advise_cast(&self) {
-        if self.listens(self.p - 1) {
-            denied::found(
-                self.g,
-                self.p - 1,
-                l::function_casts_as_integer,
-                "direct cast of function item into an integer",
-            );
-        }
-    }
     /// Would the value at `at` become a `to` by itself, also without the cast?
     fn settle_cast(&mut self, at: u32, from: Ty, to: Ty) {
         let g = self.g;

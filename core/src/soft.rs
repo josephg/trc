@@ -242,25 +242,6 @@ pub fn quads(o: Op, a: u128, b: u128) -> bool {
 }
 
 impl Fx<'_> {
-    /// A literal of which `f32: From<_>` is asked is an `f32`, as it was before `f16` could be meant, too.
-    #[cold]
-    pub(super) fn single(&mut self) {
-        for i in 0..self.pending.len() {
-            let o = self.pending[i];
-            if !o.tr.is_trait() {
-                continue;
-            }
-            let x = &self.g.traits[o.tr.expect_trait()];
-            if x.np != 1 && x.np != 2 || !self.g.in_core(x.module) || !matches!(self.g.name(x.name), "From" | "Into") {
-                continue;
-            }
-            let (a, b) = self.pair(o.args);
-            let (to, from) = if self.g.name(x.name) == "From" { (a, b) } else { (b, a) };
-            if self.sh(to) == t::F32 && matches!(self.lk_any(self.sh(from)), Lt::FloatVar) {
-                self.unify(from, t::F32);
-            }
-        }
-    }
     /// The name `f16` or `f128` before here as a type.
     #[cold]
     pub(super) fn odd_float(&self, m: ModId, sym: u32) -> Def {
@@ -346,69 +327,6 @@ impl Fx<'_> {
             t::F128,
         )
     }
-    /// A cast from or to one of them.
-    #[cold]
-    pub(super) fn soft_cast(&mut self, e: E, from: Ty, to: Ty) -> E {
-        let from = if from.is_local() && matches!(self.lk_any(from), Lt::FloatVar) {
-            self.must(if from_lit(self, e) { to } else { t::F64 }, from);
-            self.sh(from)
-        } else {
-            from
-        };
-        if from == to {
-            return e;
-        }
-        if self.is_var(from) && !matches!(self.lk_any(from), Lt::IntVar) {
-            self.err("type annotations needed");
-        }
-        let int = is_int(from) || from.is_local();
-        if !(int || is_float(from)) || !(is_int(to) || is_float(to)) {
-            return self.bad_cast(from, to);
-        }
-        let one = |s: &mut Self, n: &str, e: E, t: Ty| s.soft(n, &[e], t);
-        match (from, to) {
-            (t::F16, t::F128) => one(self, "h2q", e, to),
-            (t::F16, _) => {
-                let a = self.s(e);
-                let a = self.half_up(a);
-                self.cast(E::new(t::F32, S(a)), to)
-            }
-            (t::F128, t::F16) => one(self, "q2h", e, to),
-            (t::F128, t::F32) => one(self, "q2s", e, to),
-            (t::F128, t::F64) => one(self, "q2d", e, to),
-            (t::F128, _) => {
-                let n = format!("q2{}", self.g.tyname(to));
-                one(self, &n, e, to)
-            }
-            (t::F64, t::F16) => {
-                let a = self.s(e);
-                if let Some(v) = self.b.cval(a) {
-                    return E::new(to, S(self.imm(fcast(v, KF64, KF16))));
-                }
-                one(self, "d2h", e, to)
-            }
-            (_, t::F16) => {
-                let e = self.cast(e, t::F32);
-                let a = self.s(e);
-                E::new(to, S(self.half_down(a)))
-            }
-            (t::F32, _) => one(self, "s2q", e, to),
-            (t::F64, _) => one(self, "d2q", e, to),
-            _ => {
-                let sg = !is_int(from) || is_signed(from);
-                let e = self.cast(e, if sg { t::I128 } else { t::U128 });
-                one(self, if sg { "i2q" } else { "u2q" }, e, to)
-            }
-        }
-    }
-}
-/// A literal takes the type it is cast to.
-fn from_lit(s: &Fx, e: E) -> bool {
-    let S(mut l) = e.v() else { return false };
-    while rk(l) == TMP && s.b.insts[ri(l)].op() == op::NEG {
-        l = s.b.insts[ri(l)].a;
-    }
-    rk(l) == TMP && s.b.insts[ri(l)].op() == op::FCONST
 }
 #[test]
 fn numbers() {

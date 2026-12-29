@@ -306,99 +306,6 @@ impl<'g> Fx<'g> {
         }
         false
     }
-    /// Tells a type that a waiting bound leaves open from the only thing that it can be.
-    #[cold]
-    pub(super) fn settle_last(&mut self) -> bool {
-        for i in 0..self.pending.len() {
-            let Ob { tr, args, tk, .. } = self.pending[i];
-            if tr.is_trait() {
-                if self.by_trait(tr, args) {
-                    return true;
-                }
-                continue;
-            }
-            if tr.as_operator().is_some() {
-                continue;
-            }
-            let it = tr.expect_item();
-            if self.by_same(it, args, tk) {
-                return true;
-            }
-            let x = self.g.atys[it].clone();
-            let whole = self.pair(args).0;
-            if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.of.peek().expect_trait().into(), whole) {
-                return true;
-            }
-        }
-        false
-    }
-    /// `<A as Tr>::X` is to be some type: another `<B as Tr>::X` that nobody knows, or what the only bound on it says.
-    fn by_same(&mut self, it: ATyId, args: Ty, asked: Written) -> bool {
-        let (a, t) = self.pair(args);
-        let t = self.norm(t, false);
-        let other = match self.lk_any(t) {
-            Lt::Opq(i, x) if i == it => Some(x),
-            _ if !t.is_local() && mods(t) == 0 => match self.g.tys[t] {
-                Tk::Proj(i, x) if i == it => Some(x),
-                _ => None,
-            },
-            _ => None,
-        };
-        // Only within `for<'a> fn(..)` such a type stays as it is written; elsewhere it could be the same for other
-        // types.
-        if let Some(x) =
-            other.filter(|_| self.g.with_lifetimes(it) && asked.token().is_some_and(|tok| self.g.near_fn_type(tok)))
-        {
-            return self.solves(x, a);
-        }
-        let own: Vec<Ty> = self.env.iter().filter(|b| b.tr == Asks::item(it)).map(|b| b.args).collect();
-        if self.g.atys[it].np == 0 {
-            return false;
-        }
-        let mut fit = own
-            .into_iter()
-            .map(|b| self.pair(b).0)
-            .filter(|x| self.same(*x, a) != Answer::No)
-            .collect::<Vec<_>>();
-        fit.dedup();
-        if let [x] = fit[..] {
-            self.solves(x, a)
-        } else {
-            false
-        }
-    }
-    /// What the trait asks of its parameters tells `Self`: `trait Tr<U: Same<Ty = Self>>`.
-    fn by_trait(&mut self, tr: Asks, args: Ty) -> bool {
-        let (g, tk) = (self.g, self.p);
-        let t = &g.traits[tr.expect_trait()];
-        if t.np < 2 {
-            return false;
-        }
-        let gv = self.ltl.len() as u32;
-        let args = self.sh(args);
-        for i in 0..t.np {
-            let Lt::Tuple(s) = self.lk(args) else { return false };
-            let a = self.telem(s, i);
-            self.ltl.push(a);
-        }
-        for b in g.bounds.slice(t.b0.nth(t.ns), (t.nb - t.ns) as usize) {
-            if b.tr.is_trait() {
-                continue;
-            }
-            let a = self.inst(b.args, gv);
-            let (a, want) = self.pair(a);
-            let a = self.norm(a, false);
-            if !self.is_var(want) {
-                continue;
-            }
-            if let Some(x) = self.try_proj(b.tr.expect_item(), a, tk) {
-                if self.solves(want, x) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
     /// Makes `a` and `b` the same type. Is more known now?
     fn solves(&mut self, a: Ty, b: Ty) -> bool {
         let open = |s: &Self| s.lt.iter().filter(|x| matches!(x, Lt::Link(_))).count();
@@ -586,32 +493,6 @@ impl G {
             }
         }
         q
-    }
-    /// Is the type of a fn pointer written in the statement around `q`, before that?
-    fn near_fn_type(&self, mut q: u32) -> bool {
-        while !matches!(self.tok(q).kind(), k::SEMI | k::LC | k::RC | k::EOF) {
-            if self.tok(q) == kw(s::FN) && self.tok(q + 1).kind() == k::LP {
-                return true;
-            }
-            q -= 1;
-        }
-        false
-    }
-    /// Has associated type `it` or its trait parameters for lifetimes?
-    fn with_lifetimes(&self, it: ATyId) -> bool {
-        let x = &self.atys[it];
-        if self.opaque(it) {
-            return false;
-        }
-        // `tok` of both is behind the parameters.
-        let first = |end: u32, word: u32| {
-            let mut q = end;
-            while q > 0 && self.tok(q) != kw(word) {
-                q -= 1;
-            }
-            self.tok(q + 2) == k::LT && self.tok(q + 3).kind() == k::LIFE && q + 3 < end
-        };
-        first(x.tok, s::TYPE) || first(self.traits[x.of.peek().expect_trait()].tok, s::TRAIT)
     }
     /// Is there no `?Sized` among the bounds that begin at `q`?
     fn never_relaxed(&self, mut q: u32) -> bool {

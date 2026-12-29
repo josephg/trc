@@ -821,33 +821,6 @@ impl Fx<'_> {
             fail(self.p.saturating_sub(1), OWN)
         }
     }
-    /// What nothing in the body tells: that is `()` if the body never returns, or only what it gets from itself.
-    #[cold]
-    pub(super) fn settle_hid(&mut self) {
-        for i in 0..self.hid.len() {
-            let v = self.hid[i].1;
-            if self.hid[i].2 != Ty::NONE {
-                continue;
-            }
-            if self.is_var(v) && self.is_told_by_cast(v) {
-                continue;
-            }
-            if self.is_var(v) {
-                // A part of another type that nothing tells, unless it is that of what never returns.
-                let me = self.sh(v);
-                if !self.divs.iter().any(|d| self.sh(*d) == me)
-                    && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if t == me)) || {
-                        let r = self.g.fns[self.cur.unwrap()].ret;
-                        mods(r) != 0
-                            || !matches!(self.g.itself(r), Some(Tk::Proj(it, _)) if self.g.defined(it) == self.hid[i].0)
-                    })
-                {
-                    fail(self.g.atys[self.hid[i].0].tok, "type annotations needed");
-                }
-                self.unify(v, t::UNIT);
-            }
-        }
-    }
     /// `t`, which is what own opaque type `it` is.
     fn own_type(&self, it: ATyId, t: Ty) -> Ty {
         let t = self.sh(t);

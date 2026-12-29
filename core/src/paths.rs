@@ -74,46 +74,6 @@ impl<'g> Fx<'g> {
         }
         l
     }
-    /// Fails if parameter `t` of this fn, which may have no size, is argument `i` of fn `f`, which needs one. `own`:
-    /// the parameters of this fn like that, once known.
-    #[inline(never)]
-    pub(super) fn passes(&self, t: Ty, f: FnId, i: u32, own: &mut Option<u64>) {
-        // Provided methods: see `check_unsized`.
-        let own = *own.get_or_insert_with(|| {
-            if self.cur.is_none() {
-                0
-            } else {
-                self.relaxed_of(self.cur.unwrap().into()) & !(self.g.fns[self.cur.unwrap()].of_trait().is_some() as u64)
-            }
-        });
-        if t.param_number() < 64 && own >> t.param_number() & 1 == 0 || i < 64 && self.relaxed_of(f) >> i & 1 != 0 {
-            return;
-        }
-        if self.env_asks_size(t) {
-            return;
-        }
-        let close = self.p.saturating_sub(1);
-        self.no_size(t, sizes::argument_with(self.g, f, i, close).unwrap_or(close));
-    }
-    /// Rejects `r` as argument `i` of fn `f` if that needs a size and `r` has none.
-    #[inline]
-    pub(super) fn sized_arg(&self, f: FnId, i: u32, r: Ty, own: &mut Option<u64>) {
-        if r.param_number() < 64 || self.g.open_proj(r) {
-            self.passes(r, f, i, own);
-        }
-        if self.g.lacking(r)
-            && (i > 63
-                || self.relaxed_of(f) >> i & 1 == 0
-                || !self.g.no_size(r) && f >= NBF.into() && !self.g.any_pointee(&self.g.fns[f]))
-        {
-            let close = self.p.saturating_sub(1);
-            let at = sizes::argument_with(self.g, f, i, close);
-            self.no_size(
-                r,
-                at.unwrap_or_else(|| crate::spans::argument(self.g, close, Some(self.lang_tr(La::TSIZED).into()))),
-            );
-        }
-    }
     /// Which parameters of fn `f` may stand for types without a size?
     #[cold]
     #[inline(never)]

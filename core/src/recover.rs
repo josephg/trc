@@ -9,35 +9,6 @@ use crate::lex::{k, kw, s};
 use crate::mac::opens;
 use crate::spans::head_words;
 
-/// Where what is called by the `(` at `open` is named, and what it is.
-fn callee(g: &G, open: u32) -> (u32, &'static str) {
-    let start = crate::spans::primary_start(g, open);
-    let last = open - 1;
-    let generic = matches!(g.tok(last), k::GT | k::SHR);
-    let name = if generic {
-        crate::spans::open_angle(g, last) - 2
-    } else {
-        last
-    };
-    if g.tok(name - 1) == k::DOT {
-        return (name, "method");
-    }
-    let is_type = |q: u32| g.tok(q).kind() == k::IDENT && g.name(g.tok(q).payload()).starts_with(char::is_uppercase);
-    let what = if g.tok(name).kind() == k::IDENT && !is_type(name) {
-        "function"
-    } else if name > start + 1 && is_type(name - 2) || ["Some", "Ok", "Err"].contains(&g.name(g.tok(name).payload())) {
-        "enum variant"
-    } else {
-        "struct"
-    };
-    (start, what)
-}
-
-/// Is what the arguments that end at `close` are for called as a method?
-pub fn is_method(g: &G, close: u32) -> bool {
-    g.tok(close).kind() == k::RP && callee(g, open_of(g, close)).1 == "method"
-}
-
 /// The first token of the `match` and that behind it, if the value of an arm begins at `q`.
 pub fn match_of_arm(g: &G, q: u32) -> Option<(u32, u32)> {
     if g.tok(q - 1) != k::FATARROW {

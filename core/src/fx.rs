@@ -107,7 +107,6 @@ pub mod soft;
 mod unsatisfied;
 #[path = "wide.rs"]
 pub mod wide;
-use soft::is_soft;
 use wide::{is_odd, is_wide};
 #[path = "advice.rs"]
 pub mod advice;
@@ -1769,103 +1768,23 @@ impl<'g> Fx<'g> {
     pub fn finish(&mut self) {
         self.far_ends();
         self.b.ltres.clear();
-        if !self.pending.is_empty()
-            || !self.divs.is_empty()
-            || !self.opens.is_empty()
-            || self.hides
-            || !self.reps.is_empty()
-            || !self.anys.is_empty()
-            || !self.numeq.is_empty()
-            || !self.late_types.is_empty()
-        {
-            self.drain();
-        }
-        if self.lt.len() != 0 {
-            let mut un = false;
-            for i in 0..self.lt.len() {
-                let r = self.norm(Ty::local(i as u32), true);
-                un |= r.is_local();
-                self.b.ltres.push(r);
-                if !r.is_local() {
-                    self.lt.set(i, Lt::Link(r));
-                }
-            }
-            // It is read again, see `late_cast`.
-            if !self.late_types.is_empty() {
-                self.pclos.clear();
-                self.unlike.clear();
-                self.later.clear();
-                self.trans.clear();
-                self.unsized_values.clear();
-                self.simds.clear();
-                return;
-            }
-            if un {
-                self.unsolved();
-            }
-            if !self.asms.is_empty() {
-                self.asm_settle();
-            }
-            for &(v, _) in &self.late {
-                if self.norm(self.vars[v as usize].ty(), true).is_local() {
-                    fail(self.p - 1, "type annotations needed");
-                }
+        for i in 0..self.lt.len() {
+            let ty = self.norm(Ty::local(i as u32), true);
+            self.b.ltres.push(ty);
+            if !ty.is_local() {
+                self.lt.set(i, Lt::Link(ty));
             }
         }
         if !self.b.gcalls.is_empty() {
             self.settle_calls();
-        }
-        if !self.need_size.is_empty() {
-            self.check_need_size();
-        }
-        for &(ty, tk) in &self.negs {
-            let t = self.norm(ty, true);
-            if !is_signed(t) && !is_float(t) && t != t::NEVER {
-                let of_index = self.results.iter().find(|x| x.0 + 2 == tk && self.g.tok(x.0).kind() == k::LB);
-                if let Some(&(_, container)) = of_index {
-                    self.negative_index(container, tk);
-                }
-                self.no_unary(t, tk);
-            }
-        }
-        if !self.ptr_casts.is_empty() {
-            self.settle_casts();
-        }
-        for &(ty, v, tk) in &self.lits {
-            let t = self.norm(ty, true);
-            if is_int(t) {
-                self.fits(t, v, tk);
-            }
-        }
-        if !self.chk.is_empty() {
-            self.check_matches();
-        }
-        if !self.odds.is_empty() {
-            self.settle_odds(0);
         }
         if self.dr {
             self.elab();
             self.share_ends();
         }
         self.verify(Step::Drops);
-        if !self.later.is_empty() {
-            self.check_later();
-        }
-        if !self.unsized_values.is_empty() {
-            self.check_unsized_values();
-        }
-        if self.risk.0.get() != NONE {
-            fail(self.risk.0.get(), self.risk.1.take());
-        }
-        if !self.simds.is_empty() {
-            self.check_simds();
-        }
         if !self.pclos.is_empty() {
             self.finish_closures();
-        }
-        // What closures take along is known only now.
-        if !self.trans.is_empty() {
-            self.check_trans();
         }
         if !self.iconsts.is_empty() {
             self.finish_consts();
@@ -1874,22 +1793,6 @@ impl<'g> Fx<'g> {
             self.settled_hid();
         }
         self.b.late = self.opqs;
-        if !self.sures.is_empty() {
-            self.doubts();
-        }
-        if !self.stars.is_empty() || !self.refcasts.is_empty() {
-            self.stars.clear();
-            self.refcasts.clear();
-            self.nulls.clear();
-        }
-        if self.lnt.is_some() {
-            self.pattern_habits();
-            self.endless_calls();
-            if self.g.lint.wants(crate::lint::l::unreachable_patterns) {
-                self.unreached_patterns();
-            }
-            self.end_facts();
-        }
         if !self.b.arrs.is_empty() {
             crate::arrays::arrays(self.g, &mut self.b);
         }
@@ -1914,37 +1817,13 @@ impl<'g> Fx<'g> {
     #[inline(always)]
     fn settle_calls(&mut self) {
         for i in 0..self.b.gargs.len() {
-            let r = self.norm(self.b.gargs[i], true);
-            if r.is_local() {
-                self.nothing_tells(self.p.saturating_sub(1));
-            }
-            self.b.gargs[i] = r;
+            self.b.gargs[i] = self.norm(self.b.gargs[i], true);
         }
-        let mut own = None;
         for c in &self.b.gcalls {
             for t in &self.b.gargs[c.1 as usize..(c.1 + c.2) as usize] {
                 if self.g.nature(t.base()).has_any(Nature::HIDDEN) {
                     self.see_arg(*t, c);
                 }
-            }
-            // `Self` of a trait may have no size, unless the fn says so; bounds of the trait are looked at elsewhere.
-            let callee = c.0.expect_fn();
-            let f = &self.g.fns[callee];
-            let skip = (f.of_trait().is_some() && !f.sized) as u32;
-            if skip != 0
-                && callee >= NBF
-                && f.has_self
-                && self.g.has_dyn()
-                && self.g.first_param(f) == t::PARAM0
-                && self.g.no_size(self.b.gargs[c.1 as usize])
-            {
-                fail(
-                    self.p.saturating_sub(1),
-                    format!("cannot move a value of type `{}`", self.g.tyname(self.b.gargs[c.1 as usize])),
-                );
-            }
-            for i in c.1 + skip..c.1 + c.2 {
-                self.sized_arg(callee, i - c.1, self.b.gargs[i as usize], &mut own);
             }
         }
     }

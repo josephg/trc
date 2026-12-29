@@ -5,7 +5,6 @@
 //! fn again, and the type variable is bound from the start.
 use super::*;
 use crate::routines::*;
-use soft::is_soft;
 
 /// `V::F` of a wide type: the halves of an operand that was read, only within an expression.
 pub const W: Ty = t::U64;
@@ -615,113 +614,6 @@ impl Fx<'_> {
             &[E::new(ty, F(l, h)), E::new(W, S(n))],
             ty,
         )
-    }
-    /// A cast from or to a wide type.
-    #[cold]
-    pub(super) fn wcast(&mut self, e: E, from: Ty, to: Ty) -> E {
-        if is_soft(from) || is_soft(to) {
-            return self.soft_cast(e, from, to);
-        }
-        let sg = from == t::I128;
-        if is_wide(from) {
-            let (a, b) = self.halves(e);
-            if is_wide(to) {
-                return self.wjoin(to, a, b);
-            }
-            if self.is_flo(to) {
-                if to.is_local() {
-                    self.must(to, t::F64);
-                }
-                let single = self.sh(to) == t::F32;
-                let r = match (single, sg) {
-                    (false, false) => U2D,
-                    (false, true) => I2D,
-                    (true, false) => U2S,
-                    _ => I2S,
-                };
-                if let Some(v) = self.wval((a, b)) {
-                    return E::new(to, S(self.imm(native(r, &[v]).unwrap() as i64)));
-                }
-                return self.wrt(r, &[E::new(from, F(a, b))], to);
-            }
-            if !(is_int(to) || mods(to) != 0 && self.is_thin_raw(to) || to == t::CHAR && from == t::U8)
-                || self.kctx && mods(to) != 0
-            {
-                return self.bad_cast(from, to);
-            }
-            let kt = self.kind(to);
-            if let Some(v) = self.b.cval(a) {
-                return E::new(to, S(self.imm(wrap(v, kt))));
-            }
-            return E::new(
-                to,
-                S(if kt & 3 == 3 {
-                    a
-                } else {
-                    self.e1(op::CAST, to, a, W.bits())
-                }),
-            );
-        }
-        if self.is_flo(from) {
-            let r = self.s(e);
-            let v = self.e1(op::CAST, t::F64, r, from.bits());
-            if self.is_var(from) {
-                self.room.later.push((from, self.room.p - 1, 1));
-            }
-            return self.wrt(if to == t::I128 { D2I } else { D2U }, &[E::new(t::F64, S(v))], to);
-        }
-        // An enum that is not held in a register goes by its discriminant.
-        if self.cls(from) != Cls::Scalar && self.adt_of(from).is_some() {
-            return self.cast_fn(e, from, to);
-        }
-        let e = if is_int(from) || self.is_var(from) {
-            e
-        } else {
-            self.decay(e)
-        };
-        // A fn is a pointer to it by now.
-        let from = self.sh(e.ty());
-        let ptr = mods(from) != 0 && self.g.deref(from).0 >= CPTR || matches!(self.lk_any(e.ty()), Lt::FnPtr(_, _));
-        if self.is_var(from) {
-            self.narrow_(from);
-            self.room.later.push((from, self.room.p - 1, 0));
-        } else if self.cls(from) != Cls::Scalar || mods(from) != 0 && !(ptr && self.is_thin_raw(from)) {
-            return self.bad_cast(from, to);
-        }
-        if self.kctx && ptr {
-            self.err("pointers cannot be cast to integers during const eval");
-        }
-        let r = self.s(e);
-        if let Some(v) = self.b.cval(r) {
-            let v = if is_signed(from) || !is_int(from) && self.adt_of(from).is_none_or(|_| self.kind(from) & 4 != 0) {
-                v as i128 as u128
-            } else {
-                v as u64 as u128
-            };
-            return self.wlit(to, v);
-        }
-        let (lo, z) = (self.e1(op::CAST, W, r, if ptr { t::USIZE.bits() } else { from.bits() }), self.imm(0));
-        if ptr || from == t::BOOL || from == t::CHAR || is_int(from) && !is_signed(from) {
-            return self.wjoin(to, lo, z);
-        }
-        // Whether it is signed may not be known yet: then it is a comparison in its own type that tells.
-        let hi = if is_signed(from) {
-            let n = self.imm(63);
-            self.bin(op::SHR, t::I64, lo, n)
-        } else {
-            let c = self.e2(op::LT, from, r, z);
-            let c = self.flag(c);
-            self.bin(op::WSUB, W, z, c)
-        };
-        self.wjoin(to, lo, hi)
-    }
-    /// Something was done with a value of type `t`, which is not known, that is right only if it is not wide.
-    #[cold]
-    pub(super) fn narrow_(&mut self, t: Ty) {
-        let t = self.sh(t);
-        if t.is_local() && mods(t) == 0 {
-            self.narrow.push(t.local_number());
-        }
     }
     /// Variable `a` gets linked to `b`. `var`: 1: it is an integer, 2: anything, 3: a float. Starts again if the values
     /// of its type were taken for scalars but `b` is wide or no number, or operated on and `b` is `f16`.

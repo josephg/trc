@@ -146,14 +146,6 @@ impl Fx<'_> {
             "implicit autoref creates a reference to the dereference of a raw pointer",
         );
     }
-    /// A reference to `ty` becomes a raw pointer; the cursor is behind the cast.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn ref_cast(&mut self, ty: Ty) {
-        if self.listens(self.p - 1) && self.refcasts.last() != Some(&(self.p, ty)) {
-            self.room.refcasts.push((self.room.p, ty));
-        }
-    }
     /// The `static mut` whose path ends before the cursor is used: is a reference made to it, or to a field?
     #[cold]
     #[inline(never)]
