@@ -87,9 +87,10 @@ impl<'w, W: Door> Worker<'w, W> {
     pub fn note_nothing(&mut self) {
         self.kept.note_nothing()
     }
-    /// Whether the code of a body comes with `FnCode::told`, for a borrow checker. At first it does not.
-    pub fn tell(&mut self, on: bool) {
-        self.kept.tell(on)
+    /// How much the code of a body comes with for a borrow checker: `FnCode::told`, `Code::ways` and what goes with
+    /// them. At first nothing.
+    pub fn tell(&mut self, tells: told::Tells) {
+        self.kept.tell(tells)
     }
     /// Everything that is wrong with a body or missing for it, with its place in the text, also what only follows from
     /// something else.

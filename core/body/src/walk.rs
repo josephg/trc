@@ -162,25 +162,38 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    /// `lhs && rhs`, `lhs || rhs`.
-    pub fn logic(&mut self, lhs: Val, and: bool, level: Level, rhs: impl FnOnce(&mut Self) -> Val) -> Val {
+    /// `lhs && rhs`, `lhs || rhs`. `chain`: where the value of the whole chain lies, and its end; none at its first
+    /// link. Before the last link the value is that of the right side alone.
+    pub fn logic(
+        &mut self,
+        lhs: Val,
+        and: bool,
+        level: Level,
+        chain: &mut Option<(PlaceId, LabelId)>,
+        is_last: bool,
+        rhs: impl FnOnce(&mut Self) -> Val,
+    ) -> Val {
         let bool = self.sol.ty.plain.bool;
         let lhs = self.fit(lhs, bool, false);
         let mut op = self.use_val(lhs);
-        if self.s.f.sched.len() > level.sched as usize {
+        if chain.is_none() && self.s.f.sched.len() > level.sched as usize {
             if let View::Copy(_) = op.view() {
                 op = self.emit_use(bool, op)
             }
             // The temporaries of the left side end with it.
             self.drop_since(level);
         }
-        let local = self.new_local(bool, None);
-        self.begin_life(local, None);
-        let place = self.place_id(Pl::of(local));
-        let end = self.label();
+        let is_first = chain.is_none();
+        let (place, end) = *chain.get_or_insert_with(|| {
+            let local = self.new_local(bool, None);
+            self.begin_life(local, None);
+            (self.place_id(Pl::of(local)), self.label())
+        });
         if and {
-            let no = self.constant(bool, Const::Int(0));
-            self.emit_store(bool, place, no);
+            if is_first {
+                let no = self.constant(bool, Const::Int(0));
+                self.emit_store(bool, place, no);
+            }
             self.unless(op, end);
         } else {
             let on = self.label();
@@ -194,10 +207,17 @@ impl<W: Door> Check<'_, '_, W> {
         self.open_scope();
         let rhs = rhs(self);
         let rhs = self.fit(rhs, bool, false);
-        let op = self.use_val(rhs);
-        self.emit_store(bool, place, op);
+        let mut op = self.use_val(rhs);
+        if is_last {
+            self.emit_store(bool, place, op);
+        } else if let View::Copy(_) | View::Move(_) = op.view() {
+            op = self.emit_use(bool, op)
+        }
         self.close_scope();
         self.s.f.diverges = diverges;
+        if !is_last {
+            return self.val(bool, Is::Op(op));
+        }
         self.put(end);
         self.val(bool, Is::Op(Operand::copy(place)))
     }
@@ -472,7 +492,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.tell_place(&val, Tell::Read);
             return;
         }
-        if matches!(val.is, Is::Behind(_)) {
+        if matches!(val.is, Is::Behind(..)) && self.sol.is_copy(val.ty) == Tri::Yes {
             return;
         }
         let op = self.use_val(val);

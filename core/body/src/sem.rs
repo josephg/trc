@@ -82,7 +82,7 @@ pub struct Binary {
 
 pub struct Indexed {
     val: Val,
-    borrow: Option<(Option<InstId>, Fact)>,
+    borrow: Option<(InstId, Fact)>,
     first: u32,
 }
 
@@ -94,6 +94,8 @@ pub enum Assigned {
 #[derive(Clone, Copy)]
 pub struct Target {
     pl: Pl,
+    /// Its first token.
+    first: u32,
     ty: Ty,
     /// Where its code begins and ends.
     at: Position,
@@ -639,12 +641,12 @@ impl<W: Door> Check<'_, '_, W> {
         if self.sol.ty.has_error(ty) {
             return (Assigned::Wrong, Want::None);
         }
-        let pl = self.place(lhs, None);
+        let (pl, first) = (self.place(lhs, None), lhs.first);
         self.for_writing(pl.over);
         let Some(op) = op else {
             self.end_label();
             let from = self.position();
-            return (Assigned::To { to: Target { pl, ty, at, from }, op: None }, self.hint(ty));
+            return (Assigned::To { to: Target { pl, first, ty, at, from }, op: None }, self.hint(ty));
         };
         let mut info = OpAssign {
             side: Fact::None,
@@ -676,7 +678,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.end_label();
         let from = self.position();
-        (Assigned::To { to: Target { pl, ty, at, from }, op: Some(info) }, want)
+        (Assigned::To { to: Target { pl, first, ty, at, from }, op: Some(info) }, want)
     }
     fn assign_callee(&mut self, op: BinOp, args: Tys) -> CalleeId {
         let of = op_trait(&self.sol.lang, op, true);
@@ -691,6 +693,7 @@ impl<W: Door> Check<'_, '_, W> {
             return;
         };
         let place = self.place_id(to.pl);
+        self.tell_spot(place, to.first);
         let Some(info) = op else {
             return self.assign_plain(to, place, rhs);
         };
@@ -703,7 +706,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// `lhs = rhs`
     fn assign_plain(&mut self, to: Target, place: PlaceId, rhs: Val) {
-        let Target { pl, ty, at, from } = to;
+        let Target { pl, ty, at, from, .. } = to;
         let wrote = from.inst > at.inst;
 
         let rhs = self.fit(rhs, ty, false);
@@ -735,7 +738,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// `lhs += rhs` where the left side is a number: built in, if the right side is one, too.
     fn assign_number(&mut self, to: Target, place: PlaceId, info: OpAssign, mut rhs: Val, first: u32) {
-        let Target { pl, ty, at, from } = to;
+        let Target { pl, ty, at, from, .. } = to;
         let wrote = from.inst > at.inst;
         let rhs_ty = rhs.ty;
 
@@ -948,9 +951,9 @@ impl<W: Door> Check<'_, '_, W> {
                 let pl = self.place(now, hold);
                 let now = Val { is: Is::Place(pl), ..now };
                 let borrowed = self.fact_adjust(fact, crate::facts::Adjust::Ref);
-                let (borrow, ty) = self.borrow_for_call(pl, now.ty);
-                self.wait(Operand::result(borrow), ty);
-                return Some(Indexed { val: now, borrow: Some((borrow, borrowed)), first });
+                let (inst, by_ref) = self.borrow_for_call(now, pl, hold);
+                self.wait(Operand::result(Some(inst)), by_ref.ty);
+                return Some(Indexed { val: now, borrow: Some((inst, borrowed)), first });
             }
             match self.auto_deref(now, fact, hold) {
                 Some(next) => now = next,
@@ -971,7 +974,6 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = self.settle_if_open(index.ty);
         let index = Val { ty, ..index };
         let usize_ty = self.sol.ty.int(IntTy::Usize);
-        let mut base = val;
         if borrow.is_none() {
             let of = match self.sol.ty.kind(val.ty) {
                 TyKind::Array(of, _) | TyKind::Slice(of) => of,
@@ -997,21 +999,10 @@ impl<W: Door> Check<'_, '_, W> {
             }
             let fact = self.fact_adjust(val.fact, crate::facts::Adjust::Ref);
             self.over_base = fact;
-            if let TyKind::Array(of, _) = self.sol.ty.kind(val.ty) {
-                let by_ref = self.borrow(val, Borrow::Shared, hold);
-                let slice = self.sol.ty.make(TyKind::Slice(of));
-                let to = self.sol.ty.make_ref(false, slice);
-                let by_ref = self.convert(by_ref, Coercion::Unsize, to);
-                let Is::Op(op) = by_ref.is else {
-                    unreachable!("converted")
-                };
-                let pl = self.place(Val { ty: slice, is: Is::Behind(op), ..val }, hold);
-                base = Val { ty: slice, is: Is::Place(pl), ..val };
-            }
         }
         let of = self.sol.lang.index;
         let want = self.sol.ty.var();
-        let args = self.sol.ty.make_list(&[base.ty, want]);
+        let args = self.sol.ty.make_list(&[val.ty, want]);
         self.need_trait(of, args, None);
         let index = self.fit(index, want, false);
         self.sol.settle();
@@ -1021,11 +1012,11 @@ impl<W: Door> Check<'_, '_, W> {
         self.hold(index);
         let id = self.sol.trait_fn(of, 0);
         let fact = self.fact_call(id, args, first, self.at - 1).map_or(Fact::None, Fact::Call);
-        let before = match base.is {
+        let before = match val.is {
             Is::Place(pl) => pl.over,
             _ => None,
         };
-        self.over_call(base, Some(want), borrow.map(|(inst, fact)| (inst, before, fact)), to, fact, hold)
+        self.over_call(val, Some(want), borrow.map(|(inst, fact)| (Some(inst), before, fact)), to, fact, hold)
     }
 
     // Calls.
@@ -1496,7 +1487,13 @@ impl<W: Door> Check<'_, '_, W> {
             && self.sol.adt(adt).is_enum
             && self.sol.adt(adt).variants.iter().all(|v| v.shape == Shape::Unit)
         {
-            // The number of the variant.
+            // The number of the variant. The enum itself is used up, if it is not `Copy`.
+            let val = if self.sol.is_copy(from) == Tri::Yes {
+                val
+            } else {
+                let op = self.use_val(val);
+                Val { is: Is::Op(op), ..val }
+            };
             let pl = self.place(val, None);
             let place = self.place_id(pl);
             self.note_use(pl, place, How::Value(from));
@@ -1517,7 +1514,16 @@ impl<W: Door> Check<'_, '_, W> {
             return self.value(to, inst);
         }
         // rustc looks at casts when integers have fallen back.
-        let op = self.use_val(val);
+        let op = match (self.sol.ty.kind(from), self.sol.ty.kind(to)) {
+            // `r as *const _` lends on what `r` leads to: a `&mut` is not gone by it.
+            (TyKind::Ref { mutable: true, .. }, TyKind::Ptr { mutable, .. }) if let Is::Place(_) = val.is => {
+                let behind = self.deref(val, Fact::None, None).expect("a reference");
+                let how = if mutable { Borrow::Mut } else { Borrow::Shared };
+                let by_ref = self.borrow(behind, how, None);
+                self.use_val(by_ref)
+            }
+            _ => self.use_val(val),
+        };
         let inst = self.emit_use(to, op);
         let tok = self.s.tape.tok(val.first).at;
         // BACK: a cast of an integer whose type is not yet known; rustc looks at them after the fallback.

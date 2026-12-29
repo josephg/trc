@@ -131,6 +131,12 @@ fn verdicts_are_those_of_rustc() {
     let functions = concat!(env!("CARGO_MANIFEST_DIR"), "/small/verdicts.rs");
     said("verdicts", &["verdicts", functions]);
 }
+/// The same of moves, and of what may be changed.
+#[test]
+fn borrows_are_those_of_rustc() {
+    let functions = concat!(env!("CARGO_MANIFEST_DIR"), "/small/borrows.rs");
+    said("verdicts", &["verdicts", functions]);
+}
 
 #[test]
 fn drops_grow_in_line_with_the_function() {

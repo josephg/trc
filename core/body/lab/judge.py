@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds the reader of bodies from this work tree and judges it: q test --data bodies -- core/body/lab/judge.py
 
-    judge.py                the 11 crates against rustc's facts, and whether the instructions are those of accepted.txt, also without
+    judge.py                the 11 crates against rustc's facts, whether `derust-borrows` finds nothing wrong in them and in std, and whether the instructions are those of accepted.txt, also without
                             notes and with all that is told to a borrow checker
     judge.py --quick        the same for three small crates
     judge.py --count        also the instructions of the processor for each body, beside those of the build NAME (--beside NAME)
@@ -35,11 +35,11 @@ regex_automata@0.4.19 syn@3.0.12 tokio@1.54.1""".split()
 QUICK = ["bstr@1.12.1", "hashbrown@0.17.2", "serde_json@1.0.157"]
 OWN, OWN_BODIES = "all@0.0.0", 19
 # The lab has 21,671 right.
-BODIES, RIGHT = 22_463, 21_960
+BODIES, RIGHT = 22_463, 22_062
 # The comparison leaves some facts out on purpose, so a change of one of them is not found. 504 of them with the reader of f9563ce37 on the
 # same data (#2216); the 33 bodies of `time` that are right since then bring two more, and
-# the 77 with constants as arguments four.
-SPOILT = 510
+# the 77 with constants as arguments four; the 102 that index an array by a range three.
+SPOILT = 513
 # rustc takes all bodies of these crates and of core, alloc and std. So many the reader calls wrong, which it must never do: what it can't read is
 # `missing`. This number may only fall.
 TAKEN = {DATA: CRATES, f"{ALL}/bodies/std/out": ["core@0.0.0", "alloc@0.0.0", "std@0.0.0"]}
@@ -47,12 +47,12 @@ CALLED_WRONG = 0
 # Of the same crates: bodies with something that rustc's facts can't say here, as `asm!`, or that a scope of this lab can't: 8 of them have one
 # name for two things, each in a block of its own.
 LEFT_OUT = 2_587
+# Bodies of these crates in which `derust-borrows` looks for faults.
+LOOKED_AT = 53_200
 
 
 # Told otherwise than rustc does, where the lab said nothing as it refused the body. Each with its cause.
 KNOWN = {
-    # `x[..]` on an array takes the impl of the slice. The lab refused these two for another reason.
-    "bstr@1.12.1": {"bstr::impls::bstring::{impl#18}::from", "bstr::impls::bstring::{impl#19}::from"},
     # Raw pointers that are compared: rustc does not lend them first.
     "tokio@1.54.1": {"tokio::io::util::take::{impl#2}::poll_read"},
     # rustc writes a coercion from `Arc<dyn Any + Send + Sync>` to the same type.
@@ -174,6 +174,13 @@ def called_wrong(binary, folder, crate):
     return re.findall(r"^\S.*\n    error (E\d+ \w+) at", done.stdout, re.M), left_out
 
 
+def borrows(binary, folder, crate):
+    """How many bodies were looked at for their moves and borrows, and the faults."""
+    said = subprocess.run([binary, folder, crate, "borrows"], capture_output=True, text=True, errors="replace").stdout
+    done = re.search(r"^(\d+) bodies checked, (\d+) faults", said, re.M) or sys.exit(f"judge.py: {crate} borrows says {said[-2000:]}")
+    return int(done[1]), [line for line in said.splitlines() if line.startswith("FAULT")]
+
+
 def count(binary, crate, *switches):
     """Instructions of the processor for one body: when all is new, and then with the answers to questions known."""
     command = ["perf", "stat", "-x,", "-e", "instructions:u", binary, DATA, crate, "count"]
@@ -213,6 +220,9 @@ def main():
     taken = [(folder, crate) for folder, crates in TAKEN.items() for crate in crates] if not args.quick else []
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         found = list(pool.map(lambda x: called_wrong(binary, *x), taken))
+    # rustc has no error for any of them, so `derust-borrows` must have none.
+    with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
+        borrowed = list(pool.map(lambda x: borrows(binary, *x), taken or [(DATA, crate) for crate in crates]))
     errors, left_out = [error for some, _ in found for error in some], sum(count for _, count in found)
     for crate, total, good, unseen, code, other, digest, flagged, chained in results:
         digests[crate], flags, nodes = digest, flags + flagged, nodes + chained
@@ -224,6 +234,8 @@ def main():
     print(f"{flags} flags and {nodes} nodes for drops")
     by_code = ", ".join(f"{n} {error}" for error, n in collections.Counter(errors).most_common())
     print(f"{len(errors)} bodies of {len(taken)} crates called wrong that rustc takes: {by_code}; {left_out} left out")
+    looked_at, faults = sum(n for n, _ in borrowed), [fault for _, some in borrowed for fault in some]
+    print(f"{looked_at} of them looked at for moves and borrows, {len(faults)} faults, where rustc has none", *faults[:20], sep="\n")
     if args.accept:
         print("for accepted.txt:\n" + "\n".join(f"{crate} {digest}" for crate, digest in digests.items()))
     own_is_right = own_crate(binary)
@@ -231,7 +243,7 @@ def main():
         for crate in ("serde_json@1.0.157", "regex_automata@0.4.19", "syn@3.0.12", "rayon@1.12.0", "clap_builder@4.6.7"):
             old = count(f"{ALL}/reader-{args.beside}/{args.beside}", crate)
             print(f"  {crate:24} instructions a body, all new and then answers known: {args.beside} {old[0]:8.0f} {old[1]:8.0f}", end="")
-            for name, switches in (("now", []), ("without notes", ["--no-notes"])):
+            for name, switches in (("now", []), ("without notes", ["--no-notes"]), ("and with borrows checked", ["--no-notes", "--borrows"])):
                 new = count(binary, crate, *switches)
                 print("; " + name + "".join(f" {x:8.0f} ({100 * (x / y - 1):+.1f} %)" for x, y in zip(new, old)), end="")
             print()
@@ -241,7 +253,10 @@ def main():
     if len(errors) > CALLED_WRONG or left_out > LEFT_OUT:
         print(f"more bodies called wrong than {CALLED_WRONG}, or left out than {LEFT_OUT}")
         enough = False
-    return 1 if differ or not enough or not own_is_right else 0
+    if not args.quick and looked_at < LOOKED_AT:
+        print(f"fewer than {LOOKED_AT} bodies looked at for moves and borrows")
+        enough = False
+    return 1 if differ or faults or not enough or not own_is_right else 0
 
 
 if __name__ == "__main__":
