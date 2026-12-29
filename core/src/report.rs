@@ -95,11 +95,9 @@ impl Errors {
         }
         for (f, first) in bodies {
             errs.retain(|e| (e.tok, &e.msg) != (first.tok, &first.msg));
-            let more = crate::recover::all_errors(g, f, first);
-            errs.extend(
-                more.into_iter()
-                    .filter(|e| !g.is_consequence(e) && !g.doubts_loans(f, e, &kept)),
-            );
+            if !g.is_consequence(&first) && !g.doubts_loans(f, &first, &kept) {
+                errs.push(first)
+            }
         }
         leave_out_open_results(g, &mut errs);
         one_of_each_declaration(g, &mut errs, &kept);

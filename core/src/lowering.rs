@@ -159,6 +159,9 @@ impl<'g> Fx<'g> {
     /// Writes the instructions of the constant expression with the text `at` into `Fx::b`, whose local 0 gets the value,
     /// of type `ty`. The value, if it is a known number.
     pub(super) fn text_of_const(&mut self, at: std::ops::Range<u32>, ty: Ty) -> Option<i64> {
+        if let Some(value) = self.g.number_there(at.clone(), ty) {
+            return Some(value);
+        }
         fail(at.start, format!("derust can't compile this yet: constant of type `{}`", self.g.tyname(ty)))
     }
     /// `says`: not its text, but one that only panics with this.
@@ -341,6 +344,36 @@ impl<'g> Fx<'g> {
     }
 }
 
+impl G {
+    /// The value of a constant that is written as a number, with or without a `-`, or as `true`, a character ..
+    fn number_there(&self, at: std::ops::Range<u32>, ty: Ty) -> Option<i64> {
+        let is_negative = self.tok(at.start) == k::MINUS;
+        let first = at.start + u32::from(is_negative);
+        if first + 1 != at.end || !(is_int(ty) || ty == t::BOOL || ty == t::CHAR) || crate::fx::wide::is_wide(ty) {
+            return None;
+        }
+        let token = self.tok(first);
+        let bits = match token.kind() {
+            k::KW if token == kw(s::TRUE) => 1,
+            k::KW if token == kw(s::FALSE) => 0,
+            k::INT | k::INTBIG | k::CHAR | k::BYTE => {
+                match &*self.literal_for_body(crate::door::tokens::literal(token))? {
+                    Literal::Int(value, _) => *value,
+                    Literal::Char(c) => *c as u128,
+                    Literal::Byte(byte) => (*byte).into(),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        let layout = self.layout(ty);
+        let is_signed = is_signed(ty);
+        let most = u128::MAX >> (128 - 8 * layout.size + u32::from(is_signed));
+        // One that is too large is for the reader to tell.
+        let fits = bits <= most + u128::from(is_signed && is_negative) && (is_signed || !is_negative);
+        fits.then(|| if is_negative { (bits as i64).wrapping_neg() } else { bits as i64 })
+    }
+}
 fn said(at: u32, words: &str, code: Option<u16>) -> CompileError {
     let error = CompileError::new(at, words);
     match code {

@@ -455,104 +455,54 @@ impl Fx<'_> {
     /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type)
     /// and value.
     pub(super) fn const_num(&mut self, want: Ty, one: bool) -> (Ty, i128) {
-        if self.g.ready.peek() == 0 && !(crate::mac::literal(self.t()) && (one || self.peek(1) == k::RB)) {
-            crate::decls::impls_early(self.g);
+        let g = self.g;
+        let p = self.p;
+        if g.ready.peek() == 0 && !(crate::mac::literal(self.t()) && (one || self.peek(1) == k::RB)) {
+            crate::decls::impls_early(g);
         }
-        let old = (
-            std::mem::replace(&mut self.cmode, true),
-            std::mem::replace(&mut self.dr, false),
-            std::mem::replace(&mut self.holes, true),
-            std::mem::replace(&mut self.kctx, true),
-        );
-        // An `unsafe` around it does not reach into it.
-        let uns = std::mem::replace(&mut self.uns, false);
-        let block = self.lnt.as_mut().map_or(0, |l| std::mem::take(&mut l.block));
-        let inner = std::mem::replace(&mut self.inner, true);
-        // In a borrowed constant a length is still a constant of its own: what fails there is an error.
-        let prom = std::mem::replace(&mut self.prom, false);
-        let repeats = std::mem::take(&mut self.repeats);
         // Neither parameters nor variables may be used, but for types in the `n` of `[x; n]`: rustc has always allowed
         // them there, if the value does not depend on them. A pointer to one that is `?Sized` has no size known here.
-        let psc = std::mem::take(&mut self.psc);
-        let params: Vec<_> = if repeats {
-            let types = psc.iter().filter(|x| x.2 == NO_CONST && !self.may_open(x.1));
-            types.map(|&(name, ty, _)| TypeParam { name, ty }).collect()
-        } else {
-            vec![]
-        };
+        let repeats = std::mem::take(&mut self.repeats);
+        let types = self.psc.iter().filter(|x| repeats && x.2 == NO_CONST && !self.may_open(x.1));
+        let params: Vec<_> = types.map(|&(name, ty, _)| TypeParam { name, ty }).collect();
         let bounds: Vec<_> = if params.is_empty() {
             vec![]
         } else {
             self.env.iter().copied().filter(|b| !b.args.is_local()).collect()
         };
-        self.name_types(&params);
-        // What a path around it has so far.
-        let path = (self.pty, std::mem::take(&mut self.targs), std::mem::take(&mut self.tq));
-        let (p, checks, n0) = (self.p, self.chk.len(), self.pos());
-        let e = if !one {
-            self.expr(want, ND)
-        } else {
-            self.unary::<false>(want, ND)
+        // Where nothing says which type it has, a number stands for one of any type.
+        let is_any = want == Ty::NONE;
+        let ty = match self.t() {
+            _ if !is_any => self.norm(want, false),
+            t if t == kw(s::TRUE) || t == kw(s::FALSE) => t::BOOL,
+            t if t.kind() == k::CHAR => t::CHAR,
+            t if t.kind() == k::BYTE => t::U8,
+            t if matches!(t.kind(), k::INT | k::INTBIG | k::MINUS) => t::I64,
+            _ => fail(p, "derust can't compile this yet: constant argument for a parameter that is not known"),
         };
-        let e = if want != Ty::NONE { self.coerce(e, want) } else { e };
-        self.psc = psc;
-        (self.pty, self.targs, self.tq) = path;
-        (self.cmode, self.dr, self.holes, self.kctx) = old;
-        (self.uns, self.inner, self.prom) = (uns, inner, prom);
-        if let Some(l) = &mut self.lnt {
-            l.block = block;
-        }
-        let ty = self.norm(e.ty(), false);
-        let names_generic = |q: u32| self.g.tok(q).kind() == k::LIFE || self.g.tok(q) == kw(s::SELFTY);
-        if !repeats && (p..self.p).any(names_generic) {
-            self.no_generics(p);
-        }
-        let int = ty.is_local() && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
-        // In the head of an impl nothing else looks at it.
-        if (one || p + 2 == self.p)
-            && self.g.tok(p).kind() == k::MINUS
-            && !ty.is_local()
-            && is_int(ty)
-            && !is_signed(ty)
-        {
-            fail(p, format!("cannot apply unary operator `-` to type `{}`", self.tn(ty)));
-        }
-        if ty.is_local() && !int {
+        if ty.is_local() {
             fail(p, "type annotations needed");
         }
-        let around = Around {
-            self_ty: self.self_ty,
-            own: self.own,
-            owna: self.owna,
-            params: &params,
-            bounds: &bounds,
-        };
-        let constant = Unnamed {
-            p,
-            module: self.module,
-            around,
-            ty: if int { t::I64 } else { ty },
-            is_operand: one,
-        };
-        if is_wide(ty) {
-            self.chk.truncate(checks);
-            return (ty, constant.number(self.g).0);
+        let around = Around { self_ty: self.self_ty, own: self.own, owna: self.owna, params: &params, bounds: &bounds };
+        let constant = Unnamed { p, module: self.module, around, ty, is_operand: one };
+        if !self.plain(ty) && !is_wide(ty) {
+            if ty == t::UNIT || !self.as_tree(ty) {
+                return (t::UNIT, 0);
+            }
+            let (value, behind) = constant.argument(g);
+            self.p = behind;
+            return (ty, value.bits() as i128);
         }
-        if !int && !self.plain(ty) {
-            return if (ty == want || want == Ty::NONE && ty != t::UNIT) && self.as_tree(ty) {
-                self.chk.truncate(checks);
-                (ty, constant.argument(self.g).bits() as i128)
-            } else {
-                (t::UNIT, 0)
-            };
+        let (value, behind) = constant.number(g);
+        self.p = behind;
+        let names_generic = |q: u32| g.tok(q).kind() == k::LIFE || g.tok(q) == kw(s::SELFTY);
+        if !repeats && (p..behind).any(names_generic) {
+            self.no_generics(p);
         }
-        let r = self.s(e);
-        // What does not fold on the way is run; so is what may fail on the way, or has a pattern to check, which only
-        // the end of a body does.
-        let known = self.b.cval(r).filter(|_| self.chk.len() == checks && self.pos() == n0);
-        self.chk.truncate(checks);
-        let v = known.unwrap_or_else(|| constant.number(self.g).0 as i64);
-        (if int { t::NEVER } else { ty }, v as i128)
+        if g.tok(p).kind() == k::MINUS && p + 2 == behind && is_int(ty) && !is_signed(ty) {
+            fail(p, format!("cannot apply unary operator `-` to type `{}`", self.tn(ty)));
+        }
+        (if is_any && ty == t::I64 { t::NEVER } else { ty }, value)
     }
     /// A constant without a name is read, in the scope of what is around it.
     pub fn enter_around(&mut self, around: &Around) {
