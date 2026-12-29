@@ -111,7 +111,7 @@ impl<T: Target> Pass<'_, T> {
         self.w.raw(op, 0, ty, a.0, b.0)
     }
     /// 0 is common: the upper half of what was a `u64`.
-    fn word(&mut self, op: Out, a: Ref, b: Ref) -> Ref {
+    pub fn word(&mut self, op: Out, a: Ref, b: Ref) -> Ref {
         match (op, self.w.known(a), self.w.known(b)) {
             (Out::WMUL | Out::AND, Some(0), _) => a,
             (Out::WMUL | Out::AND, _, Some(0)) => b,

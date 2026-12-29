@@ -67,7 +67,6 @@ pub struct Wanted<'a> {
     /// Of the body itself; closures are always called as Rust does.
     pub convention: Convention,
     pub unwinds: bool,
-    pub overflow: Overflow,
     /// See `pointers.rs`.
     pub checks_pointers: bool,
     /// Constants stand in the body also if no instruction needs them, see `FnCode::required`.
@@ -150,7 +149,7 @@ impl<S: Shape> Lowerer<S> {
             changed: Changed::No,
             chain: None,
             pinned: false,
-            overflow: wanted.overflow,
+            overflow: target.overflow(ClosureId::new(n)),
             checks_pointers: wanted.checks_pointers,
             names_constants: wanted.names_constants,
             notes_lines: wanted.notes_lines,
@@ -430,7 +429,11 @@ impl<'a, T: Target> Pass<'a, T> {
                         self.gives(way, row);
                         return Ok(());
                     }
-                    Form::SoftFloat => return no(Refused::SoftFloat),
+                    Form::SoftFloat => {
+                        let way = self.negated_soft(value)?;
+                        self.gives(way, row);
+                        return Ok(());
+                    }
                     _ => {}
                 }
                 let r = self.one(value)?;
@@ -774,7 +777,7 @@ impl<'a, T: Target> Pass<'a, T> {
         let row = *self.s.rows.row(id);
         match (row.form, self.s.rows.row(right.row()?).form) {
             (Form::Wide { .. }, _) | (_, Form::Wide { .. }) => return self.binary_wide(op, left, right),
-            (Form::SoftFloat, _) => return no(Refused::SoftFloat),
+            (Form::SoftFloat, _) => return self.binary_soft(op, left, right),
             _ => {}
         }
         if row.class == Class::Unit {
@@ -840,7 +843,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 let word = self.s.rows.of_ty(self.t, self.k.usize_)?;
                 return self.cast(Value { way, row: Some(word) }, id);
             }
-            (Form::SoftFloat, ..) | (_, Form::SoftFloat, _) => return no(Refused::SoftFloat),
+            (Form::SoftFloat, ..) | (_, Form::SoftFloat, _) => return self.cast_with_soft(value, id),
             (Form::Wide { .. }, ..) | (_, Form::Wide { .. }, _) => return self.cast_wide(value, id),
             _ => {}
         }

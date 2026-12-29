@@ -383,6 +383,11 @@ impl<W: Door> Check<'_, '_, W> {
                 Node::Continue { name: self.parse_label() }
             }
             Kind::Or | Kind::OrOr | Kind::Move => self.parse_closure(),
+            // Whether it may be called in a constant is asked where that is done.
+            Kind::Const if matches!(self.peek_at(1), Kind::Or | Kind::OrOr | Kind::Move) => {
+                self.next();
+                self.parse_closure()
+            }
             _ => self.parse_named(),
         };
         self.add(node, first)
@@ -401,10 +406,8 @@ impl<W: Door> Check<'_, '_, W> {
         let first = self.at;
         match self.peek() {
             Kind::Ident | Kind::Reserved if self.peek_at(1) == Kind::OpenBrace && self.text_here() == "try" => {
-                self.error(Missing::TryBlock, first);
                 self.next();
-                self.parse_block();
-                Node::Error
+                Node::Try { block: self.parse_block() }
             }
             Kind::Ident | Kind::PathSep | Kind::Crate if self.at_macro() => {
                 while self.peek() != Kind::Not {
@@ -588,7 +591,8 @@ impl<W: Door> Check<'_, '_, W> {
     /// whether it ended so.
     pub fn parse_statement(&mut self) -> (NodeId, bool) {
         let labeled = self.peek() == Kind::Lifetime;
-        if !ends_with_block(self.peek()) && !labeled && !self.at_macro_block() {
+        let is_const_block = self.peek() == Kind::Const && self.peek_at(1) == Kind::OpenBrace;
+        if !ends_with_block(self.peek()) && !labeled && !is_const_block && !self.at_macro_block() {
             return (self.parse_expr(Tight::ANY), false);
         }
         let node = self.parse_primary();

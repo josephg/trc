@@ -30,10 +30,13 @@ impl<T: Target> Pass<'_, T> {
                 _ if row.class == Class::One => Way::One(self.w.number(wrapped(*n as i64, row.scalar))),
                 _ => return no(Refused::DoesNotFit),
             },
-            Const::Float(_) if row.form == Form::SoftFloat => return no(Refused::SoftFloat),
             Const::Float(text) => {
                 let bits = self.t.float(*text, row.ty)?;
-                Way::One(self.w.number(bits))
+                if row.class == Class::One {
+                    Way::One(self.w.number(bits as i64))
+                } else {
+                    self.wide_number(bits)
+                }
             }
             Const::Empty if row.class == Class::Memory => Way::Memory(self.w.new_memory(row.ty), 0),
             Const::Empty => Way::Nothing,
@@ -240,7 +243,7 @@ impl<T: Target> Pass<'_, T> {
                 let value = self.constant(*of)?;
                 match row.form {
                     Form::Wide { signed } => return self.unary_wide(*not, value, signed),
-                    Form::SoftFloat => return no(Refused::SoftFloat),
+                    Form::SoftFloat => return self.negated_soft(value),
                     _ => {}
                 }
                 let r = self.one(value)?;
@@ -372,8 +375,10 @@ impl<T: Target> Pass<'_, T> {
             Const::Empty => {}
             Const::Int(n) if size > 8 => all[offset as usize..][..size].copy_from_slice(&n.to_le_bytes()[..size]),
             Const::Int(n) => put(offset, *n as i64, size),
-            Const::Float(_) if row.form == Form::SoftFloat => return no(Refused::SoftFloat),
-            Const::Float(text) => put(offset, self.t.float(*text, row.ty)?, size),
+            Const::Float(text) => {
+                let bits = self.t.float(*text, row.ty)?;
+                all[offset as usize..][..size].copy_from_slice(&bits.to_le_bytes()[..size])
+            }
             Const::Str(text) => {
                 let (object, length) = self.t.text(*text)?;
                 addresses.push((offset, object));
