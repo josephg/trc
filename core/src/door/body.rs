@@ -671,9 +671,8 @@ impl Door for G {
     }
     fn adt(&self, id: ids::AdtId) -> &bi::Adt {
         let t = self.answers();
-        t.body_adts.get(id.0, || {
-            let a = AdtId::at(id.0);
-            let x = self.with_fields(a);
+        let a = AdtId::at(id.0);
+        self.row_of_type(a, &t.body_adts, &t.unfinished.1, |x| {
             let own = a >= self.base.adts;
             let mut generics = self.generics_at(x.module, false, [x.gt, 0]);
             let mut needs = self.needs_of(self.bounds.slice(x.b0, x.nb as usize), &generics.kinds);

@@ -10,7 +10,7 @@ use crate::rows::{Class, Form, Passing, RowId, Rows, Tail, Tells};
 use crate::target::{no, Convention, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
-    chain_of, BinOp, Borrow, By, ClosureId, Code, Coercion, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
+    chain_of, BinOp, Borrow, By, ClosureId, Code, Coercion, Const, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
 };
 use derust_body::types::{Ty as Term, Tys, TysAt};
 use derust_traits::items::ParamKind;
@@ -105,7 +105,13 @@ impl<S: Shape> Lowerer<S> {
         self.s.blocks.resize(count, None);
         // What `const { .. }` is comes before the fns that name it, which stand before it.
         let is_block = |n: &usize| wanted.code.fns[*n].is_constant;
-        for n in (0..count).rev().filter(is_block).chain((0..count).filter(|n| !is_block(n))) {
+        // One that stands where nothing gets to has no value: it may well panic.
+        let is_reached = |n: usize| {
+            let named = wanted.code.fns.iter().flat_map(|f| &f.required);
+            let mut named = named.map(|at| &wanted.code.consts[at.index()].1);
+            named.any(|value| *value == Const::Block(ClosureId::new(n)))
+        };
+        for n in (0..count).rev().filter(|n| is_block(n) && is_reached(*n)).chain((0..count).filter(|n| !is_block(n))) {
             // Hardly ever a variable changes between the place where its value is taken and the one where it is used.
             // Then the fn is written once more, with a copy of each such value.
             if self.function(target, wanted, n, false)? == Changed::Yes {

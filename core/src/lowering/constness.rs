@@ -52,87 +52,32 @@ impl Fx<'_> {
             _ => None,
         }
     }
-    /// What `code` drops on its way, a panic aside. What was moved away surely is no matter.
+    /// What `code` drops on its way, a panic aside, though it may have a destructor.
     fn not_dropped(&mut self, code: &lc::Code, place: &impl Fn(u32) -> u32) -> Vec<Wrong> {
-        let mut wrong = vec![];
-        let mut types = crate::door::types::Types::new(self.g);
+        let mut found = vec![];
         for f in code.fns.iter().filter(|f| f.closure.is_none()) {
-            for (inst, at) in f.insts.iter().zip(&f.at) {
-                let (mut next, count) = match inst.op {
-                    lc::Op::Return => (lc::chain_of(inst.b), usize::MAX),
-                    lc::Op::Exit => (lc::chain_of(inst.a), inst.n as usize),
-                    lc::Op::Drop if inst.flags != lc::DropState::Empty as u8 => {
-                        wrong.extend(self.not_dropped_here(code, f, lc::PlaceId(inst.a), place(*at), &mut types));
-                        continue;
-                    }
-                    _ => continue,
+            // Most drop nothing.
+            if !f.drops.is_empty() || f.insts.iter().any(|inst| inst.op == lc::Op::Drop) {
+                let has_own_drop = |ty| self.has_own_drop(ty);
+                let constant_drops = |id: derust_body::items::ConstId| {
+                    self.g.consts[ConstId::at(id.0)].holds.peek().has(Holds::DROP)
                 };
-                for _ in 0..count {
-                    let Some(id) = next else { break };
-                    let node = f.drops[id.index()];
-                    if node.state != lc::DropState::Empty {
-                        wrong.extend(self.not_dropped_here(code, f, node.place, place(*at), &mut types));
-                    }
-                    next = node.next;
-                }
+                let held = destructors::Held { code, f, has_own_drop: &has_own_drop, constant_drops: &constant_drops };
+                found.extend(held.dropped().into_iter().map(|(local, inst)| (local, place(f.at[inst as usize]))));
+            }
+        }
+        let mut types = crate::door::types::Types::new(self.g);
+        let mut wrong = vec![];
+        for (local, at) in found {
+            let local = &code.locals[local.index()];
+            let Ok(ty) = types.of(local.ty, &mut |ty| self.with_items(ty)) else { continue };
+            if !self.const_drop(ty) {
+                let at = if local.at == 0 { at } else { local.at };
+                let ty = self.g.tyname(ty);
+                wrong.push((at, Some(493), format!("destructor of `{ty}` cannot be evaluated at compile-time")));
             }
         }
         wrong
-    }
-    fn not_dropped_here(
-        &mut self,
-        code: &lc::Code,
-        f: &lc::FnCode,
-        dropped: lc::PlaceId,
-        at: u32,
-        types: &mut crate::door::types::Types,
-    ) -> Option<Wrong> {
-        let place = code.places[dropped.index()];
-        // A part is only dropped alone if something else was moved out, or a new value takes its place.
-        if place.len > 0 {
-            return None;
-        }
-        let local = &code.locals[place.local.index()];
-        let ty = types.of(local.ty, &mut |ty| self.with_items(ty)).ok()?;
-        let is_put = |inst: &&lc::Inst| {
-            inst.op == lc::Op::Store && {
-                let to = code.places[inst.a as usize];
-                to.local == place.local && to.len == 0
-            }
-        };
-        let mut puts = f.insts.iter().filter(is_put).peekable();
-        // A parameter, or what comes together at a join, may be anything.
-        let may_hold = puts.peek().is_none() || puts.any(|put| self.may_drop(code, f, lc::Operand::of_bits(put.b)));
-        if self.const_drop(ty) || !may_hold {
-            return None;
-        }
-        let at = if local.at == 0 { at } else { local.at };
-        let ty = self.g.tyname(ty);
-        Some((at, Some(493), format!("destructor of `{ty}` cannot be evaluated at compile-time")))
-    }
-    /// May this value have something to drop? `None` has not, whatever its type is.
-    fn may_drop(&self, code: &lc::Code, f: &lc::FnCode, value: lc::Operand) -> bool {
-        match value.view() {
-            lc::View::Const(at) => self.constant_may_drop(code, at),
-            lc::View::Value(inst) if value != lc::Operand::NOTHING => {
-                let inst = f.insts[inst.index()];
-                let parts = || &code.lists[inst.a as usize..][..inst.b as usize];
-                inst.op != lc::Op::Make || self.has_own_drop(inst.ty) || parts().iter().any(|part| self.may_drop(code, f, *part))
-            }
-            _ => true,
-        }
-    }
-    fn constant_may_drop(&self, code: &lc::Code, at: lc::ConstIx) -> bool {
-        let (ty, value) = &code.consts[at.index()];
-        if matches!(value, lc::Const::Tree { .. } | lc::Const::Empty) && self.has_own_drop(*ty) {
-            return true;
-        }
-        match value {
-            lc::Const::Tree { parts, .. } => parts.iter().any(|part| self.constant_may_drop(code, *part)),
-            lc::Const::Item(id, _) => self.g.consts[ConstId::at(id.0)].holds.peek().has(Holds::DROP),
-            lc::Const::Empty | lc::Const::Int(_) | lc::Const::Float(_) | lc::Const::Str(_) | lc::Const::Ref(_) => false,
-            _ => true,
-        }
     }
     /// Has the type an impl of `Drop`, whatever is in it?
     fn has_own_drop(&self, ty: Term) -> bool {
