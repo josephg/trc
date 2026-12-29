@@ -131,7 +131,8 @@ impl<'g> Fx<'g> {
     }
     pub(crate) fn kind(&self, t: Ty) -> u8 {
         let t = self.sh(t);
-        if mods(t) != 0 {
+        // A pointer to a fn is one, whatever the fn takes.
+        if mods(t) != 0 || !t.is_local() && matches!(self.g.itself(t), Some(Tk::FnPtr(..))) {
             self.g.pk
         } else if t.is_local() || !self.g.plain(t) {
             0
