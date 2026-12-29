@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 /// What the checker of borrows asks for its words.
-pub struct Called<'a>(pub &'a G);
+struct Called<'a>(&'a G);
 impl derust_borrows::words::Names for Called<'_> {
     fn ty(&self, ty: derust_body::types::Ty) -> String {
         types::Types::new(self.0)

@@ -137,11 +137,8 @@ impl G {
             own: vec![],
             closures: vec![],
         };
-        let blocks = if fun.inner {
-            self.blocks_of(fun).iter().map(|b| b.1).collect()
-        } else {
-            vec![]
-        };
+        // Those within it have scopes of their own.
+        let blocks = self.block_at(open).into_iter().collect();
         let own = own_impl.map(|im| im.tr).or(fun.of_trait());
         Entered { body, scope: Scope { module: fun.module, blocks, names, own } }
     }

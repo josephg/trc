@@ -26,6 +26,8 @@ fn cases() -> Vec<(&'static str, fn(&[u32; 4]))> { vec![
     ("char", |_| println!("{:?}", unsafe { transmute::<u32, Option<char>>(97) })),
 ] }
 fn main() {
+    // There are no processes on wasm.
+    if cfg!(target_family = "wasm") { return; }
     let x = [0u32, 1, 2, 3];
     if let Some(n) = std::env::args().nth(1) { return cases()[n.parse::<usize>().unwrap()].1(&x); }
     for (n, (name, _)) in cases().into_iter().enumerate() {
