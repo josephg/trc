@@ -671,9 +671,8 @@ impl Door for G {
     }
     fn adt(&self, id: ids::AdtId) -> &bi::Adt {
         let t = self.answers();
-        t.body_adts.get(id.0, || {
-            let a = AdtId::at(id.0);
-            let x = self.with_fields(a);
+        let a = AdtId::at(id.0);
+        self.row_of_type(a, &t.body_adts, &t.unfinished.1, |x| {
             let own = a >= self.base.adts;
             let mut generics = self.generics_at(x.module, false, [x.gt, 0]);
             let mut needs = self.needs_of(self.bounds.slice(x.b0, x.nb as usize), &generics.kinds);
@@ -971,7 +970,7 @@ impl Door for G {
             return self.syms.find(name).is_some_and(|name| self.answers().features.contains(&name));
         }
         let of_crate = self.crates.iter().find(|krate| krate.root == root);
-        of_crate.is_some_and(|krate| krate.named.split_terminator('\0').any(|known| known == name))
+        of_crate.is_some_and(|krate| krate.named.lines().any(|known| known == name))
     }
     fn is_of_this_crate(&self, of: bi::ScopeId) -> bool {
         self.crate_of(self.scope(of).module) == self.root.peek()
