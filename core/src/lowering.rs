@@ -9,8 +9,8 @@ use derust_body::problem::Missing;
 use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
-    CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
-    Refused, Routine, Row, Tags, Tail, Target, Tells, Variant, Wanted,
+    CallBy as By, Callee, Check, Class, Constants, Field, Form, FormatArg, Intrinsic, Known, Lowerer, Ordering, Overflow,
+    Passing, Refused, Routine, Row, Setting, Sum, Tags, Tail, Target, Tells, Unary, Variant, Wanted,
 };
 use derust_traits::items::ParamKind;
 use derust_traits::{ids, term::Term};
@@ -264,6 +264,7 @@ impl<'g> Fx<'g> {
         let done = lowerer
             .lower(&mut asked, wanted)
             .map_err(|why| (why, std::mem::take(&mut asked.detail)))?;
+        // Of its closures, too, if something in it hangs on flags of the program.
         let (g, lib) = (self.g, self.b.lib);
         for (closure, written) in self.pclos.iter_mut().zip(&mut done.bodies[1..]) {
             closure.body.clear();

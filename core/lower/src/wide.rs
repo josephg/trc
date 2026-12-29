@@ -131,7 +131,7 @@ impl<T: Target> Pass<'_, T> {
         }
         self.w.one(Out::CAST, self.k.ints[3], is, self.k.bool_.0)
     }
-    fn is_negative(&mut self, high: Ref) -> Ref {
+    pub fn is_negative(&mut self, high: Ref) -> Ref {
         let zero = self.w.number(0);
         self.plain(Out::LT, true, high, zero)
     }
@@ -141,7 +141,7 @@ impl<T: Target> Pass<'_, T> {
         let both = self.plain(Out::AND, false, a, b);
         self.is_negative(both)
     }
-    fn high_of_product(&mut self, a: Ref, b: Ref) -> Ref {
+    pub fn high_of_product(&mut self, a: Ref, b: Ref) -> Ref {
         match (self.w.known(a), self.w.known(b)) {
             (Some(0), _) => a,
             (_, Some(0)) => b,
@@ -214,7 +214,7 @@ impl<T: Target> Pass<'_, T> {
             _ => self.w.two(op, self.k.bool_, a, b),
         }
     }
-    fn compare(&mut self, op: Out, a: Halves, b: Halves, signed: bool) -> Ref {
+    pub fn compare(&mut self, op: Out, a: Halves, b: Halves, signed: bool) -> Ref {
         match op {
             Out::EQ | Out::NE => {
                 let (low, high) = (self.word(Out::XOR, a.0, b.0), self.word(Out::XOR, a.1, b.1));
@@ -459,7 +459,7 @@ impl<T: Target> Pass<'_, T> {
 
     /// Calls a routine of the runtime. Wide arguments go by address, and are only read. `to`: where a result in memory
     /// goes, if not where the instruction wants it. `kind`: what a panic in it says.
-    fn routine(
+    pub fn routine(
         &mut self,
         routine: Routine,
         ret: RowId,

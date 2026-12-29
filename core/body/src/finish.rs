@@ -458,7 +458,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn settle_operator(&mut self, late: LateBin) {
         let LateBin { f, call, op, lhs, rhs, callee, fact, sides } = late;
-        if !self.is_scalar(lhs) || !self.is_scalar(rhs) {
+        if !self.built_in(op, lhs, rhs) {
             return;
         }
         let list = self.inst(f, call).a as usize;

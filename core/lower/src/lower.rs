@@ -745,6 +745,10 @@ impl<'a, T: Target> Pass<'a, T> {
         if row.class == Class::Unit {
             return Ok(Way::One(self.w.number(matches!(op, Out::EQ | Out::LE | Out::GE) as i64)));
         }
+        // By address, then by what comes with it.
+        if let (Way::Two(at, tail), Way::Two(other, other_tail)) = (left.way, right.way) {
+            return Ok(Way::One(self.compare(op, (tail, at), (other_tail, other), false)));
+        }
         let (left, right) = (self.one(left)?, self.one(right)?);
         Ok(Way::One(if op == Out::REM && row.scalar & FLOAT != 0 {
             self.float_remainder(row, id, left, right)?
