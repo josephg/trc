@@ -20,6 +20,8 @@ use std::collections::HashMap;
 mod closures;
 #[path = "lowering/form.rs"]
 mod form;
+#[path = "lowering/made.rs"]
+mod made;
 #[path = "lowering/target.rs"]
 mod target;
 #[path = "lowering/unfold.rs"]
@@ -198,8 +200,12 @@ impl<'g> Fx<'g> {
         });
         let open = fun.body();
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
-        match says {
-            Some(says) => unfold::Unfolder::stub(g, &mut self.x, f, open, params.len(), says, &mut core.text),
+        let made = match says {
+            Some(says) => Some(made::Made::panics(params.len(), says)),
+            None => g.made_body(f),
+        };
+        match made {
+            Some(made) => made.tokens(g, open, &mut core.text),
             None => unfold::Unfolder::unfold(g, &mut self.x, f, open..g.behind_tree(open), params, &mut core.text)?,
         }
         let checked = core.reader.check_text(body, &mut core.text);

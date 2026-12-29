@@ -36,6 +36,9 @@ impl G {
         if fun.opaques.is_some() {
             return Err(NotShown::OpaqueResult);
         }
+        if self.made_body(f).is_some() {
+            return Ok(bi::BodyId(f.bits()));
+        }
         let by_macro = self.ctx(fun.body()).map(|context| self.defined_in(context));
         if matches!(by_macro, Some(DefinedIn::Module(_))) {
             return Err(NotShown::MacroOfModule);
@@ -94,8 +97,15 @@ impl G {
             };
             names.push((space, tokens::name(*sym), is));
         }
+        let made = self.made_body(f);
+        for (name, is) in made.iter().flat_map(|made| &made.names) {
+            let sym = self.syms.find(name).or_else(|| self.new_name(name)).expect("it is a name");
+            names.push((Space::Values, tokens::name(sym), *is));
+        }
         let me = if fun.of_trait().is_some() {
             Some(t::PARAM0)
+        } else if matches!(fun.code.get(), FnCode::Constructor(_)) {
+            Some(fun.ret)
         } else {
             self_type(fun.self_ty)
         };
@@ -111,14 +121,18 @@ impl G {
         self.sized_params(&row.generics.kinds, self.relaxed_params(f), &mut said);
         let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)));
         let types = self.list(fun.params).iter().map(|ty| same(self.term(*ty)));
-        let patterns = self.param_patterns(fun.sig).expect("`can_enter` comes first");
+        // The patterns of a made body come with its text.
+        let patterns = match &made {
+            Some(made) => vec![0..0; made.params.len()],
+            None => self.param_patterns(fun.sig).expect("`can_enter` comes first"),
+        };
         let params = patterns
             .into_iter()
             .zip(types)
             .map(|(pattern, ty)| bi::Param { pattern, ty })
             .collect();
         let open = fun.body();
-        let end = open + self.tok(open).payload() + 1;
+        let end = if made.is_some() { open } else { self.behind_tree(open) };
         let body = bi::Body {
             owner: bi::Owner::Fn,
             is_unsafe: fun.unsaf,

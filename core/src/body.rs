@@ -365,36 +365,12 @@ impl<'g> Fx<'g> {
         if fun.cabi && !fun.win && !fun.derived() {
             self.c_vectors(ptys, fret, fun.sig - 1, false);
         }
-        if !self.thunk && !fun.derived() {
-            self.text_of_body(f);
-            return self.finish();
-        }
-        let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk {
+            let pls = self.params(ptys, fret, fun.cabi);
             return self.pass_on(f, ptys, pls);
         }
-        if fun.derived() {
-            let l: Vec<Ty> = ptys.to_vec();
-            match fun.code.get() {
-                FnCode::Constructor(x) => self.ctor_body(x, fret, &l, &pls),
-                FnCode::Start(_) => {
-                    let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect();
-                    if g.testing.peek() {
-                        self.tests(&l);
-                    } else if g.procmac.peek() {
-                        self.macros(&l);
-                    } else {
-                        self.start(&l);
-                    }
-                }
-                FnCode::NoAlloc => self.ret_(Self::unit()),
-                FnCode::Alloc(which) => self.galloc_body(which, &l, &pls),
-                _ => self.derived(f, &l, &pls),
-            }
-            self.pls = pls;
-            return self.finish();
-        }
-        unreachable!("a body with a text was read")
+        self.text_of_body(f);
+        self.finish()
     }
     /// Has `t` nothing to drop but what is bounded by `Destruct`? Whether that is `[const]` is not looked at.
     fn const_drop(&self, t: Ty) -> bool {
