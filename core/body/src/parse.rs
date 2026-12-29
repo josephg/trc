@@ -591,7 +591,8 @@ impl<W: Door> Check<'_, '_, W> {
     /// whether it ended so.
     pub fn parse_statement(&mut self) -> (NodeId, bool) {
         let labeled = self.peek() == Kind::Lifetime;
-        if !ends_with_block(self.peek()) && !labeled && !self.at_macro_block() {
+        let is_const_block = self.peek() == Kind::Const && self.peek_at(1) == Kind::OpenBrace;
+        if !ends_with_block(self.peek()) && !labeled && !is_const_block && !self.at_macro_block() {
             return (self.parse_expr(Tight::ANY), false);
         }
         let node = self.parse_primary();

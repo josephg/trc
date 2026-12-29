@@ -91,8 +91,6 @@ pub enum Missing {
     CastOfEnumToldLate,
     /// `if let` and `&& let` in the guard of an arm.
     LetInGuard,
-    /// `A..=B` in a pattern, where an end is a constant with a name.
-    NameInRange,
     /// `match x { C => .., .. }`, where only the parts of the constant's value could tell whether all is covered.
     ConstantInMatch,
     /// `f(a, 4)` for `f::<4>(a)`, as some fns for vectors allow.

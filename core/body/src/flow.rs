@@ -1233,8 +1233,9 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn repeat(&mut self, val: Val, len: Ty) -> Val {
         let ty = self.sol.ty.make(TyKind::Array(val.ty, len));
         let op = self.use_val(val);
-        // A path to a constant may be repeated; any other value has to be `Copy`.
-        let item = matches!(op.view(), View::Const(at) if matches!(self.s.out.consts[at.index()].1, Const::Item(..)));
+        // A path to a constant and `const { .. }` may be repeated; any other value has to be `Copy`.
+        let is_constant = |of: &Const| matches!(of, Const::Item(..) | Const::Block(_));
+        let item = matches!(op.view(), View::Const(at) if is_constant(&self.s.out.consts[at.index()].1));
         // One that is not told yet, or a parameter, may be more than one.
         let count = self.sol.ty.len_of(len).unwrap_or(u32::MAX.into());
         // BACK: whether it is `Copy` is asked at the end.

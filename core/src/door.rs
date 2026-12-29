@@ -4,7 +4,7 @@
 //! What it doesn't tell yet: lifetimes, also those that `for<..>` binds (`binds_lifetimes`), and which parameters are
 //! lifetimes. So types come erased and those parameters are not counted, as in today's rows.
 use crate::glob::*;
-use crate::lex::{k, kw, s, Token as _};
+use crate::lex::{k, kw, s};
 use derust_body::code::AskLater;
 use derust_body::door::{Defaults, Door};
 use derust_body::items::{self as bi, Def as BodyDef, Head, Member, ModuleId, Space};
@@ -65,8 +65,6 @@ pub struct Answers {
     features: HashSet<u32>,
     /// Traits of which some impl is for some of the types of another one.
     special: HashSet<ids::TraitId>,
-    /// Blocks with items in them, by where they begin.
-    blocks: Vec<(u32, ModId)>,
 
     by_type: Found<Ty, Term>,
     /// How a field of a tuple is named.
@@ -159,9 +157,6 @@ impl Answers {
             .all_impls()
             .map(|i| &g.timpls[i])
             .filter(|im| im.par.is_some() && is_listed(g, im));
-        let blocks = g.own_modules().filter(|m| g.modules[*m].block).map(|m| (g.modules[m].tok, m));
-        let mut blocks: Vec<_> = blocks.collect();
-        blocks.sort_unstable_by_key(|b| b.0);
         // Nine crates have come to a term for each 30 of their tokens, small ones to more.
         let own_tokens: usize = g
             .files
@@ -183,7 +178,6 @@ impl Answers {
             edition: g.crates.last().and_then(|c| c.edition.parse().ok()).unwrap_or(2021),
             features: g.mac.named.lock().unwrap().iter().copied().collect(),
             special: special.map(|im| trait_id(im.tr)).collect(),
-            blocks,
             by_type: Found::new(),
             numbers: Found::new(),
             type_params: Table::new(),

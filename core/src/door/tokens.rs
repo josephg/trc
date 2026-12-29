@@ -217,6 +217,7 @@ impl G {
                     | "rustfmt"
                     | "clippy"
                     | "inline"
+                    | "cold"
                     // `Fx::flags_of_closure` looks for it.
                     | "rustc_inherit_overflow_checks"
             )

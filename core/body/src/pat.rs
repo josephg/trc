@@ -20,6 +20,13 @@ pub struct Lit {
     pub ty: Ty,
 }
 
+/// Where a range begins or ends.
+#[derive(Clone, Copy, Debug)]
+pub enum End {
+    Lit(Lit),
+    Const(ConstId, Tys),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Pat {
     Wild,
@@ -37,8 +44,8 @@ pub enum Pat {
     Lit(Lit),
     Str(Symbol),
     Range {
-        from: Option<Lit>,
-        to: Option<Lit>,
+        from: Option<End>,
+        to: Option<End>,
         closed: bool,
     },
     Const(ConstId, Tys),
@@ -238,14 +245,9 @@ impl<W: Door> Check<'_, '_, W> {
                 self.next();
                 self.pat_node(Pat::Wild, start)
             }
-            Kind::DotDot if self.peek_at(1).begins_path() => {
-                self.error(Missing::NameInRange, start);
-                self.next();
-                self.pass_path();
-                self.pat_node(Pat::Error, start)
-            }
             Kind::DotDot
-                if !matches!(self.peek_at(1), Kind::Int | Kind::Float | Kind::Char | Kind::Byte | Kind::Minus) =>
+                if !matches!(self.peek_at(1), Kind::Int | Kind::Float | Kind::Char | Kind::Byte | Kind::Minus)
+                    && !self.peek_at(1).begins_path() =>
             {
                 self.next();
                 self.pat_node(Pat::Rest, start)
@@ -304,36 +306,12 @@ impl<W: Door> Check<'_, '_, W> {
                 } else {
                     self.pat_lit()
                 };
-                let closed = match self.peek() {
-                    Kind::DotDotEq => true,
-                    Kind::DotDot => false,
-                    // Until edition 2021 `0...9` was `0..=9`.
-                    Kind::DotDotDot if from.is_some() => {
-                        if self.sol.door.edition_at(self.place_of(self.at)) >= 2021 {
-                            self.error(Wrong::Syntax, self.at)
-                        }
-                        true
-                    }
-                    _ => {
-                        return match from {
-                            Some(lit) => self.pat_node(Pat::Lit(lit), start),
-                            None => self.pat_node(Pat::Error, start),
-                        };
-                    }
-                };
-                self.next();
-                let to = if self.peek().is_literal() || self.peek() == Kind::Minus {
-                    self.pat_lit()
-                } else {
-                    if self.peek().begins_path() {
-                        self.error(Missing::NameInRange, self.at);
-                        self.pass_range_end();
-                    } else if closed {
-                        self.error(Wrong::Syntax, self.at - 1)
-                    }
-                    None
-                };
-                self.pat_node(Pat::Range { from, to, closed }, start)
+                if let Some(lit) = from
+                    && !matches!(self.peek(), Kind::DotDot | Kind::DotDotEq | Kind::DotDotDot)
+                {
+                    return self.pat_node(Pat::Lit(lit), start);
+                }
+                self.pat_range(from.map(End::Lit), start)
             }
             Kind::Mut if self.peek_at(1) == Kind::Ref => {
                 self.error(Missing::MutRefPattern, start);
@@ -374,10 +352,8 @@ impl<W: Door> Check<'_, '_, W> {
                 if !is_range(self.peek()) {
                     return pat;
                 }
-                self.error(Missing::NameInRange, start);
-                self.next();
-                self.pass_range_end();
-                self.pat_node(Pat::Error, start)
+                let from = self.end_of(pat);
+                self.pat_range(from, start)
             }
             _ => {
                 self.no_rust(start);
@@ -388,12 +364,43 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// Passes over the upper end of a range that is not read yet.
-    fn pass_range_end(&mut self) {
-        if self.eat(Kind::Minus) || self.peek().is_literal() {
-            self.next()
+    /// The rest of a range that begins with `from`. The cursor is at its sign.
+    fn pat_range(&mut self, from: Option<End>, start: u32) -> PatId {
+        let closed = match self.peek() {
+            Kind::DotDotEq => true,
+            Kind::DotDot => false,
+            // Until edition 2021 `0...9` was `0..=9`.
+            Kind::DotDotDot if from.is_some() => {
+                if self.sol.door.edition_at(self.place_of(self.at)) >= 2021 {
+                    self.error(Wrong::Syntax, self.at)
+                }
+                true
+            }
+            _ => return self.pat_node(Pat::Error, start),
+        };
+        self.next();
+        let to = if self.peek().is_literal() || self.peek() == Kind::Minus {
+            self.pat_lit().map(End::Lit)
         } else if self.peek().begins_path() {
-            self.pass_path()
+            let pat = self.pat_path();
+            self.end_of(pat)
+        } else {
+            if closed {
+                self.error(Wrong::Syntax, self.at - 1)
+            }
+            None
+        };
+        self.pat_node(Pat::Range { from, to, closed }, start)
+    }
+    /// What this pattern, a path, names as an end of a range.
+    fn end_of(&mut self, path: PatId) -> Option<End> {
+        let PatNode { pat, tok, .. } = self.s.pats[path];
+        match pat {
+            Pat::Const(id, args) => return Some(End::Const(id, args)),
+            Pat::Error => {}
+            _ => self.error_at(Wrong::RangeOfOthers, tok),
         }
+        None
     }
 
     fn pat_bind(&mut self) -> PatId {
@@ -763,10 +770,18 @@ impl<W: Door> Check<'_, '_, W> {
         self.same(is, ty, tok);
     }
 
-    fn type_range(&mut self, from: Option<Lit>, to: Option<Lit>, tok: u32, ty: Ty) {
-        for lit in [from, to].into_iter().flatten() {
-            if self.sol.ty.is_int(lit.ty) || self.sol.ty.is_float(lit.ty) || self.sol.ty.kind(lit.ty) == TyKind::Char {
-                self.same(lit.ty, ty, tok)
+    fn type_range(&mut self, from: Option<End>, to: Option<End>, tok: u32, ty: Ty) {
+        for end in [from, to].into_iter().flatten() {
+            let is = match end {
+                End::Lit(lit) => lit.ty,
+                End::Const(id, args) => {
+                    let is = self.sol.const_(id).ty.erased;
+                    let is = self.sol.inst(is, args);
+                    self.sol.ty.shallow(is)
+                }
+            };
+            if self.sol.ty.is_int(is) || self.sol.ty.is_float(is) || self.sol.ty.kind(is) == TyKind::Char {
+                self.same(is, ty, tok)
             } else {
                 self.error_at(Wrong::RangeOfOthers, tok)
             }
@@ -1152,12 +1167,12 @@ impl<W: Door> Check<'_, '_, W> {
                 self.compare(BinOp::Eq, pl, value, ty, fail);
             }
             Pat::Range { from, to, closed } => {
-                if let Some(lit) = from {
-                    let value = self.constant(ty, Const::Int(lit.value));
+                if let Some(end) = from {
+                    let value = self.value_of_end(end, ty);
                     self.compare(BinOp::Ge, pl, value, ty, fail);
                 }
-                if let Some(lit) = to {
-                    let value = self.constant(ty, Const::Int(lit.value));
+                if let Some(end) = to {
+                    let value = self.value_of_end(end, ty);
                     self.compare(if closed { BinOp::Le } else { BinOp::Lt }, pl, value, ty, fail);
                 }
             }
@@ -1187,6 +1202,12 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Pat::Slice { subs } => self.test_slice(n, subs, pl, fail, row),
             Pat::Or { subs, .. } => self.test_or(n, subs, pl, fail, variant_of, row),
+        }
+    }
+    fn value_of_end(&mut self, end: End, ty: Ty) -> Operand {
+        match end {
+            End::Lit(lit) => self.constant(ty, Const::Int(lit.value)),
+            End::Const(id, args) => self.constant_item(ty, id, args),
         }
     }
     /// The type of the elements, if this is a reference to an array.
