@@ -12,7 +12,7 @@ use crate::write::{Room, Writer};
 use derust_body::code::{
     chain_of, BinOp, Borrow, By, ClosureId, Code, Coercion, Const, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
 };
-use derust_body::types::{Ty as Term, Tys, TysAt};
+use derust_body::types::{Ty as Term, Tys};
 use derust_traits::items::ParamKind;
 
 pub type Res<T> = Result<T, Refused>;
@@ -71,6 +71,8 @@ pub struct Wanted<'a> {
     pub checks_pointers: bool,
     /// Constants stand in the body also if no instruction needs them, see `FnCode::required`.
     pub names_constants: bool,
+    /// So do branches that are never taken: they may name some, or call fns that do.
+    pub keeps_dead_branches: bool,
     /// It is no fn but computes the value of a constant or static, which its first local holds at the end.
     pub is_initializer: bool,
     /// `Body::lines` is wanted.
@@ -158,6 +160,7 @@ impl<S: Shape> Lowerer<S> {
             overflow: target.overflow(ClosureId::new(n)),
             checks_pointers: wanted.checks_pointers,
             names_constants: wanted.names_constants,
+            keeps_dead_branches: wanted.keeps_dead_branches,
             notes_lines: wanted.notes_lines,
             is_constant: false,
             t: target,
@@ -211,6 +214,7 @@ pub(crate) struct Pass<'a, T: Target> {
     pub is_constant: bool,
     pub t: &'a mut T,
     pub names_constants: bool,
+    pub keeps_dead_branches: bool,
     pub notes_lines: bool,
     pub s: &'a mut State,
     pub w: Writer<'a, T::Shape>,
@@ -363,11 +367,7 @@ impl<'a, T: Target> Pass<'a, T> {
 
     /// Type arguments of a callee or constant.
     pub fn types_of(&self, list: Tys) -> &'a [Term] {
-        match list.at {
-            TysAt::List(at) => &self.code.tys[at as usize..][..list.len as usize],
-            // Finished code has them all in its own list.
-            TysAt::Term(_) => &[],
-        }
+        self.code.types(list)
     }
     pub fn row_of(&mut self, term: Term) -> Res<RowId> {
         self.s.rows.of(self.t, term)
@@ -551,7 +551,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 let condition = self.operand(a)?;
                 let mut condition = self.one(condition)?;
                 // What stands in a branch that is never taken names constants, too, and calls fns that do.
-                if self.names_constants && self.w.known(condition).is_some() {
+                if self.keeps_dead_branches && self.w.known(condition).is_some() {
                     let at = self.w.new_memory(self.k.bool_);
                     self.w.store(self.k.bool_, at, 0, condition);
                     self.w.uses(at);

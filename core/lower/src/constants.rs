@@ -292,6 +292,7 @@ impl<T: Target> Pass<'_, T> {
             checks_pointers: false,
             notes_lines: false,
             names_constants: false,
+            keeps_dead_branches: false,
             t: &mut *self.t,
             s: &mut *self.s,
             k: self.k,

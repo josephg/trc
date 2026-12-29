@@ -137,6 +137,8 @@ wrongs! {
     FieldLeftOut 63 "missing fields in initializer",
     UnionFieldCount 784 "union expressions should have exactly one field",
     AssignOpToNoPlace 67 "invalid left-hand side of assignment",
+    /// In a constant.
+    ReturnOutsideFn 572 "return statement outside of function body",
     ReturnWithoutValue 69 "`return;` in a function whose return type is not `()`",
     AssignToNoPlace 70 "invalid left-hand side of assignment",
     GenericArgCount 107 "wrong number of generic arguments",

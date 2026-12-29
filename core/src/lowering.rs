@@ -351,6 +351,8 @@ impl<'g> Fx<'g> {
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
             return Err(NotTaken::Borrows(told.collect()));
         }
+        // Whether its value lends what may be changed shows in that.
+        self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(&core.code);
         // Today's reader turns this on when it comes upon such a value.
         self.drops_on();
         let before = (self.opqs, self.gener);
@@ -390,6 +392,19 @@ impl<'g> Fx<'g> {
         }
         done
     }
+    /// Does the body make a `&mut`, or a `&` to something with a cell in it?
+    fn lends_changeable(&mut self, code: &lc::Code) -> bool {
+        let mut types = crate::door::types::Types::new(self.g);
+        let borrows = code.fns.iter().flat_map(|f| &f.insts).filter(|inst| inst.op == lc::Op::Borrow);
+        let kinds = borrows.map(|inst| (lc::Borrow::of_byte(inst.flags), inst.ty));
+        kinds.into_iter().any(|(kind, ty)| {
+            let is_shared = matches!(kind, Some(lc::Borrow::Shared | lc::Borrow::RawConst));
+            !is_shared
+                || types
+                    .of(ty, &mut |ty| self.with_items(ty))
+                    .is_ok_and(|ty| mods(ty) != 0 && self.g.cells(self.g.deref(ty).1))
+        })
+    }
     /// Writes the instructions of `code` into `b`, and those of its closures into theirs.
     fn lower(
         &mut self,
@@ -412,7 +427,9 @@ impl<'g> Fx<'g> {
             },
             unwinds: self.unw,
             checks_pointers: self.ub,
-            names_constants: self.g.strict.peek(),
+            // Those of std have been looked at by who made it.
+            names_constants: self.g.strict.peek() || !self.of_lib(),
+            keeps_dead_branches: self.g.strict.peek(),
             is_initializer: body.owner == derust_body::items::Owner::Const,
             notes_lines: self.g.lines,
         };

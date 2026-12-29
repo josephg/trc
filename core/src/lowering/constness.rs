@@ -29,6 +29,17 @@ impl Fx<'_> {
         let no = |what: &str| Some((at, Some(15), format!("cannot call {what} in {place}")));
         match inst.op {
             lc::Op::Format if inst.n > 0 => no("non-const formatting macro"),
+            lc::Op::Call if inst.flags == lc::Inst::OF_PATTERN => {
+                let lc::Callee::Fn { args, .. } = code.callees[inst.b as usize] else { return None };
+                let terms = derust_traits::items::Items::terms(self.g);
+                let is_text = |ty: &Term| {
+                    let text = derust_traits::term::Kind::Primitive(derust_traits::term::Primitive::Str);
+                    terms.kind(*ty) == text
+                };
+                // rustc goes through the elements of all others.
+                let is_text = code.types(args).first().is_some_and(is_text) && !self.g.feature("const_cmp");
+                is_text.then(|| (at, Some(658), format!("cannot match on `str` in {place}")))
+            }
             lc::Op::Call => match code.callees[inst.b as usize] {
                 // rustc has no number for it.
                 lc::Callee::Value => Some((at, None, format!("function pointer calls are not allowed in {place}"))),

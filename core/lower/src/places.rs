@@ -282,7 +282,6 @@ impl<T: Target> Pass<'_, T> {
                 };
                 Spot::Long(at, length)
             }
-            _ if row.class == Class::Unit && !row.drops => Spot::Nothing,
             Spot::At(at, offset) if of.laid => Spot::At(at, offset + part.offset),
             Spot::At(at, offset) => {
                 let at = self.w.address(at, offset);

@@ -11,8 +11,15 @@ pub struct Held<'a> {
     /// Has the value of this constant something to drop?
     pub constant_drops: &'a dyn Fn(ConstId) -> bool,
 }
-/// By local: may it have something to drop here?
-type State = Vec<bool>;
+/// By local: what is known here.
+type State = Vec<Known>;
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Known {
+    /// It may have something to drop.
+    drops: bool,
+    /// Somebody may have a `&mut` to it: then even a move leaves something there, for all that rustc knows.
+    is_lent: bool,
+}
 
 impl Held<'_> {
     /// Each with the instruction that drops it.
@@ -26,8 +33,8 @@ impl Held<'_> {
             place_of[*inst as usize] = n;
         }
         // Parameters may have anything, all others nothing before they are written.
-        let mut first = vec![false; self.code.locals.len()];
-        first[..self.f.params as usize].fill(true);
+        let mut first = vec![Known::default(); self.code.locals.len()];
+        first[..self.f.params as usize].fill(Known { drops: true, is_lent: false });
         let mut before: Vec<Option<State>> = vec![None; run.len() + 1];
         before[0] = Some(first);
         let mut waits = vec![0];
@@ -49,8 +56,9 @@ impl Held<'_> {
                     Some(there) => {
                         let mut is_more = false;
                         for (old, new) in there.iter_mut().zip(&state) {
-                            is_more |= *new && !*old;
-                            *old |= *new;
+                            let both = Known { drops: old.drops || new.drops, is_lent: old.is_lent || new.is_lent };
+                            is_more |= *old != both;
+                            *old = both;
                         }
                         if is_more {
                             waits.push(to)
@@ -66,8 +74,9 @@ impl Held<'_> {
         let mut dropped = vec![];
         for (n, number) in run.iter().enumerate() {
             if let Some(state) = &before[n] {
-                self.drops_at(&self.f.insts[*number as usize], |local| {
-                    if state[local.index()] {
+                self.drops_at(&self.f.insts[*number as usize], |local, is_gone| {
+                    let known = state[local.index()];
+                    if known.drops && (!is_gone || known.is_lent) {
                         dropped.push((local, *number))
                     }
                 });
@@ -75,12 +84,12 @@ impl Held<'_> {
         }
         dropped
     }
-    /// The whole variables that an instruction drops. Those that surely are gone are left out.
-    fn drops_at(&self, inst: &Inst, mut drops: impl FnMut(LocalId)) {
+    /// The whole variables that an instruction drops, and whether each surely is gone by then.
+    fn drops_at(&self, inst: &Inst, mut drops: impl FnMut(LocalId, bool)) {
         let mut one = |place: derust_body::code::PlaceId, is_gone: bool| {
             let place = self.code.places[place.index()];
-            if place.len == 0 && !is_gone {
-                drops(place.local)
+            if place.len == 0 {
+                drops(place.local, is_gone)
             }
         };
         let (mut next, count) = match inst.op {
@@ -106,19 +115,22 @@ impl Held<'_> {
         self.code.each_operand(inst, |operand| {
             let View::Move(place) = operand.view() else { return };
             let place = self.code.places[place.index()];
-            if place.len == 0 {
-                state[place.local.index()] = false
+            let known = &mut state[place.local.index()];
+            if place.len == 0 && !known.is_lent {
+                known.drops = false
             }
         });
         if let Some(to) = to {
             let old = &mut state[to.local.index()];
-            *old = has || to.len > 0 && *old;
+            old.drops = has || (to.len > 0 || old.is_lent) && old.drops;
         }
         let is_mut = matches!(Borrow::of_byte(inst.flags), Some(Borrow::Mut | Borrow::TwoPhase | Borrow::RawMut));
         match inst.op {
-            Op::Drop => self.drops_at(inst, |local| state[local.index()] = false),
+            Op::Drop => self.drops_at(inst, |local, _| state[local.index()].drops = false),
             // Whoever has it may put anything there.
-            Op::Borrow if is_mut => state[self.code.places[inst.a as usize].local.index()] = true,
+            Op::Borrow if is_mut => {
+                state[self.code.places[inst.a as usize].local.index()] = Known { drops: true, is_lent: true }
+            }
             _ => {}
         }
     }
@@ -126,7 +138,7 @@ impl Held<'_> {
         match value.view() {
             View::Const(at) => self.constant_may_drop(at),
             View::Copy(_) => false,
-            View::Move(place) => state[self.code.places[place.index()].local.index()],
+            View::Move(place) => state[self.code.places[place.index()].local.index()].drops,
             View::Value(_) => {
                 let Some(inst) = value.inst() else { return false };
                 let inst = self.f.insts[inst.index()];

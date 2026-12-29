@@ -141,7 +141,8 @@ impl Machine<'_> {
                 return Err(routine);
             }
         }
-        if !fun.has_body() || !fun.konst && !g.in_core(fun.module) && !is_routine(g, fun.sig) {
+        // Patterns compare by derived fns: the reader has looked whether the others are `const`.
+        if !fun.has_body() || !fun.konst && !fun.derived() && !g.in_core(fun.module) && !is_routine(g, fun.sig) {
             self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name)));
         }
         // One where pointers to parameters may be fat, see `Fx::wide`.
