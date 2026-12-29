@@ -461,6 +461,9 @@ pub trait Target {
     /// Size of a type whose layout is known.
     fn size(&mut self, ty: Ty) -> u32;
     fn align(&mut self, ty: Ty) -> u32;
+    /// Is it a closure, or an object of one of the `Fn` traits, that an instruction calls? Others are called by an
+    /// impl, or it isn't known yet.
+    fn has_own_call(&mut self, ty: Ty) -> bool;
     /// Refuses `DifferentSizes` unless both types have one size, whatever their parameters are.
     fn may_transmute(&mut self, from: Ty, to: Ty) -> Asked<()>;
     /// What says of which variant an enum is that a `transmute` makes of a value of type `from`.

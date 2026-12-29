@@ -630,6 +630,11 @@ impl Target for Asked<'_, '_> {
         }
         if k.import.is_some() {
             crate::ceval::need(g, c);
+            // No constant can read it. Who writes the program makes an address in a constant that of the static, not of the
+            // slot that has it.
+            if self.fx.cmode {
+                return Ok(Constants::Static(k.obj.peek()));
+            }
             if g.meant_static(c).is_none() && !k.tls && k.val.peek() == 0 {
                 return Ok(Constants::Slot(k.obj.peek()));
             }
@@ -708,6 +713,9 @@ impl Target for Asked<'_, '_> {
     }
     fn align(&mut self, ty: li::Ty) -> u32 {
         1 << self.fx.g.layout(back(ty)).lg
+    }
+    fn has_own_call(&mut self, ty: li::Ty) -> bool {
+        matches!(self.fx.g.itself(back(ty)), Some(Tk::Closure(..) | Tk::Dyn(..)))
     }
     fn may_transmute(&mut self, from: li::Ty, to: li::Ty) -> Asks<()> {
         // Those of std are rustc's to judge.

@@ -284,7 +284,7 @@ impl<'g> Fx<'g> {
         let unsized_ = unsized_.fold(0, |all, (n, _)| all | 1 << n);
         let body = g.enter_made(params, ret, &made.names, (of.0.len() as u32, unsized_, of.1));
         self.made_for = Some(g.intern_tuple(of.0)).filter(|_| !of.0.is_empty());
-        self.ret = self.as_made_for(ret);
+        self.ret = self.nz(self.as_made_for(ret));
         self.b.ret = self.ret;
         let mut core = self.core();
         // It stands nowhere. That is for looking at what is around a token.
@@ -495,7 +495,8 @@ struct Asked<'a, 'g> {
 impl Asked<'_, '_> {
     fn type_of(&mut self, term: Term) -> Asks<Ty> {
         let fx = &mut *self.fx;
-        let ty = self.types.of(term, &mut |ty| fx.with_items(ty)).map_err(|why| {
+        let mut settle = |ty| fx.with_items(fx.as_made_for(ty));
+        let ty = self.types.of(term, &mut settle).map_err(|why| {
             self.detail = format!("{why:?}");
             Refused::Type
         })?;
