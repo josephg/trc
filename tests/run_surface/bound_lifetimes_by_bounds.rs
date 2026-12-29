@@ -15,7 +15,13 @@ trait Named: for<'a> Fn(&'a u8) -> u8 {}
 impl<T: Fn(&u8) -> u8> Named for T {}
 fn named(f: &impl Named) -> u8 { let g: &dyn Fn(&u8) -> u8 = f; g(&9) }
 fn free<'a, F: FnOnce(&'a str) -> &'a str>(f: F, x: &'a str) -> &'a str { f(x) }
+struct Frame(u32);
+fn imp(cb: &mut dyn FnMut(&Frame) -> bool) -> bool { cb(&Frame(3)) }
+fn un<F: FnMut(&Frame) -> bool>(mut cb: F) -> bool { imp(&mut cb) }
 fn main() {
+    let mut sum = 1;
+    let is = un(|f| { sum += f.0; sum > 3 });
+    println!("{is} {sum}");
     let mut count = Count(1);
     let v: &mut dyn for<'a> Visit<&'a str> = &mut count;
     println!("{} {}", v.visit("ab"), v.visit(&String::from("c")));
