@@ -110,6 +110,14 @@ impl Callee {
         let takes = (1..of.len() as u32).map(Ty::param).collect();
         Callee { is, of, takes, bounds: vec![] }
     }
+    /// What leads from it to what is in the box: a box itself would only be called by the impl that comes here again.
+    fn star(&self) -> &'static str {
+        if self.is.is_param() {
+            ""
+        } else {
+            "*"
+        }
+    }
     /// What it takes, as one type: an empty list of arguments is another one than `()`.
     fn tuple(&self, g: &G) -> Ty {
         if self.takes.is_empty() {
@@ -147,8 +155,8 @@ impl Fx<'_> {
         let args = names[1..].join(", ");
         let by = by.unwrap_or(CallBy::FnOnce);
         let text = match by {
-            CallBy::FnOnce => format!("{{ unsafe {{ {CORE}::ptr::read(a0)({args}) }} }}"),
-            _ => format!("{{ unsafe {{ (*a0)({args}) }} }}"),
+            CallBy::FnOnce => format!("{{ unsafe {{ ({}{CORE}::ptr::read(a0))({args}) }} }}", callable.star()),
+            _ => format!("{{ unsafe {{ (*{}a0)({args}) }} }}", callable.star()),
         };
         let gives = callable.meets(g, by);
         let made = Made { params: names, text, names: vec![] };
@@ -167,9 +175,10 @@ impl Fx<'_> {
         };
         let args: Vec<String> = (0..callable.takes.len()).map(|n| format!("a1.{n}")).collect();
         let gives = callable.meets(g, by);
+        let through = if by == CallBy::FnOnce { "" } else { "*" };
         let made = Made {
             params: vec!["mut a0".into(), "a1".into()],
-            text: format!("{{ a0({}) }}", args.join(", ")),
+            text: format!("{{ ({}{through}a0)({}) }}", callable.star(), args.join(", ")),
             names: vec![],
         };
         let takes = callable.tuple(g);
