@@ -5,11 +5,11 @@
 //! from others of the same name. `panic!` and the like, which today's reader knows itself, become the calls of core
 //! that rustc makes of them.
 use super::*;
-use crate::door::tokens::{literal, name};
+use crate::door::tokens::{literal, name, Marks};
 use crate::itemattrs;
 use crate::mac::{self, Expansion, X};
-use crate::side::{Context, DefinedIn};
-use derust_body::token::{Expansion as Marked, Kind, Mark, Text, Tok, NO_MARK};
+use crate::side::DefinedIn;
+use derust_body::token::{Kind, Text, Tok, NO_MARK};
 use std::ops::Range;
 
 /// What stands between two brackets, or what a macro made.
@@ -29,7 +29,7 @@ pub(super) struct Unfolder<'a, 'g> {
     x: &'a mut X<'g>,
     f: FnId,
     text: &'a mut Text,
-    marks: HashMap<Context, Mark>,
+    marks: Marks,
     /// How often a `cfg` has cut something out.
     cuts: u32,
     /// A `macro` of the program has written something. The names there are those of its module, and the reader looks
@@ -53,7 +53,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         text.scopes.clear();
         text.toks.reserve(of.len());
         (x.module, x.live) = (g.fns[f].module, 0);
-        let mut unfolder = Unfolder { g, x, f, text, marks: HashMap::new(), cuts: 0, other_names: false };
+        let mut unfolder = Unfolder { g, x, f, text, marks: Marks::default(), cuts: 0, other_names: false };
         for param in params {
             unfolder.tokens(param, Around::Other)?;
             unfolder.sign(Kind::End, 0);
@@ -66,20 +66,6 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         Ok(())
     }
 
-    fn mark_of(&mut self, context: Option<Context>) -> Mark {
-        let Some(context) = context else { return NO_MARK };
-        if let Some(mark) = self.marks.get(&context) {
-            return *mark;
-        }
-        let outer = self.mark_of(self.g.ctx(context.0));
-        self.other_names |= matches!(self.g.defined_in(context), DefinedIn::Module(m) if !self.g.in_lib(m));
-        let defined = self.x.local_of(context).and_then(|number| self.x.locals.get(number as usize));
-        let defined_at = defined.map(|local| local.undo);
-        self.text.expansions.push(Marked { outer, defined_at });
-        let mark = Mark(self.text.expansions.len() as u32);
-        self.marks.insert(context, mark);
-        mark
-    }
     fn push(&mut self, kind: Kind, sym: Symbol, at: u32) {
         self.text.toks.push(Tok { kind, mark: NO_MARK, at, sym });
     }
@@ -173,7 +159,12 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                     let first = self.text.toks.len();
                     let next = g.token_for_body(q, of.end, &mut self.text.toks);
                     if q >= crate::load::X0 {
-                        let mark = self.mark_of(g.ctx(q));
+                        let Unfolder { x, marks, text, other_names, .. } = self;
+                        let mark = marks.of(g, g.ctx(q), &mut text.expansions, &mut |context| {
+                            *other_names |= matches!(g.defined_in(context), DefinedIn::Module(m) if !g.in_lib(m));
+                            let defined = x.local_of(context).and_then(|number| x.locals.get(number as usize));
+                            defined.map(|local| local.undo)
+                        });
                         self.text.toks[first..].iter_mut().for_each(|tok| tok.mark = mark);
                     }
                     next

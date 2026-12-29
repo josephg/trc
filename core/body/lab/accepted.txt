@@ -12,6 +12,7 @@
 # pattern now, as in rustc. As many are right as before. Where code is never reached, what `deref` and `index` lend is no instruction.
 # Then the borrow stays in `&*p` of a raw pointer, for the check that it is a good one; and an open type to which only a `!` came is `!` in every
 # edition.
+# Before edition 2024 each `else if` has a join of its own, as in rustc: 30 bodies of six crates changed, and each of them has one.
 bstr@1.12.1 289d4afcf902687d
 hashbrown@0.17.2 6c2a7170ab3781d0
 serde_json@1.0.157 f0de59257e370062

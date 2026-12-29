@@ -32,6 +32,9 @@ pub struct Tok {
     pub sym: Symbol,
 }
 
+/// Stands behind the last token.
+pub const END: Tok = Tok { kind: Kind::End, mark: NO_MARK, at: 0, sym: Symbol(0) };
+
 /// The expansion of a macro. What it wrote itself, and did not get, names no variables and labels of others.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Expansion {

@@ -4,6 +4,7 @@
 use super::*;
 use crate::keys::Key;
 use derust_body::code::Verdict;
+use derust_body::token::{Text, END};
 use derust_body::told::Tells;
 use derust_body::Worker;
 use std::collections::BTreeMap;
@@ -59,7 +60,7 @@ pub fn report(g: &G, is_valid: bool) -> String {
             }
         };
         // The door reads types in declarations, too. If they are wrong, that was told, and is an error here.
-        let read = guard(|| match worker.check(body, None).verdict {
+        let read = guard(|| match worker.check_text(body, &mut g.text_unexpanded(f, body)).verdict {
             Verdict::Code(code) => {
                 for fault in derust_borrows::check(g, body, code) {
                     let (line, code_) = (g.place(fault.at).0, fault.what.code());
@@ -99,6 +100,29 @@ pub fn report(g: &G, is_valid: bool) -> String {
         out + &types(g)
     } else {
         out
+    }
+}
+
+impl G {
+    /// The body of `f` and the patterns of its parameters. Macros in it stay calls; if one wrote all of it, its names
+    /// have their marks.
+    fn text_unexpanded(&self, f: FnId, body: derust_body::items::BodyId) -> Text {
+        let (mut text, mut marks) = (Text::default(), tokens::Marks::default());
+        for param in &Door::body(self, body).params {
+            self.tokens_for_body(&param.pattern, &mut text.params);
+            text.params.push(END);
+        }
+        let open = self.fns[f].body();
+        self.tokens_for_body(&(open..self.behind_tree(open)), &mut text.toks);
+        for tok in text
+            .params
+            .iter_mut()
+            .chain(&mut text.toks)
+            .filter(|tok| tok.at >= crate::load::X0)
+        {
+            tok.mark = marks.of(self, self.ctx(tok.at), &mut text.expansions, &mut |_| None);
+        }
+        text
     }
 }
 

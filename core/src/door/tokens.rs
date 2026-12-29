@@ -6,9 +6,11 @@
 //!   told from that alone.
 use crate::glob::*;
 use crate::lex::{self, half, k, odd, s, Token as _};
-use derust_body::token::{Kind, Literal, LiteralRead, Symbol, Tok, NO_MARK};
+use crate::side::Context;
+use derust_body::token::{Expansion, Kind, Literal, LiteralRead, Mark, Symbol, Tok, NO_MARK};
 use derust_body::types::IntTy;
 use derust_traits::term::Primitive;
+use std::collections::HashMap;
 
 const LITERAL: u32 = 1 << 31;
 /// Bits of a token's payload.
@@ -156,6 +158,31 @@ fn kind_of(token: u32) -> Kind {
         k::ODD if token == odd::DOLLAR => Kind::Dollar,
         k::KW => BY_WORD.get(token.payload() as usize).copied().unwrap_or(Kind::Ident),
         kind => BY_KIND[kind as usize],
+    }
+}
+
+/// The marks of what macros wrote, as a text for the reader has them.
+#[derive(Default)]
+pub struct Marks(HashMap<Context, Mark>);
+impl Marks {
+    /// The mark of what stands in `context`. `expansions` are those of the text. `defined_at` is asked once for each
+    /// expansion, see `Expansion`.
+    pub fn of(
+        &mut self,
+        g: &G,
+        context: Option<Context>,
+        expansions: &mut Vec<Expansion>,
+        defined_at: &mut dyn FnMut(Context) -> Option<u32>,
+    ) -> Mark {
+        let Some(context) = context else { return NO_MARK };
+        if let Some(mark) = self.0.get(&context) {
+            return *mark;
+        }
+        let outer = self.of(g, g.ctx(context.0), expansions, defined_at);
+        expansions.push(Expansion { outer, defined_at: defined_at(context) });
+        let mark = Mark(expansions.len() as u32);
+        self.0.insert(context, mark);
+        mark
     }
 }
 

@@ -1,7 +1,7 @@
 //! The tokens of a body and of what macros gave, with an index of the brackets.
 
 use crate::items::ScopeId;
-use crate::token::{Expansion, Kind, Mark, Symbol, Tok, NO_MARK};
+use crate::token::{Expansion, Kind, Mark, Tok, END, NO_MARK};
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Group {
@@ -28,8 +28,6 @@ pub struct Tape {
     /// The highest number of a name that may be a variable, among all that was indexed.
     pub last_name: usize,
 }
-
-pub const END: Tok = Tok { kind: Kind::End, mark: Mark(0), at: 0, sym: Symbol(0) };
 
 impl Tape {
     pub fn clear(&mut self) {
