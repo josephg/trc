@@ -6,7 +6,7 @@ use crate::code::BinOp;
 use crate::door::Door;
 use crate::index::assign_op;
 use crate::nodes::*;
-use crate::problem::Missing;
+use crate::problem::{Missing, Wrong};
 use crate::token::Kind;
 use crate::told::Written;
 
@@ -130,7 +130,7 @@ impl<W: Door> Check<'_, '_, W> {
                     }
                     Kind::DotDot | Kind::DotDotEq if Tight::Range >= min => {
                         self.next();
-                        let to = self.parse_if_there(Tight::Range.above());
+                        let to = self.parse_range_end(kind);
                         Node::Range { from: Some(lhs), to, closed: kind == Kind::DotDotEq }
                     }
                     _ => {
@@ -178,7 +178,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Kind::DotDot | Kind::DotDotEq => {
                 self.next();
-                let to = self.parse_if_there(Tight::Range.above());
+                let to = self.parse_range_end(kind);
                 Node::Range { from: None, to, closed: kind == Kind::DotDotEq }
             }
             _ => {
@@ -381,11 +381,19 @@ impl<W: Door> Check<'_, '_, W> {
         self.add(node, first)
     }
 
+    /// What stands behind `..` or `..=`; only the first may have nothing there.
+    fn parse_range_end(&mut self, sign: Kind) -> Option<NodeId> {
+        let to = self.parse_if_there(Tight::Range.above());
+        if to.is_none() && sign == Kind::DotDotEq {
+            self.error(Wrong::Syntax, self.at - 1)
+        }
+        to
+    }
     /// What begins with a name.
     fn parse_named(&mut self) -> Node {
         let first = self.at;
         match self.peek() {
-            Kind::Ident if self.peek_at(1) == Kind::OpenBrace && self.text_here() == "try" => {
+            Kind::Ident | Kind::Reserved if self.peek_at(1) == Kind::OpenBrace && self.text_here() == "try" => {
                 self.error(Missing::TryBlock, first);
                 self.next();
                 self.parse_block();

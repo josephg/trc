@@ -148,7 +148,7 @@ const fn table<const N: usize>(mut of: [Kind; 64], list: [(u32, Kind); N]) -> [K
 }
 /// `End`: this kind stands for nothing that the reader knows.
 const BY_KIND: [Kind; 64] = table(table([Kind::End; 64], SIGNS), MORE_SIGNS);
-const BY_WORD: [Kind; 64] = table([Kind::Ident; 64], WORDS);
+const BY_WORD: [Kind; 64] = table([Kind::Reserved; 64], WORDS);
 
 fn kind_of(token: u32) -> Kind {
     match token.kind() {

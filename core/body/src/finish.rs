@@ -56,9 +56,9 @@ impl<W: Door> Check<'_, '_, W> {
         }
         if self.s.errors.is_empty() {
             let mut exhaust = std::mem::take(&mut self.s.exhaust);
-            for Exhaust { pats, ty, tok, wrong } in exhaust.drain(..) {
+            for Exhaust { pats, ty, is_there, tok, wrong } in exhaust.drain(..) {
                 // BACK: whether patterns cover all is asked at the end, as rustc is silent about it after any error.
-                if self.is_covered(&pats, ty) {
+                if self.is_covered(&pats, ty, is_there) {
                     continue;
                 }
                 if pats.iter().any(|pat| self.has_named_value(*pat)) {
@@ -285,7 +285,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn is_raw(&self, ty: Ty) -> bool {
         matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. })
     }
-    fn is_union(&mut self, ty: Ty) -> bool {
+    pub fn is_union(&mut self, ty: Ty) -> bool {
         matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_union)
     }
     /// What a use of a variable around a closure makes it take.

@@ -111,6 +111,10 @@ pub struct Func {
     pub is_promotable: bool,
     /// `#[rustc_legacy_const_generics]`: a call may have constants of its type arguments among the others.
     pub takes_consts_as_args: bool,
+    /// A call needs `unsafe`. One of a fn that is safe but wants features of the processor needs it, too, unless the
+    /// caller has them.
+    pub is_unsafe: bool,
+    pub has_features: bool,
     /// `async fn`: a call gives a future, whose type the door can't name yet. `ret` is nothing then.
     pub is_async: bool,
     /// The feature that a crate must name to use it from outside, also if the attribute stands on its impl or trait.
@@ -136,6 +140,10 @@ pub struct Field {
 pub struct Variant {
     pub name: Symbol,
     pub shape: Shape,
+    /// Its number is written.
+    pub is_numbered: bool,
+    /// `#[non_exhaustive]` in another crate: more fields may come, so nobody makes one or names them all.
+    pub is_open: bool,
     pub fields: Vec<Field>,
     pub constructor: Option<FnId>,
 }
@@ -144,6 +152,8 @@ pub struct Adt {
     pub generics: Generics,
     pub is_enum: bool,
     pub is_union: bool,
+    /// An enum with `#[non_exhaustive]` in another crate: more variants may come.
+    pub is_open: bool,
     pub krate: CrateId,
     pub variants: Vec<Variant>,
     pub needs: Vec<Scheme>,
@@ -174,6 +184,8 @@ pub struct Const {
     pub is_static: bool,
     /// `static mut`
     pub is_mut: bool,
+    /// Its use needs `unsafe`: `static mut`, or a foreign one that is not said to be safe.
+    pub is_unsafe: bool,
     pub container: Container,
     pub within: Option<ModuleId>,
     /// As with a function.
@@ -206,6 +218,8 @@ pub enum Member {
 
 pub struct Body {
     pub owner: Owner,
+    /// An `unsafe fn`, or for the lab nobody knows: nothing in it needs `unsafe { .. }`.
+    pub is_unsafe: bool,
     pub scope: ScopeId,
     pub toks: Range<u32>,
     pub params: Vec<Param>,

@@ -20,6 +20,17 @@ use crate::walk::Cx;
 use derust_traits::term::Kind as TermKind;
 use rustc_hash::FxHashMap;
 
+/// What needs no `unsafe` although it names a place that otherwise does. rustc: `UnsafetyVisitor::visit_expr`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Lent {
+    /// The left side of `=`: a field of a union, down to the first `*` or index.
+    Assigned,
+    /// `&raw const` of a `static mut`, of what is behind a raw pointer, or of a field of a union.
+    Raw,
+    /// What a field is taken of for a raw pointer: at most a field of a union needs nothing.
+    RawField,
+}
+
 /// What the surroundings know of an expression's type. rustc: `Expectation`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Want {
@@ -117,6 +128,8 @@ struct Name {
 pub struct Exhaust {
     pub pats: Vec<PatId>,
     pub ty: Ty,
+    /// The value is there for sure: it is no place behind a pointer, nor in a union.
+    pub is_there: bool,
     pub tok: u32,
     pub wrong: Wrong,
 }
@@ -378,6 +391,12 @@ pub struct Check<'w, 's, W> {
     pub over_base: Fact,
     /// The node that is all of its scope.
     pub own_scope: Option<NodeId>,
+    /// Within `unsafe { .. }`, or in an `unsafe fn`.
+    pub in_unsafe: bool,
+    /// The place that is walked next and is only assigned or gets a raw pointer, see `Lent`.
+    pub lent: Option<(NodeId, Lent)>,
+    /// The field of a union that needs `unsafe` unless its own field is taken as one of a union, too.
+    pub spared: Option<u32>,
     /// What waits next is an operand of such an expression.
     pub owns: bool,
     /// No struct literal may begin here, as in the condition of an `if`.
@@ -423,6 +442,9 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             own,
             over_base: Fact::None,
             own_scope: None,
+            in_unsafe: item.is_unsafe,
+            lent: None,
+            spared: None,
             owns: false,
             no_struct: false,
             pat_of: PatOf::Other,
@@ -448,6 +470,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         if item.owner == Owner::Fn {
             self.s.f.code.params = item.params.len() as u32;
             self.open_scope();
+            let first_name = self.names_len() as usize;
             let mut taken = Vec::new();
             let params = std::mem::take(&mut self.s.params);
             let mut patterns = params.split(|tok| tok.kind == Kind::End);
@@ -483,6 +506,15 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                     Some(name) => self.declare(name, local),
                     None => self.param_pattern(pattern, local, ty),
                 }
+            }
+            let names = &self.s.names[first_name..];
+            let twice = names.iter().enumerate().find(|(n, name)| {
+                names[..*n]
+                    .iter()
+                    .any(|before| (before.sym, before.mark) == (name.sym, name.mark))
+            });
+            if let Some((_, name)) = twice {
+                self.error_at(Wrong::NameTwiceInPattern, name.at)
             }
             self.s.params = params;
         }

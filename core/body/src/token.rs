@@ -61,6 +61,8 @@ macro_rules! kinds {
             /// Invisible brackets around what a macro got as `$x:expr`, unless that is one token.
             OpenNone, CloseNone,
             End,
+            /// A word that no item or variable may have, and that begins nothing the reader knows: `abstract`, `do`.
+            Reserved,
             $($word,)* $($sign,)*
         }
         const WORDS: &[(&str, Kind)] = &[$(($text, Kind::$word)),*];

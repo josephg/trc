@@ -135,6 +135,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn walk_node(&mut self, id: NodeId, cx: Cx) -> Val {
         // Asked now, as nodes within it may be all of scopes of their own.
         let own = self.own_scope.take() == Some(id);
+        self.lent.take_if(|(of, _)| *of != id);
         match self.node(id) {
             Node::Error => self.error_val(),
             Node::Literal => self.walk_literal(id, cx),
@@ -240,12 +241,16 @@ impl<W: Door> Check<'_, '_, W> {
         } else {
             first
         });
+        let in_unsafe = self.in_unsafe || self.s.tape.kind(first) == Kind::Unsafe;
+        let around = std::mem::replace(&mut self.in_unsafe, in_unsafe);
         let val = self.block(cx.want, cx.extend);
+        self.in_unsafe = around;
         Val { first, last, ..val }
     }
     fn walk_group(&mut self, id: NodeId, of: NodeId, cx: Cx, own: bool) -> Val {
         let NodeAt { first, last, .. } = self.s.nodes[id];
         self.own_scope = own.then_some(of);
+        self.lent = self.lent.map(|(_, how)| (of, how));
         let val = self.ready(of, cx);
         self.go(id);
         if self.s.tape.kind(first) == Kind::OpenNone {
@@ -373,8 +378,13 @@ impl<W: Door> Check<'_, '_, W> {
         self.node_done(id, val)
     }
     fn walk_deref(&mut self, id: NodeId, of: NodeId, cx: Cx) -> Val {
+        let lent = self.lent.take();
         let val = self.walk(of, Cx { hold: cx.hold, ..Cx::NONE });
         self.go(id);
+        if self.sol.ty.is_raw_pointer(val.ty) {
+            self.lent = lent;
+            self.place_needs_unsafe(self.first(id));
+        }
         let val = self.deref_of(val, self.first(id), cx.hold);
         self.node_done(id, val)
     }
@@ -400,7 +410,9 @@ impl<W: Door> Check<'_, '_, W> {
         self.addr_of(val, mutable, double, hold, self.first(id))
     }
     fn walk_raw_borrow(&mut self, id: NodeId, of: NodeId, mutable: bool) -> Val {
+        self.lent = Some((of, Lent::Raw));
         let val = self.walk(of, Cx::NONE);
+        (self.lent, self.spared) = (None, None);
         self.go(id);
         let val = self.borrow(val, if mutable { Borrow::RawMut } else { Borrow::RawConst }, None);
         self.node_done(id, val)
@@ -460,7 +472,9 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn walk_assign(&mut self, id: NodeId, op: Option<BinOp>, sign: u32, lhs: NodeId, rhs: NodeId) -> Val {
         let begin = (self.position(), self.level_within());
+        self.lent = op.is_none().then_some((lhs, Lent::Assigned));
         let lhs = self.walk(lhs, Cx::NONE);
+        self.lent = None;
         let (to, want) = self.assign(lhs, op, begin, sign);
         let rhs = self.walk(rhs, Cx::want(want));
         self.go(id);
@@ -496,8 +510,21 @@ impl<W: Door> Check<'_, '_, W> {
         self.node_done(id, val)
     }
     fn walk_field(&mut self, id: NodeId, of: NodeId, name: u32, cx: Cx) -> Val {
+        let lent = self.lent.take().map(|(_, how)| how);
+        self.lent = lent.map(|how| (of, if how == Lent::Raw { Lent::RawField } else { how }));
         let val = self.walk(of, Cx { hold: cx.hold, ..Cx::NONE });
+        self.lent = None;
+        let spared = self.spared.take();
         self.go(id);
+        if self.is_union(val.ty) {
+            match lent {
+                None => self.need_unsafe(name),
+                Some(Lent::Assigned | Lent::Raw) => {}
+                Some(Lent::RawField) => self.spared = Some(name),
+            }
+        } else if let Some(at) = spared {
+            self.need_unsafe(at)
+        }
         let val = self.field(val, self.s.tape.tok(name), name, cx.hold);
         self.node_done(id, val)
     }
@@ -656,6 +683,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.jump(first);
         self.begin_closure(closure, first, node.is_move, want);
         let (pats, tys): (Vec<PatId>, Vec<Option<Ty>>) = self.s.nodes.params(node.params).iter().copied().unzip();
+        self.names_differ(&pats);
         let want = self.closure_params(closure, &pats, &tys, node.ret);
         let written = self.s.written.remove(&Written::Result(first));
         self.tell_result(written);

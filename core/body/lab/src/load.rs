@@ -430,7 +430,8 @@ fn fill(
                 constructors.insert(FnId(ctor.0), (AdtId(d.0), v));
                 FnId(ctor.0)
             });
-            variants.push(Variant { name, shape, fields, constructor });
+            // The data are of valid programs: what only invalid ones run into is not in them.
+            variants.push(Variant { name, shape, is_numbered: false, is_open: false, fields, constructor });
         }
         let g: Vec<&str> = words[4].split(',').collect();
         let clauses: &[Scheme] = w.adt(AdtId(d.0)).map_or(&[], |a| &a.clauses);
@@ -439,6 +440,7 @@ fn fill(
         adts.insert(
             AdtId(d.0),
             Adt {
+                is_open: false,
                 name: symbols.intern(&words[2]),
                 generics: Generics { consts, ..generics(g[0], g[1], 0) },
                 is_enum: words[3] == "e",
@@ -487,6 +489,8 @@ fn fill(
             is_async: false,
             is_promotable: raw.promotable.contains(&ItemNumber(id.0)),
             takes_consts_as_args: false,
+            is_unsafe: false,
+            has_features: false,
             unstable: None,
             needs,
             sized,
@@ -582,6 +586,7 @@ fn fill(
                 generics,
                 is_static: kind != 'c', // The data don't say which are `mut`.
                 is_mut: kind != 'c',
+                is_unsafe: false,
                 container,
                 within: None,
                 unstable: None,
@@ -862,6 +867,7 @@ fn fill(
         });
         let ret = body.ret.ok_or("a body without a result")?;
         bodies.push(Body {
+            is_unsafe: true,
             owner: if body.kind == b'f' { Owner::Fn } else { Owner::Const },
             scope,
             toks: range,

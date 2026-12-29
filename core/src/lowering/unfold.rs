@@ -197,7 +197,12 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         let cut = match around {
             Around::Arms => itemattrs::cut_from(g, q).map(|arm| g.skip_arm(arm, end)),
             // Commas don't end a statement: `#[cfg(..)] |a, b| a;`.
-            _ if is_start => itemattrs::cut_from(g, q).map(|statement| g.skip_stmt(statement, end)),
+            _ if is_start && let Some(statement) = itemattrs::cut_from(g, q) => {
+                // One that is no Rust is cut as far as it seems to go, and today's reader has the words for it.
+                guard(|| g.skip_stmt(statement, end))
+                    .ok()
+                    .or_else(|| itemattrs::cut_out(g, q, end))
+            }
             _ => itemattrs::cut_out(g, q, end),
         };
         if let Some(behind) = cut {

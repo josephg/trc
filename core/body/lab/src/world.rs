@@ -121,7 +121,7 @@ impl Door for World {
     fn name(&self, from: ScopeId, space: Space, name: Symbol) -> Option<Def> {
         self.up(from).find_map(|scope| scope.names.get(&(space, name)).copied())
     }
-    fn within(&self, module: ModuleId, space: Space, name: Symbol) -> Option<Def> {
+    fn within(&self, _: Option<ScopeId>, module: ModuleId, space: Space, name: Symbol) -> Option<Def> {
         self.modules.get(&(module, space, name)).copied()
     }
     fn traits_with(&self, from: ScopeId, name: Symbol) -> &[TraitId] {

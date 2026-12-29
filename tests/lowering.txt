@@ -85,7 +85,7 @@ Unsize = 19
 Unsized = 5
 VariadicPointer = 5
 WideDiscriminant = 11
-taken = 15747
+taken = 15771
 COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
 COMPILE-FAIL tests/run_bugs/for_output.rs
 COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs

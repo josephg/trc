@@ -25,6 +25,7 @@ pub struct Cond {
 
 pub struct Match {
     pub ty: Ty,
+    is_there: bool,
     pl: Pl,
     pub want: Want,
     merge: Merge,
@@ -294,6 +295,7 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = self.settle_if_open(scrut.ty);
         let outer = self.s.f.diverges;
         let tok = self.s.tape.tok(scrut.first).at;
+        let is_there = self.is_there(&scrut);
         let pl = self.place(scrut, None);
         self.tell_look(scrut.first, pl);
         if empty {
@@ -301,7 +303,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.note_use(pl, place, How::Read);
             self.s
                 .exhaust
-                .push(Exhaust { pats: Vec::new(), ty, tok, wrong: Wrong::NotAllArms });
+                .push(Exhaust { pats: Vec::new(), ty, is_there, tok, wrong: Wrong::NotAllArms });
             self.emit_unreachable();
             self.s.f.live = false;
             self.s.f.diverges = true;
@@ -318,6 +320,7 @@ impl<W: Door> Check<'_, '_, W> {
         let merge = self.merge(to);
         Some(Match {
             ty,
+            is_there,
             pl,
             want,
             merge,
@@ -443,9 +446,13 @@ impl<W: Door> Check<'_, '_, W> {
             self.emit_unreachable();
             self.s.f.live = false;
         }
-        self.s
-            .exhaust
-            .push(Exhaust { pats: m.pats, ty: m.ty, tok: m.tok, wrong: Wrong::NotAllArms });
+        self.s.exhaust.push(Exhaust {
+            pats: m.pats,
+            ty: m.ty,
+            is_there: m.is_there,
+            tok: m.tok,
+            wrong: Wrong::NotAllArms,
+        });
         let val = self.merge_done(m.merge);
         self.s.f.diverges = m.outer || m.all_diverge;
         val
@@ -1187,6 +1194,9 @@ impl<W: Door> Check<'_, '_, W> {
     // Structs.
 
     pub fn struct_begin(&mut self, adt: AdtId, variant: u32, args: Option<Tys>, want: Want) -> Struct {
+        if self.sol.adt(adt).variants[variant as usize].is_open {
+            self.error(Wrong::MayGetMore, self.at)
+        }
         let (ty, args) = self.struct_type(adt, args, want);
         // A bound may tell a closure its types.
         let needs = &self.sol.adt(adt).needs;
@@ -1256,6 +1266,12 @@ impl<W: Door> Check<'_, '_, W> {
         if s.wrong || base.is_none() && s.fields.len() != count {
             self.unwait_many(s.fields.len());
             return Val { ty: s.ty, ..self.error_val() };
+        }
+        // `..base` names the others, too.
+        let others = self.sol.adt(s.adt).variants[s.variant as usize].fields.iter().enumerate();
+        let mut others = others.filter(|(n, _)| !s.fields.contains(&(*n as u32)));
+        if base.is_some() && others.any(|(_, field)| !self.sol.door.is_visible(field.within)) {
+            self.error(Wrong::PrivateField, first)
         }
         self.struct_done(s.ty, s.variant, &s.fields, count, base)
     }

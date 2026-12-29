@@ -112,6 +112,9 @@ impl<'w, W: Items> Infer<'w, W> {
     pub fn shallow(&self, ty: Ty) -> Ty {
         self.a.shallow(ty)
     }
+    pub fn is_raw_pointer(&self, ty: Ty) -> bool {
+        matches!(self.kind(ty), TyKind::Ptr { .. })
+    }
     /// Whether the open type `var` is anywhere in `ty`.
     pub fn mentions(&self, ty: Ty, var: Ty) -> bool {
         let ty = self.shallow(ty);

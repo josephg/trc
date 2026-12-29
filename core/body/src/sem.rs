@@ -1082,9 +1082,35 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn call_fn(&mut self, id: FnId, args: Tys, want: Want, first: u32, fact: (u32, u32)) -> Call {
         self.call_after(id, args, want, 0, first, fact)
     }
+    /// What stands here may only be done in `unsafe` code.
+    pub fn need_unsafe(&mut self, at: u32) {
+        if !self.in_unsafe {
+            self.error(Wrong::NeedsUnsafe, at)
+        }
+    }
+    /// The same for the use of a place, if it is not one that is only lent as a raw pointer.
+    pub fn place_needs_unsafe(&mut self, at: u32) {
+        if !matches!(self.lent.take(), Some((_, Lent::Raw))) {
+            self.need_unsafe(at)
+        }
+    }
+    fn call_allowed(&mut self, func: &Func, args: Tys, at: u32) {
+        // The trait's own functions may call each other.
+        if func.container == Container::Trait(self.sol.lang.drop)
+            && !matches!(self.sol.ty.kind(self.sol.ty.item(args, 0)), TyKind::Param(_))
+        {
+            self.error(Wrong::ExplicitDrop, at)
+        }
+        if func.is_unsafe {
+            self.need_unsafe(at)
+        } else if func.has_features && !self.in_unsafe {
+            self.error(Missing::FeaturesOfFn, at)
+        }
+    }
     /// The same for the parameters after the first `skip`, which are given already.
     fn call_after(&mut self, id: FnId, args: Tys, want: Want, skip: usize, first: u32, fact: (u32, u32)) -> Call {
         let func = self.sol.func(id);
+        self.call_allowed(func, args, first);
         let params = self.sol.inst_all(&func.params[skip..], args);
         let ret = self.sol.inst(func.ret, args);
         self.flush();
@@ -1188,6 +1214,9 @@ impl<W: Door> Check<'_, '_, W> {
         let variadic = matches!(self.sol.ty.a.terms.kind(of), TermKind::FnPointer(header, _) if header.variadic);
         if variadic {
             self.error(Missing::VariadicPointer, first)
+        }
+        if matches!(self.sol.ty.a.terms.kind(of), TermKind::FnPointer(header, _) if !header.safe) {
+            self.need_unsafe(first)
         }
         let erased = vec![self.sol.ty.plain.erased; 64];
         let mut params: Vec<Ty> = self
@@ -1530,6 +1559,12 @@ impl<W: Door> Check<'_, '_, W> {
         if let (TyKind::Adt(adt, _), TyKind::Int(_)) = (self.sol.ty.kind(from), self.sol.ty.kind(to))
             && self.sol.adt(adt).is_enum
             && self.sol.adt(adt).variants.iter().all(|v| v.fields.is_empty())
+            && !self
+                .sol
+                .adt(adt)
+                .variants
+                .iter()
+                .any(|v| v.is_numbered && v.shape != Shape::Unit)
         {
             // The number of the variant. The enum itself is used up, if it is not `Copy`.
             let val = if self.sol.is_copy(from) == Tri::Yes {

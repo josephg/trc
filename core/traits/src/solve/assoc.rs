@@ -421,13 +421,25 @@ impl<I: Items> Asker<'_, I> {
                 }
             }
         }
-        if hits > 1 {
+        if hits > 1 || hits == 1 && self.may_be_of_bound(assoc_type, assoc.of, p) {
             return Some(Projected::Ambiguous);
         }
         let mut goals = vec![];
         let (about, value) = self.open_value_fact(hit?, p, &mut goals);
         self.unify_children(about, assoc_type);
         Some(Projected::Is(value, goals))
+    }
+    /// Whether a bound in scope is about the same trait, whose arguments aren't told yet: with `T::A: Into<u8>`
+    /// declared and `where T::A: Into<N>`, it is not known whose `Into<_>` is meant.
+    fn may_be_of_bound(&self, assoc_type: Term, of: TraitId, p: &Pending) -> bool {
+        self.terms.has(assoc_type, Flags::VAR)
+            && self.items.envs().get(p.env).clauses().iter().any(|clause| {
+                let inner = self.terms.inside_for(clause.erased);
+                self.terms.kind(inner) == Kind::Trait(of) && {
+                    let mut pairs = self.terms.children(inner).iter().zip(self.terms.children(assoc_type));
+                    pairs.all(|(&a, &b)| self.fact_may_fit(a, b))
+                }
+            })
     }
     /// The two sides of `A == B`, with the arguments of `A` normalized.
     fn open_value_fact(&mut self, fact: Term, p: &Pending, out: &mut Vec<Pending>) -> (Term, Term) {

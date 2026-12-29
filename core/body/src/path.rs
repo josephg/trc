@@ -492,7 +492,9 @@ impl<W: Door> Check<'_, '_, W> {
                 while all.len() < kinds.len() {
                     all.push(self.sol.ty.var_for(kinds[all.len()]))
                 }
-                self.need_trait(of, args, None);
+                let of_trait = self.sol.trait_(of).generics.kinds.len();
+                let of_trait = self.sol.ty.make_list(&all[..of_trait]);
+                self.need_trait(of, of_trait, None);
                 self.sol.ty.make_list(&all)
             }
             (Container::Impl(imp), _) => {
@@ -545,14 +547,25 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
+    /// Whether all fields of a tuple struct or variant are visible here, so that its name stands for a function and a
+    /// pattern.
+    pub fn may_construct(&self, of: &Variant) -> bool {
+        !of.is_open && of.fields.iter().all(|field| self.sol.door.is_visible(field.within))
+    }
+    fn constructor_of(&mut self, adt: AdtId, variant: u32, at: u32) -> Option<FnId> {
+        let variant = self.sol.adt(adt).variants.get(variant as usize)?;
+        let id = variant.constructor?;
+        if !self.may_construct(variant) {
+            self.error(Wrong::PrivateField, at)
+        }
+        Some(id)
+    }
     /// The function that a path names, with its arguments. `None`: it is no function, or an error.
     pub fn path_fn(&mut self, path: &Path0, at: u32) -> Option<(FnId, Tys)> {
         let (id, args) = match path {
             Path0::Def(Def::Fn(id), args) => return Some((*id, self.fn_args(*id, Source::Trait, None, args.own, at))),
-            Path0::Def(Def::Adt(adt), args) => (self.sol.adt(*adt).variants.first()?.constructor?, args),
-            Path0::Def(Def::Variant(adt, variant), args) => {
-                (self.sol.adt(*adt).variants[*variant as usize].constructor?, args)
-            }
+            Path0::Def(Def::Adt(adt), args) => (self.constructor_of(*adt, 0, at)?, args),
+            Path0::Def(Def::Variant(adt, variant), args) => (self.constructor_of(*adt, *variant, at)?, args),
             Path0::Member { self_ty, of, name, own } => {
                 let (Member::Fn(id), source, known) = self.member(*self_ty, *of, *name, at)? else {
                     return None;
@@ -668,6 +681,9 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = self.sol.inst(item.ty.erased, args);
         self.flush();
         if item.is_static {
+            if item.is_unsafe {
+                self.place_needs_unsafe(self.told_at)
+            }
             // Its address is a constant; it is a place like any other.
             let by_ref = self.sol.ty.make_ref(false, ty);
             let op = self.constant(by_ref, Const::Item(id, args));

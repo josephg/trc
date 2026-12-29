@@ -1,4 +1,4 @@
-bodies = 12373
+bodies = 12392
 lacks AsyncBlock = 483
 lacks AsyncCall = 15
 lacks AsyncFn = 302
@@ -16,7 +16,7 @@ lacks FloatInRange = 3
 lacks ItemHidesVariable = 1
 lacks ItemsInInnerBlock = 54
 lacks LetInGuard = 5
-lacks Macro = 2946
+lacks Macro = 2951
 lacks MacroOfModule = 26
 lacks NameInRange = 7
 lacks OpaqueResult = 472
@@ -24,7 +24,7 @@ lacks ParameterText = 5
 lacks PointerInConstant = 2
 lacks TryBlock = 11
 lacks VariadicPointer = 3
-types = 62802453
+types = 62930095
 run_bugs/constant_parts.rs: type: G<i32, ()> came back as Ok("G<i32, ()>")
 run_bugs/niche_zero.rs: type: It<()> came back as Ok("It<()>")
 run_bugs/niche_zero.rs: type: [(); 3] came back as Ok("[(); 3]")

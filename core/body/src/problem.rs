@@ -10,6 +10,8 @@ pub enum Missing {
     TypeBehindOpaque,
     /// A call of a pointer to a C function that takes any number of arguments.
     VariadicPointer,
+    /// A call of a fn that wants features of the processor, where they may be lacking.
+    FeaturesOfFn,
     /// `[x; _]` of what has to be dropped, when it shows later that there is none.
     RepeatedNone,
     /// A macro other than `format_args!`, which must be expanded.
@@ -136,6 +138,9 @@ wrongs! {
     /// A pattern in `let` that does not always fit.
     CanFail 5,
     PatternCount 23,
+    /// Of a `#[non_exhaustive]` type of another crate nobody makes a value or names all fields.
+    MayGetMore 639,
+    ExplicitDrop 40,
     FieldTwiceInPattern 25,
     NoSuchFieldInPattern 26,
     PatternLeavesOutField 27,
@@ -185,6 +190,8 @@ wrongs! {
     NoTupleStruct 533,
     NoSuchFieldOfVariant 559,
     NoSuchFieldOfStruct 560,
+    /// Only `unsafe` code may do this.
+    NeedsUnsafe 133,
     BreakWithValue 571,
     NotAType 573,
     NotAStruct 574,

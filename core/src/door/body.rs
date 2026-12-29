@@ -121,6 +121,7 @@ impl G {
         let end = open + self.tok(open).payload() + 1;
         let body = bi::Body {
             owner: bi::Owner::Fn,
+            is_unsafe: fun.unsaf,
             scope: bi::ScopeId(f.bits()),
             toks: open..end,
             params,
@@ -159,6 +160,8 @@ impl G {
             variadic: false,
             is_promotable: false,
             takes_consts_as_args: false,
+            is_unsafe: false,
+            has_features: false,
             is_async: false,
             needs: own.needs.clone(),
             sized: self.sized_numbers(&kinds, self.relaxed_type(a)),
@@ -215,6 +218,11 @@ pub struct Scope {
     /// The trait that it is in, or that its impl is of.
     own: Option<TraitId>,
 }
+impl Scope {
+    fn innermost(&self) -> ModId {
+        self.blocks.first().copied().unwrap_or(self.module)
+    }
+}
 /// Who asks for the traits with an item of this name. All bodies of a module do so together, unless one has items in
 /// it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -232,6 +240,10 @@ impl G {
         let mut out = vec![];
         self.clauses(l, kinds, &mut out);
         out
+    }
+    /// Do the globs of a module give different things for a name that it does not have itself?
+    fn gives_several(&self, m: ModId, sym: u32, ns: usize) -> bool {
+        self.modules[m].globs != 0 && self.clash(m, sym, ns)
     }
     fn trait_of_scope(&self, of: &Scope, tr: TraitId) -> bool {
         let seen = |m: ModId| self.scoped(m, SCOPE | tr.bits(), 0).is_some();
@@ -295,19 +307,33 @@ impl Door for G {
         if let Some(own) = scope.names.iter().rev().find(|n| n.0 == space && n.1 == name) {
             return Some(own.2);
         }
-        self.body_def(self.first(scope.module, sym, ns), space)
+        let x = self.first(scope.module, sym, ns);
+        // Within blocks and up to the module, the innermost that has the name counts, and all its globs have to agree.
+        let around = |m: &ModId| self.modules[*m].block.then(|| self.modules[*m].parent);
+        let there = std::iter::successors(Some(scope.module), around).find(|m| self.lookup(*m, sym, ns).is_some());
+        if there.is_some_and(|m| self.gives_several(m, sym, ns)) {
+            return None;
+        }
+        self.body_def(x, space)
     }
     fn name_of_crate(&self, from: bi::ScopeId, at: u32, space: Space, name: Symbol) -> Option<BodyDef> {
         let module = self.scope(from).module;
         self.body_def(self.colons(module, at, tokens::old(name)?, space as usize), space)
     }
-    fn within(&self, module: ModuleId, space: Space, name: Symbol) -> Option<BodyDef> {
+    fn within(&self, from: Option<bi::ScopeId>, module: ModuleId, space: Space, name: Symbol) -> Option<BodyDef> {
         let sym = tokens::old(name)?;
         let m = ModId::at(module.0);
         let x = match sym {
             s::SUPER => self.up(m.def()),
             s::SELF => m.def(),
-            _ => self.lookup(m, sym, space as usize),
+            _ => {
+                let from = from.map_or(m, |from| self.scope(from).innermost());
+                let (x, seen_in) = self.lookup_vis(m, sym, space as usize, from);
+                if x.is_none() || !self.sees(seen_in, from) || self.gives_several(m, sym, space as usize) {
+                    return None;
+                }
+                x
+            }
         };
         self.body_def(x, space)
     }
@@ -443,6 +469,8 @@ impl Door for G {
                 variadic: x.vari,
                 is_async: x.asyn,
                 is_promotable: x.konst && attribute("rustc_promotable").is_some(),
+                is_unsafe: x.unsaf,
+                has_features: x.feat,
                 takes_consts_as_args: attribute("rustc_legacy_const_generics").is_some(),
                 needs,
                 unstable: if x.inl & crate::collect::NEWFN != 0 {
@@ -480,6 +508,8 @@ impl Door for G {
                     })
                     .collect()
             };
+            let is_foreign = a < self.base.adts;
+            let has_more = x.der & crate::attr::OPEN != 0;
             let variants: Vec<bi::Variant> = if x.is_enum() {
                 (0..x.nvariants)
                     .map(|n| {
@@ -489,6 +519,8 @@ impl Door for G {
                         bi::Variant {
                             name: tokens::name(v.name),
                             shape,
+                            is_numbered: v.tok != 0,
+                            is_open: is_foreign && v.open,
                             fields: fields(v.fields, v.nfields, true, shape == bi::Shape::Tuple),
                             constructor: (shape == bi::Shape::Tuple).then(|| numbers::of_variant(id)),
                         }
@@ -499,6 +531,8 @@ impl Door for G {
                 vec![bi::Variant {
                     name: tokens::name(x.name),
                     shape,
+                    is_numbered: false,
+                    is_open: is_foreign && has_more,
                     fields: fields(x.fields, x.nfields, false, shape == bi::Shape::Tuple),
                     constructor: (shape == bi::Shape::Tuple).then(|| numbers::of_struct(a)),
                 }]
@@ -515,6 +549,7 @@ impl Door for G {
                 name: tokens::name(x.name),
                 generics,
                 is_enum: x.is_enum(),
+                is_open: is_foreign && has_more && x.is_enum(),
                 is_union: x.repr & crate::attr::UNION != 0,
                 krate: numbers::crate_number(own),
                 variants,
@@ -576,6 +611,7 @@ impl Door for G {
                 generics: self.generics_at(x.module, of_trait, [list, 0]),
                 is_static: x.kind.is_static(),
                 is_mut: x.kind == ConstKind::StaticMut,
+                is_unsafe: x.unsaf,
                 container,
                 within: within(x.vis.peek()),
                 // Not told: a constant's row does not lead to its attributes.
