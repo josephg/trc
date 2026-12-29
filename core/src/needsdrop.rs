@@ -21,15 +21,6 @@ impl G {
     pub fn needs_drop(&self, t: Ty) -> bool {
         self.nd(t) == Answer::Yes
     }
-    /// The same while bodies are read: what a closure in `t` returns or holds may be an `impl Trait`, which counts as
-    /// if it did something, as in rustc.
-    pub fn drops_now(&self, t: Ty) -> bool {
-        match self.nd(t) {
-            Answer::No => false,
-            Answer::Maybe => !self.hasp(t),
-            _ => true,
-        }
-    }
     #[inline(never)]
     fn find_nd(&self, t: Ty) -> Answer {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });

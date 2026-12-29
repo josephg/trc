@@ -20,16 +20,8 @@ impl<'g> Fx<'g> {
             or
         }
     }
-    /// Where the name of local `i` is.
-    pub(crate) fn name_of_local(&self, i: usize) -> Option<u32> {
-        self.named.iter().rev().find(|n| n.0 as usize == i).map(|n| n.1)
-    }
 
     // ---- blocks and statements
-    #[inline]
-    pub(crate) fn block(&mut self, _want: Ty, _dst: Dst) -> E {
-        unreachable!()
-    }
     /// Is the cursor in a fragment of a macro that begins a statement?
     #[cold]
     /// Before the brackets of a macro's arguments that begin at the cursor.

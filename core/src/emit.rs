@@ -362,18 +362,6 @@ impl<'g> Fx<'g> {
         let st = self.parens(self.st);
         self.line(st, i);
     }
-    /// The same for instruction `i`, one of the last.
-    pub(crate) fn tell_at(&mut self, i: u32, kind: u32) {
-        if self.g.loud {
-            let tok = self.told();
-            self.tell_place(At { i, tok, kind });
-        }
-    }
-    fn tell_place(&mut self, at: At) {
-        let l = &mut self.b.at;
-        let n = l.iter().rposition(|a| a.i < at.i).map_or(0, |n| n + 1);
-        l.insert(n, at);
-    }
     #[inline]
     pub(super) fn raw(&mut self, op: Op, x: Mode, ty: Ty, a: u32, b: u32) -> Ref {
         self.b.insts.push(Inst { op: op.into(), uses: 0, x, ty, a, b });

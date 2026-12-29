@@ -23,27 +23,6 @@ impl<'g> Fx<'g> {
         let path = g.trimmed_path(a.ty.def());
         (!derefs).then(|| format!("{path}<{}>", crate::wording::param_names(g, a.gt | a.lt).join(", ")))
     }
-    /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an
-    /// ordinary call then.
-    #[inline(never)]
-    pub(super) fn direct(&self, f: FnId, x: Ty) -> Option<FnId> {
-        let g = self.g;
-        let fun = &g.fns[f];
-        let x = self.sh(x);
-        if fun.np != 1
-            || fun.nb != 0
-            || fun.home.as_trait().is_none_or(|tr| tr < NBT)
-            || !self.conc(x)
-            || g.ready.peek() < 2
-            || !self.targs.is_empty()
-            || !self.tq.is_empty()
-        {
-            return None;
-        }
-        let s = g.select(fun.home.expect_trait(), x, 0)?;
-        let m = g.iitems[(g.timpls[s.im].items + f.behind(g.traits[fun.home.expect_trait()].f0)) as usize].def();
-        (m.is_some() && g.fns[FnId::of(m)].np == 0).then(|| FnId::of(m))
-    }
     /// May `x` implement trait `tr`, by a bound on it (`env`) or else by an impl of a trait in scope?
     /// Is trait `tr` in scope here, so that its methods can be called?
     pub(crate) fn is_in_scope(&mut self, tr: TraitId) -> bool {

@@ -651,10 +651,6 @@ impl<'g> Fx<'g> {
     pub fn demand(&mut self, tr: Asks, args: Ty, tk: u32) {
         self.oblige(tr, args, Written::at(tk));
     }
-    /// Could two impl headers, each over its own parameters, be the same type?
-    pub fn overlap(&mut self, a: Ty, b: Ty) -> bool {
-        self.overlap_of(a, b, t::params())
-    }
     fn overlap_of(&mut self, a: Ty, b: Ty, n: u32) -> bool {
         self.cut_lt(0);
         self.kept.clear();

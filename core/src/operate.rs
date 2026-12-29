@@ -66,11 +66,6 @@ impl<'g> Fx<'g> {
         }
         r
     }
-    /// Full expression, including assignment.
-    #[inline]
-    pub fn expr(&mut self, _want: Ty, _dst: Dst) -> E {
-        unreachable!()
-    }
     #[cold]
     #[inline(never)]
     pub(super) fn deep(&self) -> ! {

@@ -512,10 +512,6 @@ pub const ODD: u8 = 4;
 /// In `G::patsym`: a name of our core that leads to types that need drop.
 pub const DROPS: u8 = 128;
 impl Func {
-    /// How many parameters it has behind the first `skip`. One whose signature is wrong has none, not even a `self`.
-    pub fn params_behind(&self, skip: u32) -> u32 {
-        self.params.len().saturating_sub(skip)
-    }
     /// Is it in no impl for a type, but free or in a trait?
     pub fn has_no_type(&self) -> bool {
         self.self_ty == Ty::NONE

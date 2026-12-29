@@ -3,20 +3,12 @@
 //! read off the finished IR, which is then written out anew. See docs/design/async.md.
 use super::*;
 
-/// States: not begun, 1: done, a panic went through it, and from here on at the `.await`s.
-pub const PANICKED: u32 = 2;
 /// See `Fx::ready`.
 pub(super) const DONE: u8 = 0;
 const GIVE: u8 = 1;
 const WAIT: u8 = 2;
 
 impl Fx<'_> {
-    /// `&mut Context<'_>`.
-    fn context(&mut self, tk: u32) -> Ty {
-        let t = self.g.adts[self.lang_adt(La::CONTEXT)].ty;
-        let t = self.apply(tk, t, &[]);
-        self.ptr_to(t, MUTREF)
-    }
     /// What a call that lets it go on returns.
     fn flow_ret(&mut self, kind: CloKind, yt: Ty, out: Ty) -> Ty {
         let (la, l) = match kind {
@@ -109,108 +101,6 @@ impl Fx<'_> {
             }
         }
     }
-    /// The body of `FCORO`: what drops the future of type `t` at an address.
-    #[cold]
-    pub fn drop_coro(&mut self, t: Ty) {
-        self.retry(|s| s.drop_coro_(t))
-    }
-    fn drop_coro_(&mut self, t: Ty) {
-        let g = self.g;
-        self.reset();
-        self.fast = crate::load::X0;
-        (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
-        (self.ret, self.b.ret, self.b.cabi) = (t::UNIT, t::UNIT, false);
-        let l = self.newlocal(t::USIZE, 0);
-        self.b.params.push(l);
-        let p = mk(LOC, l);
-        let (c, args) = g.coro(t).unwrap();
-        let c = g.clos[c].clone();
-        let n = c.st.peek();
-        let sty = g.list(c.caps.peek())[n as usize];
-        let f = self.e1(op::FIELD, t, p, n);
-        let st = self.load(sty, f, 0);
-        let r = self.newlocal(sty, 0);
-        self.set(r, st);
-        let (begun, end) = (self.label(), self.label());
-        let z = self.imm(0);
-        let e = self.e2(op::EQ, sty, mk(LOC, r), z);
-        self.br(false, e, begun);
-        // If the drop of one panics, the others go too.
-        let m = self.due();
-        let l: Vec<(Ty, Ref)> = g
-            .drop_fields(t)
-            .into_iter()
-            .filter(|f| f.1 < n)
-            .map(|(_, i, ty)| (ty, self.e1(op::FIELD, t, p, i)))
-            .collect();
-        for &(ty, f) in l.iter().rev() {
-            self.owe(ty, f);
-        }
-        self.leave(m);
-        self.lent_end(t, p);
-        self.jmp(end);
-        self.bind(begun);
-        // The way of a panic drops what the body holds, but not the closure that called it.
-        if g.unwinds && g.room(t).is_some() {
-            let other = self.label();
-            let x = self.imm(PANICKED as i64);
-            let c = self.e2(op::EQ, t::U8, mk(LOC, r), x);
-            self.br(false, c, other);
-            self.lent_end(t, p);
-            self.jmp(end);
-            self.bind(other);
-        }
-        let last = self.imm(PANICKED as i64);
-        let e = self.e2(op::LE, sty, mk(LOC, r), last);
-        self.br(true, e, end);
-        if c.kind.peek() == CloKind::Gen || c.kind.peek().is_coroutine() {
-            let high = self.imm(if sty == t::U16 { 1 << 15 } else { 1 << 7 });
-            let v = self.e2(op::OR, sty, mk(LOC, r), high);
-            let f = self.e1(op::FIELD, t, p, n);
-            self.store(sty, f, 0, v);
-        }
-        let pin = g.adts[self.lang_adt(La::PIN)];
-        let to = self.ptr_to(t, MUTREF);
-        if c.kind.peek() == CloKind::Gen {
-            let base = self.args.len();
-            self.push_val(E::new(to, S(p)));
-            self.call_tr(self.lang_tr(La::ITERATOR), 0, &[t], base, ND, Ty::NONE);
-            self.bind(end);
-            self.ret_(E::new(t::UNIT, Unit));
-            return self.finish();
-        }
-        let pt = self.apply(0, pin.ty, &[to]);
-        let (d, v) = self.aggdst(pt, ND);
-        let (_, q, o) = self.fplace(pt, d.p, d.off, pin.fields);
-        self.put(Dst { p: q, off: o }, E::new(to, S(p)));
-        let base = self.args.len();
-        self.push_val(E::new(pt, v));
-        if c.kind.peek().is_coroutine() {
-            // It does not look at what it is given.
-            let r = g.subst(g.pair(c.params.peek()).1, g.tuple_of(args));
-            let d = self.memlocal(r);
-            let e = match self.cls(r) {
-                Cls::Unit => E::new(r, Unit),
-                Cls::Agg => E::new(r, M(d.p, 0)),
-                _ => self.rv(E::new(r, L(d.p, 0))),
-            };
-            self.push_val(e);
-            self.call_tr(self.lang_tr(La::COROUTINE), 0, &[t, r], base, ND, Ty::NONE);
-        } else {
-            let (z, ct) = (self.imm(0), self.context(0));
-            self.push_arg(E::new(ct, S(z)));
-            // If that panics, the state says so and the closure is still there: once more from the start.
-            let m = self.due();
-            if g.unwinds && g.room(t).is_some() {
-                self.owe(t, p);
-            }
-            self.call_tr(self.lang_tr(G::flow_tr(c.kind.peek())), 0, &[t], base, ND, Ty::NONE);
-            self.forget(m);
-        }
-        self.bind(end);
-        self.ret_(E::new(t::UNIT, Unit));
-        self.finish();
-    }
 
     /// Is this the body of a coroutine, and no closure in it?
     pub fn in_coroutine(&self) -> bool {
@@ -226,67 +116,5 @@ impl Fx<'_> {
     pub(super) fn lent_call(&mut self, f: FnId) {
         self.room.coro.own.push(self.room.b.gargs.len() as u32);
         self.meta_call(f, t::UNIT, &[mk(LOC, 0)], t::UNIT);
-    }
-    /// Room for the closure in the future of type `t` at `p`: the address of where the closure was, the type of the
-    /// closure, and the closure's address.
-    fn lent_room(&mut self, t: Ty, p: Ref) -> Option<(Ref, Ty, Ref)> {
-        let (c, o) = self.g.room(t)?;
-        let n = self.g.clos[self.g.coro(t).unwrap().0].caps.peek().len();
-        let r = self.e1(op::FIELD, t, p, n);
-        Some((r, c, self.e1(op::PADD, t::USIZE, r, o)))
-    }
-    /// Drops the closure in the future of type `t` at `p`, if there is one.
-    fn lent_end(&mut self, t: Ty, p: Ref) {
-        let Some((r, c, q)) = self.lent_room(t, p) else { return };
-        let no = self.label();
-        let (b, z) = (self.load(t::USIZE, r, 0), self.imm(0));
-        let x = self.e2(op::NE, t::USIZE, b, z);
-        self.br(false, x, no);
-        // First, as this may panic, and then the future is dropped.
-        let z = self.imm(0);
-        self.store(t::USIZE, r, 0, z);
-        self.drop_now(c, q);
-        self.bind(no);
-    }
-    /// The body of `FBEGIN` and `FEND` for a future of type `t`.
-    #[cold]
-    pub fn lent_shim(&mut self, f: FnId, t: Ty) {
-        self.retry(|s| s.lent_body(f, t))
-    }
-    fn lent_body(&mut self, f: FnId, t: Ty) {
-        let g = self.g;
-        self.reset();
-        self.fast = crate::load::X0;
-        (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
-        (self.ret, self.b.ret, self.b.cabi) = (t::UNIT, t::UNIT, false);
-        let l = self.newlocal(t::USIZE, 0);
-        self.b.params.push(l);
-        let p = mk(LOC, l);
-        if f == FEND {
-            self.lent_end(t, p);
-        } else if let Some((r, _, to)) = self.lent_room(t, p) {
-            let (c, a) = g.coro(t).unwrap();
-            let c = &g.clos[c];
-            let no = self.label();
-            let (b, z) = (self.load(t::USIZE, r, 0), self.imm(0));
-            let x = self.e2(op::NE, t::USIZE, b, z);
-            self.br(false, x, no);
-            // All its references into where the closure was. That to a part is to where the variable would begin, so it
-            // may lie outside.
-            for i in 0..c.st.peek() {
-                let y = g.subst(g.list(c.caps.peek())[i as usize], g.tuple_of(a));
-                if y.base() != t::NEVER || mods(y) == 0 {
-                    continue;
-                }
-                let f = self.e1(op::FIELD, t, p, i);
-                let (v, b) = (self.load(t::USIZE, f, 0), self.load(t::USIZE, r, 0));
-                let d = self.e2(op::WSUB, t::USIZE, v, b);
-                let v = self.e2(op::WADD, t::USIZE, to, d);
-                self.store(t::USIZE, f, 0, v);
-            }
-            self.bind(no);
-        }
-        self.ret_(E::new(t::UNIT, Unit));
-        self.finish();
     }
 }

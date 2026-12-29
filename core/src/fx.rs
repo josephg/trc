@@ -4,7 +4,6 @@
 use crate::other_type::OtherType;
 use crate::verify::Step;
 use crate::{
-    crowd::Named,
     glob::*,
     ir::*,
     lex::*,
@@ -201,15 +200,6 @@ impl E {
             6 => J(a, b),
             _ => Done,
         }
-    }
-    /// The same value as of type `ty`.
-    #[inline(always)]
-    pub fn typed(self, ty: Ty) -> E {
-        E { t: self.t >> 32 << 32 | ty.bits() as u64, w: self.w }
-    }
-    #[inline(always)]
-    pub fn set_ty(&mut self, ty: Ty) {
-        self.t = self.t >> 32 << 32 | ty.bits() as u64;
     }
     #[inline(always)]
     pub fn set_v(&mut self, v: V) {

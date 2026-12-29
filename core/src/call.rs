@@ -55,41 +55,6 @@ impl<'g> Fx<'g> {
             _ => {}
         }
     }
-    /// Calls `f`, with the type arguments at `gv` and the arguments queued from `base` on.
-    pub(super) fn call_end(&mut self, f: FnId, base: usize, dst: Dst, gv: u32) -> E {
-        let g = self.g;
-        let fun = &g.fns[f];
-        let ret = if fun.np != 0 || fun.opaques.is_some() {
-            self.inst(fun.ret, gv)
-        } else {
-            fun.ret
-        };
-        let target = if fun.np == 0 {
-            f.bits()
-        } else {
-            let a = self.b.gargs.len() as u32;
-            for i in 0..fun.np as u32 {
-                let v = self.ltl[(gv + i) as usize];
-                self.b.gargs.push(v);
-            }
-            self.b.gcalls.push((f.into(), a, fun.np as u32));
-            GENF | (self.b.gcalls.len() as u32 - 1)
-        };
-        let how = if fun.cabi {
-            self.g.no_custom(fun, self.p - 1);
-            CCALL | self.c_open(fun) as u32 | self.c_fats(fun, base, ret, gv)
-        } else {
-            0
-        };
-        // Which fn of a trait it is may only be known later.
-        let track = self.g.loud && (fun.track || fun.home.as_trait().is_some());
-        let e = self.emit_call(target, ret, base, dst, how);
-        if track {
-            let i = self.last_call;
-            self.tell_at(i, if fun.track { pn::CALL } else { pn::MAY });
-        }
-        e
-    }
     /// An error if the program gets to this fn: there is a vector in what goes to or from C for which it does not have
     /// the feature.
     pub(crate) fn c_vectors(&self, l: &[Ty], ret: Ty, tok: u32, call: bool) {
@@ -117,57 +82,6 @@ impl<'g> Fx<'g> {
         let mut e = CompileError::new(tok, msg);
         g.blame(&mut e);
         g.unsure.lock().unwrap().push((CodeRef::of_fn(self.cur.unwrap()), e));
-    }
-    fn c_fats(&mut self, fun: &Func, base: usize, ret: Ty, gv: u32) -> u32 {
-        let l = self.g.list(fun.params);
-        if !fun.win && (!ret.is_prim() || l.iter().any(|t| !t.is_prim())) {
-            self.c_vectors(l, ret, self.p - 1, true);
-        }
-        if l.iter().any(|t| *t >= t::STR) {
-            let l: Vec<Ty> = l
-                .iter()
-                .map(|t| {
-                    let t = if fun.np != 0 { self.inst(*t, gv) } else { *t };
-                    self.sh(t)
-                })
-                .collect();
-            // What a method of a trait object is called with is looked at where that is known.
-            let me = fun.has_self && fun.of_trait().is_some() && mods(l[0]) != 0 && {
-                let i = self.der(l[0]).1;
-                matches!(self.lk_any(i), Lt::Dyn(..))
-            };
-            self.fat_args(&l, base, me);
-        }
-        (mods(self.sh(ret)) != 0 && self.is_fat(ret)) as u32 * 2
-    }
-    /// The arguments queued from `base` on are for parameters of the types `l` of a C fn: pairs go to memory. `me`: but
-    /// the first.
-    pub(crate) fn fat_args(&mut self, l: &[Ty], base: usize, me: bool) {
-        if !l.iter().skip(me as usize).any(|t| self.cls(*t) == Cls::Fat) {
-            return;
-        }
-        if self.due() != 0 {
-            self.take_args(base);
-        }
-        let old = self.args.split_off(base);
-        let mut it = old.into_iter();
-        for (i, t) in l.iter().enumerate() {
-            match self.cls(*t) {
-                Cls::Unit => {}
-                Cls::Fat if i != 0 || !me => {
-                    let (a, b) = (it.next().unwrap(), it.next().unwrap());
-                    self.hz(a.0, a.1);
-                    self.hz(b.0, b.1);
-                    let d = self.memlocal(*t);
-                    self.store(t::USIZE, d.p, d.off, a.0);
-                    self.store(t::USIZE, d.p, d.off + self.g.pw, b.0);
-                    self.args.push((d.p, NONE));
-                }
-                Cls::Fat => self.args.extend(it.by_ref().take(2)),
-                _ => self.args.extend(it.next()),
-            }
-        }
-        self.args.extend(it);
     }
     /// Emits a call with the arguments queued from `base` on. `any`: in the form that leaves register classes open.
     #[inline(always)]

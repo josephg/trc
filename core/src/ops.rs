@@ -36,41 +36,6 @@ impl<'g> Fx<'g> {
                 || mods(t) != 0 && self.der(t).0 > MUTREF
         }
     }
-    /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of
-    /// the trait.
-    pub(super) fn call_tr(&mut self, tr: TraitId, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
-        let f = self.g.traits[tr].f0.nth(k);
-        let gv = self.ltl.len() as u32;
-        self.ltl.extend(tys);
-        self.fresh_more(self.g.fns[f].np as u32 - tys.len() as u32);
-        if tys.len() == 1 && self.g.traits[tr].np == 1 && tr != self.lang_tr(La::DEREF) {
-            if let Some(f) = self.direct(f, tys[0]) {
-                return self.call_end(f, base, dst, 0);
-            }
-        }
-        self.call_end(f, base, dst, gv)
-    }
-    /// Queues a value.
-    pub(super) fn push_val(&mut self, e: E) {
-        let e = self.rv(e);
-        if self.cls(e.ty()) == Cls::Agg {
-            match e.v() {
-                M(..) | L(..) => {
-                    let e = self.temp(e);
-                    if let L(p, _) = e.v() {
-                        self.push_mem(p, e.ty());
-                    }
-                }
-                _ => {
-                    let d = self.memlocal(e.ty());
-                    self.put(d, e);
-                    self.push_mem(d.p, e.ty());
-                }
-            }
-        } else {
-            self.push_arg(e);
-        }
-    }
 
     // ------------------------------------------------------------ ranges
 

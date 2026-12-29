@@ -791,10 +791,6 @@ impl Fx<'_> {
         self.last_call = r;
         self.last_side = self.pos();
     }
-    /// The same at once, for all of it.
-    pub(super) fn drop_now(&mut self, ty: Ty, p: Ref) {
-        self.drop_at(ty, p, 0, NONE, Mode::NONE);
-    }
     fn drop_due(&mut self, s: Sch) {
         if self.dead && !self.ghost || s.own != Own::Env && !self.nd(s.ty) {
             return;
@@ -806,28 +802,6 @@ impl Fx<'_> {
         if s.cond {
             self.ev(op::MOVEP, s.path, NONE);
         }
-    }
-    /// The end of a scope: drops what became due since the stack was `m` high.
-    #[inline]
-    pub(super) fn leave(&mut self, m: usize) {
-        if self.due() > m {
-            self.leave_to(m, self.due());
-        }
-    }
-    /// The same, except for what is above `n`.
-    #[inline(never)]
-    pub(super) fn leave_to(&mut self, m: usize, n: usize) {
-        for i in (m..n).rev() {
-            let s = self.d.sch[i];
-            if s.lim > m as u32 {
-                self.popped(i);
-                self.drop_due(s);
-                if self.coro.out != Ty::NONE {
-                    self.out_of_scope(L(s.p, 0));
-                }
-            }
-        }
-        self.d.sch.retain(m, |i, s| i >= n || s.lim <= m as u32);
     }
     /// Is nothing due but what is on the stack?
     pub(super) fn quiet_due(&self) -> bool {

@@ -701,51 +701,6 @@ impl G {
             by = if is_mut { CallBy::FnMut } else { CallBy::Fn };
         }
     }
-    /// Where the expression begins that is called at `p`, where the arguments are.
-    #[cold]
-    pub fn callee_start(&self, p: u32) -> u32 {
-        let closes = |t: u32| matches!(t.kind(), k::RP | k::RB | k::RC | k::NTC);
-        let mut q = p - 1;
-        loop {
-            if closes(self.tok(q)) {
-                let mut depth = 0;
-                loop {
-                    let t = self.tok(q);
-                    if closes(t) {
-                        depth += 1;
-                    } else if crate::mac::opens(t) {
-                        depth -= 1;
-                    }
-                    if depth == 0 {
-                        break;
-                    }
-                    if matches!(t.kind(), k::EOF) {
-                        return p - 1;
-                    }
-                    q -= 1;
-                }
-                let t = self.tok(q - 1);
-                if t.kind() != k::IDENT && !closes(t) && t != odd::QUEST {
-                    return q;
-                }
-                q -= 1;
-            } else if self.tok(q) == odd::QUEST {
-                q -= 1;
-            } else {
-                match self.tok(q - 1) {
-                    k::DOT => q -= 2,
-                    k::PATH => {
-                        q -= 1;
-                        if self.tok(q - 1).kind() != k::IDENT && self.tok(q - 1).kind() != k::KW {
-                            return q;
-                        }
-                        q -= 1;
-                    }
-                    _ => return q,
-                }
-            }
-        }
-    }
     /// Has the compiler added the token `q` to core?
     fn of_ours(&self, q: u32) -> bool {
         self.cut(self.srcpos(q))
@@ -774,19 +729,6 @@ impl Fx<'_> {
         if self.g.name(x.name) == "__unwind_start" && self.g.of_ours(x.sig) {
             self.all_from(self.g.of_core().start);
         }
-    }
-    /// The body calls something of type `t`, as method `k` of `METHODS`.
-    #[cold]
-    #[inline(never)]
-    pub fn shim_line(&mut self, t: Ty, by: CallBy) {
-        let (x, k) = (self.g.of_core(), by as usize);
-        self.all_from(if self.g.is_box(t) {
-            x.boxes[k].or(x.calls[k])
-        } else if mods(t) == 0 {
-            x.calls[k]
-        } else {
-            x.refs[(self.g.deref(t).0 == MUTREF) as usize][k].or(x.calls[k])
-        });
     }
     fn all_from(&mut self, s: Option<Spot>) {
         if let Some(s) = s {

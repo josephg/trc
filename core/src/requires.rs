@@ -97,17 +97,6 @@ fn required(g: &G, at: u32, asked: Asked, name: &str) -> Reasons {
     Reasons::default()
 }
 
-/// The bound with trait `tr` of what is named at `name`, if that is one item of this program.
-#[cold]
-pub fn bound_of(g: &G, name: u32, tr: TraitId) -> Option<Remark> {
-    let find = || {
-        let items = items_named(g, g.tok(name).payload());
-        let [item] = &items[..] else { return None };
-        Some(item.remark(g, &item.bound(g, Asked { tr, item: None }, &Which::Any)?))
-    };
-    unless_wrong(find).flatten()
-}
-
 /// The name of `tr` in the `#[derive(..)]` of the struct or enum in whose fields `at` is: what that makes asks for it.
 #[cold]
 pub fn deriving(g: &G, at: u32, tr: TraitId) -> Option<Labelled> {

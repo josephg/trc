@@ -831,17 +831,6 @@ impl G {
     pub fn body(&self, f: FnId) -> Option<&'static ir::Kept> {
         body_slot(self, f).now()
     }
-    /// The `n`-th closure of fn `f` as its first body has it, if that has been read.
-    pub fn nth_closure(&self, f: FnId, n: u32) -> Option<CloId> {
-        // What an image has does not change. Those that are made now are not looked through: others fill them in.
-        let of_image = || {
-            CloId::at(0)
-                .run(self.base.clos.bits())
-                .find(|c| self.clos[*c].within.peek().get() == CloIn::Fn(f, n))
-        };
-        let now = self.first_clos.lock().unwrap().get(&(f, n)).copied();
-        now.or_else(of_image)
-    }
     /// The IR of closure `c`, if it is there. Another thread may just be telling it: `set_clo_kept`.
     pub fn clo_kept(&self, c: CloId) -> Option<&'static ir::Kept> {
         self.clos[c].kept.get()

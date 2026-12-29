@@ -683,17 +683,6 @@ impl<'g> Fx<'g> {
                 }
             })
     }
-    /// Fails if `ty`, a field of a type that derives `PartialEq`, can be compared with nothing: rustc finds that in the
-    /// `==` that the derive makes. In an enum references are compared.
-    #[cold]
-    pub fn compared_by_derive(&self, ty: Ty, is_enum: bool, tk: u32) {
-        let tr = self.lang_tr(La::EQ);
-        if !self.implements_any(tr, ty) {
-            let name = format!("{}{}", if is_enum { "&" } else { "" }, self.tn(ty));
-            let e = crate::wording::no_operator(self.g, tk, tr, "==", &name, &[]).unlabelled();
-            self.with_missing_impl(e, tr, ty).raise();
-        }
-    }
     /// `e`, that `ty` can't be compared, with the type of this program that lacks `tr`: `ty`, or what is in that.
     #[cold]
     fn with_missing_impl(&self, e: CompileError, tr: TraitId, ty: Ty) -> CompileError {

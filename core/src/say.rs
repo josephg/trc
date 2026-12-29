@@ -49,24 +49,6 @@ impl Fx<'_> {
         }
         self.err("expected type")
     }
-    /// Where the variable that is at `q`, not a field or a path, is declared by a `let` or as the parameter of a
-    /// closure.
-    pub(super) fn declared(&self, q: u32) -> Option<u32> {
-        let name = self.g.tok(q);
-        if name.kind() != k::IDENT || matches!(self.g.tok(q - 1).kind(), k::DOT | k::PATH) {
-            return None;
-        }
-        let first = if q >= crate::X0 {
-            q - (q - crate::X0).min(4096)
-        } else {
-            self.g.fns[self.cur.unwrap()].body()
-        };
-        let binds = |p: &u32| {
-            self.g.tok(*p) == name
-                && matches!(self.g.tok(p - 1), t if t == kw(s::LET) || t == kw(s::MUT) || t == kw(s::REF) || t == k::OR)
-        };
-        (first..q).skip(1).rev().find(binds)
-    }
     /// Where a move is told: at the end of what is moved, or if a pattern does it, at the value that the pattern takes
     /// apart.
     #[cold]
