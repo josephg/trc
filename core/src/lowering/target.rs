@@ -475,6 +475,21 @@ impl Target for Asked<'_, '_> {
     fn callee(&mut self, id: ids::FnId) -> Asks<Callee> {
         self.callee_of(self.fx.g.fn_of_number(id))
     }
+    fn overflow(&mut self, of: lc::ClosureId) -> Overflow {
+        let fx = &mut *self.fx;
+        // Without closures nobody has asked for them.
+        let flags = self.flags.get(of.index()).copied().unwrap_or(fx.b.lib);
+        let of_body = std::mem::replace(&mut fx.b.lib, flags);
+        let does = if fx.leaves_overflow_open() {
+            Overflow::ByInstance
+        } else if fx.nochk() {
+            Overflow::Wraps
+        } else {
+            Overflow::Checked
+        };
+        fx.b.lib = of_body;
+        does
+    }
     fn has_checks(&mut self, which: Check) -> Setting {
         use crate::builtin::intr;
         use crate::pre::{ASKS, DEPENDS};
@@ -650,8 +665,8 @@ impl Target for Asked<'_, '_> {
         1 << self.fx.g.layout(back(ty)).lg
     }
     fn may_transmute(&mut self, from: li::Ty, to: li::Ty) -> Asks<()> {
-        // In std it stands for `transmute_unchecked`, too.
-        if self.fx.g.in_lib(self.fx.module) || self.fx.same_skel(back(from), back(to)) {
+        // Those of std are rustc's to judge.
+        if self.fx.of_lib() || self.fx.same_skel(back(from), back(to)) {
             Ok(())
         } else {
             Err(Refused::DifferentSizes)
@@ -695,7 +710,7 @@ impl Target for Asked<'_, '_> {
     fn format_args(&mut self, count: u32) -> li::Ty {
         out(self.fx.array_of_arguments(count))
     }
-    fn closures(&mut self, code: &lc::Code, _: &[ParamKind]) -> Asks<()> {
+    fn begin(&mut self, code: &lc::Code, _: &[ParamKind]) -> Asks<()> {
         self.fx.pclos.clear();
         self.add_closures(code)?;
         self.tell_hidden(code)

@@ -777,6 +777,11 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let open = self.at;
         let close = self.s.tape.close(open);
         self.next();
+        if self.sol.door.text(name.sym) == "offset_of" {
+            let val = self.offset_of(close);
+            self.jump(close + 1);
+            return val;
+        }
         if self.sol.door.text(name.sym) != "format_args" {
             self.error(Missing::Macro, start);
             self.jump(close + 1);

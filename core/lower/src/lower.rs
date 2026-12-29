@@ -67,7 +67,6 @@ pub struct Wanted<'a> {
     /// Of the body itself; closures are always called as Rust does.
     pub convention: Convention,
     pub unwinds: bool,
-    pub overflow: Overflow,
     /// See `pointers.rs`.
     pub checks_pointers: bool,
     /// Constants stand in the body also if no instruction needs them, see `FnCode::required`.
@@ -101,9 +100,7 @@ impl<S: Shape> Lowerer<S> {
         if self.bodies.len() < count {
             self.bodies.resize_with(count, Body::default);
         }
-        if count > 1 {
-            target.closures(wanted.code, wanted.params)?;
-        }
+        target.begin(wanted.code, wanted.params)?;
         self.s.blocks.clear();
         self.s.blocks.resize(count, None);
         // What `const { .. }` is comes before the fns that name it, which stand before it.
@@ -152,7 +149,7 @@ impl<S: Shape> Lowerer<S> {
             changed: Changed::No,
             chain: None,
             pinned: false,
-            overflow: wanted.overflow,
+            overflow: target.overflow(ClosureId::new(n)),
             checks_pointers: wanted.checks_pointers,
             names_constants: wanted.names_constants,
             notes_lines: wanted.notes_lines,

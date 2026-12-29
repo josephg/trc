@@ -147,9 +147,6 @@ pub struct SolveState {
     pub unstable: Vec<(Symbol, u32)>,
     /// See `Checked::later`.
     pub later: Vec<AskLater>,
-    /// The opaque types to which this body gives their hidden types, as calls of its own function name them, each with
-    /// the variable for what is behind it.
-    pub opened: Vec<(Ty, Ty)>,
     /// Room for a method lookup.
     pub steps: Vec<Step>,
     pub candidates: Vec<Candidate>,
@@ -172,7 +169,6 @@ impl SolveState {
             methods,
             unstable,
             later,
-            opened,
             steps: _,
             candidates: _,
         } = self;
@@ -190,7 +186,6 @@ impl SolveState {
         drops.clear();
         unstable.clear();
         later.clear();
-        opened.clear();
     }
 }
 
@@ -316,20 +311,7 @@ impl<'w, W: Door> Solver<'w, W> {
         if sub == sup {
             return true;
         }
-        // What a call of this very function gives is what stands behind its result, whatever that will be.
-        if self.s.opened.iter().any(|&(opaque, var)| {
-            let var = self.ty.shallow(var);
-            (opaque, var) == (sub, sup) || (opaque, var) == (sup, sub)
-        }) {
-            return true;
-        }
-        let mut related = self.open.relate(&mut self.ty.a, sub, sup, self.env);
-        if related == Related::No && !self.s.opened.is_empty() {
-            let (own_sub, own_sup) = (self.with_opened(sub, false), self.with_opened(sup, false));
-            if (own_sub, own_sup) != (sub, sup) {
-                related = self.open.relate(&mut self.ty.a, own_sub, own_sup, self.env)
-            }
-        }
+        let related = self.open.relate(&mut self.ty.a, sub, sup, self.env);
         // What waits has a token like other questions.
         self.s.toks.resize(self.open.all().len(), self.ty.tok);
         match related {
@@ -426,10 +408,10 @@ impl<'w, W: Door> Solver<'w, W> {
         if self.ty.a.own.is_empty() {
             return ty;
         }
-        let mut next = self.s.opened.len();
+        let mut next = self.ty.a.hidden.len();
         let open = self.with_opened(ty, true);
         // What is demanded of one may name others: `impl Iterator<Item = impl Display>`.
-        while let Some(&(opaque, _)) = self.s.opened.get(next) {
+        while let Some(&(opaque, _)) = self.ty.a.hidden.get(next) {
             next += 1;
             for Declared { fact, .. } in self.ty.a.declared_facts(opaque) {
                 let goal = self.with_opened(fact, true);
@@ -448,17 +430,17 @@ impl<'w, W: Door> Solver<'w, W> {
             self.ty.a.terms.visit(ty, &mut |part| {
                 let is_own = matches!(self.ty.a.terms.kind(part), TermKind::Opaque(id)
                     if self.ty.a.own.contains(&Own::Opaque(id)));
-                if is_own && !found.contains(&part) && self.s.opened.iter().all(|(opaque, _)| *opaque != part) {
+                if is_own && !found.contains(&part) && self.ty.a.hidden.iter().all(|(opaque, _)| *opaque != part) {
                     found.push(part)
                 }
                 true
             });
             for opaque in found {
                 let var = self.ty.var();
-                self.s.opened.push((opaque, var));
+                self.ty.a.hidden.push((opaque, var));
             }
         }
-        let opened = &self.s.opened;
+        let opened = &self.ty.a.hidden;
         self.ty.a.terms.map(ty, &mut |_, part, _| {
             opened.iter().find(|(opaque, _)| *opaque == part).map(|(_, var)| *var)
         })
@@ -466,9 +448,11 @@ impl<'w, W: Door> Solver<'w, W> {
     /// The hidden types that the body has given, once all types are told, each beside its opaque one.
     pub fn hidden_types(&mut self) -> Result<Vec<(Ty, Ty)>, Wrong> {
         let mut found: Vec<(Ty, Ty)> = Vec::new();
-        for (opaque, var) in self.s.opened.clone() {
+        for (opaque, var) in self.ty.a.hidden.clone() {
             let ty = self.ty.resolve(var);
-            found.push((opaque, ty));
+            // What is only given by itself is never there. rustc has `()` for it.
+            let is_untold = ty == opaque;
+            found.push((opaque, if is_untold { self.ty.plain.unit } else { ty }));
         }
         // One may name another that stands before or behind it.
         for _ in 0..found.len() {

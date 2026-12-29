@@ -277,7 +277,7 @@ impl<'w, I: Items> Asker<'w, I> {
         self.search.stack.pop();
         let (lowest, mut height) = (self.search.lowest, self.search.height);
         let reads = self.take_back(aside, worked_out);
-        if self.mode != Mode::Overlap && is_own && self.items.is_on() {
+        if self.mode != Mode::Overlap && is_own {
             self.items.note(Read::own());
         }
         // What it rests on is known to this body only, or not known yet.

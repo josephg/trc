@@ -209,13 +209,22 @@ pub struct LoopName {
     /// Its token.
     pub at: u32,
 }
+/// What a `Breakable` is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Leaves {
+    Loop,
+    /// One with a label.
+    Block,
+    /// `try { .. }`, by `?`.
+    Try,
+}
 /// Where `break` and `continue` go.
 pub struct Breakable {
     pub name: Option<LoopName>,
     pub end: LabelId,
     pub next: Option<LabelId>,
     pub merge: Option<Merge>,
-    pub is_loop: bool,
+    pub what: Leaves,
     pub broken: bool,
     /// Of a `for`: where it goes when there is no next one, and how much was scheduled there.
     pub way_out: Option<(LabelId, Level)>,
@@ -924,6 +933,11 @@ impl<'w, W: Door> Check<'w, '_, W> {
         if adj.never {
             if self.sol.ty.kind(to) != TyKind::Never {
                 self.fact_adjust(fact, Adjust::Never);
+            }
+            // Where there is a value of this type, as behind a `&!`, nobody gets.
+            if self.s.f.live && matches!(val.is, Is::Place(_) | Is::Behind(..)) {
+                self.emit_unreachable();
+                self.s.f.live = false;
             }
             return Val { ty: to, is: Is::Op(Operand::NOTHING), ..val };
         }
@@ -1659,7 +1673,12 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let to = self.settle_if_open(to);
         let adj = self.sol.coerce(from, to)?;
         self.flush();
-        Some((self.adjust(val, adj, to, two_phase, None), adj))
+        let mut val = self.adjust(val, adj, to, two_phase, None);
+        // In the body that hides a type, a value of the opaque type fits what is behind that, and is it from here on.
+        if !self.sol.ty.a.hidden.is_empty() {
+            val.ty = to
+        }
+        Some((val, adj))
     }
     /// Coerces a value, or says that it does not fit.
     pub fn fit(&mut self, val: Val, to: Ty, two_phase: bool) -> Val {

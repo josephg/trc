@@ -157,12 +157,12 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 }
                 _ if token == odd::TRAP => self.known(q)?,
                 _ if token == tok(k::IDENT, s::BUILTIN) && g.tok(q + 1) == k::HASH => {
-                    // `builtin # offset_of(..)`: the reader names it as a macro that it lacks.
-                    self.push(Kind::Ident, name(s::BUILTIN), q);
+                    // `builtin # offset_of(..)` is a macro for the reader. It names those that it lacks.
+                    self.push(Kind::Ident, name(g.tok(q + 2).payload()), q);
                     self.sign(Kind::Not, q);
-                    self.sign(Kind::OpenParen, q);
-                    self.sign(Kind::CloseParen, q);
-                    g.behind_tree(q + 3)
+                    let after = g.behind_tree(q + 3);
+                    self.tokens(q + 3..after, Around::Other)?;
+                    after
                 }
                 _ => {
                     let first = self.text.toks.len();

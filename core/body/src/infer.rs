@@ -372,7 +372,8 @@ impl<'w, W: Items> Infer<'w, W> {
             return true;
         }
         // Two types that are known, and not the same, are not made so by a trial.
-        if !self.a.terms.has(a, Flags::VAR.or(Flags::ERROR)) && !self.a.terms.has(b, Flags::VAR.or(Flags::ERROR)) {
+        let is_known = |ty| !self.a.terms.has(ty, Flags::VAR.or(Flags::ERROR));
+        if is_known(a) && is_known(b) && self.a.hidden.is_empty() {
             return false;
         }
         self.a.trying_to(|asker| asker.unify(a, b))

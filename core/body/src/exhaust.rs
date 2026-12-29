@@ -5,7 +5,7 @@ use crate::code::Proj;
 use crate::door::Door;
 use crate::emit::{Is, Val};
 use crate::items::AdtId;
-use crate::pat::{Lit, Pat, PatField, PatId, PatList, PatNode};
+use crate::pat::{End, Lit, Pat, PatField, PatId, PatList, PatNode};
 use crate::solve::Within;
 use crate::types::{IntTy, Ty, TyKind};
 use std::collections::BTreeMap;
@@ -128,6 +128,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn has_named_value(&self, n: PatId) -> bool {
         match self.s.pats[n].pat {
             Pat::Const(..) => true,
+            Pat::Range { from, to, .. } => [from, to].iter().any(|end| matches!(end, Some(End::Const(..)))),
             Pat::Bind { sub, .. } => sub.is_some_and(|sub| self.has_named_value(sub)),
             Pat::Ref { sub, .. } => self.has_named_value(sub),
             Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } | Pat::Or { subs, .. } => {
@@ -201,12 +202,18 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Pat::Range { from, to, closed } => {
                 let (low, high) = self.ends(ty);
-                let last = match to.map(|l| self.number(l, ty)) {
-                    Some(to) if !closed => to.checked_sub(1),
-                    to => Some(to.unwrap_or(high)),
+                let number = |end| match end {
+                    End::Lit(lit) => Some(self.number(lit, ty)),
+                    // Its value is not looked up here.
+                    End::Const(..) => None,
                 };
+                let (Some(from), Some(last)) = (from.map_or(Some(low), number), to.map_or(Some(high), number)) else {
+                    return P::Other;
+                };
+                let is_open = to.is_some() && !closed;
                 // Nothing is below the least number.
-                last.map_or(P::Other, |last| P::Range(from.map_or(low, |l| self.number(l, ty)), last))
+                let last = if is_open { last.checked_sub(1) } else { Some(last) };
+                last.map_or(P::Other, |last| P::Range(from, last))
             }
             Pat::Str(_) | Pat::Const(..) | Pat::Bytes(_) | Pat::Float(..) => P::Other,
             Pat::Ref { sub, .. } => P::One(vec![self.lower(sub)]),

@@ -389,6 +389,8 @@ pub trait Target {
     fn fields(&mut self, ty: Ty, variant: u32, out: &mut Vec<Field>) -> Asked<()>;
     fn variants(&mut self, ty: Ty) -> Asked<Vec<Variant>>;
     fn callee(&mut self, id: FnId) -> Asked<Callee>;
+    /// What the operators of the body, or of this closure in it, do. Once `closures` has been asked.
+    fn overflow(&mut self, of: ClosureId) -> Overflow;
     fn has_checks(&mut self, which: Check) -> Setting;
     /// Which ordering a type argument stands for. `None`: it is none, or not known yet.
     fn ordering(&mut self, ty: Ty) -> Option<Ordering>;
@@ -440,7 +442,7 @@ pub trait Target {
     fn format(&mut self, text: Symbol, args: &[Ty]) -> Asked<(u32, Result<Vec<FormatArg>, u32>)>;
     /// An array of so many `fmt::Argument`.
     fn format_args(&mut self, count: u32) -> Ty;
-    /// Before the closures of a body are written: gives each its type.
-    fn closures(&mut self, code: &Code, params: &[ParamKind]) -> Asked<()>;
+    /// Before anything is written: gives each closure its type, and learns what the body has told.
+    fn begin(&mut self, code: &Code, params: &[ParamKind]) -> Asked<()>;
     fn closure(&mut self, id: ClosureId) -> Ty;
 }

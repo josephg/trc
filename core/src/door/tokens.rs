@@ -209,7 +209,17 @@ impl G {
         name.kind() == k::IDENT
             && matches!(
                 self.name(name.payload()),
-                "allow" | "warn" | "deny" | "expect" | "forbid" | "rustfmt" | "clippy"
+                "allow"
+                    | "warn"
+                    | "deny"
+                    | "expect"
+                    | "forbid"
+                    | "rustfmt"
+                    | "clippy"
+                    | "inline"
+                    | "cold"
+                    // `Fx::flags_of_closure` looks for it.
+                    | "rustc_inherit_overflow_checks"
             )
     }
     /// Is the attribute at `q` a `cfg`?

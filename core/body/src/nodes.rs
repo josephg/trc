@@ -157,6 +157,10 @@ pub enum Node {
         name: u32,
         block: u32,
     },
+    /// `try { .. }`
+    Try {
+        block: u32,
+    },
     Return(Option<NodeId>),
     Break {
         name: Option<u32>,
