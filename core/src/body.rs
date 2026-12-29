@@ -664,61 +664,19 @@ impl<'g> Fx<'g> {
             t = told;
         }
     }
-    /// Constant initialiser: returns the value if it folded, else leaves the value for `store_init`.
-    pub fn const_init(&mut self, ty: Ty) -> Option<i64> {
-        self.const_expr(ty, false, false).1
-    }
-    /// The same for an operand.
-    pub fn const_one(&mut self, ty: Ty) -> Option<i64> {
-        let (t, v) = self.const_expr(ty, true, false);
-        self.unify(t, ty);
-        v
-    }
-    /// Reads an expression into local 0, or if `one` an operand, for which `ty` is but a hint, or just a `block`.
-    /// Returns its type, and the value if that is a known number.
-    pub(super) fn const_expr(&mut self, ty: Ty, one: bool, block: bool) -> (Ty, Option<i64>) {
-        (self.d.ext, self.d.lim) = (self.dr, 0);
-        self.holes = true;
+    /// Compiles the constant at the cursor, or if `is_operand` only the operand there, so that its value, of type `ty`,
+    /// lands in local 0. The cursor is behind it then. The value, if that is a known number.
+    pub fn const_init(&mut self, ty: Ty, is_operand: bool) -> Option<i64> {
+        let g = self.g;
+        let end = match g.tok(self.p).kind() {
+            _ if !is_operand || std::mem::take(&mut self.whole) => g.skip_expr(self.p),
+            k::LC | k::NTO => g.behind_tree(self.p),
+            k::MINUS => self.p + 2,
+            _ => self.p + 1,
+        };
         self.newlocal(ty, MEM);
-        let d = Dst { p: mk(ADDR, 0), off: 0 };
-        let e = if block {
-            self.primary(ty, d)
-        } else if !one || std::mem::take(&mut self.whole) {
-            self.expr(ty, d)
-        } else if self.dr {
-            self.unary::<true>(ty, d)
-        } else {
-            self.unary::<false>(ty, d)
-        };
-        let e = if one {
-            let e = self.behind(e);
-            let e = if !self.prom && ty != Ty::NONE && !ty.is_local() && mods(ty) != 0 {
-                self.coerce(e, ty)
-            } else {
-                e
-            };
-            self.b.locals[0].ty = e.ty();
-            e
-        } else {
-            self.coerce(e, ty)
-        };
-        // What is borrowed is the place: its value is no move out of it.
-        self.within = match e.v() {
-            L(p, o) | M(p, o) if one && rk(p) == OBJ && self.g.ob(ri(p)).cst => Some((p, o)),
-            _ => None,
-        };
-        let e = if self.prom && !self.nd(e.ty()) {
-            self.pre0::<false>(e)
-        } else {
-            e
-        };
-        let e = self.rv(e);
-        self.leave(0);
-        self.cinit = e.v();
-        (e.ty(), if let S(r) = e.v() { self.b.cval(r) } else { None })
-    }
-    pub fn store_init(&mut self, ty: Ty) {
-        let v = self.cinit;
-        self.put(Dst { p: mk(ADDR, 0), off: 0 }, E::new(ty, v));
+        let value = self.text_of_const(self.p..end, ty);
+        self.p = end;
+        value
     }
 }

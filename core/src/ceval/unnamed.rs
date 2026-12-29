@@ -70,11 +70,7 @@ impl Unnamed<'_> {
             }
             (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (self.p, self.module, true, true, true);
             fx.enter_around(&self.around);
-            let v = if self.is_operand {
-                fx.const_one(self.ty)
-            } else {
-                fx.const_init(self.ty)
-            };
+            let v = fx.const_init(self.ty, self.is_operand);
             behind = fx.p;
             v
         });
@@ -82,7 +78,6 @@ impl Unnamed<'_> {
         (fx, v, behind)
     }
     fn run<'g>(&self, g: &'g G, fx: &mut Fx) -> Place<'g> {
-        fx.store_init(self.ty);
         let o = turn::outer(g, || run_read(g, fx, self.p, Destination::Fresh));
         valid::check(g, self.ty, o, self.p);
         Place::whole(g, o, self.ty)
