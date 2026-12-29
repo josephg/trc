@@ -478,10 +478,11 @@ impl<W: Door> Check<'_, '_, W> {
         let val = self.walk(of, Cx { hold: cx.hold, ..Cx::NONE });
         self.jump(self.first(index));
         let is_plain = matches!(self.node(index), Node::Path | Node::Literal);
+        let bracket = self.s.nodes[of].last + 1;
         let base = self.index(val, cx.hold, is_plain);
         let index = self.walk(index, Cx::NONE);
         self.go(id);
-        let val = self.index_done(base, index, cx.hold);
+        let val = self.index_done(base, index, bracket, cx.hold);
         self.node_done(id, val)
     }
     fn walk_field(&mut self, id: NodeId, of: NodeId, name: u32, cx: Cx) -> Val {
@@ -509,12 +510,13 @@ impl<W: Door> Check<'_, '_, W> {
     fn walk_call(&mut self, id: NodeId, callee: NodeId, args: NodeList, cx: Cx, own: bool) -> Val {
         let NodeAt { first, last, .. } = self.s.nodes[id];
         // `(Some)(&x)` is `Some(&x)`.
-        let mut callee = callee;
-        while let Node::Group(of) = self.node(callee)
-            && matches!(self.node(of), Node::Path | Node::Group(_))
-        {
-            callee = of
-        }
+        let within = self.without_parentheses(callee);
+        let NodeAt { node, first: from, last: to } = self.s.nodes[within];
+        let callee = if within != callee && matches!(node, Node::Path) && self.is_ctor(from, to + 1) {
+            within
+        } else {
+            callee
+        };
         let val = if matches!(self.node(callee), Node::Path) {
             let NodeAt { first: at, last: end, .. } = self.s.nodes[callee];
             let path = self.path_of_node(callee);
@@ -542,6 +544,12 @@ impl<W: Door> Check<'_, '_, W> {
         let call = self.call_value(val, args.len(), last);
         let val = self.walk_args(call, args, None, id, own);
         self.done(val, first)
+    }
+    fn without_parentheses(&self, mut id: NodeId) -> NodeId {
+        while let Node::Group(of) = self.node(id) {
+            id = of
+        }
+        id
     }
     /// A path that is called, and is no value that can be.
     fn names_function(&self, path: &Path0) -> bool {

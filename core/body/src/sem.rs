@@ -968,10 +968,11 @@ impl<W: Door> Check<'_, '_, W> {
         None
     }
 
-    pub fn index_done(&mut self, base: Option<Indexed>, index: Val, hold: Option<ScopeNo>) -> Val {
-        Val { place: true, ..self.index_of(base, index, hold) }
+    /// `bracket`: the token `[`. A panic in a call of `index` tells its place.
+    pub fn index_done(&mut self, base: Option<Indexed>, index: Val, bracket: u32, hold: Option<ScopeNo>) -> Val {
+        Val { place: true, ..self.index_of(base, index, bracket, hold) }
     }
-    fn index_of(&mut self, base: Option<Indexed>, index: Val, hold: Option<ScopeNo>) -> Val {
+    fn index_of(&mut self, base: Option<Indexed>, index: Val, bracket: u32, hold: Option<ScopeNo>) -> Val {
         let Some(Indexed { val, mut borrow, first, at }) = base else {
             return self.error_val();
         };
@@ -1028,6 +1029,7 @@ impl<W: Door> Check<'_, '_, W> {
             Is::Place(pl) => pl.over,
             _ => None,
         };
+        self.told_at = bracket;
         self.over_call(val, Some(want), borrow.map(|(inst, fact)| (Some(inst), before, fact)), to, fact, hold)
     }
 

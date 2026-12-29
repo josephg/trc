@@ -8,14 +8,16 @@
 # a `let` with alternatives ends in `Unreachable`. The programs of core-lower ran on them.
 # With step 6a some 1,000 bodies changed: what `ref` or a comparison borrows of a temporary that holds a constant is the constant itself, as in rustc, and
 # temporaries end by the rules of the edition. As many are right as before, and tests/lowering.py runs programs with them.
-bstr@1.12.1 9951718d93d99eca
-hashbrown@0.17.2 470c5489a0086975
-serde_json@1.0.157 a4afd8e72e4d97a3
-itertools@0.15.0 2a84ac5d891d104b
-time@0.3.55 b91df9776e21b4d0
-rayon@1.12.0 a6d3fa02a4eaf38f
-clap_builder@4.6.7 31c818d0033dd0f6
-serde_core@1.0.230 f8a29d5696403def
-regex_automata@0.4.19 b709828d3fd1bef9
-syn@3.0.12 7d92814061cc38dd
-tokio@1.54.1 526c398f78a0d2f2
+# Then the places that panics name (`FnCode::at`), what a closure takes under raw pointers, texts and constants in patterns, and `(a, b) = ..`, which is a
+# pattern now, as in rustc. As many are right as before.
+bstr@1.12.1 3dca82a868a1c23c
+hashbrown@0.17.2 6b0bbe6a5d162f79
+serde_json@1.0.157 5c868b05cb4576c7
+itertools@0.15.0 9996284eaa790f7c
+time@0.3.55 59883c23432f0710
+rayon@1.12.0 611937ac500f5b8b
+clap_builder@4.6.7 f6d93be048150b26
+serde_core@1.0.230 bf99db0a54aeba24
+regex_automata@0.4.19 c41411b492aeaa4e
+syn@3.0.12 a53d1241f94475da
+tokio@1.54.1 f9b5f6d16b3a3ca0

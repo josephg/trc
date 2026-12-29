@@ -350,8 +350,8 @@ pub struct Check<'w, 's, W> {
     pub at: u32,
     /// The token of the body that instructions come from now.
     pub src: u32,
-    /// Where the expression begins that instructions are written for; of a method call, the name of the method. A panic
-    /// in them tells this place.
+    /// Where the expression begins that instructions are written for; of a method call, the name of the method, and of
+    /// a call of `index`, the `[`. A panic in them tells this place.
     pub told_at: u32,
     /// So many tokens are the body's own.
     own: u32,
