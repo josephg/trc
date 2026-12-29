@@ -71,6 +71,8 @@ pub struct Wanted<'a> {
     pub checks_pointers: bool,
     /// Constants stand in the body also if no instruction needs them, see `FnCode::required`.
     pub names_constants: bool,
+    /// So do branches that are never taken: they may name some, or call fns that do.
+    pub keeps_dead_branches: bool,
     /// It is no fn but computes the value of a constant or static, which its first local holds at the end.
     pub is_initializer: bool,
     /// `Body::lines` is wanted.
@@ -158,6 +160,7 @@ impl<S: Shape> Lowerer<S> {
             overflow: target.overflow(ClosureId::new(n)),
             checks_pointers: wanted.checks_pointers,
             names_constants: wanted.names_constants,
+            keeps_dead_branches: wanted.keeps_dead_branches,
             notes_lines: wanted.notes_lines,
             is_constant: false,
             t: target,
@@ -211,6 +214,7 @@ pub(crate) struct Pass<'a, T: Target> {
     pub is_constant: bool,
     pub t: &'a mut T,
     pub names_constants: bool,
+    pub keeps_dead_branches: bool,
     pub notes_lines: bool,
     pub s: &'a mut State,
     pub w: Writer<'a, T::Shape>,
@@ -551,7 +555,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 let condition = self.operand(a)?;
                 let mut condition = self.one(condition)?;
                 // What stands in a branch that is never taken names constants, too, and calls fns that do.
-                if self.names_constants && self.w.known(condition).is_some() {
+                if self.keeps_dead_branches && self.w.known(condition).is_some() {
                     let at = self.w.new_memory(self.k.bool_);
                     self.w.store(self.k.bool_, at, 0, condition);
                     self.w.uses(at);

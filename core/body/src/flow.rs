@@ -686,6 +686,11 @@ impl<W: Door> Check<'_, '_, W> {
     /// `None`: `return` alone.
     pub fn return_(&mut self, val: Option<Val>, at: u32) {
         let Some(ret) = self.s.f.ret else { return };
+        if self.s.f.forever.is_some() {
+            self.error(Wrong::ReturnOutsideFn, at);
+            self.s.f.live = false;
+            return;
+        }
         let val = match val {
             Some(val) => val,
             None => {

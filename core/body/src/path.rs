@@ -712,8 +712,9 @@ impl<W: Door> Check<'_, '_, W> {
     /// The value of a constant that is named here.
     pub fn constant_item(&mut self, ty: Ty, id: ConstId, args: Tys) -> Operand {
         let op = self.constant(ty, Const::Item(id, args));
+        // One of an impl is only evaluated for those who name it, a plain one in any case.
         if self.s.f.live
-            && args.len > 0
+            && (args.len > 0 || self.sol.const_(id).container != Container::None)
             && let View::Const(at) = op.view()
             && !self.s.f.code.required.contains(&at)
         {

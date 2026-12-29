@@ -522,7 +522,7 @@ pub struct FnCode {
     pub signature: Vec<Ty>,
     /// Scopes and places for a borrow checker, if `Worker::tell` asked for them. See `told.rs`.
     pub told: Vec<(u32, Tell)>,
-    /// The constants with arguments that it names where something gets to, whether or not an instruction needs them.
+    /// The constants of impls, traits and blocks that it names where something gets to, whether or not an instruction needs them.
     /// For whatever types it is made, they must have a value. rustc: `required_consts`.
     pub required: Vec<ConstIx>,
     /// It is no closure but the value of `const { .. }`, for which `Const::Block` stands. `signature` has its type.

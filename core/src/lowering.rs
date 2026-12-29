@@ -259,6 +259,8 @@ impl<'g> Fx<'g> {
         let whose = Of { body, module: self.module, open: None, is_const: true };
         Unfolder::unfold(g, &mut self.x, whose, of, std::iter::empty(), &mut core.text, &mut core.assemblies)?;
         self.b.clear();
+        // Whether it lends what may be changed is looked up in its value.
+        self.cmut = !self.of_lib();
         self.written(core, body)
     }
     /// The same for the text of a constant that stands in a body, which has been expanded with that.
@@ -410,7 +412,9 @@ impl<'g> Fx<'g> {
             },
             unwinds: self.unw,
             checks_pointers: self.ub,
-            names_constants: self.g.strict.peek(),
+            // Those of std have been looked at by who made it.
+            names_constants: self.g.strict.peek() || !self.of_lib(),
+            keeps_dead_branches: self.g.strict.peek(),
             is_initializer: body.owner == derust_body::items::Owner::Const,
             notes_lines: self.g.lines,
         };
