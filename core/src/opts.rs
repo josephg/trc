@@ -91,7 +91,7 @@ pub struct Opts {
     /// See `Crowds::limits`.
     pub crowds: (u32, u32),
     /// `-Z core`.
-    pub core: Core,
+    pub core: CoreTells,
     /// `-Z body-order`.
     pub body_order: crate::bodies::Order,
     /// `-Z layout-seed`.
@@ -387,30 +387,22 @@ fn crowd_limit(words: &Words, name: &str) -> u32 {
         .unstable(name)
         .map_or(crate::crowd::CROWD, |v| v.parse().unwrap_or_else(|_| bad(format!("`-Z {name}={v}` needs a number"))))
 }
-/// What the new core (`core/body`, `core/lower`) does with the bodies of the program.
+/// What is told of the way of bodies through `core/body` and `core/lower`, for tests.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Core {
+pub enum CoreTells {
     #[default]
-    Off,
-    /// It reads all of them beside the reader that makes the program, see `door::survey`.
-    Check,
-    /// It makes the program where it can, see `fx::lowering`.
-    On,
-    /// And says how many it took, and why not the others.
-    Tell,
+    Nothing,
+    /// How many bodies it took, and why not the others: `-Z core=tell`.
+    Counts,
+    /// What the borrow checker finds in each body: `-Z core=check`, see `door::survey`.
+    Faults,
 }
-impl Core {
-    pub fn is_on(self) -> bool {
-        matches!(self, Core::On | Core::Tell)
-    }
-}
-fn core_way(words: &Words) -> Core {
+fn core_way(words: &Words) -> CoreTells {
     match words.unstable("core") {
-        None | Some("off") => Core::Off,
-        Some("check") => Core::Check,
-        Some("on") => Core::On,
-        Some("tell") => Core::Tell,
-        Some(v) => bad(format!("`-Z core={v}`: off, check, on or tell")),
+        None => CoreTells::Nothing,
+        Some("check") => CoreTells::Faults,
+        Some("tell") => CoreTells::Counts,
+        Some(v) => bad(format!("`-Z core={v}`: check or tell")),
     }
 }
 fn body_order(words: &Words) -> crate::bodies::Order {

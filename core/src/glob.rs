@@ -1244,7 +1244,7 @@ pub struct G {
     /// See `Fx::at_rest`; `Order`, in bodies.rs.
     pub watched: bool,
     pub body_order: crate::bodies::Order,
-    pub core_way: crate::opts::Core,
+    pub core_tells: crate::opts::CoreTells,
     /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up; 2
     /// = an inherent impl of core on a type that is not a struct or enum has it.
     pub patsym: VArr<Told<u8>>,

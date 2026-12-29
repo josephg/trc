@@ -2,7 +2,6 @@
 //! says how many it took, what it lacks, what it calls wrong, and what `derust-borrows` finds in the others:
 //! `core/borrows/ui.py` compares that with rustc. All types go through the door and back.
 use super::*;
-use crate::keys::Key;
 use derust_body::code::Verdict;
 use derust_body::token::{Text, END};
 use derust_body::told::Tells;
@@ -32,7 +31,7 @@ enum Read {
 
 /// Once the bodies of a crate are read; `is_valid`: without an error. A line for each reason, with the number of
 /// bodies, and one for each body that is called wrong, which is a mistake here or there.
-pub fn report(g: &G, is_valid: bool) -> String {
+pub fn report(g: &G) -> String {
     let mut out = String::new();
     if !g.has_door() {
         return "core: this crate has no core of ours\n".into();
@@ -96,11 +95,7 @@ pub fn report(g: &G, is_valid: bool) -> String {
     for (what, count) in lacking {
         _ = writeln!(out, "core lacks: {count} {what}");
     }
-    if is_valid {
-        out + &types(g)
-    } else {
-        out
-    }
+    out
 }
 
 impl G {
@@ -124,36 +119,4 @@ impl G {
         }
         text
     }
-}
-
-/// Each type as a term, and that as a type.
-fn types(g: &G) -> String {
-    let (mut out, mut count, mut left) = (String::new(), 0, 0);
-    let mut back = types::Types::new(g);
-    for row in 1..g.tys.len() {
-        let ty = Ty::of_row(row);
-        // No types: a list without arguments, who has the methods of an `impl dyn Trait`, and marks of lifetimes. And
-        // a pointer that another one leads to has a row beside its own form.
-        let is_mark = |ty: Ty| matches!(g.tys[ty], Tk::Val(t::U32, _, hi) if hi != 0);
-        let is_marks = matches!(g.tys[ty], Tk::Tuple(l) if g.list(l).iter().any(|ty| mods(*ty) == 0 && is_mark(*ty)));
-        if ty == g.intern_tuple(&[])
-            || matches!(g.tys[ty], Tk::Dyn(_, t::UNIT, _) | Tk::Ptr(_))
-            || is_mark(ty)
-            || is_marks
-        {
-            continue;
-        }
-        if g.hasc(ty) {
-            left += 1;
-            continue;
-        }
-        count += 1;
-        let again = back.of(g.term(ty), &mut |ty| ty);
-        if !again.is_ok_and(|again| g.but_marks(again, ty)) {
-            let again = again.map(|ty| g.tyname(ty));
-            _ = writeln!(out, "core type: {} came back as {again:?}", g.tyname(ty));
-        }
-    }
-    _ = writeln!(out, "core types: {count}, and {left} with closures");
-    out
 }

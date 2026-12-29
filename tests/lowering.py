@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The new way of a body (core/src/lowering.rs) makes programs: those of tests/run* do with `-Z core=on` what they do with rustc.
+"""The new way of a body (core/src/lowering.rs) makes programs: those of tests/run* do what they do with rustc.
 
     tests/lowering.py DERUST [--update] [FILE..]
 
@@ -38,7 +38,7 @@ def main():
         for some in pool.map(lambda path: counted(compiler, path, folder), programs):
             counts += some
     done = subprocess.run(["tests/target.sh", compiler, host, *programs], capture_output=True, text=True, errors="replace",
-                          env={**os.environ, "FLAGS": "-Z core=on", "JOBS": jobs})
+                          env={**os.environ, "JOBS": jobs})
     wrong = re.findall(r"^(?:FAIL|COMPILE-FAIL|MISSING|NO RESULT) [^\s:]+", done.stdout, re.M)
     said = [f"{what} = {n}" for what, n in sorted(counts.items())] + sorted(wrong)
     if files or "--update" in rest:

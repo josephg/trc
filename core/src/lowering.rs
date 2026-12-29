@@ -113,12 +113,13 @@ impl<'g> Fx<'g> {
     /// May the new way have the body that is about to be read?
     pub(super) fn begin_core(&mut self, f: FnId, form: reading::BodyForm) {
         let g = self.g;
-        let is_ours = f >= g.base.fns && g.fns[f].has_body() && !g.fns[f].derived();
-        self.asks_core = form == reading::BodyForm::Checked && g.core_way.is_on() && is_ours && g.has_door();
+        // Those of std wait until all that it needs is written.
+        let is_ours = f >= g.base.fns && g.fns[f].has_body() && !g.fns[f].derived() && !g.in_lib(g.fns[f].module);
+        self.asks_core = form == reading::BodyForm::Checked && is_ours && g.has_door();
         self.read_by = ReadBy::Today;
     }
     pub(super) fn end_core(&mut self) {
-        if self.asks_core && self.g.core_way == crate::opts::Core::Tell {
+        if self.asks_core && self.g.core_tells == crate::opts::CoreTells::Counts {
             self.g.core_tally.add(&self.read_by);
         }
         self.asks_core = false;
