@@ -67,6 +67,8 @@ impl Asked<'_, '_> {
                 };
                 params = t::UNIT;
                 g.clos[id].st.set(real.len() as u32);
+                // The body names `<F as Future>::Output` within other types.
+                g.clos[id].ret.set(ret);
                 real.push(t::U8.nth(derust_lower::number_kind(closure.rests.len()).into()));
             }
             self.fx.pclos.push(clo::PClo {
