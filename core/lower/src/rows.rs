@@ -79,6 +79,9 @@ pub enum Tail {
     Slice,
     /// An object, and where the fields begin that end in it hangs on its table.
     Object,
+    /// The instance says it, in the form of a body for arguments without a size. A pointer to it has one word or two,
+    /// so it lies in memory; taken apart, the second word is 0 if it has only one.
+    Open,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Row {

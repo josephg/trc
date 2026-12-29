@@ -479,7 +479,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 let row = self.row_of(x.ty)?;
                 let way = match place.spot {
                     Spot::At(at, offset) => Way::One(self.w.address(at, offset)),
-                    Spot::Long(at, length) => Way::Two(at, length),
+                    Spot::Long(at, length) => self.from_words(at, length, row),
                     // An address that is aligned to everything small, as today.
                     Spot::Nothing => {
                         let is_unit = self.s.rows.row(place.row).ty == self.k.unit;
@@ -737,7 +737,7 @@ impl<'a, T: Target> Pass<'a, T> {
             } else {
                 let way = match place.spot {
                     Spot::At(at, offset) => Way::One(self.w.address(at, offset)),
-                    Spot::Long(at, length) => Way::Two(at, length),
+                    Spot::Long(at, length) => self.from_words(at, length, part.row),
                     Spot::Nothing => Way::One(self.w.number(8)),
                     Spot::Registers(_) => return no(Refused::NotInMemory),
                 };
@@ -783,6 +783,12 @@ impl<'a, T: Target> Pass<'a, T> {
         if row.class == Class::Unit {
             return Ok(Way::One(self.w.number(matches!(op, Out::EQ | Out::LE | Out::GE) as i64)));
         }
+        let (left, right) = if row.form == Form::Pointer && row.class == Class::Memory {
+            let (one, other) = (self.as_words(left)?, self.as_words(right)?);
+            (Value { way: one, ..left }, Value { way: other, ..right })
+        } else {
+            (left, right)
+        };
         // By address, then by what comes with it.
         if let (Way::Two(at, tail), Way::Two(other, other_tail)) = (left.way, right.way) {
             return Ok(Way::One(self.compare(op, (tail, at), (other_tail, other), false)));
@@ -826,11 +832,23 @@ impl<'a, T: Target> Pass<'a, T> {
             return Ok(value.way);
         }
         match (from.form, to.form, value.way) {
+            // What comes with it stays the same.
+            (Form::Pointer, Form::Pointer, Way::Memory(..)) if to.class == Class::Memory => return Ok(value.way),
+            (Form::Pointer, _, Way::Memory(..)) => {
+                let Way::Two(at, tail) = self.as_words(value)? else {
+                    return no(Refused::Cast);
+                };
+                if to.class == Class::Two {
+                    return Ok(Way::Two(at, tail));
+                }
+                let word = self.s.rows.of_ty(self.t, self.k.usize_)?;
+                return self.cast(Value { way: Way::One(at), row: Some(word) }, id);
+            }
             (Form::Pointer, Form::Pointer, Way::Two(at, length)) => {
-                return Ok(if to.class == Class::Two {
-                    Way::Two(at, length)
-                } else {
+                return Ok(if to.class == Class::One {
                     Way::One(at)
+                } else {
+                    self.from_words(at, length, id)
                 });
             }
             (Form::Pointer, Form::Pointer, _) if to.class == Class::Two => return no(Refused::Cast),

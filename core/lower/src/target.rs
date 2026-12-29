@@ -87,6 +87,8 @@ pub struct Known {
     /// A type of 16 bytes for the arguments of routines.
     pub wide: Ty,
     pub signed_wide: Ty,
+    /// `(usize, usize)`
+    pub two_words: Ty,
     /// By `Routine`.
     pub routines: [u32; Routine::COUNT],
     /// What a `SIZEOF` asks to know whether an instance has checks for overflow.

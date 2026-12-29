@@ -71,6 +71,27 @@ impl<T: Target> Pass<'_, T> {
                     self.read(Place { spot: Spot::At(at, 0), row: id }).way
                 }
             },
+            Const::Offset { of, way } => {
+                let row = self.row_of(*of)?;
+                // As if the value began at address 0. A field without content has a place, too.
+                let (mut at, mut offset, mut row) = (self.w.number(0), 0, row);
+                for (variant, field) in way {
+                    let of = *self.s.rows.row(row);
+                    let part = self.s.rows.field(self.t, row, *variant, *field)?;
+                    if of.laid {
+                        offset += part.offset;
+                    } else {
+                        let from = self.w.address(at, offset);
+                        (at, offset) = (self.w.one(Out::FIELD, of.ty, from, part.number), 0);
+                    }
+                    row = part.row;
+                }
+                Way::One(if self.w.known(at).is_some() {
+                    self.w.number(offset.into())
+                } else {
+                    self.w.address(at, offset)
+                })
+            }
             Const::Param(term) => {
                 let param = self.row_of(*term)?;
                 if let Form::Wide { .. } = row.form {

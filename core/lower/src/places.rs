@@ -230,10 +230,41 @@ impl<T: Target> Pass<'_, T> {
         let mask = self.w.one(Out::NOT, self.k.usize_, less, 0);
         self.w.two(Out::AND, self.k.usize_, above, mask)
     }
+    /// The two words of a pointer that lies there: see `Tail::Open`.
+    fn apart(&mut self, pointer: RowId, at: Ref, offset: u32) -> Way {
+        let ty = self.s.rows.row(pointer).ty;
+        let (words, word) = (self.w.new_memory(self.k.two_words), self.k.word_size());
+        let zero = self.w.number(0);
+        self.w.store(self.k.usize_, words, word, zero);
+        self.w.copy(ty, words, 0, at, offset);
+        let first = self.w.load(self.k.usize_, words, 0);
+        Way::Two(first, self.w.load(self.k.usize_, words, word))
+    }
+    /// A pointer as one word or two. That of a `Box` is where the box is.
+    pub fn as_words(&mut self, value: Value) -> Res<Way> {
+        let id = value.row()?;
+        Ok(match value.way {
+            Way::Memory(at, offset) if self.s.rows.row(id).form == Form::Pointer => self.apart(id, at, offset),
+            way => way,
+        })
+    }
+    /// These two words as a pointer of that row.
+    pub fn from_words(&mut self, at: Ref, tail: Ref, pointer: RowId) -> Way {
+        if self.s.rows.row(pointer).class != Class::Memory {
+            return Way::Two(at, tail);
+        }
+        let words = self.w.new_memory(self.k.two_words);
+        self.w.store(self.k.usize_, words, 0, at);
+        self.w.store(self.k.usize_, words, self.k.word_size(), tail);
+        Way::Memory(words, 0)
+    }
     /// What a pointer or box leads to.
     fn behind(&mut self, place: Place) -> Res<Place> {
         let row = self.s.rows.inner(self.t, place.row)?;
         let way = match (self.s.rows.row(place.row).form, place.spot) {
+            (Form::Box { offset, .. }, Spot::At(at, before)) if self.s.rows.row(row).tail == Tail::Open => {
+                Way::Memory(at, before + offset)
+            }
             (Form::Box { offset, wide }, Spot::At(at, before)) => {
                 let first = self.w.load(self.k.usize_, at, before + offset);
                 if wide {
@@ -244,6 +275,10 @@ impl<T: Target> Pass<'_, T> {
             }
             (Form::Pointer, _) => self.read(place).way,
             _ => return no(Refused::NoSuchPart),
+        };
+        let way = match way {
+            Way::Memory(at, offset) => self.apart(place.row, at, offset),
+            way => way,
         };
         let spot = match way {
             Way::One(at) => Spot::At(at, 0),

@@ -919,6 +919,82 @@ impl<W: Door> Check<'_, '_, W> {
         self.error(code, at);
         self.error_val()
     }
+    /// The arguments of `offset_of!`: a type, then fields and variants of enums with `.` between them.
+    pub fn offset_of(&mut self, close: u32) -> Val {
+        let of = self.read_ty();
+        self.expect(Kind::Comma);
+        let (mut ty, mut variant) = (of, None);
+        let mut way = Vec::new();
+        while self.at < close {
+            let (name, at) = (self.tok(), self.at);
+            self.next();
+            match name.kind {
+                // What a macro got comes in brackets of its own.
+                Kind::Dot | Kind::OpenNone | Kind::CloseNone | Kind::Comma => continue,
+                // `0.1` is one token.
+                Kind::Float | Kind::Int => {
+                    for index in self.sol.door.text(name.sym).split('.') {
+                        let index = index.parse().ok();
+                        match self.part_of(ty, &mut variant, at, |n, _| Some(n) == index) {
+                            Some(part) => {
+                                ty = part.1;
+                                way.extend(part.0)
+                            }
+                            None => return self.error_val(),
+                        }
+                    }
+                }
+                _ => match self.part_of(ty, &mut variant, at, |_, of| of == name.sym) {
+                    Some(part) => {
+                        ty = part.1;
+                        way.extend(part.0)
+                    }
+                    None => return self.error_val(),
+                },
+            }
+        }
+        let usize_ty = self.sol.ty.int(crate::types::IntTy::Usize);
+        let offset = self.constant(usize_ty, Const::Offset { of, way });
+        self.val(usize_ty, Is::Op(offset))
+    }
+    /// The part of a value of type `ty` that `is` picks by number and name: a field and its type, or first of all a
+    /// `variant`, for the field behind it.
+    fn part_of(
+        &mut self,
+        ty: Ty,
+        variant: &mut Option<u32>,
+        at: u32,
+        is: impl Fn(u32, Symbol) -> bool,
+    ) -> Option<(Option<(u32, u32)>, Ty)> {
+        let ty = self.settle_if_open(ty);
+        let found = match self.sol.ty.kind(ty) {
+            TyKind::Error => return None,
+            TyKind::Adt(adt, args) => {
+                let item = self.sol.adt(adt);
+                if item.is_enum && variant.is_none() {
+                    let n = item.variants.iter().position(|v| is(u32::MAX, v.name));
+                    *variant = n.map(|n| n as u32);
+                    n.map(|_| (None, ty))
+                } else {
+                    let of = variant.take().unwrap_or(0);
+                    let fields = &item.variants[of as usize].fields;
+                    let is_it = |f: &(usize, &Field)| is(f.0 as u32, f.1.name) && self.sol.door.is_visible(f.1.within);
+                    let found = fields.iter().enumerate().find(is_it);
+                    found.map(|(n, field)| (Some((of, n as u32)), self.sol.inst(field.ty.erased, args)))
+                }
+            }
+            TyKind::Tuple(tys) => {
+                let n = (0..tys.len).find(|n| is(*n, Symbol(0)));
+                n.map(|n| (Some((0, n)), self.sol.ty.item(tys, n)))
+            }
+            _ => None,
+        };
+        if found.is_none() {
+            self.error(Wrong::NoFieldOfType, at)
+        }
+        found
+    }
+
     fn auto_deref(&mut self, val: Val, fact: Option<ExprFact>, hold: Option<ScopeNo>) -> Option<Val> {
         // A raw pointer is never followed unasked.
         if matches!(self.sol.ty.kind(val.ty), TyKind::Ptr { .. }) {
