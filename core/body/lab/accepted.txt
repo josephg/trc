@@ -9,7 +9,7 @@
 # With step 6a some 1,000 bodies changed: what `ref` or a comparison borrows of a temporary that holds a constant is the constant itself, as in rustc, and
 # temporaries end by the rules of the edition. As many are right as before, and tests/lowering.py runs programs with them.
 # Then the places that panics name (`FnCode::at`), what a closure takes under raw pointers, texts and constants in patterns, and `(a, b) = ..`, which is a
-# pattern now, as in rustc. As many are right as before.
+# pattern now, as in rustc. As many are right as before. Where code is never reached, what `deref` and `index` lend is no instruction.
 bstr@1.12.1 29f598496957c489
 hashbrown@0.17.2 ce28c85df716253a
 serde_json@1.0.157 f84080c0715669ca
@@ -20,4 +20,4 @@ clap_builder@4.6.7 31e6ea662c59b048
 serde_core@1.0.230 cd5655ad554666c4
 regex_automata@0.4.19 d3482937f9b37f93
 syn@3.0.12 ba3654bdb75083fb
-tokio@1.54.1 433a15e20cecabb1
+tokio@1.54.1 568b5847209b9878

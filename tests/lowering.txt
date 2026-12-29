@@ -78,7 +78,7 @@ TryBlock = 13
 Unsize = 19
 Unsized = 5
 WideDiscriminant = 10
-taken = 15803
+taken = 15812
 COMPILE-FAIL tests/run/18_coercion_sites.rs
 COMPILE-FAIL tests/run/dyn_types_told.rs
 COMPILE-FAIL tests/run_bugs/bounds_nobody_meets.rs
@@ -130,7 +130,6 @@ COMPILE-FAIL tests/run_surface/64_trait_alias.rs
 COMPILE-FAIL tests/run_surface/68_opaque_of_item.rs
 COMPILE-FAIL tests/run_surface/72_no_implicit_prelude.rs
 COMPILE-FAIL tests/run_surface/84_block_place.rs
-COMPILE-FAIL tests/run_surface/94_method_of_never.rs
 COMPILE-FAIL tests/run_surface/arguments_before_an_equals_sign.rs
 COMPILE-FAIL tests/run_surface/assoc_bounds.rs
 COMPILE-FAIL tests/run_surface/block_inner_attr.rs
