@@ -230,6 +230,7 @@ impl Target for Asked<'_, '_> {
             const_param_words: [crate::ceval::CPAR_LO.bits(), crate::ceval::CPAR_HI.bits()],
             wide: out(t::U128),
             signed_wide: out(t::I128),
+            two_words: out(self.fx.g.intern_tuple(&[t::USIZE, t::USIZE])),
             routines: std::array::from_fn(|n| FRT.nth(ROUTINES[n].1).bits()),
             asks_overflow: crate::builtin::intr::OFLOW as u32,
             asks_size: crate::builtin::intr::SIZE as u32,
@@ -336,7 +337,9 @@ impl Target for Asked<'_, '_> {
             _ => Passing::ByAddress,
         };
         let scalar = if class == Class::One { fx.kind(ty) } else { 0 };
-        let tail = if !g.no_size(ty) {
+        let tail = if fx.wide && fx.open_base(ty) {
+            Tail::Open
+        } else if !g.no_size(ty) {
             Tail::Sized
         } else if g.tail(ty) == crate::layouts::DYN_TAIL {
             Tail::Object
