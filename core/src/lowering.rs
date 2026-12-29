@@ -46,6 +46,8 @@ pub enum NotTaken {
     MacroOfModule,
     /// It has an error. Today's reader finds the words for it.
     Wrong(lc::Error),
+    /// The borrow checker refuses it, at this place and in these words. Today's reader may have better ones.
+    Borrows(u32, String),
 }
 /// Who has read the body that is in `Fx::b`.
 #[derive(Clone, PartialEq, Debug)]
@@ -76,7 +78,7 @@ impl Tally {
             ReadBy::Instead(NotTaken::Refused(why, _)) => format!("{why:?}"),
             ReadBy::Instead(NotTaken::Lacks(what)) => format!("{what:?}"),
             ReadBy::Instead(NotTaken::NotShown(why)) => format!("{why:?}"),
-            ReadBy::Instead(NotTaken::Wrong(_)) => "Wrong".into(),
+            ReadBy::Instead(NotTaken::Wrong(_) | NotTaken::Borrows(..)) => "Wrong".into(),
             ReadBy::Instead(why) => format!("{why:?}"),
         };
         *self.0.lock().unwrap().entry(name).or_default() += 1;
@@ -121,6 +123,7 @@ impl<'g> Fx<'g> {
         let mut core = self.core.take().unwrap_or_else(|| {
             let mut reader = derust_body::Worker::new(g);
             reader.note_nothing();
+            reader.tell(derust_body::told::Tells::Scopes);
             Box::new(Core {
                 reader,
                 lowerer: Lowerer::default(),
@@ -138,6 +141,10 @@ impl<'g> Fx<'g> {
         };
         let done = read.and_then(|()| {
             core.code = core.reader.take_code(std::mem::take(&mut core.code));
+            if let Some(fault) = derust_borrows::check_at(g, &core.code, |n| core.reader.place(n)).first() {
+                let words = derust_borrows::words::words(g, &crate::door::survey::Called(g), &core.code, fault);
+                return Err(NotTaken::Borrows(fault.at, words));
+            }
             let before = (self.opqs, self.gener);
             let mut own;
             let lowerer = if fun.np == 0 {
@@ -224,9 +231,14 @@ impl<'g> Fx<'g> {
         in_body(&self.b) || self.pclos.iter().any(|closure| in_body(&closure.body))
     }
     /// An error that only the new reader has found: it stands, in plain words.
-    #[cold]
-    pub(super) fn only_core_refuses(&self, error: lc::Error) -> ! {
-        fail(error.at, format!("this is no valid Rust: {:?}", error.wrong))
+    pub(super) fn only_core_refuses(&mut self) {
+        match std::mem::replace(&mut self.read_by, ReadBy::Today) {
+            ReadBy::Instead(NotTaken::Wrong(error)) => {
+                fail(error.at, format!("this is no valid Rust: {:?}", error.wrong))
+            }
+            ReadBy::Instead(NotTaken::Borrows(at, words)) => fail(at, words),
+            by => self.read_by = by,
+        }
     }
 }
 
