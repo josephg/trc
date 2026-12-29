@@ -95,7 +95,7 @@ impl NotTaken {
 }
 /// Unstable features whose rules are only in today's reader. std has them on for a few of its bodies, and all the
 /// others must be read.
-const UNKNOWN_FEATURES: [&str; 9] = [
+const UNKNOWN_FEATURES: [&str; 8] = [
     "arbitrary_self_types_pointers",
     "extern_types",
     "sized_hierarchy",
@@ -104,7 +104,6 @@ const UNKNOWN_FEATURES: [&str; 9] = [
     "transmutability",
     "trivial_clone",
     "try_as_dyn",
-    "type_alias_impl_trait",
 ];
 
 /// What the new way keeps from one body to the next.
