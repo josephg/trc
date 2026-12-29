@@ -23,7 +23,6 @@ use crate::{
     env::Envs,
     heads::Head,
     ids::*,
-    items::Scheme,
     known::*,
     readers::{Part, Reader, Readers},
     reads::{Read, ReadKind},
@@ -32,6 +31,7 @@ use crate::{
     terms::Terms,
     trial::{Mistake, Trial},
 };
+use derust_holding::{holds, Holds};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -39,6 +39,8 @@ use std::sync::atomic::Ordering::Relaxed;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Held {
     Term(Term),
+    /// The same because somebody has read what is noted with it.
+    Mark(Term),
     Text(TextId),
     Env(EnvId),
     /// By the number of its table.
@@ -75,11 +77,19 @@ impl Uses {
 
 /// What an answer was before an edit.
 enum Old {
-    Whole(Made),
+    /// With what it said about lifetimes, which it holds itself now.
+    Whole(Made, Option<Box<OfLifetimes>>),
     /// Only what it says about lifetimes may have changed.
     Lifetimes(Box<OfLifetimes>),
     /// Nobody outside wants it, but another old answer has read it.
     Unwanted,
+}
+holds! { impl<T: From<Held>> Holds<T> for enum Old { Whole(made, lifetimes), Lifetimes(found), Unwanted } }
+impl Old {
+    fn whole(mut made: Made) -> Old {
+        let lifetimes = made.lifetimes.take();
+        Old::Whole(made, lifetimes)
+    }
 }
 
 type Slot = (usize, AnswerId);
@@ -120,65 +130,6 @@ pub struct Sizes {
     pub answers: [usize; Known::TABLES],
 }
 
-fn parts_of_reads(reads: &[Read], f: &mut impl FnMut(Held)) {
-    for read in reads {
-        if let Some(held) = read.holds() {
-            f(held);
-        }
-    }
-}
-impl Read {
-    /// What has to stay as long as somebody has read this: else its number would come to mean something else, and an
-    /// edit of the new one would not find the reader.
-    pub fn holds(self) -> Option<Held> {
-        match self.kind() {
-            ReadKind::Mark => Some(Held::Term(Term::from_bits(self.number()))),
-            ReadKind::Answer => {
-                let (table, id) = self.place_of_answer();
-                Some(Held::Answer(table, id))
-            }
-            ReadKind::Lifetimes => {
-                let (table, id) = self.place_of_answer();
-                Some(Held::Lifetimes(table, id))
-            }
-            _ => None,
-        }
-    }
-}
-fn parts_of_made(made: &Made, f: &mut impl FnMut(Held)) {
-    made.found.value.into_iter().for_each(|value| f(Held::Term(value)));
-    parts_of_reads(&made.reads, f);
-}
-fn parts_of_lifetimes(found: &OfLifetimes, f: &mut impl FnMut(Held)) {
-    found
-        .rules
-        .iter()
-        .for_each(|rule| rule.each_term(&mut |term| f(Held::Term(term))));
-    parts_of_reads(&found.reads, f);
-}
-fn parts_of_old(old: &Old, f: &mut impl FnMut(Held)) {
-    match old {
-        Old::Whole(made) => {
-            parts_of_made(made, f);
-            if let Some(found) = made.lifetimes.get() {
-                parts_of_lifetimes(found, f);
-            }
-        }
-        Old::Lifetimes(found) => parts_of_lifetimes(found, f),
-        Old::Unwanted => {}
-    }
-}
-fn parts_of_term(kind: Kind, children: &[Term], f: &mut impl FnMut(Held)) {
-    kind.text().into_iter().for_each(|text| f(Held::Text(text)));
-    children.iter().for_each(|&child| f(Held::Term(child)));
-}
-fn parts_of_bounds(bounds: &[Scheme], f: &mut impl FnMut(Held)) {
-    for &Scheme { erased, written } in bounds {
-        f(Held::Term(erased));
-        f(Held::Term(written));
-    }
-}
-
 fn grow<X: Clone + Default>(all: &mut Vec<X>, len: usize) {
     if all.len() < len {
         all.resize(len, X::default());
@@ -187,7 +138,7 @@ fn grow<X: Clone + Default>(all: &mut Vec<X>, len: usize) {
 impl Edits {
     fn hold(&mut self, what: Held) {
         match what {
-            Held::Term(t) => self.terms[t.place()] += 1,
+            Held::Term(t) | Held::Mark(t) => self.terms[t.place()] += 1,
             Held::Text(id) => self.texts[id.0 as usize] += 1,
             Held::Env(id) => self.envs[id.0 as usize] += 1,
             Held::Answer(table, id) => self.answers[table][id.0 as usize].inner += 1,
@@ -201,7 +152,7 @@ impl Edits {
     /// Whether that was the last one.
     fn let_go(&mut self, what: Held) -> bool {
         let count = match what {
-            Held::Term(t) => &mut self.terms[t.place()],
+            Held::Term(t) | Held::Mark(t) => &mut self.terms[t.place()],
             Held::Text(id) => &mut self.texts[id.0 as usize],
             Held::Env(id) => &mut self.envs[id.0 as usize],
             Held::Answer(table, id) => {
@@ -216,7 +167,7 @@ impl Edits {
     }
     fn is_unused(&self, what: Held) -> bool {
         match what {
-            Held::Term(t) => self.terms[t.place()] == 0,
+            Held::Term(t) | Held::Mark(t) => self.terms[t.place()] == 0,
             Held::Text(id) => self.texts[id.0 as usize] == 0,
             Held::Env(id) => self.envs[id.0 as usize] == 0,
             Held::Answer(table, id) => self.answers[table][id.0 as usize] == Uses::default(),
@@ -277,54 +228,62 @@ impl Tables {
     }
 
     // ---- counts
+    /// For somebody outside.
     pub fn hold(&mut self, what: Held) {
+        if self.is_forgotten(what) {
+            return;
+        }
         let edits = self.edits.as_mut().expect("counted once there are edits");
         match what {
-            Held::Answer(table, id) => edits.answers[table][id.0 as usize].outer += 1,
-            _ => edits.hold(what),
+            Held::Term(term) | Held::Mark(term) => self.terms.check(term),
+            Held::Answer(table, id) => {
+                edits.answers[table][id.0 as usize].outer += 1;
+                return;
+            }
+            Held::Lifetimes(table, id) => edits.answers[table][id.0 as usize].outer_lifetimes += 1,
+            Held::Text(_) | Held::Env(_) => {}
         }
+        edits.hold(what);
     }
     pub fn release(&mut self, what: Held) {
+        if self.is_forgotten(what) {
+            return;
+        }
         let edits = self.edits.as_mut().expect("counted once there are edits");
         let is_last = match what {
+            Held::Term(term) | Held::Mark(term) => {
+                self.terms.check(term);
+                edits.let_go(what)
+            }
             Held::Answer(table, id) => {
                 let uses = &mut edits.answers[table][id.0 as usize];
                 uses.outer = uses.outer.checked_sub(1).expect("an answer is released more often than held");
                 *uses == Uses::default()
             }
-            _ => edits.let_go(what),
+            Held::Lifetimes(table, id) => {
+                edits.answers[table][id.0 as usize].outer_lifetimes -= 1;
+                edits.let_go(what)
+            }
+            Held::Text(_) | Held::Env(_) => edits.let_go(what),
         };
         if is_last {
             self.free(vec![what]);
         }
     }
-    /// For who has read this.
-    pub fn hold_read(&mut self, read: Read) {
-        let Some(held) = read.holds().filter(|_| !self.trial.has(Mistake::NotHeld(read.kind()))) else {
-            return;
-        };
-        self.hold(held);
-        if let Held::Lifetimes(table, id) = held {
-            self.edits.as_mut().expect("asked above").answers[table][id.0 as usize].outer_lifetimes += 1;
-        }
+    /// All that this holds.
+    pub fn hold_all(&mut self, by: &impl Holds<Held>) {
+        by.each_held(&mut |what| self.hold(what));
     }
-    pub fn release_read(&mut self, read: Read) {
-        let Some(held) = read.holds().filter(|_| !self.trial.has(Mistake::NotHeld(read.kind()))) else {
-            return;
-        };
-        if let Held::Lifetimes(table, id) = held {
-            let edits = self.edits.as_mut().expect("counted once there are edits");
-            edits.answers[table][id.0 as usize].outer_lifetimes -= 1;
-        }
-        self.release(held);
+    pub fn release_all(&mut self, by: &impl Holds<Held>) {
+        by.each_held(&mut |what| self.release(what));
     }
-    pub fn hold_scheme(&mut self, scheme: Scheme) {
-        self.hold(Held::Term(scheme.erased));
-        self.hold(Held::Term(scheme.written));
-    }
-    pub fn release_scheme(&mut self, scheme: Scheme) {
-        self.release(Held::Term(scheme.erased));
-        self.release(Held::Term(scheme.written));
+    fn is_forgotten(&self, what: Held) -> bool {
+        self.trial.has(Mistake::NotHeld(match what {
+            Held::Mark(_) => ReadKind::Mark,
+            Held::Answer(..) => ReadKind::Answer,
+            Held::Lifetimes(..) => ReadKind::Lifetimes,
+            Held::Term(_) | Held::Text(_) | Held::Env(_) => return false,
+        }))
     }
     /// Gives up what nobody holds, and what was only held by it.
     fn free(&mut self, mut todo: Vec<Held>) {
@@ -333,30 +292,21 @@ impl Tables {
             let mut parts = vec![];
             let mut add = |part| parts.push(part);
             match what {
-                Held::Term(term) => {
-                    let (kind, children) = self.terms.take(term, self.trial);
-                    parts_of_term(kind, &children, &mut add);
-                }
+                Held::Term(term) | Held::Mark(term) => self.terms.take(term, self.trial).each_held(&mut add),
                 Held::Text(id) => self.terms.take_text(id),
-                Held::Env(id) => parts_of_bounds(&self.envs.take(id, self.trial), &mut add),
+                Held::Env(id) => self.envs.take(id, self.trial).into_iter().for_each(add),
                 Held::Answer(table, id) => {
-                    let (goal, env, made) = self.known[table].take(&self.terms, id, self.trial);
-                    if let Some(made) = made {
-                        parts_of_old(&Old::Whole(made), &mut add);
-                    }
-                    if let Some(old) = edits.old.remove(&(table, id)) {
-                        parts_of_old(&old, &mut add);
-                    }
-                    add(Held::Term(goal));
-                    add(Held::Env(env));
+                    // Nobody holds what it says about lifetimes, or that would hold the answer.
+                    let answer = self.known[table].take(&self.terms, id, self.trial);
+                    let lifetimes = answer.made().and_then(|made| made.lifetimes.get());
+                    lifetimes.into_iter().for_each(|found| found.each_held(&mut add));
+                    edits.old.remove(&(table, id)).each_held(&mut add);
+                    answer.each_held(&mut add);
                 }
                 Held::Lifetimes(table, id) => {
-                    if let Some(found) = self.known[table].take_lifetimes(id) {
-                        parts_of_lifetimes(&found, &mut add);
-                    }
+                    self.known[table].take_lifetimes(id).each_held(&mut add);
                     if matches!(edits.old.get(&(table, id)), Some(Old::Lifetimes(_))) {
-                        let old = edits.old.remove(&(table, id)).expect("seen above");
-                        parts_of_old(&old, &mut add);
+                        edits.old.remove(&(table, id)).each_held(&mut add);
                     }
                     add(Held::Answer(table, id));
                 }
@@ -373,7 +323,7 @@ impl Tables {
         };
         let edits = self.edits.as_mut().expect("counted once there are edits");
         let mut gone = vec![];
-        parts_of_lifetimes(&found, &mut |part| gone.push(part));
+        found.each_held(&mut |part| gone.push(part));
         gone.retain(|&part| edits.let_go(part));
         self.free(gone);
     }
@@ -391,12 +341,11 @@ impl Tables {
         // First all that is new holds its parts.
         edits.unswept.extend(self.terms.take_new_texts().into_iter().map(Held::Text));
         for term in self.terms.take_new() {
-            let node = self.terms.node(term);
-            parts_of_term(node.kind, &node.children, &mut |part| edits.hold(part));
+            self.terms.node(term).each_held(&mut |part| edits.hold(part));
             edits.unswept.push(Held::Term(term));
         }
         for id in self.envs.take_new() {
-            parts_of_bounds(self.envs.get(id).clauses(), &mut |part| edits.hold(part));
+            self.envs.get(id).each_held(&mut |part| edits.hold(part));
             edits.unswept.push(Held::Env(id));
         }
         let terms = Terms::new(&self.terms);
@@ -407,10 +356,8 @@ impl Tables {
             let (new, new_lifetimes) = known.take_new();
             for id in new {
                 let answer = known.get(id);
-                edits.hold(Held::Term(answer.goal));
-                edits.hold(Held::Env(answer.env));
-                if let Some(made) = answer.made() {
-                    parts_of_made(made, &mut |part| edits.hold(part));
+                answer.each_held(&mut |part| edits.hold(part));
+                if answer.made().is_some() {
                     index(&terms, table, id, answer, &mut entries);
                 }
                 edits.unswept.push(Held::Answer(table, id));
@@ -418,13 +365,13 @@ impl Tables {
             with_lifetimes.extend(new_lifetimes.into_iter().map(|id| (table, id)));
         }
         for (&(table, id), old) in &edits.old {
-            if matches!(old, Old::Whole(_) | Old::Unwanted) && self.known[table].get(id).made().is_some() {
+            if matches!(old, Old::Whole(..) | Old::Unwanted) && self.known[table].get(id).made().is_some() {
                 refilled.push((table, id));
             }
         }
         for &(table, id) in &refilled {
             let answer = self.known[table].get(id);
-            parts_of_made(answer.made().expect("made again"), &mut |part| edits.hold(part));
+            answer.made().expect("made again").each_held(&mut |part| edits.hold(part));
             index(&terms, table, id, answer, &mut entries);
         }
         for &(table, id) in &with_lifetimes {
@@ -432,7 +379,7 @@ impl Tables {
             let Some(found) = self.known[table].get(id).made().and_then(|made| made.lifetimes.get()) else {
                 continue;
             };
-            parts_of_lifetimes(found, &mut |part| edits.hold(part));
+            found.each_held(&mut |part| edits.hold(part));
             edits.unswept.push(Held::Lifetimes(table, id));
             let reader = Reader { table: table as u8, id, part: Part::Lifetimes };
             entries.extend(found.reads.iter().map(|&read| (read, reader)));
@@ -456,18 +403,18 @@ impl Tables {
         let mut gone = vec![];
         let edits = self.edits.as_mut().expect("asked above");
         for slot in refilled {
-            let Some(Old::Whole(old)) = edits.old.remove(&slot) else {
+            let Some(Old::Whole(old, lifetimes)) = edits.old.remove(&slot) else {
                 continue;
             };
             let now = self.known[slot.0].get(slot.1).found().expect("made again");
             if !is_same(&old.found, &now) {
                 edits.changed.push(Read::answer(slot.0, slot.1));
             }
-            parts_of_made(&old, &mut |part| gone.push(part));
+            old.each_held(&mut |part| gone.push(part));
             let uses = edits.answers[slot.0][slot.1 .0 as usize];
-            match old.lifetimes.into_inner() {
+            match lifetimes {
                 Some(lifetimes) if uses.lifetimes > 0 => drop(edits.old.insert(slot, Old::Lifetimes(lifetimes))),
-                Some(lifetimes) => parts_of_lifetimes(&lifetimes, &mut |part| gone.push(part)),
+                Some(lifetimes) => lifetimes.each_held(&mut |part| gone.push(part)),
                 None => {}
             }
         }
@@ -485,7 +432,7 @@ impl Tables {
             if old.rules != now.rules {
                 edits.changed.push(Read::lifetimes(slot.0, slot.1));
             }
-            parts_of_lifetimes(&old, &mut |part| gone.push(part));
+            old.each_held(&mut |part| gone.push(part));
         }
         gone.retain(|&part| edits.let_go(part));
         self.free(gone);
@@ -508,7 +455,7 @@ impl Tables {
         };
         for what in std::mem::take(&mut edits.unswept) {
             let is_there = match what {
-                Held::Term(term) => self.terms.find_node(term).is_some(),
+                Held::Term(term) | Held::Mark(term) => self.terms.find_node(term).is_some(),
                 Held::Text(id) => self.terms.has_text(id),
                 Held::Env(id) => self.envs.find(id).is_some(),
                 Held::Answer(table, id) => self.known[table].find_answer(id).is_some(),
@@ -661,7 +608,7 @@ impl Tables {
         for (term, node) in self.terms.iter() {
             if node.marks.load(Relaxed) != 0 && look(&self.terms, term, &is_changed, &mut seen) {
                 node.marks.store(0, Relaxed);
-                changed.push(Read::of(ReadKind::Mark, term.bits()));
+                changed.push(Read::mark(term));
             }
         }
         if !self.trial.has(Mistake::MarksUnread) {
@@ -707,14 +654,19 @@ impl Tables {
                 continue;
             }
             let Some(old) = edits.old.remove(&slot) else { continue };
-            parts_of_old(&old, &mut |held| {
+            old.each_held(&mut |held| {
                 if let Held::Answer(table, id) | Held::Lifetimes(table, id) = held {
                     todo.push((table, id));
                 }
             });
             let known = &mut self.known[slot.0];
             match old {
-                Old::Whole(made) => known.restore(&self.terms, slot.1, made),
+                Old::Whole(made, lifetimes) => {
+                    if let Some(lifetimes) = lifetimes {
+                        let _ = made.lifetimes.set(lifetimes);
+                    }
+                    known.restore(&self.terms, slot.1, made)
+                }
                 // Somebody has asked again, but not for the lifetimes.
                 Old::Lifetimes(found) => known.restore_lifetimes(slot.1, found),
                 Old::Unwanted => {}
@@ -729,7 +681,7 @@ impl Tables {
             let edits = self.edits.as_mut().expect("readers are known once there are edits");
             let was = edits.old.remove(&slot);
             let old = match (part, was) {
-                (Part::Lifetimes, was @ Some(Old::Whole(_) | Old::Unwanted)) => was,
+                (Part::Lifetimes, was @ Some(Old::Whole(..) | Old::Unwanted)) => was,
                 (Part::Lifetimes, was) => {
                     let lifetimes = known.take_lifetimes(id);
                     if lifetimes.is_some() {
@@ -753,7 +705,7 @@ impl Tables {
                         if let Some(Old::Lifetimes(older)) = was {
                             let _ = made.lifetimes.set(older);
                         }
-                        Some(Old::Whole(made))
+                        Some(Old::whole(made))
                     }
                 },
             };
@@ -803,7 +755,7 @@ impl Tables {
     /// For measurements: all that were emptied, whether somebody wants them or not.
     pub fn all_emptied(&self) -> Vec<Wanted> {
         let edits = self.edits.as_ref().expect("counted once there are edits");
-        let whole = edits.old.iter().filter(|(_, old)| matches!(old, Old::Whole(_)));
+        let whole = edits.old.iter().filter(|(_, old)| matches!(old, Old::Whole(..)));
         let wanted = whole.map(|(&(table, id), _)| {
             let Answer { goal, env, .. } = *self.known[table].get(id);
             Wanted { table, id, goal, env, lifetimes: false }
@@ -825,12 +777,12 @@ impl Tables {
             let uses = edits.answers[slot.0][slot.1 .0 as usize];
             let is_wanted = edits.doubtful.contains(&slot)
                 || match old {
-                    Old::Whole(_) => uses.is_wanted(),
+                    Old::Whole(..) => uses.is_wanted(),
                     Old::Lifetimes(_) => uses.outer_lifetimes > 0,
                     Old::Unwanted => true,
                 };
             if !is_wanted {
-                parts_of_old(old, &mut |part| gone.push(part));
+                old.each_held(&mut |part| gone.push(part));
                 *old = Old::Unwanted;
             }
         }
@@ -876,14 +828,14 @@ impl Tables {
             let mut add = |part| todo.push(part);
             match what {
                 Held::Answer(table, id) => {
-                    parts_of_made(self.known[table].get(id).made().expect("looked at before"), &mut add);
+                    self.known[table].get(id).made().expect("looked at before").each_held(&mut add);
                 }
                 Held::Lifetimes(table, id) => {
                     let made = self.known[table].get(id).made().expect("looked at before");
                     let Some(found) = made.lifetimes.get() else {
                         return Err(format!("somebody has read the lifetimes of {id:?}, and they are not there"));
                     };
-                    parts_of_lifetimes(found, &mut add);
+                    found.each_held(&mut add);
                     add(Held::Answer(table, id));
                 }
                 _ => {}
@@ -904,7 +856,7 @@ impl Tables {
     }
     /// For tests: the goals of the answers that hold a term because of what they have read.
     pub fn readers_of_mark(&self, term: Term) -> Vec<Term> {
-        let read = Read::of(ReadKind::Mark, term.bits());
+        let read = Read::mark(term);
         let all = self.known.iter().flat_map(|known| known.iter());
         all.filter(|(_, answer)| answer.noted_reads().contains(&read))
             .map(|(_, answer)| answer.goal)
@@ -938,8 +890,8 @@ impl Tables {
 
     // ---- looking at everything from scratch
     /// Counts again who holds what, and looks whether all that only know each other are right. `outside`: all that was
-    /// said by `hold`, and `reads` all by `hold_read`. Slow. Says what is wrong.
-    pub fn check(&self, outside: &[Held], reads: &[Read]) -> Result<(), String> {
+    /// said by `hold`. Slow. Says what is wrong.
+    pub fn check(&self, outside: &[Held]) -> Result<(), String> {
         let Some(edits) = &self.edits else {
             return Ok(());
         };
@@ -957,18 +909,11 @@ impl Tables {
         for &what in outside {
             match what {
                 Held::Answer(table, id) => again.answers[table][id.0 as usize].outer += 1,
-                _ => again.hold(what),
-            }
-        }
-        for &read in reads {
-            match read.holds() {
-                Some(Held::Answer(table, id)) => again.answers[table][id.0 as usize].outer += 1,
-                Some(held @ Held::Lifetimes(table, id)) => {
-                    again.hold(held);
+                Held::Lifetimes(table, id) => {
+                    again.hold(what);
                     again.answers[table][id.0 as usize].outer_lifetimes += 1;
                 }
-                Some(held) => again.hold(held),
-                None => {}
+                _ => again.hold(what),
             }
         }
         for (_, node) in self.terms.iter() {
@@ -977,22 +922,21 @@ impl Tables {
                     return Err(format!("a term of the kind {:?} has a child that is gone", node.kind));
                 }
             }
-            parts_of_term(node.kind, &node.children, &mut |part| again.hold(part));
+            node.each_held(&mut |part| again.hold(part));
         }
         for (_, env) in self.envs.iter() {
-            parts_of_bounds(env.clauses(), &mut |part| again.hold(part));
+            env.each_held(&mut |part| again.hold(part));
         }
         for (table, known) in self.known.iter().enumerate() {
             for (id, answer) in known.iter() {
-                again.hold(Held::Term(answer.goal));
-                again.hold(Held::Env(answer.env));
+                answer.each_held(&mut |part| again.hold(part));
                 match answer.made() {
                     None => return Err(format!("the answer {id:?} in table {table} is held and empty")),
                     Some(made) => {
-                        parts_of_made(made, &mut |part| again.hold(part));
-                        if let Some(found) = made.lifetimes.get() {
-                            parts_of_lifetimes(found, &mut |part| again.hold(part));
-                        }
+                        let lifetimes = made.lifetimes.get();
+                        lifetimes
+                            .into_iter()
+                            .for_each(|found| found.each_held(&mut |part| again.hold(part)));
                     }
                 }
                 if known.find(self.terms.node(answer.goal), answer.goal, answer.env) != Some(id) {
@@ -1020,7 +964,7 @@ impl Tables {
             }
             Ok(())
         }
-        compare("term", &edits.terms, &again.terms, |i| self.terms.find_node(Term::from_bits(i)).is_some())?;
+        compare("term", &edits.terms, &again.terms, |i| self.terms.nth(i).is_some())?;
         compare("text", &edits.texts, &again.texts, |i| self.terms.has_text(TextId(i)))?;
         compare("set of bounds", &edits.envs, &again.envs, |i| self.envs.find(EnvId(i)).is_some())?;
         for (table, known) in self.known.iter().enumerate() {
@@ -1061,4 +1005,44 @@ fn index(terms: &Terms, table: usize, id: AnswerId, answer: &Answer, entries: &m
     let implied = implied_by(terms, answer.goal).into_iter().flatten().filter(is_listed);
     let made = answer.made().into_iter().flat_map(|made| made.reads.iter().copied());
     entries.extend(implied.chain(made).map(|read| (read, reader)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A term that nobody holds goes, and its number is given to the next one.
+    fn number_given_twice() -> (Tables, Term, Term) {
+        let mut tables = Tables::new(None);
+        tables.begin_edits();
+        let slice_of = |tables: &Tables, of| tables.terms.make(Kind::Slice, &[tables.terms.primitive(of)]);
+        let old = slice_of(&tables, Primitive::U8);
+        tables.sweep(true);
+        let new = slice_of(&tables, Primitive::U16);
+        assert_eq!(old.number(), new.number());
+        (tables, old, new)
+    }
+    #[test]
+    fn a_new_term_under_an_old_number() {
+        let (mut tables, _, new) = number_given_twice();
+        tables.absorb();
+        tables.hold_all(&[new]);
+        tables.sweep(true);
+        assert_eq!(tables.check(&[Held::Term(new)]), Ok(()));
+        tables.release_all(&[new]);
+        assert_eq!(tables.check(&[]), Ok(()));
+    }
+    #[test]
+    #[should_panic(expected = "a number that means something else by now")]
+    fn an_old_term_is_found() {
+        let (tables, old, _) = number_given_twice();
+        tables.terms.kind(old);
+    }
+    #[test]
+    #[should_panic(expected = "a number that means something else by now")]
+    fn nobody_holds_an_old_term() {
+        let (mut tables, old, _) = number_given_twice();
+        tables.absorb();
+        tables.hold_all(&[old]);
+    }
 }

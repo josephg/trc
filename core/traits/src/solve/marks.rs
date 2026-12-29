@@ -72,7 +72,7 @@ impl<'w, I: Items> Asker<'w, I> {
             return;
         }
         if !term.is_local() {
-            return self.items.note(Read::of(ReadKind::Mark, term.bits()));
+            return self.items.note(Read::mark(term));
         }
         // The number of a type with variables means nothing outside of the body.
         match self.terms.kind(term) {

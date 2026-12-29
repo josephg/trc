@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""On leaf, through the queue: builds the reader of bodies from this work tree and judges it.
+"""Builds the reader of bodies from this work tree and judges it: q test --data bodies -- core/body/lab/judge.py
 
     judge.py                the 11 crates against rustc's facts, whether `derust-borrows` finds nothing wrong in them and in std, and whether the instructions are those of accepted.txt, also without
                             notes and with all that is told to a borrow checker
     judge.py --quick        the same for three small crates
     judge.py --count        also the instructions of the processor for each body, beside those of the build NAME (--beside NAME)
     judge.py --asserts      with the checks of the reader's own state turned on
-    judge.py --accept       also keeps the instructions, and prints their hashes for accepted.txt
-    judge.py --keep NAME    keeps the build under this name
+    judge.py --accept       also leaves the instructions in kept/accepted, for q test --keep bodies-accepted=kept/accepted, and prints their hashes
+                            for accepted.txt
+    judge.py --keep NAME    leaves the build in kept/NAME; with q test --keep reader-NAME=kept/NAME it is on the Mac, for --beside and two_builds.sh
 
-The lab is designs/joined-tuned. What it said and wrote lies in /scratch/derust/tuned. What rustc says of the crates comes from `dump.sh`;
-the lab's own data, in /scratch/derust/joined/out, are older and stay as they are.
+The lab is designs/joined-tuned. What it said and wrote is in `lab` of the data `bodies` (q data), what rustc says of the crates in `crates` and `std`,
+from `dump.sh`.
 """
 import argparse
 import collections
@@ -24,10 +25,11 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(os.path.dirname(HERE))
-DATA = "/scratch/derust/core-body/data-2/crates/out"
-LAB = "/scratch/derust/tuned"
+ALL = os.environ.get("DATA", "/no-data")  # by the queue
+DATA = f"{ALL}/bodies/crates/out"
+LAB = f"{ALL}/bodies/lab"
 LAB_BUILD = "s13"
-OUT = "/scratch/derust/core-body"
+OUT = os.path.abspath("kept")
 CRATES = """bstr@1.12.1 hashbrown@0.17.2 serde_json@1.0.157 itertools@0.15.0 time@0.3.55 rayon@1.12.0 clap_builder@4.6.7 serde_core@1.0.230
 regex_automata@0.4.19 syn@3.0.12 tokio@1.54.1""".split()
 QUICK = ["bstr@1.12.1", "hashbrown@0.17.2", "serde_json@1.0.157"]
@@ -40,7 +42,7 @@ BODIES, RIGHT = 22_463, 22_062
 SPOILT = 513
 # rustc takes all bodies of these crates and of core, alloc and std. So many the reader calls wrong, which it must never do: what it can't read is
 # `missing`. This number may only fall.
-TAKEN = {DATA: CRATES, f"{OUT}/data-2/std/out": ["core@0.0.0", "alloc@0.0.0", "std@0.0.0"]}
+TAKEN = {DATA: CRATES, f"{ALL}/bodies/std/out": ["core@0.0.0", "alloc@0.0.0", "std@0.0.0"]}
 CALLED_WRONG = 0
 # Of the same crates: bodies with something that rustc's facts can't say here, as `asm!`, or that a scope of this lab can't: 8 of them have one
 # name for two things, each in a block of its own.
@@ -140,8 +142,8 @@ def judge(binary, crate, accept):
     text = "\n".join(code) + "\n"
     digest, wanted = hashlib.sha256(text.encode()).hexdigest()[:16], accepted().get(crate)
     if digest != wanted:
-        # Which they are is told only where the accepted ones were made.
-        path = f"{OUT}/accepted/{wanted}"
+        # Which they are is told only with the accepted ones: q test --data bodies,bodies-accepted
+        path = f"{ALL}/bodies-accepted/{wanted}"
         old = read(path).splitlines() if os.path.exists(path) else []
         changed = [f"code: {ours}\n    was {was}" for ours, was in zip(code, old) if ours != was]
         differ += changed or [f"code: all of {crate} together is {digest}, accepted was {wanted}"]
@@ -204,14 +206,14 @@ def main():
     crates = QUICK if args.quick else CRATES
     lacking = [x for x in (DATA, *TAKEN, f"{LAB}/said/{LAB_BUILD}", f"{LAB}/code/{LAB_BUILD}") if not os.path.isdir(x)]
     if lacking:
-        print(f"NOT RUN: {', '.join(lacking)}: not on this machine, but on leaf")
+        print(f"NOT RUN: {', '.join(lacking)}: it needs q test --data bodies")
         return 0
     files, digest = sources()
     print(f"built from {CORE}: {files} files, hash {digest}")
     binary = build(args.asserts)
     if args.keep:
-        os.makedirs(f"{OUT}/bin", exist_ok=True)
-        shutil.copy2(binary, f"{OUT}/bin/{args.keep}")
+        os.makedirs(OUT, exist_ok=True)
+        shutil.copy2(binary, f"{OUT}/{args.keep}")
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(lambda x: judge(binary, x, args.accept), crates))
     bodies, right, missed, written, differ, digests, flags, nodes = 0, 0, 0, 0, [], {}, 0, 0
@@ -239,7 +241,7 @@ def main():
     own_is_right = own_crate(binary)
     if args.count:
         for crate in ("serde_json@1.0.157", "regex_automata@0.4.19", "syn@3.0.12", "rayon@1.12.0", "clap_builder@4.6.7"):
-            old = count(f"{OUT}/bin/{args.beside}", crate)
+            old = count(f"{ALL}/reader-{args.beside}/{args.beside}", crate)
             print(f"  {crate:24} instructions a body, all new and then answers known: {args.beside} {old[0]:8.0f} {old[1]:8.0f}", end="")
             for name, switches in (("now", []), ("without notes", ["--no-notes"]), ("and with borrows checked", ["--no-notes", "--borrows"])):
                 new = count(binary, crate, *switches)

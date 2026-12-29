@@ -1,5 +1,7 @@
 //! The numbers of things. Whoever implements `Items` gives them out; the solver only compares them. Nothing that leaves
 //! the compiler may depend on them, as some differ from run to run.
+use crate::tables::Held;
+use derust_holding::{holds_nothing, Holds};
 
 macro_rules! numbers {
     ($($(#[$doc:meta])* $name:ident)*) => {
@@ -31,6 +33,33 @@ numbers! {
     AnswerId
     /// A text, see `Global::text`.
     TextId
+}
+
+// What nobody counts. An answer is counted, but its number says too little: see `Held::Answer`.
+holds_nothing!(
+    TraitId,
+    AssocId,
+    AdtId,
+    ForeignId,
+    OpaqueId,
+    FnId,
+    ClosureId,
+    AsyncClosureId,
+    CoroutineId,
+    ConstId,
+    AliasId,
+    ImplId,
+    CrateId,
+);
+impl<T: From<Held>> Holds<T> for EnvId {
+    fn each_held(&self, found: &mut dyn FnMut(T)) {
+        found(Held::Env(*self).into())
+    }
+}
+impl<T: From<Held>> Holds<T> for TextId {
+    fn each_held(&self, found: &mut dyn FnMut(T)) {
+        found(Held::Text(*self).into())
+    }
 }
 
 /// Anything that has a crate and a name.

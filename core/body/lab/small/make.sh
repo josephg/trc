@@ -1,8 +1,8 @@
 #!/bin/sh
-# On leaf: has rustc read `core.rs` and run `run.rs`, and prints where the two files of data for the tests lie:
-#   q test --on leaf -- core/body/lab/small/make.sh; scp 'leaf:/scratch/derust/core-body/small/{facts,order}.txt' core/body/lab/small/
+# Has rustc read `core.rs` and run `run.rs`, and prints where the two files of data for the tests lie:
+#   q test --keep body-small=kept/made -- core/body/lab/small/make.sh; q data get body-small NEWFOLDER; then both belong beside this file
 set -e; cd "$(dirname "$0")"; HERE=$PWD; V=1.101.0; TRIPLE=x86_64-unknown-linux-gnu
-OUT=${OUT:-/scratch/derust/core-body}; X=$OUT/small; rm -rf "$X/out" "$X/meta"; mkdir -p "$X/out" "$X/meta"
+X=$(cd ../../../.. && pwd)/kept/small; rm -rf "$X/out" "$X/meta"; mkdir -p "$X/out" "$X/meta"
 # the order of drops
 { echo "const LIST: &[fn()] = &["; sed -n '/^pub mod drops {/,$ s/^ *pub fn \([a-z_]*\)().*/programs::drops::\1,/p' programs.rs; echo "];"; } > "$X/list.rs"
 SMALL_LIST="$X/list.rs" rustc +$V --edition 2024 --cap-lints=allow run.rs -o "$X/run"; "$X/run" > "$X/order.txt"
@@ -30,8 +30,8 @@ sed -n 's/^[^:]*:\([0-9]*\):.*error\[\(E[0-9]*\)\].*/\1 \2/p' "$X/$NAME.err" | s
 diff "$X/wanted" "$X/found" || { echo "$NAME.rs says < and rustc >"; cat "$X/$NAME.err"; exit 1; }
 done
 # what rustc says of each body
-DEV=${DEV:-/scratch/derust/joined/dev-$TRIPLE}; LIB=$(rustc +$V --print sysroot)/lib
-RUSTC_BOOTSTRAP=1 rustc +$V --edition 2024 --cap-lints=allow -Copt-level=1 ../dump/main.rs -o "$X/dump" -L "$DEV/rustc-dev/lib/rustlib/$TRIPLE/lib" -Clink-arg=-L"$LIB" -Clink-arg=-Wl,-rpath,"$LIB"
+DEV=$(../rustc_dev.sh $V $TRIPLE); LIB=$(rustc +$V --print sysroot)/lib
+RUSTC_BOOTSTRAP=1 rustc +$V --edition 2024 --cap-lints=allow -Copt-level=1 ../dump/main.rs -o "$X/dump" -L "$DEV" -Clink-arg=-L"$LIB" -Clink-arg=-Wl,-rpath,"$LIB"
 export LAB_OUT="$X/out" LAB_CRATES=core LAB_MEND="$HERE/../std_mend.py" CARGO_PKG_VERSION=0.0.0 RUSTC_BOOTSTRAP=1
 "$X/dump" "$(rustc +$V --print sysroot)/bin/rustc" --crate-name core --edition 2024 --crate-type lib --emit=metadata --out-dir "$X/meta" core.rs 2>&1 | head -60
 head -40 "$X"/out/*.err
@@ -39,4 +39,4 @@ for n in 1:alloc::boxed::Box 2:alloc::vec::Vec 3:alloc::string::String; do echo 
 cat "$X"/out/*.counts
 # Of the crate as others see it only the first line is read.
 { echo "==== core@0.0.0.world"; grep "^sees " "$X/out/core@0.0.0.world"; for f in core@0.0.0+own.world core@0.0.0+own.bodies core@0.0.0.rs; do echo "==== $f"; cat "$X/out/$f"; done; } > "$X/facts.txt"
-wc "$X/facts.txt" "$X/order.txt"; head -60 "$X/order.txt"
+mkdir -p "$X/../made"; cp "$X/facts.txt" "$X/order.txt" "$X/../made"; wc "$X/facts.txt" "$X/order.txt"; head -60 "$X/order.txt"

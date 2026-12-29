@@ -2,13 +2,14 @@
 //! takes a single step. A row that others read cannot grow, so what finds no room goes into chunks, until nobody else
 //! has the arena and `settle` makes the row longer. Only then are entries taken out as well; their numbers are given
 //! out again.
+use derust_holding::Generation;
 use std::sync::{
     atomic::{AtomicU32, Ordering::Relaxed},
     Mutex, OnceLock,
 };
 
 pub struct Arena<X> {
-    row: Box<[OnceLock<X>]>,
+    row: Chunk<X>,
     /// For the numbers behind the row. They double up to a size that takes no time to make: with chunks that double on
     /// and on, the entry that opens a new one waits for the making of as many as there are already, which is
     /// milliseconds in a large project.
@@ -29,7 +30,17 @@ struct Free {
     /// Those that were given out again since `take_new` was called last.
     used: Vec<u32>,
 }
-type Chunk<X> = Box<[OnceLock<X>]>;
+/// Where one entry after another may lie.
+struct Entry<X> {
+    generation: Generation,
+    there: OnceLock<X>,
+}
+impl<X> Default for Entry<X> {
+    fn default() -> Self {
+        Entry { generation: Generation::default(), there: OnceLock::new() }
+    }
+}
+type Chunk<X> = Box<[Entry<X>]>;
 type Chunks<X> = Box<[OnceLock<Chunk<X>>]>;
 
 /// Where an entry is that has no room in the row.
@@ -38,8 +49,8 @@ struct Place {
     at: usize,
 }
 
-fn places<X>(count: usize) -> Chunk<X> {
-    (0..count).map(|_| OnceLock::new()).collect()
+fn places<X: Default>(count: usize) -> Box<[X]> {
+    (0..count).map(|_| X::default()).collect()
 }
 
 impl<X> Arena<X> {
@@ -91,7 +102,7 @@ impl<X> Arena<X> {
             };
             &there.get_or_init(|| places(Self::size_of(chunk)))[at]
         });
-        let is_new = place.set(entry).is_ok();
+        let is_new = place.there.set(entry).is_ok();
         assert!(is_new, "each number is given out once");
         i
     }
@@ -108,21 +119,37 @@ impl<X> Arena<X> {
     }
 
     #[inline(always)]
-    pub fn get(&self, i: u32) -> &X {
+    fn entry(&self, i: u32) -> Option<&Entry<X>> {
         match self.row.get(i as usize) {
-            Some(place) => place.get(),
-            None => self.get_behind(i as usize),
+            Some(place) => Some(place),
+            None => self.entry_behind(i as usize),
         }
-        .expect("an entry that was handed out")
+    }
+    #[inline(always)]
+    pub fn get(&self, i: u32) -> &X {
+        self.find(i).expect("an entry that was handed out")
     }
     /// `None`: it was taken out.
+    #[inline(always)]
     pub fn find(&self, i: u32) -> Option<&X> {
-        match self.row.get(i as usize) {
-            Some(place) => place.get(),
-            None => self.get_behind(i as usize),
+        self.entry(i)?.there.get()
+    }
+    /// The entry that had this number in that generation. In test builds it panics if another one has it now.
+    #[inline(always)]
+    pub fn get_of(&self, i: u32, generation: Generation) -> &X {
+        self.generation(i).check(generation);
+        self.get(i)
+    }
+    /// For who keeps it with the number, to say so to `get_of`.
+    #[inline(always)]
+    pub fn generation(&self, i: u32) -> Generation {
+        if Generation::ARE_CHECKED {
+            self.entry(i).expect("an entry that was handed out").generation
+        } else {
+            Generation::default()
         }
     }
-    fn place_mut(&mut self, i: u32) -> &mut OnceLock<X> {
+    fn place_mut(&mut self, i: u32) -> &mut Entry<X> {
         if (i as usize) < self.row.len() {
             return &mut self.row[i as usize];
         }
@@ -139,11 +166,13 @@ impl<X> Arena<X> {
         &mut chunk.get_mut().expect("an entry that was handed out")[at]
     }
     pub fn get_mut(&mut self, i: u32) -> &mut X {
-        self.place_mut(i).get_mut().expect("an entry that was handed out")
+        self.place_mut(i).there.get_mut().expect("an entry that was handed out")
     }
     /// Takes an entry out. Its number will mean another one.
     pub fn take(&mut self, i: u32) -> X {
-        let entry = self.place_mut(i).take().expect("an entry that was handed out");
+        let place = self.place_mut(i);
+        let entry = place.there.take().expect("an entry that was handed out");
+        place.generation.end();
         let free = self.free.get_mut().unwrap();
         free.numbers.push(i);
         *self.free_count.get_mut() = free.numbers.len() as u32;
@@ -160,13 +189,13 @@ impl<X> Arena<X> {
         (0..self.len()).filter_map(|i| Some((i, self.find(i)?)))
     }
     #[inline(never)]
-    fn get_behind(&self, i: usize) -> Option<&X> {
+    fn entry_behind(&self, i: usize) -> Option<&Entry<X>> {
         let Place { chunk, at } = self.place(i);
         let chunk = match self.chunks.get(chunk) {
             Some(chunk) => chunk,
             None => &self.more[chunk / Self::CHUNKS - 1].get()?[chunk % Self::CHUNKS],
         };
-        chunk.get()?[at].get()
+        Some(&chunk.get()?[at])
     }
 
     /// One more than the highest number that was given out.
@@ -197,7 +226,7 @@ impl<X> Arena<X> {
             .filter_map(OnceLock::into_inner)
             .for_each(|chunk| row.extend(chunk));
         row.truncate(len);
-        row.resize_with(len + more, OnceLock::new);
+        row.resize_with(len + more, Entry::default);
         self.row = row.into();
     }
 }

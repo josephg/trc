@@ -1,9 +1,11 @@
 //! What is known once for the whole project: answers to questions without inference variables.
+use crate::tables::Held;
 use crate::trial::{Mistake, Trial};
 use crate::{
     arena::Arena, ids::*, lifetimes::Rule, reads::Read, shared::Entered, shared::SharedIds, solve::implied_by, term::*,
     terms::Terms,
 };
+use derust_holding::{holds, holds_nothing, Weak};
 use rustc_hash::FxBuildHasher;
 use std::{
     hash::BuildHasher,
@@ -72,6 +74,8 @@ pub struct Found {
     /// Levels of nested questions.
     pub height: u16,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct Found { verdict, by, value, height } }
+holds_nothing!(Verdict, Source);
 
 /// The place of a question and its answer. The number belongs to the question: an edit may empty the place, and whoever
 /// asks again fills the same one. So who holds the number need not hear of it.
@@ -81,6 +85,7 @@ pub struct Answer {
     pub env: EnvId,
     made: OnceLock<Made>,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct Answer { goal, env, made } }
 
 /// What came of a question, and what from.
 #[derive(Debug)]
@@ -92,9 +97,10 @@ pub(crate) struct Made {
     pub reads: Box<[Read]>,
     /// `Read::late` is among them.
     pub is_late: bool,
-    /// What it says about lifetimes, once somebody has asked.
-    pub lifetimes: OnceLock<Box<OfLifetimes>>,
+    /// What it says about lifetimes, once somebody has asked. That is counted by itself: see `Held::Lifetimes`.
+    pub lifetimes: Weak<OnceLock<Box<OfLifetimes>>>,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct Made { found, allowed, reads, is_late, lifetimes } }
 
 /// What an answer says about lifetimes, and what that was made from.
 #[derive(Debug)]
@@ -106,11 +112,12 @@ pub(crate) struct OfLifetimes {
     #[allow(dead_code)]
     pub reads: Box<[Read]>,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct OfLifetimes { rules, is_late, reads } }
 
 impl Answer {
     pub(crate) fn new(goal: Term, env: EnvId, found: Found, allowed: u16, reads: Box<[Read]>) -> Self {
         let is_late = reads.contains(&Read::late());
-        let made = Made { found, allowed, reads, is_late, lifetimes: OnceLock::new() };
+        let made = Made { found, allowed, reads, is_late, lifetimes: Weak::default() };
         Answer { goal, env, made: OnceLock::from(made) }
     }
     /// `None`: an edit has emptied it, and nobody has asked since.
@@ -373,15 +380,15 @@ impl Known {
         self.all.get_mut(id.0).made.get_mut()?.lifetimes.take()
     }
     /// Gives a question up that nobody holds. Its goal must still be there.
-    pub(crate) fn take(&mut self, terms: &Global, id: AnswerId, trial: Trial) -> (Term, EnvId, Option<Made>) {
+    pub(crate) fn take(&mut self, terms: &Global, id: AnswerId, trial: Trial) -> Answer {
         let note = self.note(self.all.get(id.0).env, id.0);
-        let Answer { goal, env, made } = self.all.take(id.0);
-        self.ids.remove(Self::hash(goal, env), id.0);
-        let in_goal = &terms.node(goal).note;
+        let answer = self.all.take(id.0);
+        self.ids.remove(Self::hash(answer.goal, answer.env), id.0);
+        let in_goal = &terms.node(answer.goal).note;
         if Note(in_goal.load(Relaxed)).without_yes() == note && !trial.has(Mistake::AnswerNoteStays) {
             in_goal.store(Note::ELSEWHERE.0, Relaxed);
         }
-        (goal, env, made.into_inner())
+        answer
     }
     pub(crate) fn is_crowded(&self) -> bool {
         self.all.is_crowded()

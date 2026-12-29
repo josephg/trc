@@ -8,6 +8,11 @@
 mod generation;
 pub use generation::Generation;
 
+use std::{
+    collections::HashMap,
+    sync::{atomic::AtomicU8, Arc, OnceLock},
+};
+
 /// Something that may hold what is counted elsewhere. `T`: what is counted, an enum if there are several kinds.
 ///
 /// For structs and enums it is written with `holds!`, and by hand only for the numbers that are counted.
@@ -101,7 +106,28 @@ macro_rules! holds_nothing {
         })*
     };
 }
-holds_nothing!((), bool, char, u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, str, String);
+holds_nothing!((), bool, char, u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, str, String, AtomicU8);
+
+/// Something that names what is counted and yet does not hold it: when that goes, it is forgotten here. Or its holding
+/// is counted in another way. The field says how.
+#[derive(Default, Debug)]
+pub struct Weak<X>(pub X);
+impl<T, X> Holds<T> for Weak<X> {
+    fn each_held(&self, _: &mut dyn FnMut(T)) {}
+}
+impl<X> std::ops::Deref for Weak<X> {
+    type Target = X;
+    #[inline]
+    fn deref(&self) -> &X {
+        &self.0
+    }
+}
+impl<X> std::ops::DerefMut for Weak<X> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut X {
+        &mut self.0
+    }
+}
 
 impl<T, X: Holds<T>> Holds<T> for [X] {
     fn each_held(&self, found: &mut dyn FnMut(T)) {
@@ -126,6 +152,26 @@ impl<T, X: Holds<T> + ?Sized> Holds<T> for Box<X> {
 impl<T, X: Holds<T>> Holds<T> for Option<X> {
     fn each_held(&self, found: &mut dyn FnMut(T)) {
         self.iter().for_each(|x| x.each_held(found));
+    }
+}
+/// Each `Arc` holds for itself.
+impl<T, X: Holds<T> + ?Sized> Holds<T> for Arc<X> {
+    fn each_held(&self, found: &mut dyn FnMut(T)) {
+        (**self).each_held(found);
+    }
+}
+/// What is in it by now.
+impl<T, X: Holds<T>> Holds<T> for OnceLock<X> {
+    fn each_held(&self, found: &mut dyn FnMut(T)) {
+        self.get().into_iter().for_each(|x| x.each_held(found));
+    }
+}
+impl<T, K: Holds<T>, V: Holds<T>, S> Holds<T> for HashMap<K, V, S> {
+    fn each_held(&self, found: &mut dyn FnMut(T)) {
+        for (key, value) in self {
+            key.each_held(found);
+            value.each_held(found);
+        }
     }
 }
 impl<T, A: Holds<T>, B: Holds<T>> Holds<T> for (A, B) {
