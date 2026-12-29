@@ -143,7 +143,8 @@ impl<T: Target> Pass<'_, T> {
         };
         Ok(Value { way, row: Some(id) })
     }
-    /// The number of a variant without fields. The layout of its enum is not asked for, as that may hang on this number.
+    /// The number of a variant without fields. The layout of its enum is not asked for, as that may hang on this
+    /// number.
     fn variant_number(&mut self, at: ConstIx) -> Res<Option<Value>> {
         let (ty, Const::Tree { variant, parts }) = &self.code.consts[at.index()] else {
             return Ok(None);

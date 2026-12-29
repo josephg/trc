@@ -4,7 +4,7 @@
 //! refuses what a code generator would get wrong: a value used twice, a drop of what was moved, a value that is lost.
 
 use crate::door::Question;
-use crate::items::{Qualities, ConstId, EnvId, FnId, ImplId};
+use crate::items::{ConstId, EnvId, FnId, ImplId, Qualities};
 use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
 use crate::told::Tell;
@@ -525,8 +525,8 @@ pub struct FnCode {
     pub signature: Vec<Ty>,
     /// Scopes and places for a borrow checker, if `Worker::tell` asked for them. See `told.rs`.
     pub told: Vec<(u32, Tell)>,
-    /// The constants of impls, traits and blocks that it names where something gets to, whether or not an instruction needs them.
-    /// For whatever types it is made, they must have a value. rustc: `required_consts`.
+    /// The constants of impls, traits and blocks that it names where something gets to, whether or not an instruction
+    /// needs them. For whatever types it is made, they must have a value. rustc: `required_consts`.
     pub required: Vec<ConstIx>,
     /// It is no closure but the value of `const { .. }`, for which `Const::Block` stands. `signature` has its type.
     pub is_constant: bool,

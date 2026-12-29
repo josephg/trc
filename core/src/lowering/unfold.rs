@@ -64,15 +64,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         text.scopes.clear();
         text.toks.reserve(of.len());
         (x.module, x.live) = (whose.module, 0);
-        let mut unfolder = Unfolder {
-            g,
-            x,
-            whose,
-            text,
-            assemblies,
-            marks: Marks::default(),
-            cuts: 0,
-        };
+        let mut unfolder = Unfolder { g, x, whose, text, assemblies, marks: Marks::default(), cuts: 0 };
         for param in params {
             unfolder.tokens(param, Around::Other)?;
             unfolder.sign(Kind::End, 0);

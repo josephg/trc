@@ -690,7 +690,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             self.expect(Kind::PathSep)?;
             let name = self.tape.toks[self.at];
             self.at += 1;
-            def = self.sol.door.within(self.tape.scope_of(name.mark), module, Space::Types, name.sym);
+            def = self
+                .sol
+                .door
+                .within(self.tape.scope_of(name.mark), module, Space::Types, name.sym);
         }
         match def {
             Some(Def::Param(n)) => {
@@ -863,7 +866,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             self.expect(Kind::PathSep)?;
             let name = self.tape.toks[self.at];
             self.at += 1;
-            def = self.sol.door.within(self.tape.scope_of(name.mark), module, Space::Types, name.sym);
+            def = self
+                .sol
+                .door
+                .within(self.tape.scope_of(name.mark), module, Space::Types, name.sym);
         }
         let Some(Def::Trait(of)) = def else {
             return Err(Wrong::NoSuchTrait.into());

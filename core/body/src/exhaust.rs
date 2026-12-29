@@ -139,9 +139,9 @@ impl<W: Door> Check<'_, '_, W> {
         let is_unknown = |id, args| self.value_of(id, args).is_none();
         match self.s.pats[n].pat {
             Pat::Const(id, args) => is_unknown(id, args),
-            Pat::Range { from, to, .. } => {
-                [from, to].iter().any(|end| matches!(end, Some(End::Const(id, args)) if is_unknown(*id, *args)))
-            }
+            Pat::Range { from, to, .. } => [from, to]
+                .iter()
+                .any(|end| matches!(end, Some(End::Const(id, args)) if is_unknown(*id, *args))),
             Pat::Bind { sub, .. } => sub.is_some_and(|sub| self.has_unknown_value(sub)),
             Pat::Ref { sub, .. } => self.has_unknown_value(sub),
             Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } | Pat::Or { subs, .. } => {

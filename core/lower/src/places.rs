@@ -423,8 +423,8 @@ impl<T: Target> Pass<'_, T> {
             way => way,
         }
     }
-    /// The type and the size of the two words of a value of this class: a number of 128 bits, which is in memory, has two
-    /// of 64 bits everywhere.
+    /// The type and the size of the two words of a value of this class: a number of 128 bits, which is in memory, has
+    /// two of 64 bits everywhere.
     fn word_of(&self, class: Class) -> (crate::ir::Ty, u32) {
         match class {
             Class::Memory => (self.k.ints[3], 8),

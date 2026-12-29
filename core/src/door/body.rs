@@ -1,8 +1,8 @@
 //! What the reader of bodies asks.
+use super::numbers::ScopeRow;
 use super::*;
 use crate::lex::Token as _;
 use crate::side::{Context, DefinedIn};
-use super::numbers::ScopeRow;
 
 impl G {
     /// What today's definition `x` is for a body.
@@ -83,9 +83,13 @@ impl G {
                 let own = own.is_some().then(|| ModId::of(own));
                 let blocks = own.into_iter().collect();
                 let key = own.unwrap_or(module);
-                self.answers()
-                    .modules
-                    .get(key.bits(), || Scope { module, blocks, names: vec![], own: None, env: None });
+                self.answers().modules.get(key.bits(), || Scope {
+                    module,
+                    blocks,
+                    names: vec![],
+                    own: None,
+                    env: None,
+                });
                 Some(numbers::scope_of_module(key))
             }
             DefinedIn::Items | DefinedIn::Body(_) => None,
@@ -863,7 +867,11 @@ impl Door for G {
         };
         let module = scope.innermost();
         let t = self.answers();
-        let last = scope.names.iter().filter_map(|n| if let BodyDef::Param(n) = n.2 { Some(n + 1) } else { None }).max();
+        let last = scope
+            .names
+            .iter()
+            .filter_map(|n| if let BodyDef::Param(n) = n.2 { Some(n + 1) } else { None })
+            .max();
         let kinds: Box<[_]> = vec![ParamKind::Type; last.unwrap_or(0) as usize].into();
         let env = scope.env.unwrap_or_else(|| t.envs.add(&t.terms, vec![]));
         let generics = bi::Generics { kinds, ..Default::default() };

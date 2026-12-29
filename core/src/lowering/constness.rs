@@ -6,7 +6,8 @@ use super::*;
 type Wrong = (u32, Option<u16>, String);
 
 impl Fx<'_> {
-    /// All that `code` calls and may not. `place`: that of a token of the body. Its closures are not `const` themselves, but nobody can call them here.
+    /// All that `code` calls and may not. `place`: that of a token of the body. Its closures are not `const`
+    /// themselves, but nobody can call them here.
     pub(super) fn not_const(&mut self, code: &lc::Code, place: impl Fn(u32) -> u32) -> Vec<Wrong> {
         // Whether these are right hangs on `[const]` bounds, which nobody reads yet.
         if self.g.feat(Feature::ConstTraitImpl) {
@@ -30,7 +31,9 @@ impl Fx<'_> {
         match inst.op {
             lc::Op::Format if inst.n > 0 => no("non-const formatting macro"),
             lc::Op::Call if inst.flags == lc::Inst::OF_PATTERN => {
-                let lc::Callee::Fn { args, .. } = code.callees[inst.b as usize] else { return None };
+                let lc::Callee::Fn { args, .. } = code.callees[inst.b as usize] else {
+                    return None;
+                };
                 let terms = derust_traits::items::Items::terms(self.g);
                 let is_text = |ty: &Term| {
                     let text = derust_traits::term::Kind::Primitive(derust_traits::term::Primitive::Str);
@@ -70,18 +73,23 @@ impl Fx<'_> {
             // Most drop nothing.
             if !f.drops.is_empty() || f.insts.iter().any(|inst| inst.op == lc::Op::Drop) {
                 let has_own_drop = |ty| self.has_own_drop(ty);
-                let constant_drops = |id: derust_body::items::ConstId| {
-                    self.g.consts[ConstId::at(id.0)].holds.peek().has(Holds::DROP)
-                };
+                let constant_drops =
+                    |id: derust_body::items::ConstId| self.g.consts[ConstId::at(id.0)].holds.peek().has(Holds::DROP);
                 let held = destructors::Held { code, f, has_own_drop: &has_own_drop, constant_drops: &constant_drops };
-                found.extend(held.dropped().into_iter().map(|(local, inst)| (local, place(f.at[inst as usize]))));
+                found.extend(
+                    held.dropped()
+                        .into_iter()
+                        .map(|(local, inst)| (local, place(f.at[inst as usize]))),
+                );
             }
         }
         let mut types = crate::door::types::Types::new(self.g);
         let mut wrong = vec![];
         for (local, at) in found {
             let local = &code.locals[local.index()];
-            let Ok(ty) = types.of(local.ty, &mut |ty| self.with_items(ty)) else { continue };
+            let Ok(ty) = types.of(local.ty, &mut |ty| self.with_items(ty)) else {
+                continue;
+            };
             if !self.const_drop(ty) {
                 let at = if local.at == 0 { at } else { local.at };
                 let ty = self.g.tyname(ty);

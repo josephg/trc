@@ -5,7 +5,7 @@ use crate::ir::{Kind, Op as Out, Ref, Ty};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Form, RowId};
-use crate::target::{Input, Refused, Target, no};
+use crate::target::{no, Input, Refused, Target};
 use derust_body::code::{Const, Op, Operand, View};
 
 impl<T: Target> Pass<'_, T> {
@@ -106,7 +106,11 @@ impl<T: Target> Pass<'_, T> {
             View::Value(inst) => {
                 let made = self.fun.insts[inst.index()];
                 let part = || self.code.lists[made.a as usize..][..made.b as usize].get(n as usize).copied();
-                if made.op == Op::Make { part() } else { None }
+                if made.op == Op::Make {
+                    part()
+                } else {
+                    None
+                }
             }
             View::Move(_) | View::Copy(_) => None,
         }

@@ -1,9 +1,7 @@
 //! `asm!`, `naked_asm!` in a body: `builtin # asm(..)`, which the macros of the library make.
-//!
-//! For the reader it is a call. `asm!("..", in(reg) a, out(reg) b, inout(reg) c)` becomes
-//! `{ (b, c,) = core::intrinsics_::assembly::<N, _, _>((a, c,)); }`, so all rules for types, moves and variables without
-//! a value are those of calls and assignments. `N` leads back to what stands here: the text, and which registers the
-//! operands have.
+//!  For the reader it is a call. `asm!("..", in(reg) a, out(reg) b, inout(reg) c)` becomes `{ (b, c,) =
+//! core::intrinsics_::assembly::<N, _, _>((a, c,)); }`, so all rules for types, moves and variables without a value are
+//! those of calls and assignments. `N` leads back to what stands here: the text, and which registers the operands have.
 //!
 //! In the instructions, values go through a block of memory: it is filled first, then there is a call of `asm_(block,
 //! code)`, for which the generator puts the code between loads and stores of the registers, and after it the results
@@ -12,8 +10,8 @@ use super::made::{cut, CORE};
 use super::unfold::{Around, Unfolder};
 use super::*;
 use crate::asm::{Assembled, Class};
-use crate::target::Arch;
 use crate::itemattrs;
+use crate::target::Arch;
 use std::ops::Range;
 
 /// What an operand is, beside its register.
@@ -72,7 +70,8 @@ enum Whose {
     Body,
     /// It is all of the fn.
     Naked,
-    /// The same, and only what a name for the linker leads to does something. Directives that make a name are not there.
+    /// The same, and only what a name for the linker leads to does something. Directives that make a name are not
+    /// there.
     Global,
 }
 /// One `asm!` of the body that is read.
@@ -169,7 +168,11 @@ impl Unfolder<'_, '_> {
     fn read_assembly(&mut self, at: u32, of: Range<u32>, whose: Whose) -> (Assembly, u32, Parts) {
         let g = self.g;
         let is_naked = whose != Whose::Body;
-        let me = if whose == Whose::Global { "global_asm" } else { "naked_asm" };
+        let me = if whose == Whose::Global {
+            "global_asm"
+        } else {
+            "naked_asm"
+        };
         let (text, rest) = self.assembly_text(of.clone());
         let mut operands: Vec<Operand> = vec![];
         let mut parts = Parts::default();
@@ -277,7 +280,9 @@ impl Unfolder<'_, '_> {
     /// The name for the linker that a `global_asm!` gives to the fn that stands for it, if it does.
     fn global_name(&self) -> Option<String> {
         let g = self.g;
-        let crate::door::BodyRow::Fn(f) = crate::door::body_row(self.whose.body) else { return None };
+        let crate::door::BodyRow::Fn(f) = crate::door::body_row(self.whose.body) else {
+            return None;
+        };
         let is_exported = g.exports.lock().unwrap().iter().any(|export| export.0.as_fn() == Some(f));
         is_exported.then(|| g.export_name(f).to_string())
     }
@@ -703,8 +708,8 @@ impl Assembly {
         }
         rest
     }
-    /// What the text jumps to for its blocks: there `register` gets the number of the block, from 1 on, or 0 if the text
-    /// got to its end.
+    /// What the text jumps to for its blocks: there `register` gets the number of the block, from 1 on, or 0 if the
+    /// text got to its end.
     fn add_ways(&mut self, g: &G, register: u32, labels: usize) {
         let is_x86 = g.target.arch == Arch::X64;
         let name = crate::asm::regname(g.target, Class::Reg, register, Some(if is_x86 { 'e' } else { 'w' }));
@@ -719,8 +724,8 @@ impl Assembly {
         self.text += &format!("\n{}:\nnop\n", way(labels));
     }
 
-    /// The text of a `global_asm!`: `{0}:` where `.globl {0}` is and `sym` names a declaration becomes a label with that
-    /// name. The code begins with what this fn stands for.
+    /// The text of a `global_asm!`: `{0}:` where `.globl {0}` is and `sym` names a declaration becomes a label with
+    /// that name. The code begins with what this fn stands for.
     fn as_global(&self, g: &G, inputs: &[Ty]) -> Assembly {
         let mut made = self.clone();
         let mark = if g.target.os == "macos" { "_" } else { "" };

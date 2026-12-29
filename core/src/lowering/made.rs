@@ -181,7 +181,9 @@ impl Fx<'_> {
     /// The body of `FSPREAD`: a method of `Fn` and its kind for a callable value, whose arguments come in a tuple.
     pub fn spread(&mut self, of: &[Ty]) {
         let g = self.g;
-        let [t, takes, by] = *of else { unreachable!("it has a type, what that takes, and a trait") };
+        let [t, takes, by] = *of else {
+            unreachable!("it has a type, what that takes, and a trait")
+        };
         let by = CallBy::of_tag(by).unwrap_or(CallBy::FnOnce);
         let mut callable = Callee::new(g, t, takes);
         let me = match by {

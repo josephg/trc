@@ -2,11 +2,11 @@
 //! has one for each of them.
 
 use crate::calls::CallAs;
-use crate::ir::{NEVER, NONE, Op as Out, Ref, Ty};
+use crate::ir::{Op as Out, Ref, Ty, NEVER, NONE};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, RowId, Tail};
-use crate::target::{Intrinsic, Ordering, Refused, Setting, Target, Unary, no};
+use crate::target::{no, Intrinsic, Ordering, Refused, Setting, Target, Unary};
 use derust_body::code::{ClosureId, Operand};
 use derust_body::types::Tys;
 

@@ -88,7 +88,9 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             if matches!(inst.op, Op::Make | Op::Repeat | Op::Coerce | Op::Call) && !needed.contains(&n) {
                 self.s.f.code.insts[n] = nop
             } else {
-                self.s.out.each_operand(&inst, |operand| needed.extend(operand.inst().map(|inst| inst.index())));
+                self.s
+                    .out
+                    .each_operand(&inst, |operand| needed.extend(operand.inst().map(|inst| inst.index())));
             }
         }
         Some(at)
@@ -254,7 +256,11 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         let at = self.constant_of(held, &mut Vec::new())?;
         let (at, left) = self.field_within(at, Pl { local, from, len: len - 1, over: None })?;
         let is_ref = matches!(self.sol.ty.kind(self.s.out.consts[at.index()].0), TyKind::Ref { .. });
-        if left == 0 && is_ref { Ok((at, is_raw)) } else { Err(Not::Constant) }
+        if left == 0 && is_ref {
+            Ok((at, is_raw))
+        } else {
+            Err(Not::Constant)
+        }
     }
     fn constants_of(&mut self, from: u32, count: u32, spent: &mut Vec<usize>) -> Result<Vec<ConstIx>, Not> {
         let mut parts = Vec::with_capacity(count as usize);
@@ -308,7 +314,11 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             },
             Some(_) => true,
         };
-        if is_fine { Ok(()) } else { Err(Not::Constant) }
+        if is_fine {
+            Ok(())
+        } else {
+            Err(Not::Constant)
+        }
     }
     /// An address has no number before the program runs.
     fn is_address(&self, ty: Ty) -> bool {

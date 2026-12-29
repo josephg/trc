@@ -10,7 +10,8 @@ use crate::rows::{Class, Form, Passing, RowId, Rows, Tail, Tells};
 use crate::target::{no, Convention, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
-    chain_of, BinOp, Borrow, By, ClosureId, Code, Coercion, Const, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
+    chain_of, BinOp, Borrow, By, ClosureId, Code, Coercion, Const, DropState, FnCode, Inst, InstId, Op, Operand,
+    PlaceId, View,
 };
 use derust_body::types::{Ty as Term, Tys};
 use derust_traits::items::ParamKind;
@@ -113,7 +114,11 @@ impl<S: Shape> Lowerer<S> {
             let mut named = named.map(|at| &wanted.code.consts[at.index()].1);
             named.any(|value| *value == Const::Block(ClosureId::new(n)))
         };
-        for n in (0..count).rev().filter(|n| is_block(n) && is_reached(*n)).chain((0..count).filter(|n| !is_block(n))) {
+        for n in (0..count)
+            .rev()
+            .filter(|n| is_block(n) && is_reached(*n))
+            .chain((0..count).filter(|n| !is_block(n)))
+        {
             // Hardly ever a variable changes between the place where its value is taken and the one where it is used.
             // Then the fn is written once more, with a copy of each such value.
             if self.function(target, wanted, n, false)? == Changed::Yes {
@@ -959,7 +964,9 @@ impl<'a, T: Target> Pass<'a, T> {
     }
     /// A struct of which one field loses its size. The others go over as they are.
     fn unsize_field(&mut self, value: Value, to: RowId, room: Option<(Ref, u32)>) -> Res<Way> {
-        let Way::Memory(at, offset) = value.way else { return no(Refused::NotInMemory) };
+        let Way::Memory(at, offset) = value.way else {
+            return no(Refused::NotInMemory);
+        };
         let from = Place { spot: Spot::At(at, offset), row: value.row()? };
         let (room, before) = room.map_or_else(|| self.room(to), Ok)?;
         let whole = Place { spot: Spot::At(room, before), row: to };

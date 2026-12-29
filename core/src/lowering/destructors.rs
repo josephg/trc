@@ -46,7 +46,10 @@ impl Held<'_> {
             let labels: Vec<u32> = match inst.op {
                 Op::Jump => vec![inst.a],
                 Op::Unless | Op::Exit => vec![inst.b],
-                Op::Switch => self.code.cases[inst.b as usize..][..inst.n as usize].iter().map(|case| case.1 .0).collect(),
+                Op::Switch => self.code.cases[inst.b as usize..][..inst.n as usize]
+                    .iter()
+                    .map(|case| case.1 .0)
+                    .collect(),
                 _ => vec![],
             };
             let next = labels.iter().map(|label| place_of[self.f.labels[*label as usize].at as usize]);
@@ -163,7 +166,9 @@ impl Held<'_> {
     fn constant_may_drop(&self, at: ConstIx) -> bool {
         let (ty, value) = &self.code.consts[at.index()];
         match value {
-            Const::Tree { parts, .. } => (self.has_own_drop)(*ty) || parts.iter().any(|part| self.constant_may_drop(*part)),
+            Const::Tree { parts, .. } => {
+                (self.has_own_drop)(*ty) || parts.iter().any(|part| self.constant_may_drop(*part))
+            }
             Const::Empty => (self.has_own_drop)(*ty),
             Const::Item(id, _) => (self.constant_drops)(*id),
             Const::Int(_) | Const::Float(_) | Const::Str(_) | Const::Ref(_) => false,

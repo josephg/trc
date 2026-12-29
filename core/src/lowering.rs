@@ -527,7 +527,11 @@ impl Asked<'_, '_> {
             self.detail = format!("{why:?}");
             Refused::Type
         })?;
-        let ty = if is_made_for { fx.with_items(fx.as_made_for(ty)) } else { ty };
+        let ty = if is_made_for {
+            fx.with_items(fx.as_made_for(ty))
+        } else {
+            ty
+        };
         Ok(self.fx.g.told_in_time(ty))
     }
 }

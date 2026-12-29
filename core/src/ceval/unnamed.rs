@@ -125,7 +125,8 @@ pub fn as_pattern(g: &G, c: ConstId, args: Ty) -> Value {
 }
 fn tree(value: Place, deep: u32) -> Value {
     let (g, ty) = (value.g, value.ty);
-    let elements = |of: Place, n: u32, el: Ty| Value::Elements((0..n).map(|i| tree(of.element(i, el), deep + 1)).collect());
+    let elements =
+        |of: Place, n: u32, el: Ty| Value::Elements((0..n).map(|i| tree(of.element(i, el), deep + 1)).collect());
     // A constant may lead to itself, by a static.
     if deep > 200 {
         return Value::Other;
@@ -155,7 +156,11 @@ fn tree(value: Place, deep: u32) -> Value {
     }
     if ty == t::BOOL || ty == t::CHAR || is_int(ty) {
         let bits = value.scalar(0, g.layout(ty).kind);
-        return Value::Number(if is_signed(ty) { bits.into() } else { bits.cast_unsigned().into() });
+        return Value::Number(if is_signed(ty) {
+            bits.into()
+        } else {
+            bits.cast_unsigned().into()
+        });
     }
     match g.itself(ty) {
         Some(Tk::Array(el, n)) => return elements(value, n.or_many(), el),
@@ -165,10 +170,16 @@ fn tree(value: Place, deep: u32) -> Value {
     }
     let is = g.adt(ty).filter(|a| a.is_enum()).map(|a| {
         let only = (a.nvariants == 1).then_some(a.variants);
-        (only.or_else(|| value.variant()).expect("the value of a constant is one of its type"), a.variants)
+        (
+            only.or_else(|| value.variant())
+                .expect("the value of a constant is one of its type"),
+            a.variants,
+        )
     });
     let fields = g.all_fields(ty).into_iter().filter(|f| f.0 == is.map(|is| is.0));
-    let parts = fields.map(|(_, i, of)| tree(value.part(g.field_off(ty, i) as u32, of), deep + 1)).collect();
+    let parts = fields
+        .map(|(_, i, of)| tree(value.part(g.field_off(ty, i) as u32, of), deep + 1))
+        .collect();
     match is {
         Some((variant, first)) => Value::Variant(variant.behind(first), parts),
         None => Value::One(parts),

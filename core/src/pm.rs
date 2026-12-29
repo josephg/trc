@@ -71,7 +71,11 @@ pub fn open(name: &str, path: &str) -> Option<Lib> {
     }
     let map = map_shared(&file, 0, md.len() as usize).ok()?;
     let own;
-    let text = match map.windows(TABLE.len()).position(|part| part == TABLE.as_bytes()).map(|at| &map[at..]) {
+    let text = match map
+        .windows(TABLE.len())
+        .position(|part| part == TABLE.as_bytes())
+        .map(|at| &map[at..])
+    {
         Some(t) => &t[..t.iter().position(|c| *c == 0)?],
         None => {
             let o = Command::new(host(path)?)

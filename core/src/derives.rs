@@ -1,11 +1,7 @@
 //! `#[derive(..)]`: the impls it stands for, and whether the fields have what is derived.
 use crate::lex::Token;
 use crate::marks::Extent;
-use crate::{
-    attr, fx,
-    glob::{*},
-    lex,
-};
+use crate::{attr, fx, glob::*, lex};
 
 /// Makes the headers of derived impls: trait and type, one fn without tokens, and a bound for each parameter.
 /// Those of a crate that uses `derive_const` count as `const`, also where it says `derive`.

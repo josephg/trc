@@ -419,8 +419,8 @@ pub trait Target {
     fn callee(&mut self, id: FnId) -> Asked<Callee>;
     /// What the operators of the body, or of this closure in it, do. Once `closures` has been asked.
     fn overflow(&mut self, of: ClosureId) -> Overflow;
-    /// The `asm!` that a type argument stands for, with the types of its values. `is_symbol`: which are addresses of fns
-    /// and statics.
+    /// The `asm!` that a type argument stands for, with the types of its values. `is_symbol`: which are addresses of
+    /// fns and statics.
     fn assembly(&mut self, number: Ty, inputs: &[Ty], is_symbol: &[bool], outputs: &[Ty]) -> Asked<Assembly>;
     /// The fn that is called for one, and how: see `Callee::how`.
     fn runs_assembly(&mut self) -> Asked<(u32, u32)>;

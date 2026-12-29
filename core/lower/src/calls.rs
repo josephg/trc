@@ -1,10 +1,10 @@
 //! Calls, and what `format_args!` makes.
 
-use crate::ir::{self, Op as Out, Ref, Ty, goes, told};
+use crate::ir::{self, goes, told, Op as Out, Ref, Ty};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Passing, RowId};
-use crate::target::{CallBy, ForeignAbi, FormatArg, Refused, Target, no};
+use crate::target::{no, CallBy, ForeignAbi, FormatArg, Refused, Target};
 use derust_body::code::{Callee, Inst, Operand, View};
 use derust_body::types::Tys;
 
@@ -369,7 +369,11 @@ impl<T: Target> Pass<'_, T> {
                 if is_owed && self.w.unwinds {
                     self.owe_callee(id, at)?;
                 }
-                let number = if tail.is_some() { self.k.call_unsized } else { self.k.call_value };
+                let number = if tail.is_some() {
+                    self.k.call_unsized
+                } else {
+                    self.k.call_value
+                };
                 let target = self.generic(number, first);
                 let inst = self.emit(target, ret, CallAs::TYPED)?;
                 if !is_known {

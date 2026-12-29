@@ -24,11 +24,7 @@ pub struct Lit {
 #[derive(Clone, Copy, Debug)]
 pub enum End {
     Lit(Lit),
-    Float {
-        text: Symbol,
-        is_negative: bool,
-        ty: Ty,
-    },
+    Float { text: Symbol, is_negative: bool, ty: Ty },
     Const(ConstId, Tys),
 }
 
@@ -438,8 +434,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// `ref`, `mut` or `&` below a reference that was not written: allowed before edition 2024, but not known here.
-    /// `ref`, `mut` or `&` at `tok`, where a pattern around it has gone behind a reference by itself. Since edition 2024
-    /// that is an error, before the mode began anew there.
+    /// `ref`, `mut` or `&` at `tok`, where a pattern around it has gone behind a reference by itself. Since edition
+    /// 2024 that is an error, before the mode began anew there.
     fn begins_anew(&mut self, mode: Option<bool>, tok: u32) {
         if mode.is_some() && self.sol.door.edition_at(tok) >= 2024 {
             self.error_at(Wrong::BindingMode, tok)
@@ -877,7 +873,9 @@ impl<W: Door> Check<'_, '_, W> {
         let mut seen = vec![false; fields.len()];
         for &sub in all {
             let name = self.s.pats[sub].field;
-            let at = fields.iter().position(|f| matches!(name, PatField::Named(name) if name.sym == f.name));
+            let at = fields
+                .iter()
+                .position(|f| matches!(name, PatField::Named(name) if name.sym == f.name));
             let field_ty = match at {
                 Some(i) => {
                     if std::mem::replace(&mut seen[i], true) {
@@ -1237,7 +1235,11 @@ impl<W: Door> Check<'_, '_, W> {
             End::Lit(lit) => self.constant(ty, Const::Int(lit.value)),
             End::Float { text, is_negative, .. } => {
                 let value = self.constant(ty, Const::Float(text));
-                if is_negative { self.emit_un(false, ty, value) } else { value }
+                if is_negative {
+                    self.emit_un(false, ty, value)
+                } else {
+                    value
+                }
             }
             End::Const(id, args) => self.constant_item(ty, id, args),
         }
