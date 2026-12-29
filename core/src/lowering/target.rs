@@ -216,7 +216,6 @@ impl Target for Asked<'_, '_> {
     fn known(&self) -> Known {
         let ints = [0, 1, 2, 3].map(|n| out(t::U8.nth(n)));
         let signed = [0, 1, 2, 3].map(|n| out(t::I8.nth(n)));
-        let is_wasm = self.fx.g.target.arch == crate::target::Arch::Wasm32;
         Known {
             unit: out(t::UNIT),
             never: out(t::NEVER),
@@ -241,8 +240,7 @@ impl Target for Asked<'_, '_> {
             asks_step: crate::builtin::intr::UPCAST as u32,
             word: out(if self.fx.g.pw == 8 { t::U64 } else { t::U32 }),
             pointer_bits: self.fx.g.pw * 8,
-            swaps_bytes: !is_wasm,
-            rest_in_memory: is_wasm,
+            is_wasm: self.fx.g.target.arch == crate::target::Arch::Wasm32,
             size_of_tail: FSIZE.bits(),
             align_of_tail: FALIGN.bits(),
             drop_with_tail: FDROPM.bits(),

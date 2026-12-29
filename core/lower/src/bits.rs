@@ -192,7 +192,7 @@ impl<T: Target> Pass<'_, T> {
         }
     }
     fn bytes_swapped(&mut self, wide: Int, a: Ref) -> Res<Ref> {
-        if self.k.swaps_bytes {
+        if !self.k.is_wasm {
             return Ok(self.w.one(Out::UN, wide.0, a, Unary::SwapBytes as u32));
         }
         let steps = if wide.1 == 3 { 3 } else { 2 };

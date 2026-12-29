@@ -118,11 +118,22 @@ impl<T: Target> Pass<'_, T> {
         }
         Ok(())
     }
+    /// A number as an argument, see `Known::is_wasm`.
+    pub fn typed(&mut self, r: Ref, ty: Ty) -> Ref {
+        if self.k.is_wasm && self.w.known(r).is_some() {
+            self.w.one(Out::CAST, ty, r, ty.0)
+        } else {
+            r
+        }
+    }
     pub fn argument(&mut self, value: Value, is_copy: bool) -> Res<()> {
         let id = value.row()?;
         match value.way {
             Way::Nothing => {}
-            Way::One(r) => self.s.args.push((r, Ty::NONE)),
+            Way::One(r) => {
+                let r = self.typed(r, self.s.rows.row(id).ty);
+                self.s.args.push((r, Ty::NONE))
+            }
             // The two words of a wide number, which goes by address.
             Way::Two(..) if self.s.rows.row(id).class == Class::Memory => {
                 let row = *self.s.rows.row(id);
