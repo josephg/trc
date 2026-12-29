@@ -99,9 +99,17 @@ impl Callee {
         let takes = (1..of.len() as u32).map(Ty::param).collect();
         Callee { of, takes, bounds: vec![] }
     }
+    /// What it takes, as one type: an empty list of arguments is another one than `()`.
+    fn tuple(&self, g: &G) -> Ty {
+        if self.takes.is_empty() {
+            t::UNIT
+        } else {
+            g.intern_tuple(&self.takes)
+        }
+    }
     /// It has this one of the `Fn` traits. What it gives then.
     fn meets(&mut self, g: &G, by: CallBy) -> Ty {
-        let args = g.intern_tuple(&[Ty::param(0), g.intern_tuple(&self.takes)]);
+        let args = g.intern_tuple(&[Ty::param(0), self.tuple(g)]);
         self.bounds.push(Bound { tr: by.trait_id().into(), args });
         g.intern(Tk::Proj(OUTPUT, args))
     }
@@ -153,7 +161,7 @@ impl Fx<'_> {
             text: format!("{{ a0({}) }}", args.join(", ")),
             names: vec![],
         };
-        let takes = g.intern_tuple(&callable.takes);
+        let takes = callable.tuple(g);
         self.text_of_made(&[me, takes], gives, &made, (&callable.of, &callable.bounds))
     }
     /// The body of trait's fn `f` for whoever has the address of one that is called through a table.
