@@ -154,6 +154,10 @@ struct Bound {
     here: bool,
 }
 
+fn is_range(sign: Kind) -> bool {
+    matches!(sign, Kind::DotDot | Kind::DotDotEq | Kind::DotDotDot)
+}
+
 impl<W: Door> Check<'_, '_, W> {
     fn pat_node(&mut self, pat: Pat, tok: u32) -> PatId {
         let tok = self.s.tape.tok(tok).at;
@@ -257,7 +261,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.next();
                 self.pat_node(Pat::Bytes(tok.sym), start)
             }
-            Kind::Float if !matches!(self.peek_at(1), Kind::DotDot | Kind::DotDotEq) => {
+            Kind::Float if !is_range(self.peek_at(1)) => {
                 self.next();
                 let ty = match *self.sol.door.literal_there(tok.sym) {
                     Literal::Float(Some(of)) => self.sol.door.global().primitive(of),
@@ -286,6 +290,13 @@ impl<W: Door> Check<'_, '_, W> {
                 let closed = match self.peek() {
                     Kind::DotDotEq => true,
                     Kind::DotDot => false,
+                    // Until edition 2021 `0...9` was `0..=9`.
+                    Kind::DotDotDot if from.is_some() => {
+                        if self.sol.door.edition_at(self.place_of(self.at)) >= 2021 {
+                            self.error(Wrong::Syntax, self.at)
+                        }
+                        true
+                    }
                     _ => {
                         return match from {
                             Some(lit) => self.pat_node(Pat::Lit(lit), start),
@@ -326,6 +337,7 @@ impl<W: Door> Check<'_, '_, W> {
                         | Kind::Lt
                         | Kind::DotDot
                         | Kind::DotDotEq
+                        | Kind::DotDotDot
                 ) && !self.names_ctor(tok.sym) =>
             {
                 self.pat_bind()
@@ -340,7 +352,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             kind if kind.begins_path() => {
                 let pat = self.pat_path();
-                if !matches!(self.peek(), Kind::DotDot | Kind::DotDotEq) {
+                if !is_range(self.peek()) {
                     return pat;
                 }
                 self.error(Missing::NameInRange, start);

@@ -37,6 +37,8 @@ pub enum NotTaken {
     ConstFn,
     /// Nobody tells yet which instruction belongs to which line.
     DebugInfo,
+    /// The program turns on an unstable feature that the new reader knows nothing of.
+    Feature(&'static str),
     Lacks(Missing),
     /// `core/lower` can't write it; if it has one, the name of the fn that it is about.
     Refused(Refused, String),
@@ -50,6 +52,9 @@ pub enum NotTaken {
     /// has the words.
     Borrows,
 }
+/// Unstable features whose rules are only in today's reader.
+const UNKNOWN_FEATURES: [&str; 3] = ["splat", "transmutability", "try_as_dyn"];
+
 /// Who has read the body that is in `Fx::b`.
 #[derive(Clone, PartialEq, Debug)]
 pub enum ReadBy {
@@ -119,6 +124,9 @@ impl<'g> Fx<'g> {
         }
         if g.lines {
             return Err(NotTaken::DebugInfo);
+        }
+        if let Some(feature) = UNKNOWN_FEATURES.into_iter().find(|name| g.feature(name)) {
+            return Err(NotTaken::Feature(feature));
         }
         // An error in a declaration that the body names leaves by a panic. Then this one is not used again.
         let mut core = self.core.take().unwrap_or_else(|| {

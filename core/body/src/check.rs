@@ -33,6 +33,7 @@ pub enum Want {
 pub enum Late {
     Copy(LateCopy),
     Cast(LateCast),
+    Un(LateUn),
     Bin(LateBin),
     Assign(LateAssign),
     Call(LateCall),
@@ -50,6 +51,15 @@ pub struct LateCast {
     pub val: Val,
     pub to: Ty,
     pub tok: u32,
+}
+/// A call of `not` or `neg` that is built in if this is a number or `bool`.
+pub struct LateUn {
+    pub f: ClosureId,
+    pub call: InstId,
+    pub not: bool,
+    pub ty: Ty,
+    pub callee: CalleeId,
+    pub fact: Option<CallFact>,
 }
 /// A call that is built in if both are numbers.
 pub struct LateBin {

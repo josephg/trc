@@ -50,7 +50,12 @@ impl<W: Door> Check<'_, '_, W> {
             let mut exhaust = std::mem::take(&mut self.s.exhaust);
             for Exhaust { pats, ty, tok, wrong } in exhaust.drain(..) {
                 // BACK: whether patterns cover all is asked at the end, as rustc is silent about it after any error.
-                if !self.is_covered(&pats, ty) {
+                if self.is_covered(&pats, ty) {
+                    continue;
+                }
+                if pats.iter().any(|pat| self.has_named_value(*pat)) {
+                    self.error_at(Missing::ConstantInMatch, tok)
+                } else {
                     self.error_at(wrong, tok)
                 }
             }
@@ -380,6 +385,7 @@ impl<W: Door> Check<'_, '_, W> {
                 Late::Copy(late) => self.settle_copy(late),
                 // Settled before, as types may follow from it.
                 Late::Cast(_) => {}
+                Late::Un(late) => self.settle_unary(late),
                 Late::Bin(late) => self.settle_operator(late),
                 Late::Assign(late) => self.settle_assign(late),
                 Late::Call(late) => self.settle_closure_call(late),
@@ -396,6 +402,25 @@ impl<W: Door> Check<'_, '_, W> {
                 inst.a = Operand::copy(place).bits()
             }
         }
+    }
+
+    fn settle_unary(&mut self, late: LateUn) {
+        let LateUn { f, call, not, ty, callee, fact } = late;
+        let ty = self.sol.ty.shallow(ty);
+        let is_built_in = if not {
+            self.sol.ty.is_int(ty) || self.sol.ty.kind(ty) == TyKind::Bool
+        } else {
+            self.sol.ty.is_int(ty) || self.sol.ty.is_float(ty)
+        };
+        if !is_built_in {
+            return;
+        }
+        let list = self.inst(f, call).a as usize;
+        let operand = self.s.out.lists[list];
+        let flags = if not { Inst::NOT } else { Inst::NEGATE };
+        let inst = self.inst(f, call);
+        *inst = Inst { op: Op::Un, flags, n: 0, a: operand.bits(), b: 0, ..*inst };
+        self.forget_call(callee, fact);
     }
 
     fn settle_operator(&mut self, late: LateBin) {
