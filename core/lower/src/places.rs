@@ -7,9 +7,6 @@ use crate::rows::{Class, Form, RowId, Tail, Tells};
 use crate::target::{no, Refused, Target};
 use derust_body::code::{Operand, Place as Named, PlaceId, Proj, View};
 
-/// Where the table of an object has its alignment.
-const ALIGN_IN_TABLE: u32 = 16;
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Spot {
     /// It has no content.
@@ -240,7 +237,7 @@ impl<T: Target> Pass<'_, T> {
             (Form::Box { offset, wide }, Spot::At(at, before)) => {
                 let first = self.w.load(self.k.usize_, at, before + offset);
                 if wide {
-                    Way::Two(first, self.w.load(self.k.usize_, at, before + offset + 8))
+                    Way::Two(first, self.w.load(self.k.usize_, at, before + offset + self.k.word_size()))
                 } else {
                     Way::One(first)
                 }
@@ -272,7 +269,8 @@ impl<T: Target> Pass<'_, T> {
                     (Tail::Slice, _) => at,
                     // The offset is for what is known: the object may have to stand further on.
                     (_, Form::Unsized) if self.t.is_object(row.ty) => {
-                        let align = self.w.load(self.k.usize_, length, ALIGN_IN_TABLE);
+                        // It stands behind the drop and the size.
+                        let align = self.w.load(self.k.usize_, length, 2 * self.k.word_size());
                         self.round_up(at, align)
                     }
                     _ => return no(Refused::Unsized),
@@ -344,7 +342,7 @@ impl<T: Target> Pass<'_, T> {
                 Class::One => Way::One(self.w.load(ty, at, offset)),
                 Class::Two => {
                     let first = self.w.load(self.k.usize_, at, offset);
-                    Way::Two(first, self.w.load(self.k.usize_, at, offset + 8))
+                    Way::Two(first, self.w.load(self.k.usize_, at, offset + self.k.word_size()))
                 }
                 Class::Memory => Way::Memory(at, offset),
             },
@@ -432,7 +430,7 @@ impl<T: Target> Pass<'_, T> {
             (Spot::At(at, offset), Way::One(r)) => self.w.store(ty, at, offset, r),
             (Spot::At(at, offset), Way::Two(a, b)) => {
                 self.w.store(word, at, offset, a);
-                self.w.store(word, at, offset + 8, b);
+                self.w.store(word, at, offset + self.k.word_size(), b);
             }
             (Spot::At(at, offset), Way::Memory(from, before)) => {
                 if class != Class::Memory {

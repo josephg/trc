@@ -109,7 +109,7 @@ impl G {
         // Bounds in scope, with all that stands above them.
         let mut said = row.needs.clone();
         self.sized_params(&row.generics.kinds, self.relaxed_params(f), &mut said);
-        let env = t.envs.add(&t.terms, self.elaborated(said));
+        let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)));
         let types = self.list(fun.params).iter().map(|ty| same(self.term(*ty)));
         let patterns = self.param_patterns(fun.sig).expect("`can_enter` comes first");
         let params = patterns
@@ -156,6 +156,7 @@ impl G {
             within: None,
             variadic: false,
             is_promotable: false,
+            takes_consts_as_args: false,
             is_async: false,
             needs: own.needs.clone(),
             sized: self.sized_numbers(&kinds, self.relaxed_type(a)),
@@ -433,6 +434,7 @@ impl Door for G {
                 variadic: x.vari,
                 is_async: x.asyn,
                 is_promotable: x.konst && attribute("rustc_promotable").is_some(),
+                takes_consts_as_args: attribute("rustc_legacy_const_generics").is_some(),
                 needs,
                 unstable: if x.inl & crate::collect::NEWFN != 0 {
                     self.feature_of(attribute("unstable"))

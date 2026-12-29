@@ -337,7 +337,7 @@ impl<T: Target> Pass<'_, T> {
                 let ty = self.t.format_args(args.len() as u32);
                 let array = self.w.new_memory(ty);
                 for (n, arg) in args.iter().enumerate() {
-                    let offset = 16 * n as u32;
+                    let offset = 2 * self.k.word_size() * n as u32;
                     let (arg, by) = match *arg {
                         FormatArg::Show { arg, by } => (arg, by),
                         FormatArg::Count { arg, by } => {
@@ -352,12 +352,12 @@ impl<T: Target> Pass<'_, T> {
                     let value = self.one(parts[arg as usize])?;
                     self.w.store(word, array, offset, value);
                     let show = self.w.raw(Out::FNADDR, 0, word, 0, by.0);
-                    self.w.store(word, array, offset + 8, show);
+                    self.w.store(word, array, offset + self.k.word_size(), show);
                 }
                 array
             }
         };
-        self.w.store(word, at, offset + 8, second);
+        self.w.store(word, at, offset + self.k.word_size(), second);
         parts.clear();
         self.s.parts = parts;
         self.s.values[self.inst as usize] = Value { way: Way::Memory(at, offset), row: Some(ret) };

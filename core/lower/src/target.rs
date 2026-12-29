@@ -110,6 +110,13 @@ pub struct Known {
     pub call_by: [Ty; 3],
 }
 
+impl Known {
+    /// The bytes of an address or length.
+    pub fn word_size(&self) -> u32 {
+        self.pointer_bits / 8
+    }
+}
+
 /// What the runtime does with integers of 128 bits and floats.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Routine {

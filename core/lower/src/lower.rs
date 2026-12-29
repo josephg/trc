@@ -826,7 +826,7 @@ impl<'a, T: Target> Pass<'a, T> {
             (None, _) => (self.one(value)?, None),
             (Some((before, _, is_wide)), Way::Memory(at, offset)) => {
                 let first = self.w.load(self.k.usize_, at, offset + before);
-                let more = is_wide.then(|| self.w.load(self.k.usize_, at, offset + before + 8));
+                let more = is_wide.then(|| self.w.load(self.k.usize_, at, offset + before + self.k.word_size()));
                 (first, more)
             }
             _ => return no(Refused::NotInMemory),
@@ -854,7 +854,7 @@ impl<'a, T: Target> Pass<'a, T> {
         };
         let (room, before) = self.room(to)?;
         self.w.store(self.k.usize_, room, before + offset, at);
-        self.w.store(self.k.usize_, room, before + offset + 8, more);
+        self.w.store(self.k.usize_, room, before + offset + self.k.word_size(), more);
         Ok(Way::Memory(room, before))
     }
     /// The table of an object of the first type, as that of the second, whose trait stands above that of the first.
