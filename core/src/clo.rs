@@ -112,6 +112,12 @@ impl Fx<'_> {
         let i = self.pclos.partition_point(|x| x.id < c);
         &self.pclos[i]
     }
+    /// The closure that this is the type of, if it is one of the body that is read. Others come with the arguments that a
+    /// body is made for.
+    pub(super) fn own_closure(&self, t: Ty) -> Option<&PClo> {
+        let Some(Tk::Closure(c, _)) = self.g.itself(t) else { return None };
+        self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|at| &self.pclos[at])
+    }
     pub(super) fn elems(&self, t: Ty) -> Vec<Ty> {
         let t = self.sh(t);
         if t == t::UNIT {
