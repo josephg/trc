@@ -61,6 +61,14 @@ impl Fx<'_> {
             crate::glob::GENERIC.set(false);
         }
     }
+    /// Is there a bound without parameters that does not hold?
+    fn has_vain_bound(&self, fun: &Func) -> bool {
+        let g = self.g;
+        let bounds = g.bounds.slice(fun.b0, fun.nb as usize).iter().filter(|bound| !g.hasp(bound.args));
+        let mut traits = bounds.filter_map(|bound| Some((bound.tr.as_trait()?, bound.args)));
+        let none = g.within_bounds(&[], 0, 0);
+        traits.any(|(tr, args)| g.is_refused(none, tr, args))
+    }
     fn instructions_of(&mut self, f: FnId) {
         self.reset();
         crate::lint::OfBody::again();
@@ -72,6 +80,13 @@ impl Fx<'_> {
         (self.inbody, self.gener, self.cur) = (true, fun.np != 0, Some(f));
         if f < g.base.fns || fun.konst && fun.np != 0 {
             self.drops_on();
+        }
+        // Bounds that never hold are allowed, but nobody can call such a fn, and there may be no code for it.
+        if fun.nb != 0 && fun.opaques.is_none() && !fun.derived() && self.has_vain_bound(fun) {
+            self.b.ret = t::UNIT;
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
+            self.dead = true;
+            return self.finish();
         }
         let ret = self.nz(fun.ret);
         self.inner = fun.inner;

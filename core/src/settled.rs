@@ -197,7 +197,14 @@ impl G {
             None => 0,
         };
         if fun.derived() {
-            return known;
+            // Of a tuple struct or variant as a fn: what its last field ends in has to be a value.
+            let of_constructor = |a: AdtId| {
+                let tail = self.adts[a].tail.param_number();
+                let may_lack = |i: &u32| *i != tail && relaxed(self, a, *i);
+                (0..fun.np.min(64) as u32).filter(may_lack).fold(0, |all, i| all | 1 << i)
+            };
+            let a = Some(fun.self_ty).filter(|ty| fun.home.is_own() && *ty != Ty::NONE);
+            return a.and_then(|ty| crate::impls::adt_no(self, ty)).map_or(known, of_constructor);
         }
         let (relaxed, sized) = self.relaxed_read(fun);
         (known | relaxed) & !sized

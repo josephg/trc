@@ -80,6 +80,6 @@ impl Fx<'_> {
         write(&mut body);
         self.iconsts.push(IConst { c, ty, tok, body, off: false, cmut: false });
         let args: Vec<Ty> = (0..np).map(Ty::param).collect();
-        (c, self.intern_tuple(&args))
+        (c, self.g.intern_tuple(&args))
     }
 }

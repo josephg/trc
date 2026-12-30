@@ -724,7 +724,6 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub fn first_line(&mut self, f: FnId) {
-        self.ends.clear();
         let x = &self.g.fns[f];
         if self.g.name(x.name) == "__unwind_start" && self.g.of_ours(x.sig) {
             self.all_from(self.g.of_core().start);

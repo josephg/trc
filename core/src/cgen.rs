@@ -15,7 +15,6 @@ impl Fx<'_> {
         (self.self_ty, self.own, self.owna) = (around.self_ty, around.own, around.owna);
         self.name_types(around.params);
         self.env.extend(around.bounds);
-        self.used |= !around.bounds.is_empty();
     }
     fn name_types(&mut self, params: &[TypeParam]) {
         self.psc.extend(params.iter().map(|x| (x.name, x.ty, NO_CONST)));

@@ -1,8 +1,6 @@
 //! `i128`, `u128` and the bits of `f128`: values in memory, like other aggregates, that operators take apart into two
 //! `u64` and put together again. What takes more than a few steps is a routine of the runtime. Only this file and
 //! `cabi` know of them.
-//!  An integer literal is a scalar until its type is known. If that turns out to be one of these, `rewide` starts the
-//! fn again, and the type variable is bound from the start.
 use super::*;
 use crate::routines::*;
 
@@ -140,7 +138,7 @@ impl Fx<'_> {
         if let Some(way) = self.one_way {
             return way == Checks::Without;
         }
-        self.b.nochk(self.g) && (self.b.lib & crate::pre::NOCHK != 0 || !self.cmode || self.prom)
+        self.b.nochk(self.g) && (self.b.lib & crate::pre::NOCHK != 0 || !self.cmode)
     }
     /// Does whoever makes the code say whether this body has checks for overflow? So it is with some of the library,
     /// whose bodies all programs of a project share, and with generic fns where crates have different checks. Smaller
@@ -152,65 +150,5 @@ impl Fx<'_> {
             && self.one_way.is_none()
             && !self.cmode
             && self.b.lib & (NOCHK | CHECKED) == 0
-    }
-    /// Which reading of the body this is, for `wides`: one that expects nothing of operands (`strict`) has other
-    /// variables, and so has one that knows from an earlier one what casts and operators are about.
-    fn pass(&self) -> u32 {
-        (self.found_types.len() as u32) << 1 | self.strict as u32
-    }
-    fn next_wide(&mut self) {
-        self.wnext = self.wides.get(self.wat).filter(|w| w.0 == self.pass()).map_or(NONE, |w| w.1);
-    }
-    #[cold]
-    pub(super) fn first_wide(&mut self) {
-        let n = self.lt.len() as u32;
-        let pass = self.pass();
-        self.wat = self.wides.partition_point(|w| (w.0, w.1) < (pass, n));
-        self.next_wide();
-    }
-    /// After an error, to go on with another attempt.
-    #[cold]
-    pub(super) fn fresh_start(&mut self) {
-        let w = std::mem::take(&mut self.wides);
-        let l = (self.puts_off, self.deferred);
-        let new = Fx::new(self.g);
-        let mut old = std::mem::replace(self, new);
-        std::mem::swap(&mut self.x, &mut old.x);
-        self.x.again();
-        (self.puts_off, self.deferred) = l;
-        self.wides = w;
-        // Why the body is read stays the same.
-        (self.telling, self.watching, self.trial) = (old.telling, old.watching, old.trial);
-        self.given_types = std::mem::take(&mut old.given_types);
-    }
-    /// Runs `f`, again and again while it finds types to be wide that it took for others. What it found is all that the
-    /// next attempt gets: if that was so before, it would go on for ever.
-    pub fn retry<R>(&mut self, mut f: impl FnMut(&mut Self) -> R) -> R {
-        let mut tried = vec![];
-        loop {
-            match guard(|| f(self)) {
-                Ok(r) => {
-                    if !self.wides.is_empty() {
-                        self.wides.clear();
-                        self.wnext = NONE;
-                    }
-                    return r;
-                }
-                Err(e) if !self.rewide || self.wides.len() > 2000 => std::panic::resume_unwind(Box::new(e)),
-                Err(e) => {
-                    let sum = {
-                        use std::hash::{Hash, Hasher};
-                        let mut h = std::hash::DefaultHasher::new();
-                        self.wides.hash(&mut h);
-                        h.finish()
-                    };
-                    if tried.contains(&sum) {
-                        std::panic::resume_unwind(Box::new(e));
-                    }
-                    tried.push(sum);
-                    self.fresh_start();
-                }
-            }
-        }
     }
 }

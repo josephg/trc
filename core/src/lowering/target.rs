@@ -205,7 +205,7 @@ impl Asked<'_, '_> {
     fn static_(&mut self, c: ConstId) -> Asks<Constants> {
         let g = self.fx.g;
         let k = &g.consts[c];
-        if k.import.is_none() && !k.tls && (self.fx.cmode || self.fx.kclo) {
+        if k.import.is_none() && !k.tls && self.fx.cmode {
             // A constant needs no more than the address: the evaluator asks for the value when it reads it. Nothing is
             // read of one without content, but it may be a cycle.
             crate::ceval::declare(g, c);

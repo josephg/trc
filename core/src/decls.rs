@@ -56,7 +56,12 @@ fn fn_signatures(g: &G) {
         rows.signature(f);
     }
     for a in g.own_aliases() {
-        alias(g, &mut rows, a);
+        // What is wrong in an alias when its constant runs is an error only where the alias is used.
+        if let Err(error) = guard(|| alias(g, &mut rows, a)) {
+            if !error.is_of_run {
+                error.raise()
+            }
+        }
     }
 }
 /// Makes a row for each `impl` in what an alias or an associated type of an impl stands for, so that whoever reads that
@@ -95,7 +100,8 @@ fn unnamed_items(g: &G) {
             let Some(f) = g.fn_around(x, &g.atys[it]) else { continue };
             let sig = g.fns[f].sig;
             let named = if g.fns[f].gt == 0 { 0 } else { g.generics(g.fns[f].gt, |_, _| {}).0 };
-            let params = sig..sig + g.tok(sig).payload();
+            let params = (g.fns[f].gt & !GC).max(1)..sig + g.tok(sig).payload();
+            let params = if g.fns[f].gt == 0 { sig..params.end } else { params };
             let unnamed = params.filter(|q| g.tok(*q) == lex::kw(lex::s::IMPL)).count() as u32;
             g.atys.at(it).np = named + unnamed;
         }

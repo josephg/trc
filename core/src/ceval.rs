@@ -91,5 +91,5 @@ fn run_read(g: &G, fx: &mut Fx, tk: u32, into: machine::Destination) -> u32 {
     let room = &mut fx.room;
     let mut own = Own::default();
     let ir = body(g, room.opqs, &mut room.b, &mut own);
-    machine::run(g, &ir, machine::Start { tk, marks: &room.marks, into, is_promoted: false }).obj
+    machine::run(g, &ir, machine::Start { tk, marks: &[], into, is_promoted: false }).obj
 }

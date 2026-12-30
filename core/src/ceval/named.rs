@@ -173,7 +173,8 @@ fn head(g: &G, fx: &mut Fx, c: ConstId) {
 }
 /// Goes behind the `=` at the cursor, if there is one.
 fn behind_sign(g: &G, fx: &mut Fx) -> bool {
-    let is_there = g.tok(fx.p) == k::EQ;
+    // It may be one token with the end of a list: `A<B>= C`.
+    let is_there = matches!(g.tok(fx.p), k::EQ | k::GE | k::SHREQ);
     fx.p += is_there as u32;
     is_there
 }

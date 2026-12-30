@@ -1,6 +1,6 @@
-//! The fused body pass: parse + name lookup + inference + type check + IR generation in one forward
-//! walk over the tokens. There is no AST; the few constructs whose evaluation order differs from
-//! source order rewind the token cursor instead.
+//! `Fx`, the writer of instructions: it has a body of a fn or constant read by `core/body`, lets `core/lower` write it,
+//! and gives the closures and constants in it their rows. lowering.rs leads through that, settled.rs answers what the
+//! writer asks of types.
 use crate::verify::Step;
 use crate::{
     glob::*,
@@ -8,13 +8,10 @@ use crate::{
     lex::*,
     mac::*,
     places::pn,
-    util::same,
 };
 #[path = "asmx.rs"]
 mod asmx;
 pub use asmx::Entries;
-#[path = "block.rs"]
-mod block;
 #[path = "body.rs"]
 mod body;
 #[path = "branch.rs"]
@@ -34,14 +31,10 @@ mod methods;
 mod paths;
 #[path = "alike.rs"]
 pub mod alike;
-#[path = "annotations.rs"]
-pub mod annotations;
 #[path = "arguments.rs"]
 pub mod arguments;
 #[path = "clo.rs"]
 mod clo;
-#[path = "drops.rs"]
-pub mod drops;
 #[path = "fmtc.rs"]
 pub mod fmtc;
 #[path = "names.rs"]
@@ -52,8 +45,6 @@ pub mod object;
 pub mod operands;
 #[path = "question_mark.rs"]
 pub mod question_mark;
-#[path = "resting.rs"]
-mod resting;
 #[path = "say.rs"]
 pub mod say;
 #[path = "settled.rs"]
@@ -73,10 +64,6 @@ mod cgen;
 pub mod cond;
 #[path = "denied.rs"]
 pub mod denied;
-#[path = "exh.rs"]
-pub(crate) mod exh;
-#[path = "fallen.rs"]
-pub mod fallen;
 #[path = "forall.rs"]
 mod forall;
 #[path = "gat.rs"]
@@ -89,8 +76,6 @@ pub mod intrin;
 pub mod lifetimes;
 #[path = "opaque.rs"]
 pub mod opaque;
-#[path = "pat.rs"]
-mod pat;
 #[path = "slots.rs"]
 pub mod slots;
 #[path = "ubchk.rs"]
@@ -98,48 +83,6 @@ mod ubchk;
 #[path = "unlike.rs"]
 mod unlike;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum V {
-    Unit,
-    S(Ref),      // scalar
-    F(Ref, Ref), // fat pointer, or an unsized place when the type is Slice/str
-    M(Ref, u32), // aggregate rvalue in memory
-    L(Ref, u32), // memory place
-    Var(u32),    // local variable place (scalar, or fat in l and l+1)
-    J(Ref, u32), // pending bool: condition, where in `jl` the true and the false label are
-    Done,        // aggregate already written to the destination
-}
-use V::*;
-/// The type and value of an expression, of which there are more than of anything else here. Two words, so it goes
-/// through registers: in memory it was written in parts and then read as a whole, for which the processor has to wait.
-/// `t` has the kind of value above the type.
-#[derive(Clone, Copy)]
-pub struct E {
-    t: u64,
-    w: u64,
-}
-impl E {
-    #[inline(always)]
-    pub fn new(ty: Ty, v: V) -> E {
-        let (k, a, b) = match v {
-            Unit => (0, 0, 0),
-            S(a) => (1, a, 0),
-            F(a, b) => (2, a, b),
-            M(a, b) => (3, a, b),
-            L(a, b) => (4, a, b),
-            Var(a) => (5, a, 0),
-            J(a, b) => (6, a, b),
-            Done => (7, 0, 0),
-        };
-        E { t: ty.bits() as u64 | k << 32, w: a as u64 | (b as u64) << 32 }
-    }
-}
-#[derive(Clone, Copy)]
-pub struct Dst {
-    pub p: Ref,
-    pub off: u32,
-}
-const ND: Dst = Dst { p: NOREF, off: 0 };
 #[derive(Clone, Copy, PartialEq)]
 enum Cls {
     Unit,
@@ -147,103 +90,6 @@ enum Cls {
     Fat,
     Agg,
 }
-/// The types that a tuple has or an `App` is applied to, for `Fx::telem`: of a type for all a `List`, of one of this
-/// body a run in `Fx::ltl`.
-#[derive(Clone, Copy, PartialEq)]
-struct Elems {
-    start: u32,
-    /// How many, and `OWN` if they are in `ltl`.
-    n: u32,
-}
-#[derive(Clone, Copy, PartialEq)]
-/// `Ptr`: what is below more pointers than fit into a `Ty`.
-enum Lt {
-    IntVar,
-    FloatVar,
-    Var,
-    Link(Ty),
-    Tuple(Elems),
-    Array(Ty, Len),
-    Slice(Ty),
-    App(AdtId, Elems),
-    FnDef(FnId, Ty),
-    FnPtr(Ty, Ty),
-    Ptr(Ty),
-    /// An opaque type: item, arguments.
-    Opq(ATyId, Ty),
-    Dyn(u32, Ty, Ty),
-}
-/// The local types. `sh` may need a new one, `Lt::Ptr`, with nothing but a `&self`: hence the cell.
-#[derive(Default)]
-struct Lts(std::cell::RefCell<Vec<Lt>>);
-impl Lts {
-    fn len(&self) -> usize {
-        self.0.borrow().len()
-    }
-}
-/// A bound not decided yet. `watch`: the inference variable to wait for. `tried`: `Fx::openness` of its arguments when
-/// it was last tried in vain, or 0.
-#[derive(Clone, Copy)]
-struct Ob {
-    tr: Asks,
-    args: Ty,
-    watch: u32,
-    tk: Written,
-    tried: u64,
-}
-/// Where to go on after the expansion of a macro that is a statement. `last`: what it leaves is the value of the block.
-/// `semi`: a `;` followed.
-#[derive(Clone, Copy)]
-struct Frame {
-    after: u32,
-    end: u32,
-    want: Ty,
-    dst: Dst,
-    last: bool,
-    semi: bool,
-}
-struct LoopCx {
-    due: usize,
-    broken: bool, // there is a `break`, not counting those whose value diverges
-    label: u32,
-    brk: u32,
-    cont: u32,
-    res: E,
-    dst: Dst,
-    slot: u32,
-    want: Ty,
-    hint: Ty,
-    is_loop: bool,
-    mem: bool,
-    never: bool,
-    cond: bool, // at the condition of a `while`
-}
-
-/// `Fx::tagc`: a place with an enum, a local with what tells its variant, whether that is the discriminant, and the
-/// type: another enum may begin there too.
-const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, Ty::NONE);
-/// What a declaration leads to that is not read while it is read itself. If there is such a thing in it, it is given up
-/// (`Fx::deferred`) and read again later.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PutsOff {
-    Nothing,
-    /// Whatever has to be evaluated.
-    Constants,
-    ConstantsAndAliases,
-}
-impl PutsOff {
-    #[inline(always)]
-    pub fn constants(self) -> bool {
-        self != PutsOff::Nothing
-    }
-}
-
-/// The variable that is named at `tok`.
-struct NamedValue {
-    tok: u32,
-    ty: Ty,
-}
-
 pub struct Fx<'g> {
     pub g: &'g G,
     /// For what is read elsewhere: see `Fx::read`.
@@ -254,528 +100,65 @@ pub struct Fx<'g> {
     pub x: Box<X<'g>>,
     pub room: Room,
 }
-/// Is a place behind a pointer in a constant to be left as its address?
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Behind {
-    No,
-    Asked,
-    /// It was asked, and there is one.
-    Found,
-}
 /// All of an `Fx` that borrows nothing: a thread keeps it from one crate to the next.
 pub struct Room {
-    /// See `both_ways`.
-    one_way: Option<wide::Checks>,
-    /// The new way is asked first for the body that is being read, see `lowering`.
-    /// `G::nsym` when this was made.
+    /// `G::nsym` when this was made: it knows no names of later ones.
     names: usize,
-    /// The crate it was made for: it knows no names of later ones.
+    /// Where in the text it is: behind what was read last.
     pub p: u32,
-    /// Where the expression begins that is being made: the place that a panic in it tells.
-    st: u32,
-    /// The operator whose trait is asked for, or 0.
-    opat: Written,
-    /// There was an array whose length does not fit into a type's word.
-    huge: bool,
-    /// The last `fmt::Arguments` made that is only a text: where it is, and the object with the text.
-    last_text: (Ref, u32),
-    /// The last expression in the block read last, or its `}`: for messages.
-    tail: u32,
-    /// The `}` of the last branch that must have the type of those before it, and the `if` that this branch belongs to,
-    /// or 0: for messages.
-    branch: (u32, u32),
-    macs: bool, // are there any?
-    /// Tokens from here on may be of a `macro`: `X0`, or `NONE` if there is none. While a path is read as one there:
-    /// the module that the code is in, else `NONE`.
-    sited: u32,
-    home: Option<ModId>,
-    #[allow(clippy::box_collection)] // to keep this struct small
-    up: Box<Vec<Frame>>,
     pub module: ModId,
-    /// Headers whose `[const]` bounds are taken for granted, if not those around `cur`, see cond.rs.
-    cheads: Vec<(u32, u32)>,
     pub self_ty: Ty,
-    /// The struct, enum or union whose `where` is read, or `NONE`.
-    pub own_adt: Option<AdtId>,
+    /// The instructions that are being written.
     pub b: Body,
     ret: Ty,
-    lt: Lts,
-    /// Local types that are `Lt::Ptr`.
-    ltps: std::cell::RefCell<Vec<Ty>>,
-    /// Locals that hold where the text or slice that is matched is, and what computed that, for `own`.
-    kept: Vec<(u32, Ref)>,
-    /// Where the places of what is indexed or has its field taken begin: what is made before stays as it is. If that is
-    /// a variable whose value was taken, the variable.
-    cut: (u32, Ref),
-    ltl: Vec<Ty>,
-    vars: Vec<E>,
-    /// Is this within a type that binds lifetimes, and what is known of these. `nominal_ty`: the path that was read
-    /// last is that of a type, not of an alias or associated type. `exact`: marks count.
-    marking: bool,
-    nominal_ty: bool,
-    exact: bool,
-    moving: Vec<(Ty, Ty, Ty)>, // see `marks_later`: the type, then the mark and the content of what it was made of
-    /// The fn that is called, if it has bounds, and where its types are: for the argument that is read next.
-    callee: Option<(FnId, u32)>,
-    /// Where the variable stands that is bound next.
-    pub bound_at: u32,
-    scope: Scope,          // symbol -> var index + 1
-    undo: Vec<(u32, u32)>, // (symbol, previous)
-    pls: Vec<V>,           // places of the parameters
-    loopstack: Vec<u32>,
-    cx: Vec<LoopCx>,
-    args: Vec<(Ref, u32)>,
-    block_start: u32,
-    last_call: u32,
-    last_side: u32, // position after the last store or call
-    pub(crate) dead: bool,
-    /// An expression of type `!` has been read since the start of the body, whatever else: a block without a value then
-    /// has type `!` too. Not `dead`, which also knows that `while true` never ends, but not that a `break` there was
-    /// said to.
-    div: bool,
-    nostruct: bool,
-    pub safe: bool,
-    pub need_safe: bool,
-    /// Where a type last came from nothing but what was expected; whether that was for the right side of an arithmetic
-    /// operator, which expects nothing in rustc; `strict`: in a pass that only checks that it was not needed, with the
-    /// operands it was needed for. Expected of arguments for parameters of a type not known yet: see `expect`; and of
-    /// the method call that comes next.
-    hints: Vec<(Ty, Ty)>,
-    mwant: Ty,
-    /// The `(` of the last call that was begun, and how many arguments it needs; with bit 31, or more.
-    counted: (u32, u32),
-    hinted: u32,
-    guess: bool,
-    strict: bool,
-    opens: Vec<(Ty, Ty, u32)>,
-    /// Operands of `asm!`: type, class, place, does it go in?
-    asms: Vec<(Ty, crate::asm::Class, u32, bool)>,
-    /// Bindings from here on may be bound again by the alternative that is read (`usize::MAX`: this is the first);
-    /// those that were.
-    alt_lo: usize,
-    again: Vec<u32>,
-    /// While `choosing`: which alternative to read of each pattern with alternatives inside the one of an arm, and how
-    /// many it has.
-    choosing: bool,
-    choice: Vec<(u32, u32)>,
-    chosen: usize,
-
-    /// With `G::lines`: for each block around the cursor how many values were due when it began, when its statement
-    /// did, and where it ends; and the token that the next call belongs to, if not to `st`.
-    pub ends: Vec<(u32, u32, u32)>,
-    pub ln: u32,
-    pub cmode: bool,
-    /// In a closure in a constant?
-    pub kclo: bool,
-    /// In a constant or a `const fn`.
-    pub kctx: bool,
-    /// What else is wrong in the body, beside the error that is raised.
-    pub others: Vec<CompileError>,
-    /// What a `&mut` in a `const fn` is made to.
-    lents: Vec<Ref>,
-    /// The locals with names in constants and `const fn`s, and where those are.
-    named: Vec<(u32, u32)>,
-    /// Start and end of the last path to a constant; element types that must be `Copy` unless there is at most one,
-    /// once the number is known. The parentheses at the cursor are a tuple, also with one element: arguments of a call.
-    astuple: bool,
-    /// Where a macro call may be the value of a block, or where what it made begins: an expression there that a `cfg`
-    /// cuts out is no error.
-    gone: u32,
-    /// The same for an element of an array, which is then none. Was it so?
-    elem1: u32,
-    none: bool,
-    /// Where a macro that is a whole element of a list begins to be read: attributes may stand there.
-    listed: u32,
-
-    /// `<` of the parameters of an associated type that is read, or 0.
-    pub gat: u32,
-    kpath: (u32, u32),
-    reps: Vec<(Len, Ty, u32)>,
-    anys: Vec<(Ty, Ty, u32)>,
-    // see `cast_any`
-    numeq: Vec<(Ty, Ty, u32, (Ty, Ty))>,
-    // see `cast_open`
-    /// Blocks in what is read may have items in them.
+    /// The fn that is read; none for a constant.
+    pub cur: Option<FnId>,
+    /// The fn has items within its body.
     pub inner: bool,
-    pub(crate) uns: bool, // in an unsafe block or fn; if lints are looked for, only in such a fn
-    /// Only if lints are looked for.
-    pub(super) lnt: Option<Box<crate::lint::Facts>>,
-    /// Operations of constants that may panic each time: see `doubt`.
-    pub(super) sures: Vec<(u32, crate::lint::Doubt, Ty, i64, i64)>,
-    /// See known.rs.
-    pub(super) odds: Vec<crate::known::Odd>,
-    /// The operator that is read has a `&` among its operands: for rustc it is a call, of which it knows nothing.
-    pub(super) by_ref: bool,
-    /// For denied.rs: where raw pointers are dereferenced; where casts of `&T` to these end, and `T`; where calls of
-    /// `null` end; the method called on a `static mut`.
-
-    /// What `any_life` found.
-    anylf: bool,
-    stars: Vec<u32>,
-    refcasts: Vec<(u32, Ty)>,
-    nulls: Vec<u32>,
-    smut: u32,
-    ltat: u32, // the `<` of the last list of arguments in a body, if it begins with a lifetime
-    uasg: u32, // the `=` that makes a field of a union a place to write to
-    /// See `ubchk.rs`.
-    pub raws: Vec<(Ref, Ty, u32)>,
-    /// Does the code have these checks?
-    pub ub: bool,
-    /// A module of another crate, and whether that has the checks for overflow and for raw pointers.
-    pub theirs: (Option<ModId>, bool, bool),
-    /// The macro whose argument is being borrowed, or 0.
-    pub fmt: u32,
-    /// The one whose arguments are being read.
-    pub fmtm: u32,
-    /// Pointers that have been checked: for which alignment, and where.
-    pub good: Vec<(Ref, u32, u32)>,
-    rawp: u32, // here begins the operand of a `&raw`, which may be `*p` or a static
-    pub puts_off: PutsOff,
-    /// There was something in it that is put off.
-    pub deferred: bool,
-    /// Direct-mapped cache in front of the shared (locked) type table.
-    tycache: Vec<std::cell::Cell<(Tk, Ty)>>,
-    /// Direct-mapped cache of successful name lookups: (owner, symbol) -> [type, value] definition.
-    /// Labels of pending bools, see `V::J`. The first is of those without any.
-    jl: Vec<(u32, u32)>,
-    ncache: Vec<std::cell::Cell<(u64, [Def; 2])>>,
-    tagc: (Ref, u32, Ref, bool, Ty),
-    bind_base: usize,
-
-    /// The pattern of an arm of a `match` is read.
-    arm: bool,
-
-    /// See `Fx::lend`: variable, the local with the address, the place of its own.
-    lent: Vec<(u32, u32, E)>,
-    negs: Vec<(Ty, u32)>,
-    /// See `cast_later`.
-    ptr_casts: Vec<(Ty, Ty, Ty, Ty, u32)>,
-    /// See `wide`: type variables that are, and are next, known to be wide; the halves of the last value; variables
-    /// that must not be. Before each `Fx::pass`: the numbers of variables are those of that reading.
-    wides: Vec<(u32, u32, Ty)>,
-    wat: usize,
-    wnext: u32,
-    whalf: (Ref, Ref, Ref, u32),
-    narrow: Vec<u32>,
-    /// Variables taken for objects, because one was expected where a pointer to them is: that, and the first linked to
-    /// it.
-    dyns: Vec<(u32, u32)>,
-    rewide: bool,
-    lits: Vec<(Ty, u128, u32)>, // large ones whose type is not known yet
-    neg: u32,                   // the literal here is under a `-`
-    late: Vec<(u32, u32)>,      // `let x;` without a type: (var, local)
-    /// Inside a closure; then variables below `vbase` belong to enclosing bodies.
-    incl: bool,
-    vbase: u32,
-    // where variables are named before this token, they are what `vars` says; if 0, they need `slow_var`
-    pub(crate) fast: u32,
-    notes: clo::Notes,
-    scratch: clo::Scratch,
-    npool: Vec<clo::Notes>,
-    /// Does anything in the crate implement `Drop`? If not, `d` stays empty.
-    dr: bool,
-    /// The same of the body as a whole: in some constants `dr` is off.
-    bdr: bool,
-    /// Shall the body say what a panic drops? Those of core and those that no crate has written always do where that is
-    /// possible at all, as they are for both ways to end.
-    unw: bool,
-    /// Nodes of patterns, see `pat::Pn`; what the next one is part of. Matches to check at the end of the body.
-    pn: Vec<pat::Pn>,
-    pfi: u32,
-    chk: Vec<exh::Chk>,
-    /// Is any struct packed? Then: the places found in such, with their types, and how much they are aligned at least
-    /// (log2).
-    pk: bool,
-    unal: Vec<(Ref, u32, Ty, u32)>,
-    d: drops::Drops,
-    pclos: Vec<clo::PClo>,
-    iconsts: Vec<iconst::IConst>,
-    early: Vec<(u32, Expansion)>, // macro calls that promotable.rs has expanded: where, and what `expand` says
-    roots: Vec<(Ref, Ty)>,        // addresses of constants that are not known yet, and their types
-    /// What the references lead to that a constant in a pattern is being followed through.
-    cpin: Vec<(u32, u32, Ty)>,
-    /// May the constant contain a `&mut`?
-    pub cmut: bool,
-    /// In constants and `const fn`s: where each temporary is that needs drop, as (local, token).
-    temps: Vec<(u32, u32)>,
-    /// In constants: where each statement begins, as (instruction, token).
-    pub marks: Vec<(u32, u32)>,
-    /// Where the last branch that is not taken began.
-    cold: u32,
-    pool: Vec<Body>,
-    // cast to an integer: (type, token, 1: or a float, 2 or 3: that is what it is cast to), checked at the end
-    later: Vec<(Ty, u32, u8)>,
-    trans: Vec<(Ty, Ty, u32)>, // transmute: (from, to, token), checked at the end
-    /// When a body is read again after an error: its variables from `let`, by their tokens.
-    named_values: Vec<NamedValue>,
-    /// Fns named as values with a parameter of a `?Sized` type parameter: see `note_unsized_values`.
-    unsized_values: Vec<(Ty, u32)>,
-    simds: Vec<(u32, Vec<Ty>, u32)>, // `simd_*`: (name, type arguments, token), checked at the end
-    // types given to values of type `!`: what they are if nothing else settles them (rustc before 1.100: `()`)
-    divs: Vec<Ty>,
-    /// What is unified now is undone again, see `tried`.
-    trying: bool,
-    /// Variables that got a type while `noting` was not 0, with what they were.
-    noted: Vec<(u32, Lt)>,
-    /// So many callers want to know which variables get a type, or to undo it.
-    noting: u32,
-    cinit: V,
-    /// Generic parameters in scope: name -> parameter type.
-    /// Generic parameters in scope: name, what it stands for, and the type of a constant, else 0.
-    psc: Vec<(u32, Ty, Ty)>,
-    /// What the next `targ_list` is for, if that is known; the token of an argument in one; was there ever a constant
-    /// among them?
-    argof: Def,
-    /// May `impl Trait` stand here? See `opaque`. The bounds of those that are parameters.
-    pub(super) impls: u8,
-    pub(super) apb: Vec<Bound>,
-    argat: u32,
-    argin: (Def, usize),
-    cargs: bool,
-    eqp: u32,       // where only the `=` of a `>=` or `>>=` is left
-    half: bool,     // the first `>` of a `>>` token has been consumed
-    pty: Ty,        // set by `path`: the applied type the last segment was looked up in, or NONE
-    targs: Vec<Ty>, // set by `path` and `postfix`: turbofish arguments of the last segment
-    rdst: Dst,      // where an in-memory return value goes
-    gret: Ref,      // saved sret pointer if the return type is a bare parameter
-    binat: u32,
-    // operators on a type not known yet, see `late_op`: where the last one is; the end of each, and where it is
-    binops: Vec<(u32, u32)>,
-    /// The types of parameters of closures that nothing tells before the body: each was made as a variable.
-    untold: Vec<Ty>,
-    /// Types that only what comes later tells, or may tell: the body is read once more with what they are at its end.
-    pub(crate) late_types: Vec<LateType>,
-    /// What an earlier reading has found them to be.
-    found_types: Vec<(LateAt, Ty)>,
-    // type variables whose pointers were taken as thin, or as fat if they are in `fatv`; or (true) see `late_move`
-    asked: std::cell::RefCell<Vec<(u32, bool)>>,
-    // the `%` of floats whose type an earlier reading only found out later; was one found in this?
-    pub(super) rems: (Vec<(u32, Ty)>, bool),
-    movev: Vec<u32>, // types with variables, by number, that an earlier reading of this body found not to be `Copy`
-    // type variables that an earlier reading of this body found to stand for `str` or a slice, or (true) for a
-    // parameter in `openp`
-    fatv: Vec<(u32, bool)>,
-    /// This is the second reading of a generic body, for instances with arguments that have no size. Pointers to the
-    /// parameters in `openp` are then thin or fat by instance, as values of the type of a parameter are of a class that
-    /// only the instance knows: such pointers are kept in memory too.
-    /// The arguments that a generic body is written for, if some of them have no size: which pointers have two words
-    /// hangs on them. Else a body is for all that have one.
-    pub made_for: Option<Ty>,
-    /// A `const fn`, for constants.
-    /// What the value of the constant that was read last has in it, by its text.
-    pub has: Holds,
-    pub cread: bool,
-    /// May this body have parameters without a size, and pass on such values?
-    unsz: bool,
-    pub trial: bool,       // only to see whether the types fit, see `misfit`
-    pub thunk: bool,       // not the body of the fn of a trait, but one that calls it, for an object
-    pub cur: Option<FnId>, // the fn that is read
-    openp: u64,
-    pub relaxes: bool, // `?Sized` was read
-
-    /// Types whose arguments an impl allows, see `reaches`: (`Func::igt`, type, in which fn if it names a parameter).
-    reached: [(u32, Ty, Option<FnId>); 16],
-    mrlx: Option<u64>,           // the parameters with `?Sized` of the impl that `mat` compares with
-    opent: std::cell::Cell<u32>, // where a value of open type first appeared, or 0
-    /// Bounds in scope, closed over supertraits.
-    pub(super) env: Vec<Bound>,
-    /// Set while `poll` asks again. An error leaves it set, up to the next `poll`.
-    polls: bool,
-    /// The trait (and its arguments) whose impl the item is in: in scope there even if not imported.
+    /// It has parameters.
+    gener: bool,
+    inbody: bool,
+    /// A constant is read, or a fn that has to be `const`.
+    pub cmode: bool,
+    pub kctx: bool,
+    /// Nothing that follows is ever reached.
+    dead: bool,
+    /// The parameters in scope: name, what stands for it, and of a constant its type, else `cgen::NO_CONST`.
+    pub psc: Vec<(u32, Ty, Ty)>,
+    /// The bounds in scope of a constant.
+    pub env: Vec<Bound>,
+    /// The trait that it is in, or that its impl is of with these arguments.
+    trown: Option<TraitId>,
     pub own: Option<TraitId>,
     pub owna: Ty,
-    /// Reading a body, with `env` complete. Elsewhere associated types of parameters are found by reading the bounds in
-    /// the
-    /// source: of the trait `trown` itself, those already read (`kb`), a parameter list, a `where` (or the `(` of the
-    /// fn it belongs to) and a list of supertraits.
-    inbody: bool,
-    /// Types may have `_`: in bodies, not in signatures.
-    holes: bool,
-    trown: Option<TraitId>,
-    kb: (BoundId, u32),
-    pl: u32,
-    pub wh: u32,
-    /// `granted` is reading.
-    granting: bool,
-    supq: u32,
-    scand: u32,
-    /// The list of type parameters whose default is read, and a name: `scan` looks only at bounds of that. 0: none.
-    dfl: (u32, u32),
-    /// Const parameters whose types are being read, by their names' tokens.
-    pub(super) cparq: Vec<u32>,
-    spec: bool, // only trying: associated types that cannot be told become new variables
-    coh: bool,  // comparing impls: see `knowable`
-    /// What has no size in the alias that is read, `Alias::bad`.
-    bad: Ty,
-    missed: u8, // 1: note failures to prove an associated type's trait as 2 instead of reporting them
-    projd: u32,
-    /// Associated types that were found deep in others, by what `spell` says.
-    projs: std::collections::HashMap<Vec<u32>, (Ty, u32)>,
-    /// The most local types that one of them needs, + 1: its `.1`.
-    projt: u32,
-    /// Has any of them a parameter? Then what is known of that counts.
-    projp: bool,
-    low: usize, // `par::low`
-    /// How many times `*` went through a trait, at the token with this position.
-    derefs: (u32, u32),
-    goals: Vec<(TraitId, Ty)>, // with variables, being selected
-    proofs: Vec<(Asks, Ty)>,
-    waits: u32, // whose bounds are being proved; how often one of those waited
-    /// The opaque types of the fn whose body this is, with the variables for what they are; in the end that, for
-    /// `publish`; do they stand for these in `inst`? Was one of them returned?
-    hid: Vec<(ATyId, Ty, Ty)>,
+    /// The arguments that the body is written for, see `BodyForm`.
+    made_for: Option<Ty>,
+    thunk: bool,
+    cread: bool,
+    /// Its closures and unnamed constants, which get their rows and values when it ends; and bodies to be used again.
+    pub pclos: Vec<clo::PClo>,
+    iconsts: Vec<iconst::IConst>,
+    pool: Vec<Body>,
+    /// What its opaque types are.
     hidt: Vec<(ATyId, Ty)>,
-    hiding: bool,
-    bare: bool, // see `uncover`
-    /// Is there anything in `hid` or `defs`? The opaque types of aliases that the body defines; what they are, if that
-    /// is known: arguments, type. Whose alias is read.
-
-    /// See `widens_later`.
-    unlike: Vec<(Option<u32>, Ty, Ty, u32)>,
-    hides: bool,
-    defs: Vec<ATyId>,
-    known: Vec<(ATyId, Ty, Ty)>,
-    pub stands: Stands,
-    alw: Option<AliasId>,
-    /// The `dyn` types in the alias that is being read.
-    aldyn: Vec<u32>,
-    /// Is there an opaque type in this body? The fn whose signature is read, and its last one, + 1.
+    /// It names opaque types.
     pub opqs: bool,
-    chain: (FnId, Maybe<ATyId>),
-    /// The fields of types that hold closures of this body, and the types whose fields `auto` would have needed: see
-    /// `auto_in`.
-    held: Vec<(Ty, Vec<Ty>)>,
-    unheld: std::cell::RefCell<Vec<Ty>>,
-    /// Of an operand that `apart` reads.
-    bhd: Behind,
-    /// What `leans` has found for a trait and a kind of type.
-    leaning: std::collections::HashMap<(TraitId, u32), bool>,
-    seenp: Vec<Ty>, // opaque associated types whose bounds are in `env`
-    /// Those that only a bound names: their own bounds come into `env` when somebody asks for them, see `ask_about`.
-    unasked: Vec<Ty>,
-    /// Is something being added to `env` that follows from another bound?
-    implying: bool,
-    nest: u32, // how many of `seenp` are being told what they are, one within the other
-    pub(super) said: bool,
-    // the places in `env` of what is not a bound of the fn, but what a trait says of its associated type; is `assume`
-    // adding such?
-    saids: Vec<u32>,
-    // those of `binds` on types of the first parameter: in a trait they hold for all that is one
-    pub implied: Vec<Bound>,
-    // set by `trait_ref`: `Item = Type`, `Item<Own..> = Type`; of `Item: Bounds` where these are, else 0
-    binds: Vec<(u32, Ty, Ty, u32)>,
-    pub sized: bool, // `Sized` was asked of the first parameter
-    pub rlx: u64,    // parameters with `?Sized`
-    foreign: bool,   // are there extern types?
-    /// By the number of a fn modulo 256: that fn, and what `relaxed_read` says of it.
-    rlx_read: std::cell::Cell<Vec<(FnId, u64, u64)>>,
-    /// The `<` of the impl whose parameters were looked at last, and which of them are `?Sized`.
-    rlx_impl: (u32, u64),
-    /// The fn, or with `unsatisfied::IN_CONST` the constant, of an inherent impl whose bounds are being proved for the
-    /// arguments that are here in `ltl`.
-    asker: Option<(u32, u32)>,
-    /// The parameters with `?Sized` of the impl or type whose head is checked.
-    head_rlx: u64,
-    /// See `sized_behind`: per type.
-    pointed_at: std::collections::HashMap<AdtId, u64, Bh>,
-    /// See `sized_later`: types and places.
-    need_size: Vec<(Ty, u32)>,
-    own_rlx: (Option<FnId>, u64), // the same of the fn whose body this is, once it was asked for, and which fn that was
-    pub szd: u64,                 // and with `Sized`
-    /// What the types read since it was reset have: 1 lifetimes that are named, or types that have some; 2 references
-    /// without. See life.rs.
-    pub lf: u8,
-    // the first place that needs `unsafe` and has none, and what to say of it: told if all else is right
-    risk: (std::cell::Cell<u32>, std::cell::Cell<String>),
-    // what a closure or an `async` block returns, where only a `?` has said it, and where that is
-    tried: Vec<(Ty, u32)>,
-    /// Behind the value of the last assignment that had another type than the place: only for errors.
-    assigned_value: u32,
-    never: u32,  // the last label that nothing jumps to because a condition is known
-    ghost: bool, // in a branch that is not taken, whose drops are asked for all the same: see `mention`
-    gener: bool, // in a fn with type parameters
-    used: bool,  // the fields for traits and bounds need a reset
-    /// Postfix operators from here on are not of the operand that is read.
-    stop: u32,
-    // how many projections were left with a variable that a bound would settle, and the keys of `projs` that depend on
-    // it
-    loose: (u32, Vec<Vec<u32>>),
-    behind: u32, // the field that ends here was looked for behind a reference or `Deref`
-    /// If that was `Deref`: the field, and the value before it. Only errors ask for it.
-    base_of: (u32, E),
-    /// This body is read again because of an error in it, see recover.rs.
+    /// Of a constant: what is in its value, and whether it lends something that can be changed.
+    pub has: Holds,
+    pub cmut: bool,
+    /// Whether this body has to care for what is to be dropped, and for what is dropped in a panic.
+    bdr: bool,
+    unw: bool,
+    /// Checks of raw pointers; and those of the crate `theirs.0`: for overflow, for undefined behaviour.
+    ub: bool,
+    theirs: (Option<ModId>, bool, bool),
+    /// Which of two ways is written, see `leaves_overflow_open`.
+    one_way: Option<wide::Checks>,
+    /// The body is read again because of an error in it, see recover.rs.
     pub telling: bool,
-    /// Then: by the token that ends a call or a `S { .. }`, the type that it has whatever is wrong in it.
-    pub results: Vec<(u32, Ty)>,
-    /// And the types of what is left out, by the token that stands there.
-    pub given_types: Vec<(u32, Ty)>,
-    /// And the variables with their types, and where the type parameters come from that may stay open.
-    let_types: Vec<(u32, Ty)>,
-    /// The `;` behind the last expression of a block, which would be its value without that, and the type of it.
-    given_up: Vec<(u32, Ty)>,
-    pub right_operand: Option<operands::Misfit>,
-    /// What the call that was looked at last takes.
-    taken: Option<arguments::Taken>,
-    origins: Vec<annotations::Origin>,
-    /// Is the body read again for what `unsafe` code does with a type that nothing tells? See fallen.rs.
-    watching: bool,
-    // behind a field of a union; calls of `deref` on such ones, or fields of them, that nobody wrote
-    ufld: (u32, Vec<u32>),
-    /// The next constant is all of the expression, not only its first operand.
-    whole: bool,
-    /// There is a `const { .. }` in it: only if its type has no `Cell` and needs no drop may it be borrowed itself.
-    unsure: bool,
-    /// Is a promoted constant read, and did an operator in it overflow?
-    pub(super) prom: bool,
-    /// The `n` of `[x; n]`, an expression, is read.
-    pub(super) repeats: bool,
-    over: bool,
-    /// The place in a constant that was read last in `const_expr`, if it is one.
-    within: Option<(Ref, u32)>,
-    /// The type after `->` of the `async fn` whose body is read.
-    aout: Ty,
-    /// The closure that comes next is one.
-    /// Behind `&mut`: what is here must be a new value.
-    mutp: u32,
-    /// Where the operand of the `&*` being read begins, or `NONE` once that has been promoted.
-    lent_star: u32,
-    half_or: u32, // a `||` whose first `|` ended the parameters of a closure
-    halfo: bool,  // the first `<` of a `<<` token has been consumed
-    pending: Vec<Ob>,
-    /// The associated type that `check_impl` is at.
-    given_item: Option<ATyId>,
-    fuel: u32,
-    plain: bool, // the next method lookup ignores traits
-    tq: Vec<Ty>, // set by `path`: arguments given to a trait whose item it names
-    /// Bounds of the signatures read so far, and whose they are: (fn, start, count).
-    pub sigb: Vec<Bound>,
-    pub sigf: Vec<(FnId, u32, u32)>,
-    hy: Box<std::collections::HashMap<(u32, crate::side::Context), u32, Bh>>,
-}
-
-const NCB: u32 = 11;
-/// Which type it is that comes late, by a token.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum LateAt {
-    /// What is cast to, by this `as`.
-    Cast(u32),
-    /// What the pointer points to that this `as` casts.
-    CastFrom(u32),
-    /// The left operand of this operator.
-    Left(u32),
-    Right(u32),
-    /// What the arms of the `match` or the like here give.
-    Arms(u32),
-    /// What this `for` goes over.
-    For(u32),
-}
-/// A type that comes late.
-#[derive(Clone, Copy)]
-pub(crate) struct LateType {
-    ty: Ty,
-    at: LateAt,
-    /// Of a `LateAt::Cast`: what is cast.
-    from: Option<Ty>,
+    /// More errors in it than the first.
+    pub others: Vec<CompileError>,
+    pub lnt: Option<Box<crate::lint::Facts>>,
 }
 pub fn prec(t: u32) -> u8 {
     PREC[t as usize]
@@ -817,57 +200,6 @@ pub fn with_kept<'g, R>(g: &'g G, body: bool, f: impl FnOnce(&mut Fx<'g>) -> R) 
 }
 /// How many there were: `SUBT=1` shows it, for tests/threads.py.
 pub static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-/// A number for each symbol, with room for more. Memory of the system is 0 already, and only the pages with names that
-/// occur are touched.
-struct Scope {
-    l: Vec<u32>,
-    /// Does it go to `CLEAN` when it is done? So in a project, where names come all the time.
-    lent: bool,
-    /// `G::watched`
-    watched: bool,
-}
-/// Lists of zeros that nobody has now.
-static CLEAN: std::sync::Mutex<Vec<Vec<u32>>> = std::sync::Mutex::new(vec![]);
-impl Scope {
-    fn new(n: usize, watched: bool) -> Scope {
-        let lent = crate::project::on();
-        let old = if lent { CLEAN.lock().unwrap().pop() } else { None };
-        // Room for `own_sym`: the first push would copy all of it.
-        let more = if lent { 1 << 20 } else { 1 << 13 };
-        let mut l = old.unwrap_or_else(|| vec![0; n + more]);
-        l.resize(n, 0);
-        Scope { l, lent, watched }
-    }
-}
-impl Drop for Room {
-    /// Each change of `scope` is noted in `undo`: taken back, all of it is 0.
-    fn drop(&mut self) {
-        if self.scope.lent {
-            for (sym, old) in std::mem::take(&mut self.undo).into_iter().rev() {
-                if let Some(x) = self.scope.get_mut(sym as usize) {
-                    *x = old;
-                }
-            }
-            if self.scope.watched {
-                assert!(self.scope.iter().all(|x| *x == 0), "a name is left in `Fx::scope`");
-            }
-            CLEAN.lock().unwrap().push(std::mem::take(&mut self.scope.l));
-        }
-    }
-}
-impl std::ops::Deref for Scope {
-    type Target = Vec<u32>;
-    #[inline(always)]
-    fn deref(&self) -> &Vec<u32> {
-        &self.l
-    }
-}
-impl std::ops::DerefMut for Scope {
-    #[inline(always)]
-    fn deref_mut(&mut self) -> &mut Vec<u32> {
-        &mut self.l
-    }
-}
 impl std::ops::Deref for Fx<'_> {
     type Target = Room;
     #[inline(always)]
@@ -894,525 +226,82 @@ impl<'g> Fx<'g> {
             core: None,
             x: Box::new(X::of_evaluator(g)),
             room: Room {
-                one_way: None,
                 names: g.nsym.peek(),
-                opat: Written::NOWHERE,
-                huge: false,
-                own_adt: None,
-                marking: false,
-                nominal_ty: false,
-                exact: false,
-                moving: vec![],
-                callee: None,
-                bound_at: 0,
-                lents: vec![],
-                named: vec![],
-                cheads: vec![],
-                cut: (0, NOREF),
-                low: crate::par::low(0),
-                tail: 0,
-                branch: (0, 0),
                 p: 0,
-                st: 0,
-                last_text: (NOREF, 0),
-                macs: !g.side.is_empty(),
-                sited: if g.mac.decls.peek() { crate::load::X0 } else { NONE },
-                home: None,
-                up: Default::default(),
-                hy: Default::default(),
                 module: ModId::TOP,
                 self_ty: Ty::NONE,
                 b: Body::default(),
                 ret: t::UNIT,
-                lt: Default::default(),
-                ltps: Default::default(),
-                kept: vec![],
-                ltl: vec![],
-                vars: vec![],
-                scope: Scope::new(g.nsym.peek() + 1, g.watched),
-                undo: vec![],
-                pls: vec![],
-                loopstack: vec![],
-                cx: vec![],
-                args: vec![],
                 cur: None,
-                asked: Default::default(),
-                binat: 0,
-                binops: vec![],
-                untold: vec![],
-                late_types: vec![],
-                found_types: vec![],
-                fatv: vec![],
-                movev: vec![],
-                rems: (vec![], false),
-                trial: false,
-                has: Holds::NOTHING,
-                made_for: None,
-                cread: false,
-                unsz: false,
-                thunk: false,
-                relaxes: false,
-                openp: 0,
-                reached: [(0, t::UNIT, None); 16],
-                mrlx: None,
-                pk: false,
-                jl: vec![(0, 0)],
-                astuple: false,
-                gone: 0,
-                elem1: 0,
-                none: false,
-                listed: 0,
-                unal: vec![],
-                argof: Def::NONE,
-                argat: 0,
-                argin: (Def::NONE, 0),
-                kpath: (0, 0),
-                reps: vec![],
-                anys: vec![],
-                numeq: vec![],
-                bad: t::UNIT,
-                gat: 0,
-                cargs: false,
-                impls: 0,
-                hid: vec![],
-                hidt: vec![],
-                hiding: false,
-                bare: false,
-                hides: false,
-                unlike: vec![],
-                defs: vec![],
-                known: vec![],
-                stands: Stands::Result,
-                alw: None,
-                aldyn: vec![],
-                opqs: false,
-                chain: (FCLONE, Maybe::NONE),
-                held: vec![],
-                unheld: Default::default(),
-                apb: vec![],
-                iconsts: vec![],
-                early: vec![],
-                roots: vec![],
-                cpin: vec![],
-                cmut: false,
-                marks: vec![],
-                temps: vec![],
-                cold: NONE,
-                pn: vec![],
-                pfi: 0,
-                chk: vec![],
-                eqp: NONE,
-                uns: false,
-                lnt: None,
-                sures: vec![],
-                odds: vec![],
-                by_ref: false,
-                anylf: false,
-                stars: vec![],
-                refcasts: vec![],
-                nulls: vec![],
-                smut: 0,
-                raws: vec![],
-                ub: g.ub,
-                theirs: (None, false, false),
-                fmt: 0,
-                fmtm: 0,
-                good: vec![],
-                rawp: NONE,
-                uasg: 0,
-                ltat: 0,
-                lits: vec![],
-                neg: NONE,
+                inner: false,
+                gener: false,
+                inbody: false,
+                cmode: false,
+                kctx: false,
+                dead: false,
+                psc: vec![],
+                env: vec![],
+                trown: None,
                 own: None,
                 owna: t::UNIT,
-                inbody: false,
-                holes: false,
-                trown: None,
-                kb: (BoundId::default(), 0),
-                pl: 0,
-                wh: 0,
-                granting: false,
-                supq: 0,
-                scand: 0,
-                dfl: (0, 0),
-                cparq: vec![],
-                spec: false,
-                coh: false,
-                missed: 0,
-                projd: 0,
-                projs: Default::default(),
-                projt: 0,
-                projp: false,
-                derefs: (0, 0),
-                goals: vec![],
-                proofs: vec![],
-                waits: 0,
-                bhd: Behind::No,
-                loose: (0, vec![]),
-                behind: 0,
-                base_of: (0, E::new(Ty::NONE, Unit)),
-                telling: false,
-                results: vec![],
-                given_types: vec![],
-                let_types: vec![],
-                given_up: vec![],
-                taken: None,
-                right_operand: None,
-                origins: vec![],
-                watching: false,
-                within: None,
-                leaning: std::collections::HashMap::new(),
-                seenp: vec![],
-                unasked: vec![],
-                implying: false,
-                nest: 0,
-                said: false,
-                saids: vec![],
-                binds: vec![],
-                implied: vec![],
-                sized: false,
-                rlx: 0,
-                foreign: false,
-                head_rlx: 0,
-                asker: None,
-                pointed_at: Default::default(),
-                need_size: vec![],
-                own_rlx: (None, 0),
-                rlx_read: Default::default(),
-                rlx_impl: (0, 0),
-                szd: 0,
-                lf: 0,
-                gener: false,
-                ghost: false,
-                used: false,
-                halfo: false,
-                half_or: 0,
-                stop: 0,
-                ufld: (0, vec![]),
-                whole: false,
-                unsure: false,
-                prom: false,
-                repeats: false,
-                over: false,
-                aout: Ty::NONE,
-                mutp: 0,
-                lent_star: 0,
-                block_start: 0,
-                last_call: 0,
-                last_side: 0,
-                dead: false,
-                div: false,
-                nostruct: false,
-                safe: false,
-                need_safe: false,
-                hints: vec![],
-                tried: vec![],
-                assigned_value: 0,
-                never: NONE,
-                risk: (std::cell::Cell::new(NONE), Default::default()),
-                mwant: Ty::NONE,
-                counted: (0, 0),
-                hinted: 0,
-                guess: false,
-                strict: false,
-                opens: vec![],
-                asms: vec![],
-                alt_lo: usize::MAX,
-                again: vec![],
-                choosing: false,
-                choice: vec![],
-                chosen: 0,
-                ends: vec![],
-                ln: 0,
-                cmode: false,
-                kclo: false,
-                inner: false,
-                kctx: false,
-                others: vec![],
-                puts_off: PutsOff::Nothing,
-                deferred: false,
-                tycache: vec![std::cell::Cell::new((Tk::Prim, t::UNIT)); 768],
-                ncache: vec![std::cell::Cell::new((0, [Def::NONE; 2])); 1 << NCB],
-                tagc: NOTAG,
-                bind_base: 0,
-                arm: false,
-                lent: vec![],
-                negs: vec![],
-                ptr_casts: vec![],
-                dyns: vec![],
-                wides: vec![],
-                wat: 0,
-                wnext: NONE,
-                whalf: (NOREF, 0, 0, 0),
-                narrow: vec![],
-                rewide: false,
-                late: vec![],
-                incl: false,
-                vbase: 0,
-                fast: 0,
-                notes: Default::default(),
-                scratch: Default::default(),
-                npool: vec![],
-                dr: false,
+                made_for: None,
+                thunk: false,
+                cread: false,
+                pclos: vec![],
+                iconsts: vec![],
+                pool: vec![],
+                hidt: vec![],
+                opqs: false,
+                has: Holds::NOTHING,
+                cmut: false,
                 bdr: false,
                 unw: false,
-                d: Default::default(),
-                pclos: vec![],
-                pool: vec![],
-                later: vec![],
-                trans: vec![],
-                named_values: vec![],
-                unsized_values: vec![],
-                simds: vec![],
-                divs: vec![],
-                trying: false,
-                noted: vec![],
-                noting: 0,
-                cinit: Unit,
-                psc: vec![],
-                half: false,
-                pty: Ty::NONE,
-                targs: vec![],
-                rdst: ND,
-                given_item: None,
-                gret: NOREF,
-                opent: Default::default(),
-                polls: false,
-                env: vec![],
-                pending: vec![],
-                fuel: 0,
-                plain: false,
-                tq: vec![],
-                sigb: vec![],
-                sigf: vec![],
+                ub: false,
+                theirs: (None, false, false),
+                one_way: None,
+                telling: false,
+                others: vec![],
+                lnt: None,
             },
         }
     }
-    fn intern_tuple(&self, l: &[Ty]) -> Ty {
-        let mut h = l.len() as u64;
-        for x in l {
-            h = crate::util::mix(h ^ x.bits() as u64 ^ 0x5bd1, 0x9E37_79B9_7F4A_7C15);
-        }
-        let c = &self.tycache[256 + (h & 255) as usize];
-        if let Tk::Tuple(a) = c.get().0 {
-            if same(self.g.list(a), l) {
-                return c.get().1;
-            }
-        }
-        let t = self.g.intern_tuple(l);
-        c.set((self.g.tys[t], t));
-        t
-    }
-    /// It is kept for later, perhaps until the end: what macros have made for it is looked at before that, for lints.
-    /// `reset` between signatures, most of which only read types.
-    pub fn reset_sig(&mut self) {
-        if self.b.insts.is_empty() && self.lt.len() == 0 && self.vars.is_empty() && self.b.labels.len() == 1 {
-            self.x.reset();
-            self.psc.clear();
-            self.half = false;
-            self.halfo = false;
-            if self.own.or(self.trown).is_some() || self.kb.1 | self.pl | self.wh != 0 {
-                self.unscope();
-            }
-        } else {
-            self.reset();
-        }
-    }
-    /// Forgets all about traits; only if something of the kind was set since.
-    #[cold]
-    fn untrait(&mut self) {
-        self.unscope();
-        (self.used, self.spec, self.coh, self.missed, self.projd, self.scand) = (false, false, false, 0, 0, 0);
-        self.env.clear();
-        if !self.projs.is_empty() {
-            self.projs.clear();
-            (self.projt, self.projp) = (0, false);
-        }
-        self.saids.clear();
-        self.seenp.clear();
-        self.unasked.clear();
-        self.goals.clear();
-        self.proofs.clear();
-        self.waits = 0;
-        self.binds.clear();
-        self.pending.clear();
-        self.tq.clear();
-    }
-    /// What macros make is put in the same places in each body: a place that one remembered means nothing in the next.
-    #[inline]
-    fn forget_places(&mut self) {
-        (self.gone, self.elem1, self.listed) = (0, 0, 0);
-        (self.mutp, self.lent_star, self.half_or, self.uasg) = (0, 0, 0, 0);
-        (self.tail, self.bound_at, self.binat, self.argat, self.behind) = (0, 0, 0, 0, 0);
-        self.base_of.0 = 0;
-        (self.rawp, self.neg, self.eqp) = (NONE, NONE, NONE);
-        (self.kpath, self.counted, self.branch) = ((0, 0), (0, 0), (0, 0));
-        (self.none, self.unsure, self.bhd) = (false, false, Behind::No);
-        (self.pfi, self.chosen, self.smut) = (0, 0, 0);
-        self.last_text.0 = NOREF;
-        self.others.clear();
-    }
-    fn unscope(&mut self) {
-        (self.own, self.trown, self.kb, self.pl, self.wh, self.supq, self.gat) =
-            (None, None, (BoundId::default(), 0), 0, 0, 0, 0);
-    }
+    /// Before the next body. Why it is read, `made_for` and the like, was said before.
     pub fn reset(&mut self) {
-        // Bodies of core may have used `d` before one of a crate that does not.
-        let used = std::mem::replace(&mut self.room.bdr, self.g.mayd.peek());
-        self.dr = self.bdr;
-        self.unw = self.bdr && self.g.unwinds;
-        self.derefs = (0, 0); // by places, which expansions in another body have as well
-        self.held.clear();
-        self.opqs = false;
-        self.ufld = (0, vec![]);
-        self.hid.clear();
-        self.hidt.clear();
-        if self.hides {
-            (self.hides, self.hiding) = (false, false);
-            self.defs.clear();
-        }
-        self.lents.clear();
-        self.named.clear();
-        self.temps.clear();
-        self.named_values.clear();
-        self.sures.clear();
-        self.by_ref = false;
-        self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
-        self.cur = None;
-        self.head_rlx = 0;
-        self.asked.get_mut().clear();
-        self.late_types.clear();
-        self.unlike.clear();
-        self.trans.clear();
-        self.binops.clear();
-        self.untold.clear();
-        self.pn.clear();
-        self.chk.clear();
-        self.iconsts.clear();
-        self.roots.clear();
-        self.early.clear();
-        self.cparq.clear();
-        self.cmut = false;
-        self.marks.clear();
-        self.cold = NONE;
-        self.foreign = self.g.feat(Feature::ExternTypes);
-        self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed);
-        if self.pk {
-            self.unal.clear();
-        }
-        self.d.el.0 = NOREF;
-        if self.dr || used {
-            self.reset_drops();
-        }
-        self.b.clear();
-        self.jl.truncate(1);
-        self.kept.clear();
-        self.cut = (0, NOREF);
-        self.ltl.clear();
-        self.vars.clear();
-        self.late.clear();
-        self.loopstack.clear();
-        self.cx.clear();
-        self.args.clear();
-        self.negs.clear();
-        self.ptr_casts.clear();
-        self.dyns.clear();
-        self.lits.clear();
-        self.narrow.clear();
-        self.whalf.0 = NOREF;
-        if !self.wides.is_empty() {
-            self.first_wide();
-        }
-        self.uns = false;
-        self.pop_scope(0);
-        self.forget_places();
+        let g = self.g;
         self.x.reset();
-        self.psc.clear();
-        self.half = false;
-        self.ltat = 0;
-        self.targs.clear();
-        self.pty = Ty::NONE;
-        self.rdst = ND;
-        self.gret = NOREF;
-        self.opent.set(0);
-        self.inbody = false;
-        self.holes = false;
-        self.gener = false;
-        self.halfo = false;
-        if self.used {
-            self.untrait();
-        }
-        self.plain = false;
-        self.arm = false;
-        self.tried.clear();
-        self.lent.clear();
-        self.raws.clear();
-        self.good.clear();
-        self.reps.clear();
-        self.anys.clear();
-        self.numeq.clear();
-        self.moving.clear();
-        self.block_start = 0;
-        self.last_call = 0;
-        self.last_side = 0;
-        (self.dead, self.ghost) = (false, false);
-        self.div = false;
-        self.nostruct = false;
-        self.inner = false;
-        self.need_safe = false;
-        self.hints.clear();
-        self.never = NONE;
-        self.risk.0.set(NONE);
-        self.mwant = Ty::NONE;
-        self.hinted = 0;
-        self.guess = false;
-        self.asms.clear();
-        self.alt_lo = usize::MAX;
-        self.choosing = false;
-        self.cmode = false;
-        self.kctx = false;
-        self.tagc = NOTAG;
-        self.bind_base = 0;
-        self.ub = self.g.ub;
-        // Of an alias or a type that had an error or a closure in it.
-        self.bad = t::UNIT;
-        self.pclos.clear();
-        if self.g.watched {
-            self.at_rest();
+        let room = &mut self.room;
+        room.b.clear();
+        (room.p, room.cur, room.ub) = (0, None, g.ub);
+        (room.inner, room.gener, room.inbody, room.cmode, room.kctx, room.dead) =
+            (false, false, false, false, false, false);
+        (room.trown, room.own, room.owna) = (None, None, t::UNIT);
+        room.psc.clear();
+        room.env.clear();
+        room.pclos.clear();
+        room.iconsts.clear();
+        room.hidt.clear();
+        room.others.clear();
+        (room.opqs, room.cmut, room.has) = (false, false, Holds::NOTHING);
+        room.bdr = g.mayd.peek();
+        room.unw = room.bdr && g.unwinds;
+    }
+    /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
+    pub fn drops_on(&mut self) {
+        if !self.bdr {
+            (self.bdr, self.unw) = (true, self.g.unwinds);
         }
     }
 
-    // ------------------------------------------------------------ tokens
     #[inline]
     fn t(&self) -> u32 {
         self.g.tok(self.p)
     }
-    #[inline]
-    fn peek(&self, n: u32) -> u32 {
-        self.g.tok(self.p + n)
-    }
     #[cold]
     fn err(&self, m: impl Into<String>) -> ! {
         let m = m.into();
-        // Behind a type parameter nothing can take these arguments.
-        if self.t() == k::LT
-            && m.starts_with("expected")
-            && self.g.tok(self.p - 1).kind() == k::IDENT
-            && self.psc.iter().any(|x| x.0 == self.g.tok(self.p - 1).payload())
-        {
-            fail(
-                self.p + 1,
-                if self.peek(2) == k::EQ {
-                    "associated item constraints are not allowed here"
-                } else {
-                    "type arguments are not allowed on this type parameter"
-                },
-            );
-        }
         fail(self.p, m)
     }
-    // ------------------------------------------------------------ expressions
-    /// Resolves inference results for codegen.
+    /// The body is written: its closures and constants get their rows.
     pub fn finish(&mut self) {
         self.b.ltres.clear();
         if !self.pclos.is_empty() {

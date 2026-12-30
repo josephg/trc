@@ -29,7 +29,6 @@ impl<'g> Fx<'g> {
     }
     /// What item belongs to: `Func::home`.
     pub(super) fn scope_item(&mut self, of: HomeBits) {
-        self.used = true;
         match of.get() {
             Home::Own => {}
             Home::Trait(tr) => self.trown = Some(tr),
@@ -39,20 +38,11 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    /// The bounds in an impl's header, and its trait if known.
-    pub fn enter_impl(&mut self, im: &Impl, tr: Option<TraitId>, args: Ty) {
-        self.used = true;
-        (self.own, self.owna, self.pl, self.wh) = (tr, args, im.gt, self.g.find_where(im.for_tok.max(im.ty_tok)));
-    }
     /// Enters the scope of a const, with the cursor after its name.
     /// Forgets the code that blocks in a constant's type left: local 0 is to be its value.
     pub fn no_code(&mut self) {
         if !self.b.locals.is_empty() || !self.b.insts.is_empty() {
             self.b.clear();
-            self.marks.clear();
-            if self.dr {
-                self.reset_drops();
-            }
         }
     }
     /// The library is made without checks for overflow, as that which comes with rustc, whatever the program is made
@@ -97,7 +87,7 @@ impl<'g> Fx<'g> {
     pub fn const_init(&mut self, ty: Ty, is_operand: bool) -> Option<i64> {
         let g = self.g;
         let end = match g.tok(self.p).kind() {
-            _ if !is_operand || std::mem::take(&mut self.whole) => g.skip_expr(self.p),
+            _ if !is_operand => g.skip_expr(self.p),
             k::LC | k::NTO => g.behind_tree(self.p),
             _ => self.end_of_operand(),
         };
