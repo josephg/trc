@@ -156,6 +156,8 @@ pub struct SolveState {
     pub impls: Vec<(CalleeId, ImplId)>,
     /// What came up while a type was looked at, and is not asked yet.
     pub fresh: Vec<Ty>,
+    /// Which of `hidden` are there because of an alias alone: this body need not tell what they are.
+    pub aliases: std::ops::Range<usize>,
     /// Arguments that must be `Sized`. Looked at when the body ends.
     sized: Vec<Ty>,
     pub closures: Vec<ClosureSig>,
@@ -185,6 +187,7 @@ impl SolveState {
             callees,
             impls,
             fresh,
+            aliases,
             sized,
             closures,
             errors,
@@ -205,6 +208,7 @@ impl SolveState {
         callees.clear();
         impls.clear();
         fresh.clear();
+        *aliases = 0..0;
         sized.clear();
         closures.clear();
         errors.clear();
@@ -483,10 +487,13 @@ impl<'w, W: Door> Solver<'w, W> {
     /// The hidden types that the body has given, once all types are told, each beside its opaque one.
     pub fn hidden_types(&mut self) -> Result<Vec<(Ty, Ty)>, Wrong> {
         let mut found: Vec<(Ty, Ty)> = Vec::new();
-        for (opaque, var) in self.ty.a.hidden.clone() {
+        for (n, (opaque, var)) in self.ty.a.hidden.clone().into_iter().enumerate() {
             let ty = self.ty.closed(var);
             // What is only given by itself is never there. rustc has `()` for it.
             let is_untold = ty == opaque;
+            if is_untold && self.s.aliases.contains(&n) {
+                continue;
+            }
             found.push((opaque, if is_untold { self.ty.plain.unit } else { ty }));
         }
         // One may name another that stands before or behind it.

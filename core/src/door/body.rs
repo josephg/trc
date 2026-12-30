@@ -231,6 +231,7 @@ impl G {
                 generics,
                 own_trait: scope.of_impl,
                 own: vec![],
+                aliases: vec![],
                 closures: vec![],
             },
             scope,
@@ -247,6 +248,11 @@ impl G {
             Stands::Alias | Stands::Impl(_) | Stands::DefinesNone => None,
         };
         all.filter_map(is_own).collect()
+    }
+    /// The opaque type of an alias that has no parameters.
+    fn alias_alone(&self, it: ATyId) -> Option<Term> {
+        let is_alone = matches!(self.atys[it].stands.get(), Stands::Alias) && self.atys[it].np == 0 && self.own_life_count(it) == 0;
+        is_alone.then(|| self.answers().terms.make(Kind::Opaque(ids::OpaqueId(it.bits())), &[]))
     }
     /// The result of a fn as its body sees it. In a trait an `impl Trait` there is an associated type, which an impl
     /// may give another value; for the body that stands in the trait it is an opaque type.
@@ -353,6 +359,7 @@ impl G {
             },
             own_trait: own_impl.map(|im| (ids::TraitId(im.tr.bits()), self.header_of(im))),
             own: opaques.iter().map(|it| Own::Opaque(ids::OpaqueId(it.bits()))).collect(),
+            aliases: opaques.iter().filter_map(|it| self.alias_alone(*it)).collect(),
             closures: vec![],
         };
         let of_impl = body.own_trait;
