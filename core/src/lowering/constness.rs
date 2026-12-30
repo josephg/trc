@@ -8,12 +8,12 @@ type Wrong = (u32, Option<u16>, String);
 impl Fx<'_> {
     /// All that `code` calls and may not. `place`: that of a token of the body. Its closures are not `const`
     /// themselves, but nobody can call them here.
-    pub(super) fn not_const(&mut self, code: &lc::Code, place: impl Fn(u32) -> u32) -> Vec<Wrong> {
+    pub(super) fn not_const(&mut self, code: &lc::Code, params: &[ParamKind], place: impl Fn(u32) -> u32) -> Vec<Wrong> {
         // Whether these are right hangs on `[const]` bounds, which nobody reads yet.
         if self.g.feat(Feature::ConstTraitImpl) {
             return vec![];
         }
-        let mut wrong = self.not_dropped(code, &place);
+        let mut wrong = self.not_dropped(code, params, &place);
         let bodies = code.fns.iter().filter(|f| f.closure.is_none());
         let calls = bodies.flat_map(|f| f.insts.iter().zip(&f.at));
         wrong.extend(calls.filter_map(|(inst, at)| self.not_const_here(code, inst, place(*at))));
@@ -71,7 +71,7 @@ impl Fx<'_> {
         }
     }
     /// What `code` drops on its way, a panic aside, though it may have a destructor.
-    fn not_dropped(&mut self, code: &lc::Code, place: &impl Fn(u32) -> u32) -> Vec<Wrong> {
+    fn not_dropped(&mut self, code: &lc::Code, params: &[ParamKind], place: &impl Fn(u32) -> u32) -> Vec<Wrong> {
         let mut found = vec![];
         for f in code.fns.iter().filter(|f| f.closure.is_none()) {
             // Most drop nothing.
@@ -87,7 +87,7 @@ impl Fx<'_> {
                 );
             }
         }
-        let mut types = crate::door::types::Types::new(self.g);
+        let mut types = crate::door::types::Types::new(self.g, params);
         let mut wrong = vec![];
         for (local, at) in found {
             let local = &code.locals[local.index()];

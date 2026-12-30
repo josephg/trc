@@ -363,18 +363,19 @@ impl<'g> Fx<'g> {
             lc::Verdict::Wrong(errors) => return Err(NotTaken::Wrong(errors.to_vec())),
         }
         core.code = core.reader.take_code(std::mem::take(&mut core.code));
+        let row = Door::body(g, body);
+        let params = &*row.generics.kinds;
         let faults = derust_borrows::check_at(g, &core.code, |n| core.reader.place(n));
         if !faults.is_empty() {
-            let words = |fault| derust_borrows::words::words(g, &crate::door::survey::Called(g), &core.code, fault);
+            let words = |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g, params }, &core.code, fault);
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
             return Err(NotTaken::Borrows(told.collect()));
         }
         // Whether its value lends what may be changed shows in that.
-        self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(&core.code);
+        self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(&core.code, params);
         // Today's reader turns this on when it comes upon such a value.
         self.drops_on();
         let before = (self.opqs, self.gener);
-        let row = Door::body(g, body);
         let mut own;
         let lowerer = if row.generics.kinds.is_empty() {
             &mut core.lowerer
@@ -384,7 +385,7 @@ impl<'g> Fx<'g> {
         };
         let reader = &core.reader;
         if self.kctx && !self.of_lib() {
-            let errors = self.not_const(&core.code, |at| reader.place(at));
+            let errors = self.not_const(&core.code, params, |at| reader.place(at));
             if !errors.is_empty() {
                 return Err(NotTaken::NotConst(errors));
             }
@@ -411,8 +412,8 @@ impl<'g> Fx<'g> {
         done
     }
     /// Does the body make a `&mut`, or a `&` to something with a cell in it?
-    fn lends_changeable(&mut self, code: &lc::Code) -> bool {
-        let mut types = crate::door::types::Types::new(self.g);
+    fn lends_changeable(&mut self, code: &lc::Code, params: &[ParamKind]) -> bool {
+        let mut types = crate::door::types::Types::new(self.g, params);
         let borrows = code.fns.iter().flat_map(|f| &f.insts).filter(|inst| inst.op == lc::Op::Borrow);
         let kinds = borrows.map(|inst| (lc::Borrow::of_byte(inst.flags), inst.ty));
         kinds.into_iter().any(|(kind, ty)| {
@@ -451,9 +452,10 @@ impl<'g> Fx<'g> {
             is_initializer: body.owner == derust_body::items::Owner::Const,
             notes_lines: self.g.lines,
         };
-        let types = crate::door::types::Types::new(self.g);
+        let types = crate::door::types::Types::new(self.g, params);
         let mut asked = Asked {
-            np: params.len() as u32,
+            np: params.iter().filter(|kind| **kind != ParamKind::Lifetime).count() as u32,
+            params: params.into(),
             fx: self,
             assemblies,
             types,
@@ -509,9 +511,10 @@ impl<'g> Fx<'g> {
         let unwinds = self.unw;
         let mut asked = Asked {
             np: 0,
+            params: Box::default(),
             fx: self,
             assemblies: &[],
-            types: crate::door::types::Types::new(g),
+            types: crate::door::types::Types::new(g, &[]),
             by_number: vec![],
             flags: vec![],
             captures: HashMap::new(),
@@ -561,6 +564,8 @@ struct Asked<'a, 'g> {
     fx: &'a mut Fx<'g>,
     /// How many parameters its item has.
     np: u32,
+    /// They and its lifetimes, as the reader numbers them.
+    params: Box<[ParamKind]>,
     /// The `asm!`s of the body.
     assemblies: &'a [assembly::Assembly],
     types: crate::door::types::Types<'g>,

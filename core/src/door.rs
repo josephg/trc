@@ -1,8 +1,8 @@
 //! The door of the new parts (`core/body`, `core/traits`) over the tables of the compiler: `derust_body::door::Door`
 //! and `derust_traits::items::Items` for `G`. Each row is made from today's rows when it is first asked for, and stays.
 //!  Of lifetimes it tells those that a fn pointer or an object binds, from today's marks (`slots.rs`), and which a
-//! struct or enum has. What it doesn't tell yet: all others, which are erased, and the lifetime parameters of traits,
-//! impls and fns, which are not counted, as in today's rows. The bounds of declarations have no `for<..>`.
+//! struct, enum, trait or associated type has. What it doesn't tell yet: all others, which are erased, and the lifetime
+//! parameters of impls and fns, which are not counted, as in today's rows. The bounds of declarations have no `for<..>`.
 use crate::glob::*;
 use crate::lex::{k, kw, s};
 use derust_body::code::AskLater;
@@ -71,6 +71,9 @@ pub struct Answers {
     numbers: Found<u32, String>,
     type_params: Table<Vec<(u32, ParamKind)>>,
     trait_params: Table<Vec<(u32, ParamKind)>>,
+    /// Of traits and associated types with their lifetimes, as the new parts number them.
+    trait_kinds: Table<Vec<ParamKind>>,
+    assoc_kinds: Table<Vec<ParamKind>>,
     // For the solver.
     traits: Table<si::Trait>,
     /// Whether they allow objects, which takes the signatures of all their fns.
@@ -193,6 +196,8 @@ impl Answers {
             numbers: Found::new(),
             type_params: Table::new(),
             trait_params: Table::new(),
+            trait_kinds: Table::new(),
+            assoc_kinds: Table::new(),
             traits: Table::new(),
             objects: Table::new(),
             assocs: Table::new(),
