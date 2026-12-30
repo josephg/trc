@@ -14,7 +14,7 @@ static TABLE: LazyLock<crate::neon::Names> = LazyLock::new(|| by_name(include_st
 /// Made by tools/simdtab_avx512.py. Apart, as few programs ask for any of these and a table is read as a whole.
 static AVX512: LazyLock<crate::neon::Names> = LazyLock::new(|| by_name(include_str!("avx512.txt")));
 fn table(name: &str) -> &'static crate::neon::Names {
-    if name.starts_with("x86.avx512.") {
+    if name.starts_with("x86.avx512") {
         &AVX512
     } else {
         &TABLE
@@ -39,10 +39,11 @@ fn by_lanes(n: &str) -> Option<&str> {
     }
 }
 /// Has a fn with the features `level`, see `Fx::level`, what a line of a table needs? 6 stands there for FMA, 7 for
-/// AVX512F and 8 for AVX512BW.
+/// AVX512F, 8 for AVX512BW and 9 for AVX512FP16.
 fn enough(level: u32, need: u32) -> bool {
     match need {
         6 => level & 8 != 0,
+        9 => level & 16 != 0,
         // Who has FMA has AVX.
         4 => level & 7 >= 4 || level & 8 != 0,
         7 | 8 => level & 7 >= need - 1,
@@ -291,11 +292,11 @@ impl Cg<X64> {
         if ps.len() != n {
             return false;
         }
-        let mut level = b.extra[x] >> LEVEL & 15;
+        let mut level = b.extra[x] >> LEVEL & 31;
         // A small fn between, as `Simd::splat`, need not say what its caller has. Without this 32 bytes are written in
         // two halves, and the processor waits long for both if they are then read as one.
         if level & 7 < 4 && (self.vecs.safe(i) || self.can(crate::features::isa::AVX)) {
-            level = level & 8 | 4;
+            level = level & 24 | 4;
         }
         // Reference, and the kind of a number that is in memory there.
         let mut args: Vec<(Ref, u8)> = (0..n)
@@ -366,6 +367,13 @@ impl Cg<X64> {
             t
         };
         let name = llvm.map_or(name, |n| n.strip_prefix("llvm.").unwrap_or(n));
+        // LLVM has one name for the instruction of AVX-512 and for the same without it.
+        let without = name
+            .strip_prefix("x86.avx512.")
+            .filter(|_| level & 7 < 6)
+            .map(|n| format!("x86.vex.{n}"));
+        let without = without.filter(|n| TABLE.contains_key(&**n));
+        let name = without.as_deref().unwrap_or(name);
         // The first row whose numbers are there.
         let look = |table, name: &str, key: &str| {
             rows(table, name, key).find_map(|(kinds, need, code)| {
@@ -403,7 +411,7 @@ impl Cg<X64> {
         // same.
         let mut parts = 1;
         let most = ps.iter().map(|p| g.layout(*p).size).max().unwrap_or(0).max(g.layout(ret).size);
-        let first = if most == 64 && llvm.is_none() && enough(level, 7) {
+        let first = if llvm.is_none() && (most == 64 && enough(level, 7) || enough(level, 9) && key.contains("h16")) {
             &AVX512
         } else {
             table(name)

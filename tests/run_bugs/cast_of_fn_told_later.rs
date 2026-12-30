@@ -1,0 +1,2 @@
+fn a() {} fn b(x: u8) -> u8 { x }
+fn main() { println!("{:?}", [a as *const (), b as _].len()); let l: [*const (); 2] = [a as *const (), b as _]; println!("{}", l[0] == l[1]); let m = [b as *const (), b as _]; println!("{}", m[0] == m[1]); let c = |x: u8| x; let u: usize = 0; let n: *const u8 = u as _; println!("{:?}", n); let f = [c as fn(u8) -> u8, c as _]; println!("{}", f[1](3)); let k = [1u8 as u16, 300u32 as _]; println!("{k:?}"); let q = [b as usize, b as _]; println!("{}", q[0] == q[1]); }

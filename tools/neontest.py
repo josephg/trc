@@ -16,7 +16,9 @@ CORE = subprocess.check_output(['rustc', '--print', 'sysroot'], text=True).strip
 I8MM = X86 or sys.platform != 'darwin' or subprocess.run(['sysctl', '-n', 'hw.optional.arm.FEAT_I8MM'], capture_output=True, text=True).stdout.strip() != '0'
 VEC = re.compile(r'(__m)(128|256|512)[id]?$' if X86 else r'(v)(128)$' if WASM else r'(?:int|uint|poly|float)(\d+)x(\d+)(?:x(\d))?_t$')
 NUM = {'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'f32', 'f64', 'p8', 'p16', 'p64', 'p128'}
-OK = {'neon', 'aes', 'sha2', 'sha3', 'crc', 'dotprod', 'i8mm', 'rdm', 'fcma', 'frintts', 'jsconv', 'v8', 'crypto', 'fp-armv8', 'v7'}
+OK = {'neon', 'aes', 'sha2', 'sha3', 'crc', 'dotprod', 'i8mm', 'rdm', 'fcma', 'frintts', 'jsconv', 'v8', 'crypto', 'fp-armv8', 'v7', 'fp16', 'fhm'}
+ARM = not X86 and not WASM
+if ARM: NUM.add('f16')
 if WASM: OK = {'simd128', 'relaxed-simd'}
 if X86: OK = set('sse sse2 sse3 ssse3 sse4.1 sse4.2 avx avx2 fma aes pclmulqdq sha bmi1 bmi2 adx lzcnt popcnt'.split())
 if AVX512:
@@ -46,7 +48,6 @@ for f in XF if X86 else ('wasm32/simd128.rs', 'wasm32/relaxed_simd.rs') if WASM 
         ps = [x.split(':', 1)[1].strip() for x in re.split(r',\s*', args.strip()) if ':' in x]
         ret = ret or '()'
         types = ps + [ret]
-        if any('16x' in p and p.startswith('float') or 'f16' in p for p in types): continue
         if any(not (VEC.match(p.split(' ')[-1]) or p.split(' ')[-1] in NUM or p == '()' or p.startswith('*')) for p in types): continue
         cs = [[]]
         for g in re.findall(r'const (\w+)\s*:', gen or ''):
@@ -70,20 +71,21 @@ for f in XF if X86 else ('wasm32/simd128.rs', 'wasm32/relaxed_simd.rs') if WASM 
             cs = [c + [v] for c in cs for v in sorted({lo, hi, (lo + hi) // 2} | ({hi // 3, 14, 5, 6, 200} & set(range(hi)) if X86 else set()))]
         calls[name] = (ps, ret, cs[:9], fs)
 HEAD = '''#![allow(warnings)]
-#![feature(stdarch_neon_dotprod, stdarch_neon_i8mm, stdarch_neon_sha3, stdarch_neon_fcma, stdarch_neon_ftts)]
+#![feature(stdarch_neon_dotprod, stdarch_neon_i8mm, stdarch_neon_sha3, stdarch_neon_fcma, stdarch_neon_ftts, f16)]
 use core::arch::aarch64::*;
 #[link(name = "System")]
 extern "C" { fn abort() -> !; fn printf(f: *const u8, ...) -> i32; fn fflush(f: *mut u8) -> i32; }
 type p128 = u128; type p64 = u64; type p16 = u16; type p8 = u8;
 static mut SEED: u64 = 1;
 fn next() -> u64 { unsafe { SEED = SEED.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); let x = SEED; (x ^ x >> 29).wrapping_mul(0x9E3779B97F4A7C15) >> 7 } }
-/// How: 0 any bits, small numbers, or those at the ends; 4, 8: floats.
+/// How: 0 any bits, small numbers, or those at the ends; 2, 4, 8: floats.
 fn fill(p: *mut u8, n: usize, how: usize) {
     let mut i = 0;
     let m = next() % 4;
     while i < n { unsafe {
         let r = next();
         if how == 4 { let v = [r as i32 as f32 / 65536.0, (r % 9) as f32 - 4.5, f32::from_bits(r as u32 & 0xbfff_ffff), (r as i16) as f32 / 8.0][m as usize]; (p.add(i) as *mut f32).write_unaligned(v); i += 4; }
+        else if how == 2 { let v = [r as u16 & 0xbfff, [0, 0x3c00, 0x4000, 0x4200, 0x4400, 0xbc00, 0xc000, 0x3800, 0x4500][(r % 9) as usize], r as u16 & 0x83ff | ((r >> 20) as u16 % 10 + 10) << 10, 0x3c00 | r as u16 & 0x83ff][m as usize]; (p.add(i) as *mut u16).write_unaligned(v); i += 2; }
         else if how == 8 { let v = [r as i64 as f64 / 65536.0, (r % 9) as f64 - 4.5, f64::from_bits(r & 0xbfff_ffff_ffff_ffff), (r as i16) as f64 / 8.0][m as usize]; (p.add(i) as *mut f64).write_unaligned(v); i += 8; }
         else { *p.add(i) = [r as u8, r as u8, (r % 20) as u8, [0x7f, 0x80, 0xff, 0, 1][(r % 5) as usize]][m as usize]; i += 1; }
     } }
@@ -110,7 +112,7 @@ names = sorted(calls)
 if RAND is not None: names = sorted(random.Random(RAND).sample(names, min(per, len(names))))
 def how(t, n=''):
     if WASM and t == 'v128': t = (re.findall(r'[fiu]\d+(?=x)', n) or 'i')[-1]
-    return 4 if t in ('__m128', '__m256', '__m512') else 8 if t in ('__m128d', '__m256d', '__m512d') else 0 if not (t.startswith('float') or t[0] == 'f') else 4 if '32' in t else 8
+    return 4 if t in ('__m128', '__m256', '__m512') else 8 if t in ('__m128d', '__m256d', '__m512d') else 0 if not (t.startswith('float') or t[0] == 'f') else 4 if '32' in t else 2 if '16' in t else 8
 for i in range(0, len(names), per):
     s, l = HEAD, names[i:i + per]
     for n in l:
@@ -125,7 +127,7 @@ for i in range(0, len(names), per):
                 elif re.search(r'qtb[lx]|vtb[lx]', n) and p == ps[-1]: al.append(f'val::<{p}>(0)')
                 else: al.append(f'val::<{p}>({how(p, n)})')
             body += f'        let r = {n}{g}({", ".join(al)}); h.add(r);' + (' h.add(core::ptr::read(&b));' if any(p.startswith('*mut') for p in ps) else '') + '\n'
-        s += '' if X86 and not fs else f'#[target_feature(enable = "{",".join(sorted(fs)) if X86 else "simd128,relaxed-simd" if WASM else "neon,aes,sha2,sha3,crc,dotprod,i8mm,rdm,fcma,frintts,jsconv"}")]\n'
+        s += '' if X86 and not fs else f'#[target_feature(enable = "{",".join(sorted(fs)) if X86 else "simd128,relaxed-simd" if WASM else "neon,aes,sha2,sha3,crc,dotprod,i8mm,rdm,fcma,frintts,jsconv,fp16,fhm"}")]\n'
         s += f'#[inline(never)]\nunsafe fn t_{n}() {{\n{body}    }} }}\n    ' + (f'say("{n}", h.0);' if WASM else f'printf(b"{n} %016llx\\n\\0".as_ptr(), h.0); fflush(0 as *mut u8);') + '\n}\n'
     s += 'fn run() -> i32 { unsafe {\n' + ''.join(f'    t_{n}();\n' for n in l) + '} 0 }\n'
     open(f'{out}/n{i // per:02}.rs', 'w').write(s)

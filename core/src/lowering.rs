@@ -209,8 +209,10 @@ impl<'g> Fx<'g> {
                 vec![CompileError::not_yet(at, &why.words())]
             }
         };
-        let first = errors.remove(0);
-        self.others = errors;
+        let mut first = errors.remove(0);
+        if !errors.is_empty() {
+            first.more.get_or_insert_default().next = errors
+        }
         first.raise()
     }
     /// `says`: not its text, but one that only panics with this.
@@ -380,7 +382,11 @@ impl<'g> Fx<'g> {
         let lints = checked.lints.to_vec();
         let unstable = checked.unstable.to_vec();
         // What macros write is not looked at.
-        let lifetimes = checked.lifetimes.iter().copied().filter(|at| *at < crate::load::X0 && g.mine(*at));
+        let lifetimes = checked
+            .lifetimes
+            .iter()
+            .copied()
+            .filter(|at| *at < crate::load::X0 && g.mine(*at));
         if self.cur.is_some() && !checked.lifetimes.is_empty() && !self.of_lib() {
             g.lifes.lock().unwrap().extend(lifetimes)
         }
@@ -475,8 +481,8 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     fn tell_lint(&self, lint: derust_body::lints::Lint, at: u32) {
-        use crate::lint::l;
         use crate::fx::denied::found;
+        use crate::lint::l;
         use derust_body::lints::Lint;
         let g = self.g;
         match lint {
@@ -508,7 +514,8 @@ impl<'g> Fx<'g> {
             Lint::NamedLikeVariant(adt, n) => {
                 let adt = &g.adts[AdtId::at(adt.0)];
                 let (variant, ty) = (g.name(g.variants[adt.variants.nth(n)].name), g.name(adt.name));
-                let msg = format!("pattern binding `{variant}` is named the same as one of the variants of the type `{ty}`");
+                let msg =
+                    format!("pattern binding `{variant}` is named the same as one of the variants of the type `{ty}`");
                 crate::fx::denied::found(g, at, l::bindings_with_variant_name, msg)
             }
         }
