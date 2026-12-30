@@ -13,8 +13,6 @@ both-ways | * crashes in ceval/instances.rs and what follows from them
 build-command | * 3 of its stories
 caught | * the crashes that other steps name
 cpus | * core/25_intrinsics.rs and run_opt/cpu.rs: other bytes without the code of the images
-crates | BAD 100_unsized_value_by_argument.rs
-crates | BAD 101_opaque_impl_is_not_for_what_is_behind.rs
 crates | BAD 19_extern_statics.rs
 crates | BAD 21_opaque.rs
 crates | BAD 28_decl_macros.rs
@@ -27,13 +25,6 @@ crates | BAD 54_opaque_consts.rs
 crates | BAD 55_opaque_impls.rs
 crates | BAD 56_before_main.rs
 crates | BAD 57_sections.rs
-crates | BAD 84_not_structural.rs
-crates | BAD 87_chain_editions.rs
-crates | BAD 88_chain_editions_mac.rs
-crates | BAD 88_try_2015.rs
-crates | BAD 97_unsized_value_by_annotation.rs
-crates | BAD 98_unsized_value_by_argument_and_cast.rs
-crates | BAD 99_unsized_value_by_cast.rs
 crates | BAD bare_trait_by_old_macro.rs
 crates | BAD bare_trait_owner.rs
 crates | BAD constants_computed_twice.rs
@@ -58,6 +49,15 @@ crates-wasm | BAD constants_computed_twice.rs
 crates-wasm | BAD names_2015.rs
 crates-wasm | BAD nearby_impls.rs
 crates-wasm | BAD number_and_unseen_impl.rs
+crates_err | BAD 100_unsized_value_by_argument.rs
+crates_err | BAD 101_opaque_impl_is_not_for_what_is_behind.rs
+crates_err | BAD 84_not_structural.rs
+crates_err | BAD 87_chain_editions.rs
+crates_err | BAD 88_chain_editions_mac.rs
+crates_err | BAD 88_try_2015.rs
+crates_err | BAD 97_unsized_value_by_annotation.rs
+crates_err | BAD 98_unsized_value_by_argument_and_cast.rs
+crates_err | BAD 99_unsized_value_by_cast.rs
 edits | * by chance other programs than from a new process
 edits-items | * as edits
 full-tables | * nearly all: async

@@ -89,7 +89,7 @@ def verdict(step, output, listed):
 def steps_in(log):
     steps, now = {}, None
     for line in log.splitlines():
-        if begins := re.match(r"^([a-zA-Z0-9-]+): (FAILED|KNOWN|ok|NOT RUN), \d+ s", line):
+        if begins := re.match(r"^([\w-]+): (FAILED|KNOWN|ok|NOT RUN), \d+ s", line):
             now = begins[1] if begins[2] in ("FAILED", "KNOWN") else None
             if now:
                 steps[now] = []
