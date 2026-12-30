@@ -17,6 +17,7 @@ use crate::told::{PathPart, Written};
 use crate::ty_parse::TyParser;
 use crate::types::{AssocId, Ty, Tys};
 use crate::walk::Cx;
+use crate::write::ListAt;
 use derust_traits::items::CoroutineKind;
 use derust_traits::term::Kind as TermKind;
 use rustc_hash::FxHashMap;
@@ -850,12 +851,13 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         };
         let sym = self.tok().sym;
         self.next();
-        let mut vals = Vec::new();
+        let (mut vals, mut refs) = (Vec::new(), Vec::new());
         self.inside(|this| {
             while this.eat(Kind::Comma) && this.at < close {
                 let val = this.tree_expr(Cx { extend, hold: extend, ..Cx::NONE });
                 let by_ref = this.borrow(val, Borrow::Shared, extend);
                 vals.push(val.ty);
+                refs.push(by_ref.ty);
                 this.hold(by_ref);
             }
         });
@@ -874,13 +876,36 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             }
         }
         let list = self.unwait_list(vals.len());
+        let (list, count, room) = if self.s.f.resting.is_some() && !vals.is_empty() {
+            let list = self.with_room(list, &refs, shows(&text, self.sol.lang).len(), extend);
+            (list, vals.len() + 1, FormatRoom::Given)
+        } else {
+            (list, vals.len(), FormatRoom::Own)
+        };
         let lives = self.sol.adt(self.sol.lang.arguments).generics.kinds.len();
         let ty = self
             .sol
             .ty
             .mk(TermKind::Adt(self.sol.lang.arguments), &vec![self.sol.ty.plain.erased; lives]);
-        let inst = self.emit_format(ty, list, vals.len(), sym);
+        let inst = self.emit_format(ty, list, count, sym, room);
         self.value(ty, inst)
+    }
+    /// The operands of a `format_args!` in a coroutine, and behind them the address of a temporary for what the
+    /// `Arguments` refer to: so many `Argument`s, and the references that these show. It may be there over an `await`,
+    /// so it has to be a variable like others.
+    fn with_room(&mut self, list: ListAt, refs: &[Ty], shown: usize, extend: Option<ScopeNo>) -> ListAt {
+        let mut ops = self.s.out.lists[list.0 as usize..][..refs.len()].to_vec();
+        let argument = self.lang_type(self.sol.lang.argument, &[]);
+        let arguments = self.sol.ty.make_array(argument, shown as u64);
+        let refs = self.sol.ty.make_tuple(refs);
+        let ty = self.sol.ty.make_tuple(&[arguments, refs]);
+        let local = self.new_local(ty, None);
+        let hold = extend.or_else(|| self.temps_of(self.scope()));
+        self.begin_life(local, hold);
+        let place = self.val(ty, Is::Place(Pl::of(local)));
+        let room = self.borrow(place, Borrow::Mut, None);
+        ops.push(self.use_val(room));
+        self.list(&ops)
     }
     /// The place of the next token in the text. Obligations and variables keep it, as tokens of macros go.
     pub fn here(&self) -> u32 {

@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/land.sh BRANCH "TEXT" [OPTIONS OF `q test`] : merges BRANCH into main, if the merge passes `tools/check.py --landing` on a machine of the queue, and pushes main.
 # TEXT is the message of the merge. A branch that must not change what the compiler makes: --build OLD=main:iter.
-# Else a branch that changes core/ also meets rustc's tests (tools/against.py), and none may get worse, unless one of its commits says why: a line `Worse tests: REASON`.
+# Else a branch that changes core/ also meets rustc's tests (tools/against.py), and none may get worse, but for those that stand in tests/known_faults.txt as `rustc-ui | NAME: pass -> ..`.
 # Nothing changes here before all has passed; if it fails, mend the branch and call this again.
 set -euo pipefail
 
@@ -24,9 +24,7 @@ if [[ " ${*:3}" != *" OLD="* ]] && ! git diff --quiet "$main" "$merge" -- core; 
 fi
 q "$1" --name landing --build ASSERTS=asserts --cores 12 --limit 40m "${@:3}" --data bodies,traits -- python3 tools/check.py --landing || { echo "land.sh: check.py has failed"; [ -z "$rustc" ] || wait "$rustc" || true; exit 1; }
 if [ -n "$rustc" ]; then
-  code=0; wait "$rustc" || code=$?
-  why=$(git log --format=%B "$main..$branch" | grep '^Worse tests: ' || true)
-  [ $code = 0 ] || { [ $code = 3 ] && [ -n "$why" ] && echo "allowed: $why"; } || { echo "land.sh: rustc's tests: against.py ended with $code"; exit 1; }
+  wait "$rustc" || { echo "land.sh: rustc's tests: against.py has failed: a test is worse and not listed, or they did not run"; exit 1; }
 fi
 cd "$root"
 [ "$(git rev-parse main)" = "$main" ] || { echo "land.sh: main has moved meanwhile: call this again"; exit 1; }

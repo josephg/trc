@@ -364,6 +364,7 @@ lang! {
         option: "core::option::Option",
         result: "core::result::Result",
         arguments: "core::fmt::Arguments",
+        argument: "core::fmt::rt::Argument",
         c_str: "core::ffi::c_str::CStr",
         range: "core::ops::range::Range",
         range_inclusive: "core::ops::range::RangeInclusive",

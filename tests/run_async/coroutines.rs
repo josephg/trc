@@ -13,6 +13,8 @@ fn main() {
     unpin(&c);
     for i in 3..9 { let r = Pin::new(&mut c).resume(i); println!("{r:?}"); if let CoroutineState::Complete(_) = r { break } }
     println!("{}", catch_unwind(AssertUnwindSafe(|| Pin::new(&mut c).resume(1))).is_err());
+    let mut e = #[coroutine] |x: u8| { let y: u8 = (yield x) + (yield x + 1); println!("sum {y}"); };
+    for i in 1..4 { println!("{:?}", Pin::new(&mut e).resume(i)) }
     let mut g = #[coroutine] |d: D| { println!("first {}", d.0); let e: D = yield 1; println!("second {}", e.0); yield 2; };
     println!("{:?}", Pin::new(&mut g).resume(D("one"))); println!("{:?}", Pin::new(&mut g).resume(D("two"))); drop(g);
     let mut s = pin!(#[coroutine] static || { let a = [1, 2, 3]; let r = &a; yield r[0]; yield r[2]; });

@@ -1033,12 +1033,14 @@ mod tests {
         assert_eq!(tables.check(&[]), Ok(()));
     }
     #[test]
+    #[cfg(debug_assertions)]
     #[should_panic(expected = "a number that means something else by now")]
     fn an_old_term_is_found() {
         let (tables, old, _) = number_given_twice();
         tables.terms.kind(old);
     }
     #[test]
+    #[cfg(debug_assertions)]
     #[should_panic(expected = "a number that means something else by now")]
     fn nobody_holds_an_old_term() {
         let (mut tables, old, _) = number_given_twice();
