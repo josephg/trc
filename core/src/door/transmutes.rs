@@ -76,9 +76,11 @@ impl G {
     fn size_of_any(&self, ty: Ty, here: &Here) -> Size {
         match self.size_by_parts(ty, here, 0) {
             // The parameters only stand behind pointers: whatever they are, it has this size.
-            Size::Bytes(_) if self.hasj(ty) && !is_ptr(ty) => Size::Unsure,
             Size::Bytes(_) if !is_ptr(ty) => {
                 let any = vec![t::U8; here.kinds.len()];
+                if self.hasj(ty) {
+                    return Size::Unsure;
+                }
                 Size::Bytes(self.layout(self.subst(ty, &any)).size.into())
             }
             size => size,
@@ -110,7 +112,11 @@ impl G {
         }
         let (parts, is_plain) = match self.itself(ty) {
             Some(Tk::FnPtr(..)) => return Size::Bytes(word),
-            Some(Tk::Param(_) | Tk::Proj(..)) => return Size::Open,
+            Some(Tk::Param(_)) => return Size::Open,
+            Some(Tk::Proj(..)) => {
+                let is = self.settled_in(ty, here.kinds, here.env);
+                return if is == ty { Size::Open } else { self.size_by_parts(is, here, depth + 1) };
+            }
             Some(Tk::Array(of, n)) => match n.ty() {
                 Some(_) => return Size::Open,
                 None => (vec![of], false),

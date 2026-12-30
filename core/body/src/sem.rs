@@ -1184,6 +1184,7 @@ impl<W: Door> Check<'_, '_, W> {
         if !self.in_unsafe {
             self.error(Wrong::NeedsUnsafe, at)
         }
+        self.s.lints.needs_unsafe();
     }
     /// The same for the use of a place, if it is not one that is only lent as a raw pointer.
     pub fn place_needs_unsafe(&mut self, at: u32) {
@@ -1198,7 +1199,10 @@ impl<W: Door> Check<'_, '_, W> {
         }
         if func.is_unsafe && !(func.was_safe && self.is_before_2024(at)) {
             self.need_unsafe(at)
-        } else if func.has_features && !self.in_unsafe && self.sol.door.lacks_features_of(self.body, id) {
+        } else if func.is_unsafe {
+            // Before 2024 it is allowed without, and still what a block is for.
+            self.s.lints.needs_unsafe()
+        } else if func.has_features && self.sol.door.lacks_features_of(self.body, id) {
             self.need_unsafe(at)
         }
     }

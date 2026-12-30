@@ -281,6 +281,10 @@ pub struct FnCx {
     pub live: bool,
     /// rustc's `Diverges`: what came before never ends, so a block without a value has type `!`.
     pub diverges: bool,
+    /// The same when the last expression was done, but for what this gives itself.
+    pub parts_diverge: bool,
+    /// It was told that something behind that is never reached.
+    pub told_unreached: bool,
     pub waits: Vec<Wait>,
     /// Which of them are moves out of a place, not written yet.
     pub moves: Vec<u32>,
@@ -326,6 +330,8 @@ impl FnCx {
             code,
             live,
             diverges,
+            parts_diverge,
+            told_unreached,
             waits,
             moves,
             flushed,
@@ -370,6 +376,7 @@ impl FnCx {
         outer_paths.clear();
         params.clear();
         (*id, *parent, *live, *diverges, *moving) = (ClosureId(0), ClosureId(0), false, false, false);
+        (*parts_diverge, *told_unreached) = (false, false);
         *takes = Takes::AsUsed;
         (*flushed, *flushed_drops, *last_label) = (0, 0, 0);
         (*ret, *ret_merge, *resting) = (None, None, None);

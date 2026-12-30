@@ -530,6 +530,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// `home`: where its variables live.
     fn let_(&mut self, home: ScopeNo) {
+        self.warn_unreached(self.at, "statement");
         self.next();
         let pat = self.read_pattern();
         let mut written = None;

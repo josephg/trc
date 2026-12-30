@@ -834,6 +834,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
 
     /// A variable as a value.
     pub fn local_val(&mut self, local: LocalId) -> Val {
+        self.s.lints.reads(local);
         if let Some((_, val)) = self.s.alias.iter().find(|(l, _)| *l == local) {
             let val = *val;
             return Val { first: self.at, last: self.at, ..val };
@@ -1011,6 +1012,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
     pub fn done_to(&mut self, val: Val, first: u32, last: u32) -> Val {
         let mut val = Val { first, last, fact: None, ..val };
+        self.s.f.parts_diverge = self.s.f.diverges;
         if self.sol.ty.shallow(val.ty) == self.sol.ty.plain.never {
             self.s.f.diverges = true
         }

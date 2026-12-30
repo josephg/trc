@@ -456,11 +456,32 @@ impl<'g> Fx<'g> {
     #[cold]
     fn tell_lint(&self, lint: derust_body::lints::Lint, at: u32) {
         use crate::lint::l;
+        use crate::fx::denied::found;
         use derust_body::lints::Lint;
         let g = self.g;
         match lint {
             Lint::NumberTooLarge(ty) => {
                 crate::fx::denied::found(g, at, l::overflowing_literals, format!("literal out of range for `{ty}`"))
+            }
+            Lint::Unread { is_assigned, .. } => g.lint.note_variable(g, at, false, is_assigned),
+            Lint::Unreached(what) if at < crate::load::X0 => {
+                found(g, at, l::unreachable_code, format!("unreachable {what}"))
+            }
+            Lint::Unreached(_) => {}
+            Lint::NeedlessUnsafe => found(g, at, l::unused_unsafe, "unnecessary `unsafe` block"),
+            Lint::OnlyPath { drops } => {
+                let msg = if drops {
+                    "path statement drops value; use `drop` to say so"
+                } else {
+                    "path statement with no effect"
+                };
+                found(g, at, l::path_statements, msg)
+            }
+            Lint::DroppedResult(what) => found(g, at, l::unused_must_use, format!("unused {what} that must be used")),
+            Lint::Dropped { ty, of } => {
+                if let Some(msg) = g.unused_value(ty, of) {
+                    found(g, at, l::unused_must_use, msg)
+                }
             }
             Lint::NamedLikeVariant(adt, n) => {
                 let adt = &g.adts[AdtId::at(adt.0)];

@@ -438,6 +438,8 @@ pub struct Facts {
     idle: Vec<u32>,
 }
 const READ: u8 = 1;
+/// It is assigned to all the same.
+const ASSIGNED: u8 = 2;
 impl Facts {
     fn move_to(&mut self, all: &mut Facts) {
         for (q, x) in self.vars.drain() {
@@ -558,6 +560,16 @@ impl Lints {
                 self.hold.store(true, Relaxed);
             }
             self.found.lock().unwrap().push(new);
+        }
+    }
+    /// The variables of a body: where the name of each is, and whether it is read or, if not, assigned to.
+    pub fn note_variable(&self, g: &G, q: u32, is_read: bool, is_assigned: bool) {
+        if q >= X0 && !g.mine(g.srcpos(q)) {
+            return;
+        }
+        let is = if is_read { READ } else { 0 } | if is_assigned { ASSIGNED } else { 0 };
+        if in_body(|noted| *noted.facts.vars.entry(q).or_insert(0) |= is).is_none() {
+            *self.facts.lock().unwrap().vars.entry(q).or_insert(0) |= is
         }
     }
     /// The same for a place within a token.
@@ -1421,7 +1433,12 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> NamedThere {
         }
         let n = g.name(t.payload());
         if x & READ == 0 && !n.starts_with('_') && !of_naked(q) {
-            found.push((q, l::unused_variables, format!("unused variable: `{n}`")));
+            let msg = if x & ASSIGNED != 0 {
+                format!("variable `{n}` is assigned to, but never used")
+            } else {
+                format!("unused variable: `{n}`")
+            };
+            found.push((q, l::unused_variables, msg));
         }
         // The name of a field is not that of a variable.
         let field = matches!(g.tok(q - 1).kind(), k::LC | k::COMMA)

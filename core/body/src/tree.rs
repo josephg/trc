@@ -71,7 +71,13 @@ impl<W: Door> Check<'_, '_, W> {
         } else {
             Cx::NONE
         };
+        if !is_value {
+            self.warn_unreached(start, "statement")
+        }
         let val = self.ready(node, cx);
+        if !is_value && !is_whole {
+            self.look_at_statement(node, &val, start)
+        }
         self.s.nodes.truncate(mark);
         self.jump(end);
         if is_value {
@@ -89,6 +95,21 @@ impl<W: Door> Check<'_, '_, W> {
         None
     }
 
+    /// Does a statement leave something that should be used?
+    fn look_at_statement(&mut self, node: NodeId, val: &Val, start: u32) {
+        use BinOp::{Add, Div, Eq, Ge, Gt, Le, Lt, Mul, Ne, Rem, Sub};
+        let of_operator = match self.node(node) {
+            Node::Path | Node::SelfValue => return self.note_path(val, start),
+            Node::Binary { op: Eq | Ne | Lt | Le | Gt | Ge, .. } => Some("comparison"),
+            Node::Binary { op: Add | Sub | Mul | Div | Rem, .. } => Some("arithmetic operation"),
+            Node::Binary { .. } => Some("bitwise operation"),
+            // `a && b();` is an `if`.
+            Node::Negate(_) | Node::Not(_) => Some("unary operation"),
+            Node::Borrow { .. } => Some("borrow"),
+            _ => None,
+        };
+        self.note_dropped(val, of_operator, start)
+    }
     fn node(&self, id: NodeId) -> Node {
         self.s.nodes[id].node
     }
@@ -127,11 +148,50 @@ impl<W: Door> Check<'_, '_, W> {
             at += 1
         }
         let around = std::mem::replace(&mut self.told_at, at);
-        let val = self.walk_node(id, cx);
+        let val = self.walk_reached(id, cx);
         self.told_at = around;
         if !matches!(self.node(id), Node::Block { .. } | Node::Group(_)) {
             self.value_at = at
         }
+        val
+    }
+    /// Tells if the expression is not reached, because something before it or within it never ends. That what stands
+    /// before it does so means nothing to what is within it. rustc: `check_expr_with_expectation_and_args`.
+    fn walk_reached(&mut self, id: NodeId, cx: Cx) -> Val {
+        let first = self.first(id);
+        let within = match self.node(id) {
+            Node::Group(_) => return self.walk_node(id, cx),
+            Node::Block
+            | Node::Labeled { .. }
+            | Node::Try { .. }
+            | Node::ConstBlock(_)
+            | Node::If(_)
+            | Node::Match { .. }
+            | Node::Loop { .. }
+            | Node::While { .. }
+            | Node::For { .. }
+            | Node::Question(_)
+            | Node::Await { .. }
+            | Node::Macro
+            | Node::Error => None,
+            Node::Call { .. } => Some((first, "call")),
+            Node::Method { name, .. } => Some((name, "call")),
+            _ => Some((first, "expression")),
+        };
+        self.warn_unreached(first, "expression");
+        let before = (
+            std::mem::take(&mut self.s.f.diverges),
+            std::mem::take(&mut self.s.f.told_unreached),
+        );
+        let val = self.walk_node(id, cx);
+        // That its own value never comes is said of what stands behind it.
+        if let Some((at, what)) = within
+            && self.s.f.parts_diverge
+        {
+            self.warn_unreached(at, what)
+        }
+        self.s.f.diverges |= before.0;
+        self.s.f.told_unreached |= before.1;
         val
     }
     fn walk_node(&mut self, id: NodeId, cx: Cx) -> Val {
@@ -262,9 +322,15 @@ impl<W: Door> Check<'_, '_, W> {
             first
         });
         let in_unsafe = self.in_unsafe || self.s.tape.kind(first) == Kind::Unsafe;
+        let block = self.s.lints.block;
+        if self.s.tape.kind(first) == Kind::Unsafe {
+            let at = self.place_of(first);
+            self.s.lints.begin_unsafe(at);
+        }
         let around = std::mem::replace(&mut self.in_unsafe, in_unsafe);
         let val = self.block(cx.want, cx.extend);
         self.in_unsafe = around;
+        self.s.lints.block = block;
         Val { first, last, ..val }
     }
     fn walk_group(&mut self, id: NodeId, of: NodeId, cx: Cx, own: bool) -> Val {
@@ -498,7 +564,14 @@ impl<W: Door> Check<'_, '_, W> {
     fn walk_assign(&mut self, id: NodeId, op: Option<BinOp>, sign: u32, lhs: NodeId, rhs: NodeId) -> Val {
         let begin = (self.position(), self.level_within());
         self.lent = op.is_none().then_some((lhs, Lent::Assigned));
+        let is_name = matches!(self.node(lhs), Node::Path);
         let lhs = self.walk(lhs, Cx::NONE);
+        if is_name
+            && let Is::Place(Pl { local, len: 0, .. }) = lhs.is
+            && (op.is_none() || self.is_scalar(lhs.ty))
+        {
+            self.s.lints.only_assigns(local)
+        }
         (self.lent, self.spared) = (None, None);
         let (to, want) = self.assign(lhs, op, begin, sign);
         let rhs = self.walk(rhs, Cx::want(want));
@@ -895,6 +968,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.begin_loop(self.name_at(name), None);
         let mut cond = self.open_cond();
         self.walk_conds(&mut cond, conds);
+        self.warn_unreached(block, "block in `if` or `while` expression");
         self.loop_body(block);
         let val = self.end_while(cond, outer);
         self.loop_done(id, val)
@@ -1048,7 +1122,9 @@ impl<W: Door> Check<'_, '_, W> {
             self.pass_temps_on(1, first);
             self.s.f.diverges = false;
             self.walk_conds(&mut cond, conds);
+            self.warn_unreached(block, "block in `if` or `while` expression");
             let cond_diverges = std::mem::replace(&mut self.s.f.diverges, false);
+            self.s.f.told_unreached = false;
             self.jump(block);
             let val = self.block_apart(want, cx.extend);
             let now = apart.last_mut().map_or(&mut merge, |(_, rest)| rest);
