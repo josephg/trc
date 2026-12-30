@@ -850,8 +850,10 @@ impl Door for G {
                 is_unsafe: x.unsaf,
                 container,
                 within: within(x.vis.peek()),
-                // Not told: a constant's row does not lead to its attributes.
-                unstable: None,
+                // The row stands at the token behind the name.
+                unstable: (c < self.base.consts && !matches!(container, bi::Container::None))
+                    .then(|| crate::stability::item_attr(self, x.tok - 2, "unstable"))
+                    .and_then(|attribute| self.feature_of(attribute)),
             }
         })
     }

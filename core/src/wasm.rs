@@ -2637,6 +2637,38 @@ impl Wasm {
                 self.take2(b, x, y, ty);
                 self.op(if ty == I64 { 0x8a } else { 0x78 });
             }
+            op::UMULH => {
+                const LOW: i64 = 0xffff_ffff;
+                let n = self.dup(b, x, I64);
+                let m = self.dup(b, y, I64);
+                let middle = self.local(I64);
+                let half = |this: &mut Self, l: u32, high: bool| {
+                    this.get(l);
+                    this.cons(I64, if high { 32 } else { LOW });
+                    this.num(if high { SHR + 1 } else { AND }, I64);
+                };
+                let product = |this: &mut Self, high: [bool; 2]| {
+                    half(this, n, high[0]);
+                    half(this, m, high[1]);
+                    this.num(MUL, I64);
+                };
+                product(self, [true, true]);
+                product(self, [true, false]);
+                product(self, [false, false]);
+                self.cons(I64, 32);
+                self.num(SHR + 1, I64);
+                self.num(ADD, I64);
+                self.set(middle);
+                half(self, middle, true);
+                self.num(ADD, I64);
+                product(self, [false, true]);
+                half(self, middle, false);
+                self.num(ADD, I64);
+                self.cons(I64, 32);
+                self.num(SHR + 1, I64);
+                self.num(ADD, I64);
+                self.free(middle, I64);
+            }
             op::NOT => {
                 if res(g, b.ltres, ins.ty) == t::BOOL {
                     self.take1(b, x, ty);
@@ -2718,7 +2750,7 @@ impl Wasm {
                     }
                 }
             }
-            _ => {
+            op::SHL | op::SHR => {
                 let o = if ins.op() == op::SHL { SHL } else { SHR + u };
                 match b.cval(y).map(|v| if nochk { v & (bits - 1) } else { v }) {
                     Some(v) if (0..bits).contains(&v) => {
@@ -2755,6 +2787,7 @@ impl Wasm {
                     self.ext(k);
                 }
             }
+            other => unreachable!("no instruction for {other:?}"),
         }
         self.out(b, i, ty, 0);
     }

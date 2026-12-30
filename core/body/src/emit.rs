@@ -105,7 +105,7 @@ pub struct Use {
 pub struct Wait {
     pub op: Operand,
     pub ty: Ty,
-    done: bool,
+    pub done: bool,
     own: bool,
 }
 
