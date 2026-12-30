@@ -1,4 +1,5 @@
-made by tools/simdtab.py from 958 names of LLVM's in core_arch; do not edit
+made by tools/simdtab.py from 964 names of LLVM's in core_arch; do not edit
+aarch64.addg xi10>x . 91800210
 aarch64.crc32b xx>x . 1ad14210
 aarch64.crc32cb xx>x . 1ad15210
 aarch64.crc32ch xx>x . 1ad15610
@@ -47,8 +48,11 @@ aarch64.frint32x v>v .f64 1e68c000
 aarch64.frint32z v>v .f64 1e684000
 aarch64.frint64x v>v .f64 1e69c000
 aarch64.frint64z v>v .f64 1e694000
+aarch64.gmi xx>x . 9ad11610
 aarch64.hint i5>- . d503201f
+aarch64.irg xx>x . 9ad11210
 aarch64.isb i8>- . d50330df
+aarch64.ldg xx>x . d9600230
 aarch64.neon.abs v>v .i64 5ee0b800
 aarch64.neon.addp vv>v .v2i32 0ea1bc00 .v4i16 0e61bc00 .v8i8 0e21bc00
 aarch64.neon.cls v>v .v16i8 4e204800 .v2i32 0ea04800 .v4i16 0e604800 .v4i32 4ea04800 .v8i16 4e604800 .v8i8 0e204800
@@ -230,6 +234,8 @@ aarch64.neon.vluti4q.laneq.x2 vvvi13>v .v8i16 4e421000
 aarch64.neon.vsli vvl>v .v16i8 6f085420 .v1i64 7f405420 .v2i32 2f205420 .v2i64 6f405420 .v4i16 2f105420 .v4i32 6f205420 .v8i16 6f105420 .v8i8 2f085420
 aarch64.rndr >k . d53b2410+1a9f17f1+9e670200+9e670221
 aarch64.rndrrs >k . d53b2430+1a9f17f1+9e670200+9e670221
+aarch64.stg xx>- . d9200a30
+aarch64.subp xx>x . 9ad10210
 fptosi.sat v>v .v1i64.v1f64 5ee1b800 .v2i32.v2f32 0ea1b800 .v2i64.v2f64 4ee1b800 .v4i32.v4f32 4ea1b800
 fptoui.sat v>v .v1i64.v1f64 7ee1b800 .v2i32.v2f32 2ea1b800 .v2i64.v2f64 6ee1b800 .v4i32.v4f32 6ea1b800
 nearbyint v>v .f16 1ee7c000 .v1f64 1e67c000 .v2f32 2ea19800 .v2f64 6ee19800 .v4f16 2ef99800 .v4f32 6ea19800 .v8f16 6ef99800

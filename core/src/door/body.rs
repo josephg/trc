@@ -251,7 +251,8 @@ impl G {
     }
     /// The opaque type of an alias that has no parameters.
     fn alias_alone(&self, it: ATyId) -> Option<Term> {
-        let is_alone = matches!(self.atys[it].stands.get(), Stands::Alias) && self.atys[it].np == 0 && self.own_life_count(it) == 0;
+        let row = &self.atys[it];
+        let is_alone = matches!(row.stands.get(), Stands::Alias) && row.alias.is_none();
         is_alone.then(|| self.answers().terms.make(Kind::Opaque(ids::OpaqueId(it.bits())), &[]))
     }
     /// The result of a fn as its body sees it. In a trait an `impl Trait` there is an associated type, which an impl

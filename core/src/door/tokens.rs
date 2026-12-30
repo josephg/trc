@@ -227,17 +227,13 @@ impl G {
             "inline" | "cold" | "optimize" => true,
             // `Asked::flags_of_closure` looks for it.
             "rustc_inherit_overflow_checks" => true,
-            // Whether its condition holds makes no difference if all behind it are such.
+            // Those that its condition lets through. A `cfg` that cuts something out has done so before this is asked.
             "cfg_attr" => {
-                let end = q + 1 + self.tok(q + 1).payload();
-                let mut at = q + 2;
-                while at < end {
-                    if self.tok(at) == k::COMMA && at + 1 < end && !self.is_name_for_lints(at + 1) {
-                        return false;
-                    }
-                    at = self.behind_tree(at);
-                }
-                true
+                let mut are_all = true;
+                crate::itemattrs::each_cfg_attr(self, q, |of, _| {
+                    are_all &= self.is_name_for_lints(of) || self.tok(of) == lex::tok(k::IDENT, s::CFG)
+                });
+                are_all
             }
             _ => false,
         }

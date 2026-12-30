@@ -182,6 +182,7 @@ impl Asked<'_, '_> {
             intr::TYPE_NAME => Intrinsic::TypeName,
             intr::NUMBER => Intrinsic::Number,
             intr::HIDE => Intrinsic::Hides,
+            intr::FORGET => Intrinsic::Forgets,
             intr::ASM => Intrinsic::Assembly,
             intr::CALLER => Intrinsic::Caller,
             intr::TRANSMUTE => Intrinsic::Transmute,
@@ -408,6 +409,10 @@ impl Target for Asked<'_, '_> {
             Some(Tk::Array(of, _) | Tk::Slice(of)) => of,
             _ => g.boxed(ty),
         }))
+    }
+    fn held(&mut self, ty: li::Ty) -> li::Ty {
+        let g = self.fx.g;
+        out(g.intern_app(g.lang_adt(La::HELD), &[back(ty)]))
     }
     fn ends(&mut self, sized: li::Ty, unsized_: li::Ty) -> (li::Ty, li::Ty) {
         let (sized, unsized_) = self.fx.g.unsized_end(back(sized), back(unsized_));

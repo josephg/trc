@@ -91,6 +91,18 @@ pub fn constant(g: &G, b: &Ir, r: Ref) -> Option<i64> {
     if k.op() == op::CAST {
         return constant(g, b, k.a);
     }
+    // `SIGN << 2 | NORM`, of constants that are parameters.
+    let of_two: Option<fn(i64, i64) -> Option<i64>> = match k.op() {
+        op::OR => Some(|a, b| Some(a | b)),
+        op::AND => Some(|a, b| Some(a & b)),
+        op::ADD => Some(i64::checked_add),
+        op::SUB => Some(i64::checked_sub),
+        op::SHL => Some(|a, b| (0..32).contains(&b).then(|| a << b)),
+        _ => None,
+    };
+    if let Some(of_two) = of_two {
+        return of_two(constant(g, b, k.a)?, constant(g, b, k.b)?);
+    }
     // `const { N as i8 }`
     if k.op() == op::LOAD {
         if rk(k.a) != TMP {

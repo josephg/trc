@@ -103,6 +103,9 @@ those that differ. It stops where a person has to do something, and says what. T
 The text is rustc's own, on all targets. Until 30 December 2026 a file, `std.patch`, replaced what the compiler could not take. What rustc itself puts beside the text stands in modules of ours that
 the compiler adds: to core the bodies of intrinsics (`lib/intrins.rs`, `lib/simd.rs`), to alloc what drops a `Box` with its content (`lib/boxes.rs`).
 
+A body that the compiler can't read becomes one that stops the program with its name. `tests/std_bodies.py` names them; what is left only unstable features reach: SVE (vectors of a length that only the
+processor knows), the 24 fns of AMX that leave the choice of a tile to the compiler, and waiting for other threads on wasm.
+
 ## Licences
 
 All crates in it may be taken under MIT or Apache-2.0 by their manifests, but for two: libm is MIT, with parts from musl that have their own notices, and compiler_builtins is "MIT AND

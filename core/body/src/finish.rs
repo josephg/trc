@@ -196,7 +196,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.s.late = late;
     }
-    fn inst(&mut self, f: ClosureId, inst: InstId) -> &mut Inst {
+    pub fn inst(&mut self, f: ClosureId, inst: InstId) -> &mut Inst {
         &mut self.s.done[f.index()].as_mut().expect("it has ended").code.insts[inst.index()]
     }
 
@@ -249,7 +249,16 @@ impl<W: Door> Check<'_, '_, W> {
     /// What a closure takes, and how, from the uses in its body. rustc: `upvar.rs`. Gives the kind that follows.
     /// rustc: `ObligationCauseCode::VariableType`.
     fn check_locals_have_size(&mut self) {
-        for n in 0..self.s.out.locals.len() {
+        // The parameters come first.
+        let may_lack = self.sol.door.has_named_feature(self.scope_id(), "unsized_fn_params");
+        let params = self
+            .s
+            .done
+            .first()
+            .and_then(|done| done.as_ref())
+            .map_or(0, |whole| whole.code.params as usize);
+        let first = if may_lack { params } else { 0 };
+        for n in first..self.s.out.locals.len() {
             let Local { ty, name: Some(_), at, .. } = self.s.out.locals[n] else {
                 continue;
             };
@@ -579,11 +588,12 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     fn settle_closure_call(&mut self, late: LateCall) {
-        let LateCall { f, borrow, callee, ty, fact, expr } = late;
+        let LateCall { f, borrow, callee, ty, fact, expr, over } = late;
         let kind = self.closure_of(ty).and_then(|id| self.sol.s.closures[id.index()].kind);
         let lang = self.sol.lang;
         let of = match kind {
             Some(ClosureKind::FnMut) => {
+                self.for_writing(over);
                 let by_ref = self.sol.ty.make_ref(true, ty);
                 let inst = self.inst(f, borrow);
                 (inst.flags, inst.ty) = (Borrow::Mut as u8, by_ref);

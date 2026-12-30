@@ -312,6 +312,7 @@ class Steps:
         for name, options in [("", ""), ("-O", PLAIN)]:
             self.add(f"precompiled-realstd{name}", f"tools/precompiled.py -j {self.jobs} {self.compiler} tests/realstd/*.rs -- {options}")
         self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
+        self.add("std-bodies", f"python3 tests/std_bodies.py {self.compiler}")
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
         self.add("one-go", f"python3 tests/one_go.py {self.compiler}")
         self.add("loans", f"python3 tests/loans.py {self.compiler}")

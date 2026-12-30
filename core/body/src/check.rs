@@ -114,6 +114,8 @@ pub struct LateCall {
     pub ty: Ty,
     pub fact: Option<CallFact>,
     pub expr: Fact,
+    /// The calls on the way to what is called.
+    pub over: Option<OverId>,
 }
 
 /// One pair of a name and what it stands for.
