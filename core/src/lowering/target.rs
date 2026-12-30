@@ -413,6 +413,10 @@ impl Target for Asked<'_, '_> {
         let (sized, unsized_) = self.fx.g.unsized_end(back(sized), back(unsized_));
         (out(sized), out(unsized_))
     }
+    fn has_cell(&mut self, ty: li::Ty) -> bool {
+        let (g, ty) = (self.fx.g, back(ty));
+        g.hasp(ty) || g.hasj(ty) || g.cells(ty)
+    }
     fn is_enum(&mut self, ty: li::Ty) -> bool {
         self.fx.g.adt(back(ty)).is_some_and(|a| a.is_enum())
     }

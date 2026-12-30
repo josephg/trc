@@ -561,6 +561,7 @@ impl<'g> Fx<'g> {
             keeps_dead_branches: self.g.strict.peek(),
             is_initializer: body.owner == derust_body::items::Owner::Const,
             notes_lines: self.g.lines,
+            is_interpreted: self.cread || body.owner == derust_body::items::Owner::Const,
         };
         let types = crate::door::types::Types::new(self.g, params);
         let mut asked = Asked {

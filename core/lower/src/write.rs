@@ -238,6 +238,21 @@ impl<'a, S: Shape> Writer<'a, S> {
             self.raw(op, goes::OPEN, ty, a.0, b.0)
         }
     }
+    /// For the interpreter: `at.offset(by)`, in steps of `ty`, must not leave what `at` leads into.
+    pub fn stays_within(&mut self, ty: Ty, at: Ref, by: Ref) {
+        self.uses(at);
+        self.uses(by);
+        self.raw(Op::NOP, note::WITHIN, ty, at.0, by.0);
+    }
+    /// For the interpreter: this address, through which nobody may write. It is a value of its own, as others may write
+    /// through what it was made of.
+    pub fn unwritable(&mut self, word: Ty, at: Ref) -> Ref {
+        let zero = self.number(0);
+        let own = self.two(Op::WADD, word, at, zero);
+        self.uses(own);
+        self.raw(Op::NOP, note::UNWRITABLE, word, own.0, 0);
+        own
+    }
     /// The last instruction may panic, with this kind of message.
     pub fn tell(&mut self, token: u32, kind: u32) {
         self.b.told.push(Told { inst: self.position() - 1, token, kind });

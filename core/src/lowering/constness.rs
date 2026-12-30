@@ -14,21 +14,32 @@ impl Fx<'_> {
         params: &[ParamKind],
         place: impl Fn(u32) -> u32,
     ) -> Vec<Wrong> {
-        // Whether these are right hangs on `[const]` bounds, which nobody reads yet.
-        if self.g.feat(Feature::ConstTraitImpl) {
-            return vec![];
-        }
-        let mut wrong = if self.g.feature("const_precise_live_drops") {
-            vec![]
-        } else {
-            self.not_dropped(code, params, &place)
-        };
         let bodies = code.fns.iter().filter(|f| f.closure.is_none());
-        let calls = bodies.flat_map(|f| f.insts.iter().zip(&f.at));
-        wrong.extend(calls.filter_map(|(inst, at)| self.not_const_here(code, inst, place(*at))));
+        let insts = bodies.flat_map(|f| f.insts.iter().zip(&f.at));
+        let of_pointers = |(inst, at): (&lc::Inst, &u32)| Some((place(*at), None, Self::not_of_pointers(inst)?.into()));
+        let mut wrong: Vec<Wrong> = insts.clone().filter_map(of_pointers).collect();
+        // Whether the others are right hangs on `[const]` bounds, which nobody reads yet.
+        if !self.g.feat(Feature::ConstTraitImpl) {
+            wrong.extend(insts.filter_map(|(inst, at)| self.not_const_here(code, inst, place(*at))));
+            if !self.g.feature("const_precise_live_drops") {
+                wrong.extend(self.not_dropped(code, params, &place));
+            }
+        }
         wrong.sort();
         wrong.dedup();
         wrong
+    }
+    /// The address of a pointer is known only when the program runs.
+    fn not_of_pointers(inst: &lc::Inst) -> Option<&'static str> {
+        match inst.op {
+            lc::Op::Cast if inst.flags == lc::Inst::OF_ADDRESS => {
+                Some("pointers cannot be cast to integers during const eval")
+            }
+            lc::Op::Bin if inst.n == lc::Inst::OF_ADDRESSES => {
+                Some("pointers cannot be reliably compared during const eval")
+            }
+            _ => None,
+        }
     }
     fn not_const_here(&self, code: &lc::Code, inst: &lc::Inst, at: u32) -> Option<Wrong> {
         let place = if self.cur.is_some() {

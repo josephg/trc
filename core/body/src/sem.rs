@@ -1717,6 +1717,10 @@ impl<W: Door> Check<'_, '_, W> {
                 .iter()
                 .any(|v| v.is_numbered && v.shape != Shape::Unit)
         {
+            if self.sol.has_drop(adt) {
+                self.s.bad_casts.push((Wrong::CastOfDropped, self.place_of(val.first)));
+                return Val { ty: to, ..self.error_val() };
+            }
             // Of a variant with a name the number is a constant, whatever that enum is.
             if let Is::Op(op) = val.is
                 && let View::Const(of) = op.view()
@@ -1736,7 +1740,7 @@ impl<W: Door> Check<'_, '_, W> {
             let place = self.place_id(pl);
             self.note_use(pl, place, How::Value(from));
             let inst = self.emit_variant(place);
-            let inst = self.emit_cast(to, inst);
+            let inst = self.emit_cast(to, inst, 0);
             return self.value(to, inst);
         }
         // `&vec as &[_]` may need calls of `deref`, which are written here.
@@ -1753,7 +1757,8 @@ impl<W: Door> Check<'_, '_, W> {
                 return Val { ty: to, ..self.error_val() };
             }
             let op = self.use_val(val);
-            let inst = self.emit_cast(to, op);
+            let flags = self.flags_of_cast(from, to);
+            let inst = self.emit_cast(to, op, flags);
             return self.value(to, inst);
         }
         // rustc looks at casts when integers have fallen back.
@@ -1791,7 +1796,7 @@ impl<W: Door> Check<'_, '_, W> {
         let inst = if same {
             self.emit_use(to, op)
         } else {
-            self.emit_cast(to, op)
+            self.emit_cast(to, op, 0)
         };
         self.value(to, inst)
     }

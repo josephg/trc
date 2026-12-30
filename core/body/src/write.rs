@@ -89,8 +89,8 @@ impl<W: Door> Check<'_, '_, W> {
         let flags = if not { Inst::NOT } else { Inst::NEGATE };
         self.emit_value(Inst { flags, a: op.bits(), ..Inst::of(Op::Un, ty) })
     }
-    pub fn emit_cast(&mut self, ty: Ty, op: Operand) -> Operand {
-        self.emit_value(Inst { a: op.bits(), ..Inst::of(Op::Cast, ty) })
+    pub fn emit_cast(&mut self, ty: Ty, op: Operand, flags: u8) -> Operand {
+        self.emit_value(Inst { flags, a: op.bits(), ..Inst::of(Op::Cast, ty) })
     }
     pub fn emit_coerce(&mut self, coercion: Coercion, ty: Ty, op: Operand) -> Operand {
         self.emit_value(Inst { flags: coercion as u8, a: op.bits(), ..Inst::of(Op::Coerce, ty) })

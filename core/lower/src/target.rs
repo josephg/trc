@@ -474,6 +474,8 @@ pub trait Target {
     /// these.
     fn ends(&mut self, sized: Ty, unsized_: Ty) -> (Ty, Ty);
     fn is_enum(&mut self, ty: Ty) -> bool;
+    /// May something in it change while it is lent? Also if that is not known, as for a parameter.
+    fn has_cell(&mut self, ty: Ty) -> bool;
     /// `dyn Trait` itself, not what ends in it.
     fn is_object(&mut self, ty: Ty) -> bool;
     /// The fn whose name has this type, and its arguments.
