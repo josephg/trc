@@ -117,6 +117,188 @@ pub fn given_by_fns(g: &G, id: TImplId) {
         }
     }
 }
+/// Does fn `f` define the opaque type of an alias?
+pub fn defines(g: &G, f: FnId) -> bool {
+    let mut last = g.fns[f].opaques.get();
+    while let Some(it) = last {
+        let x = &g.atys[it];
+        if matches!(x.stands.get(), Stands::Defines(_)) {
+            return true;
+        }
+        last = x.before();
+    }
+    false
+}
+/// Tells who defines the opaque types of aliases and of associated types: who names the alias in
+/// `#[define_opaque(..)]`, or has it in its body; for an associated type the items of the same impl that have it in
+/// their signature.
+#[cold]
+pub fn link(g: &G) {
+    let of_alias = |it: ATyId| g.atys[it].stands == StandsBits::ALIAS;
+    let add = |f: FnId, it: ATyId| {
+        let mut last = g.fns[f].opaques.get();
+        while let Some(i) = last {
+            let x = &g.atys[i];
+            if x.stands.get() == Stands::Defines(it) {
+                return;
+            }
+            last = x.before();
+        }
+        let defines = AType::opaque(g.fns[f].opaques, Giver::Fn(f), g.atys[it].tok, Stands::Defines(it).into());
+        let i = g.atys.add(AType { has_size: false, ..defines });
+        g.fns.at(f).opaques = Some(i).into();
+        let x = &g.atys[it];
+        if x.of.peek().get() == Giver::Alias {
+            x.of.set(Giver::Fn(f).into());
+        }
+    };
+    let addk = |c: ConstId, it: ATyId| {
+        let mut l = g.kdefs.lock().unwrap();
+        if !l.contains(&(c, it)) {
+            l.push((c, it));
+        }
+    };
+    let (fns, ks, types) = (g.own_fns(), g.own_consts(), g.own_atys());
+    let at = g.definers.lock().unwrap().clone();
+    for q in at {
+        let end = q - 1 + g.tok(q - 1).payload();
+        let (f, c) = match crate::attr::fn_behind(g, q) {
+            Some(s) => (fns.clone().find(|f| g.fns[*f].sig == s), None),
+            None => (None, crate::attr::const_behind(g, q).and_then(|s| ks.clone().find(|c| g.consts[*c].tok == s))),
+        };
+        // What waited for a macro was read twice, at two places.
+        let m = match (f, c) {
+            (Some(f), _) => g.fns[f].module,
+            (_, Some(c)) => g.consts[c].module,
+            _ => continue,
+        };
+        let mut p = q;
+        while p < end {
+            let (start, mut cur) = (p, Def::NONE);
+            loop {
+                let t = g.tok(p);
+                if t == k::PATH {
+                    p += 1;
+                    continue;
+                }
+                if t.kind() != k::IDENT && t.kind() != k::KW {
+                    fail(p, "malformed `define_opaque` attribute input");
+                }
+                cur = if cur.is_none() {
+                    g.first(m, t.payload(), 0)
+                } else if t == kw(s::SUPER) {
+                    g.up(cur)
+                } else {
+                    g.member(cur, t.payload(), 0, m)
+                };
+                p += 1;
+                if g.tok(p) != k::PATH {
+                    break;
+                }
+            }
+            if cur.is_none() {
+                fail(
+                    start,
+                    format!(
+                        "cannot find type alias or associated type with opaque types `{}` in this scope",
+                        g.name(g.tok(p - 1).payload())
+                    ),
+                );
+            }
+            let tys = match dk(cur) {
+                d::ALIAS => vec![g.aliases[AliasId::of(cur)].ty.peek()],
+                d::TYPE
+                    if di(cur) as u32 >= t::NPRIM
+                        && di(cur) < g.tys.len()
+                        && matches!(g.itself(cur.ty()), Some(Tk::Struct(_) | Tk::Enum(_))) =>
+                {
+                    g.all_fields(cur.ty()).iter().map(|x| x.2).collect()
+                }
+                _ => fail(start, "expected type alias or associated type with opaque types"),
+            };
+            let mut l = vec![];
+            for ty in tys {
+                g.opaques_in(ty, 0, &mut |it| of_alias(it), &mut l);
+            }
+            if l.is_empty() {
+                fail(start, "item does not contain any opaque types");
+            }
+            if let (Some(f), d::ALIAS) = (f, dk(cur)) {
+                g.uses.lock().unwrap().push((f, g.tok(p - 1)));
+            }
+            for it in l {
+                if let Some(f) = f {
+                    add(f, it);
+                } else if let Some(c) = c {
+                    addk(c, it);
+                }
+            }
+            if p < end && g.tok(p) != k::COMMA {
+                fail(p, "expected `,`");
+            }
+            p += 1;
+        }
+    }
+    for it in types {
+        let x = g.atys[it].clone();
+        if !x.of.peek().is_opaque() || !x.stands.is_open() {
+            continue;
+        }
+        if x.stands == StandsBits::ALIAS {
+            let len = |q: u32| g.tok(q).payload();
+            if let Some(f) = fns
+                .clone()
+                .filter(|f| {
+                    let b = g.fns[*f].body();
+                    b != 0 && b < x.tok && x.tok < b + len(b)
+                })
+                .max_by_key(|f| g.fns[*f].body())
+            {
+                add(f, it);
+                continue;
+            }
+            for c in ks.clone() {
+                let mut q = g.consts[c].tok;
+                if q > x.tok || q == 0 {
+                    continue;
+                }
+                while !matches!(g.tok(q).kind(), k::SEMI | k::EOF) {
+                    if matches!(g.tok(q).kind(), k::LC | k::LP | k::LB) {
+                        if q < x.tok && x.tok < q + len(q) {
+                            addk(c, it);
+                            break;
+                        }
+                        q += len(q);
+                    }
+                    q += 1;
+                }
+            }
+            continue;
+        }
+    }
+    // Who calls one of the others needs a look at its signature: values of these types are in there.
+    let mut dummy = Maybe::NONE;
+    for f in fns {
+        let x = g.fns[f];
+        if x.np != 0
+            || x.opaques.is_some()
+            || !g.list(x.params).iter().chain([&x.ret]).any(|t| {
+                *t != Ty::NONE && !t.is_local() && g.hasj(*t) && {
+                    let mut l = vec![];
+                    g.opaques_in(*t, 0, &mut |o| g.atys[o].stands != StandsBits::RESULT, &mut l);
+                    !l.is_empty()
+                }
+            })
+        {
+            continue;
+        }
+        if dummy.is_none() {
+            let none = AType::opaque(Maybe::NONE, Giver::Alias, 0, StandsBits::DEFINES_NONE);
+            dummy = Some(g.atys.add(AType { has_size: false, ..none })).into();
+        }
+        g.fns.at(f).opaques = dummy;
+    }
+}
 /// Where the last value of the block at `body` begins, or its last statement.
 pub fn last_value(g: &G, body: u32) -> u32 {
     let end = body + g.tok(body).payload();

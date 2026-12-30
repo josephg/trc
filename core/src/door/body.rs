@@ -935,7 +935,7 @@ impl Door for G {
     }
     fn alias(&self, id: ids::AliasId) -> &bi::Alias {
         self.answers().aliases.get(id.0, || {
-            let (header, ty) = declared::read_or_fail(declared::Reader::new(self).of_alias(AliasId::at(id.0)));
+            let (header, ty, _) = declared::read_or_fail(declared::Reader::new(self).of_alias(AliasId::at(id.0)));
             let consts =
                 bi::const_params(&self.answers().terms, &header.clauses.iter().map(|c| same(*c)).collect::<Vec<_>>());
             let generics = bi::Generics { kinds: header.kinds.into(), outer: 0, unnamed: 0, consts };

@@ -95,6 +95,22 @@ pub fn survive_all(f: impl FnOnce()) {
         all_say(format!("ALLIMPL {} {}", e.tok, e.msg));
     }
 }
+/// Makes a row for each `impl` in what an alias stands for, so that whoever reads that finds it.
+fn opaque_in_aliases(g: &G) {
+    for a in g.own_aliases() {
+        let x = &g.aliases[a];
+        let mut q = x.tok;
+        while !matches!(g.tok(q).kind(), lex::k::SEMI | lex::k::EOF) {
+            if g.tok(q) == lex::kw(lex::s::IMPL) {
+                let of = Some(a).filter(|_| x.np != 0).into();
+                let row = AType::opaque(Maybe::NONE, Giver::Alias, q, StandsBits::ALIAS);
+                g.atys.add(AType { alias: of, ..row });
+                g.aliased.store(true, Relaxed);
+            }
+            q += 1;
+        }
+    }
+}
 fn alias(g: &G, rows: &mut Rows, a: AliasId) {
     let x = &g.aliases[a];
     if x.state.peek() == AliasIs::Unread {
@@ -394,6 +410,7 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
 ///
 /// `G::ready` says how far this is, for those who ask from within a constant. `lib`: there is no `main`.
 pub fn signatures(g: &G, lib: bool) {
+    opaque_in_aliases(g);
     let own_traits = g.traits.len() > NBT.row();
     let impls = g.impls.all();
     if own_traits {
@@ -452,8 +469,8 @@ pub fn signatures(g: &G, lib: bool) {
             fx::opaque::given_by_fns(g, i);
         }
     }
-    if let Some(at) = g.definers.lock().unwrap().first() {
-        CompileError::not_yet(*at, "opaque types of aliases").raise()
+    if g.aliased.load(Relaxed) || !g.definers.lock().unwrap().is_empty() {
+        fx::opaque::link(g);
     }
     g.check_dyns();
     g.check_odds();

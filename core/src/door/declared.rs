@@ -713,8 +713,9 @@ impl<'g> Reader<'g> {
         header.clauses = clauses.into_iter().map(|clause| clause.written).collect();
         Ok(header)
     }
-    /// What an alias stands for, for its own parameters.
-    pub fn of_alias(&mut self, a: AliasId) -> Result<(Header, Term), Unread> {
+    /// What an alias stands for, for its own parameters; and what is said of opaque types in
+    /// it.
+    pub fn of_alias(&mut self, a: AliasId) -> Result<(Header, Term, Demands), Unread> {
         let g = self.g;
         let x = &g.aliases[a];
         let list = (x.gt | x.lt) & !GC;
@@ -749,8 +750,8 @@ impl<'g> Reader<'g> {
             self.add_demands(&mut header, scope, list, where_.unwrap_or(0))?;
         }
         let at = self.reader.place_of(x.tok);
-        let ty = self.read((&header, scope), at, |p| p.ty())?;
-        Ok((header, ty))
+        let (ty, said) = self.read((&header, scope), at, |p| Ok((p.ty()?, p.demands_of_unnamed(false)?)))?;
+        Ok((header, ty, said))
     }
     /// A struct, enum or union without its fields.
     pub fn head_of_type(&mut self, a: AdtId) -> Result<Header, Unread> {
@@ -1052,7 +1053,7 @@ pub fn report(g: &G) -> String {
     for a in (g.base.aliases.row()..g.aliases.len()).map(AliasId::new) {
         let x = &g.aliases[a];
         if is_plain(x.tok) {
-            let read = reader.of_alias(a).map(|(_, ty)| vec![format!("is {}", show(ty))]);
+            let read = reader.of_alias(a).map(|(_, ty, _)| vec![format!("is {}", show(ty))]);
             said("alias", x.tok, read)
         }
     }

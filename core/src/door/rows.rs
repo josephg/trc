@@ -316,8 +316,31 @@ impl<'g> Rows<'g> {
         self.ty(term, &header.kinds, at)
     }
     pub fn alias(&mut self, a: AliasId) -> Ty {
-        let (header, ty) = read_or_fail(self.reader.of_alias(a));
-        self.ty(ty, &header.kinds, self.g.aliases[a].tok)
+        let g = self.g;
+        let (header, ty, said) = read_or_fail(self.reader.of_alias(a));
+        let (kinds, at) = (&header.kinds, g.aliases[a].tok);
+        let w = &g.answers().terms;
+        for it in g.own_atys().filter(|it| g.atys[*it].stands == StandsBits::ALIAS) {
+            let is_it = |term: &Term| w.kind(*term) == Kind::Opaque(ids::OpaqueId(it.bits()));
+            let about = |clause: &&Term| {
+                let mut about = g.subject(**clause);
+                // `impl A<B: C>` says something of an associated type.
+                while matches!(w.kind(about), Kind::Assoc(_)) {
+                    about = w.children(about)[0]
+                }
+                is_it(&about)
+            };
+            let clauses: Vec<Term> = said.clauses.iter().filter(about).copied().collect();
+            if clauses.is_empty() {
+                continue;
+            }
+            let (bounds, needs) = (self.bounds(&clauses, kinds, at), self.bounds(&header.clauses, kinds, at));
+            let x = g.atys.at(it);
+            (x.b0, x.nb) = (g.bounds.extend(&bounds), bounds.len() as u32);
+            (x.w0, x.nw) = (g.bounds.extend(&needs), needs.len() as u32);
+            x.has_size = !said.relaxed.iter().any(is_it);
+        }
+        self.ty(ty, kinds, at)
     }
     /// The type of a constant or static, whose `:` is at its token.
     pub fn const_type(&mut self, c: ConstId) -> Ty {
