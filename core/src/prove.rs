@@ -330,13 +330,13 @@ impl<'g> Fx<'g> {
             return None;
         }
         let (c, a) = self.g.coro(me)?;
-        let (kind, params, ret) = if self.pclos.is_empty() {
+        let own = self.own_closure(me);
+        let (kind, params, ret) = if let Some(x) = own {
+            (x.kind, x.params, x.ret)
+        } else {
             let x = &self.g.clos[c];
             let a = self.g.tuple_of(a);
             (x.kind.peek(), self.g.subst(x.params.peek(), a), self.g.subst(x.ret.peek(), a))
-        } else {
-            let x = self.clo_of(me);
-            (x.kind, x.params, x.ret)
         };
         let of = G::flow_tr(kind);
         if of != l && !(kind == CloKind::Gen && l == La::FUSED) {
@@ -1921,7 +1921,7 @@ impl<'g> Fx<'g> {
             _ if t == t::UNIT || self.adt_of(t).is_some_and(|a| g.derives_a_copy(a)) => vec![],
             _ if t.is_local() || g.coro(t).is_some() => return Pick::No,
             _ => match g.tys[t] {
-                Tk::Closure(..) if !self.pclos.is_empty() => self.clo_of(t).caps.clone(),
+                Tk::Closure(..) if let Some(own) = self.own_closure(t) => own.caps.clone(),
                 Tk::Closure(c, a) => {
                     let (c, a) = (&g.clos[c], g.tuple_of(a));
                     let captured = g.list(c.caps.peek());
@@ -2181,15 +2181,6 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    /// The items of traits called `name`: all, or if they are very many those that type `x` may have.
-    #[inline]
-    pub(super) fn named(&self, name: u32, x: Ty) -> Named {
-        if self.g.crowded(name) {
-            self.named_for(name, x)
-        } else {
-            self.named_here(name)
-        }
-    }
     /// Those that this code can name, and maybe others.
     #[inline]
     pub(super) fn named_here(&self, name: u32) -> Named {
@@ -2198,28 +2189,6 @@ impl<'g> Fx<'g> {
         } else {
             self.g.named_outside(name)
         }
-    }
-    #[cold]
-    #[inline(never)]
-    pub(super) fn named_for(&self, name: u32, x: Ty) -> Named {
-        let g = self.g;
-        let x = self.sh(x);
-        let l = if g.is_dyn(x) && g.plain(x) {
-            g.dyn_bounds(x)
-        } else {
-            &[]
-        };
-        // Variables and opaque types may have more than is known here, and before all impls are read one might be
-        // missed.
-        if g.ready.peek() < 3
-            || self.coh
-            || mods(x) == 0
-                && matches!(self.lk(x), Lt::Var | Lt::IntVar | Lt::FloatVar | Lt::Opq(..) | Lt::Dyn(..))
-                && l.is_empty()
-        {
-            return g.named(name);
-        }
-        g.named_for(name, self.head(x), self.env.iter().chain(l))
     }
     /// `G::second`, if that is known.
     #[cold]
@@ -2948,18 +2917,6 @@ impl<'g> Fx<'g> {
         }
         first.raise()
     }
-    /// The same for inherent constant `c`, whose name is before the cursor.
-    #[inline(never)]
-    pub(super) fn oblige_const(&mut self, c: ConstId, gv: u32) {
-        let k = self.g.consts[c].clone();
-        self.asker = Some((c.bits() | unsatisfied::IN_CONST, gv));
-        let site = Written::before(self.p);
-        for b in self.g.bounds.slice(k.b0, k.nb as usize) {
-            let args = self.inst(b.args, gv);
-            self.oblige(b.tr, args, site);
-        }
-        self.asker = None;
-    }
     /// The waiting bounds are to be tried again, whatever they wait for.
     #[cold]
     pub(super) fn rewatch(&mut self) {
@@ -3083,126 +3040,6 @@ impl<'g> Fx<'g> {
         t.is_local() && !self.pending.is_empty() && self.is_var(t) && {
             self.poll(true);
             !self.is_var(t) || self.learn_more(t)
-        }
-    }
-    /// End of the body: decides all remaining bounds.
-    #[inline(never)]
-    pub(super) fn drain(&mut self) {
-        self.poll(true);
-        // In `s == 0; 2usize + s` the second tells the type for which the first waits.
-        if !self.opens.is_empty() {
-            self.settle_opens();
-            if !self.pending.is_empty() {
-                self.poll(true);
-            }
-        }
-        if !self.reps.is_empty() {
-            for (n, t, tk) in std::mem::take(&mut self.reps) {
-                let n = self.ln(n);
-                if Self::ln_open(n) {
-                    fail(tk, "type annotations needed: the length of an array");
-                }
-                if n.or_many() > 1 {
-                    self.oblige(COPY.into(), t, Written::at(tk));
-                }
-            }
-        }
-        if !self.numeq.is_empty() {
-            self.settle_numeq(false);
-            self.poll(true);
-        }
-        if !self.pending.is_empty() && self.lt.iter().any(|x| matches!(x, Lt::FloatVar)) {
-            self.single();
-        }
-        for x in self.lt.all().iter_mut() {
-            match x {
-                Lt::IntVar => *x = Lt::Link(t::I32),
-                Lt::FloatVar => *x = Lt::Link(t::F64),
-                _ => {}
-            }
-        }
-        if !self.numeq.is_empty() {
-            self.settle_numeq(true);
-        }
-        if !self.hid.is_empty() {
-            self.settle_hid();
-        }
-        if !self.divs.is_empty() {
-            self.fall_to_never();
-        }
-        self.poll(true);
-        if !self.opens.is_empty() {
-            self.settle_opens();
-        }
-        if !self.anys.is_empty() {
-            self.settle_anys();
-            // What a cast has told an opaque type may be.
-            if !self.hid.is_empty() && self.late_types.is_empty() {
-                self.settle_hid();
-            }
-        }
-        // The body is read again, and then more is known.
-        if !self.late_types.is_empty() {
-            self.try_casts();
-            self.casts_stay();
-            self.pending.clear();
-            self.opens.clear();
-            return;
-        }
-        // An impl may ask for the like of what it is for, with ever new types.
-        let mut left = self.pending.len() + self.g.limit() as usize;
-        while !self.pending.is_empty()
-            && left > 0
-            && (self.settle_impls() || self.settle_nearby() || self.settle_last())
-        {
-            left -= 1;
-            self.poll(true);
-        }
-        if let Some(&Ob { tr, args, tk, .. }) = self.pending.first() {
-            if let Some(tr) = tr.as_trait().filter(|tr| self.about_object(*tr, args)) {
-                let a = self.norm(args, false);
-                self.unproved(tr, a, tk);
-            }
-            CompileError::on(tk, "type annotations needed").raise();
-        }
-        if let Some(o) = self.opens.first() {
-            fail(o.2, "type annotations needed");
-        }
-    }
-    /// Casts of which nothing said more: each stays what it is, a pointer perhaps of another kind.
-    #[cold]
-    fn casts_stay(&mut self) {
-        for i in 0..self.late_types.len() {
-            let LateType { ty: to, from: Some(from), .. } = self.late_types[i] else {
-                continue;
-            };
-            if !self.norm(to, false).is_local() {
-                continue;
-            }
-            let (to, from) = (self.sh(to), self.sh(from));
-            if mods(to) != 0 && mods(from) != 0 {
-                let (a, b) = (self.der(to).1, self.der(from).1);
-                self.unify(a, b);
-            } else {
-                self.unify(to, from);
-            }
-        }
-    }
-    /// Both sides of an operator have one type, once that of the right one is known.
-    #[cold]
-    fn settle_opens(&mut self) {
-        loop {
-            let n = self.opens.len();
-            for (r, l, tk) in std::mem::take(&mut self.opens) {
-                if self.is_var(r) {
-                    self.opens.push((r, l, tk));
-                } else {
-                    self.must(l, r);
-                }
-            }
-            if self.opens.len() == n {
-                return;
-            }
         }
     }
     /// Do the bounds of the impl that `x` is of allow type `ty`, as far as that is known?
@@ -3384,31 +3221,6 @@ impl<'g> Fx<'g> {
             self.reached[at] = key;
         }
         ok
-    }
-    /// Has the inherent impl of `r`, a fn or constant, parameters, so that it may have bounds?
-    pub(super) fn asks_more(&self, r: Def) -> bool {
-        match dk(r) {
-            d::FN => {
-                let f = &self.g.fns[FnId::of(r)];
-                f.home.is_own() && f.nig != 0
-            }
-            d::CONST => {
-                let c = &self.g.consts[ConstId::of(r)];
-                c.home.is_own() && c.np != 0
-            }
-            _ => false,
-        }
-    }
-    /// `reaches` for `r`, a fn or constant.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn item_reaches(&mut self, r: Def, x: Ty) -> bool {
-        if dk(r) == d::FN {
-            let f = self.g.fns[FnId::of(r)];
-            return self.reaches(&f, x);
-        }
-        let c = &self.g.consts[ConstId::of(r)];
-        self.reaches1((c.self_ty, c.np, c.igt), (c.b0, c.nb), x)
     }
     /// The parameters at `igt` that are `?Sized`.
     #[cold]

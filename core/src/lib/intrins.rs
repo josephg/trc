@@ -1,7 +1,7 @@
 // The bodies of the intrinsics that the real core only declares; `collect::intrinsics` takes them. The compiler adds
 // this module when it compiles that core. Where a call becomes instructions, in intrin.rs, its body is for types that
 // are not known there, and says the same for each type.
-mod intrinsics_ {
+pub mod intrinsics_ {
     #![allow(warnings)]
     use crate::{
         any::TypeId,
@@ -78,6 +78,9 @@ mod intrinsics_ {
     /// The code of `asm!`, and the block with what goes in and what comes out.
     #[rustc_intrinsic]
     pub unsafe fn asm_(block: *mut u8, code: *const u8);
+    /// What `asm!` number `N` of the body stands for: a tuple of what goes in, and one of what comes out.
+    #[rustc_intrinsic]
+    pub unsafe fn assembly<const N: u32, I, O>(input: I) -> O;
     /// Is this a constant that is being computed?
     #[rustc_intrinsic]
     const fn in_const() -> bool;

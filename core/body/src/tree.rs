@@ -169,6 +169,7 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Method { receiver, name, args } => self.walk_method(id, receiver, name, args, cx, own),
             Node::Call { callee, args } => self.walk_call(id, callee, args, cx, own),
             Node::Closure(closure) => self.walk_new_closure(id, closure, cx),
+            Node::ConstBlock(block) => self.walk_const_block(id, block, cx.want),
             Node::Struct { fields, base } => self.walk_struct(id, fields, base, cx, own),
             Node::Return(of) => self.walk_return(id, of),
             Node::Break { name, of } => self.walk_break(id, name, of),
@@ -178,6 +179,7 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Loop { name, block } => self.walk_loop(id, name, block, cx),
             Node::While { name, conds, block } => self.walk_while(id, name, conds, block),
             Node::For { name, pat, of, block } => self.walk_for(id, name, pat, of, block),
+            Node::Try { block } => self.walk_try(id, block, cx),
             Node::Labeled { name, block } => self.walk_labeled(id, name, block, cx),
             Node::Branch { .. } | Node::Let { .. } | Node::Arm { .. } | Node::Init { .. } => {
                 unreachable!("walked with what is around them")
@@ -565,6 +567,7 @@ impl<W: Door> Check<'_, '_, W> {
                     }
                     return self.args_of_nothing(args);
                 };
+                let args = self.without_constants(function, ty_args, args);
                 let call = self.call_fn(function, ty_args, cx.want, first, (first, last));
                 // rustc: only what is named as a constructor makes temporaries live longer.
                 let extend = cx
@@ -581,6 +584,34 @@ impl<W: Door> Check<'_, '_, W> {
         let call = self.call_value(val, args.len(), last);
         let val = self.walk_args(call, args, None, id, own);
         self.done(val, first)
+    }
+    /// `f(a, 4)` for `f::<4>(a)`: takes the constants out of the arguments.
+    fn without_constants(&mut self, id: FnId, ty_args: crate::types::Tys, args: NodeList) -> NodeList {
+        let func = self.sol.func(id);
+        let places = &func.consts_as_args;
+        if places.is_empty() || args.len() as usize != func.params.len() + places.len() {
+            return args;
+        }
+        let kinds = func.generics.kinds.iter().enumerate();
+        let params: Vec<usize> = kinds.filter(|(_, kind)| **kind == ParamKind::Const).map(|(n, _)| n).collect();
+        let back = self.at;
+        let list = self.s.nodes.begin_list();
+        for n in 0..args.len() {
+            let arg = self.s.nodes.nth(args, n);
+            let param = places.iter().position(|place| *place == n).and_then(|place| params.get(place));
+            let Some(&param) = param else {
+                self.s.nodes.put_in_list(arg);
+                continue;
+            };
+            let NodeAt { first, last, .. } = self.s.nodes[arg];
+            self.jump(first);
+            let of = func.generics.const_type(param);
+            let value = self.with_types_to(Some(last + 1), |types| types.constant_up_to(of, last as usize + 1));
+            let is = self.sol.ty.item(ty_args, param as u32);
+            self.sol.ty.unify(is, value);
+        }
+        self.jump(back);
+        self.s.nodes.end_list(list)
     }
     fn without_parentheses(&self, mut id: NodeId) -> NodeId {
         while let Node::Group(of) = self.node(id) {
@@ -695,6 +726,17 @@ impl<W: Door> Check<'_, '_, W> {
         val
     }
 
+    fn walk_const_block(&mut self, id: NodeId, block: NodeId, want: Want) -> Val {
+        let first = self.first(id);
+        self.jump(first);
+        let constant = self.begin_const_block(first);
+        self.go(block);
+        let val = self.ready(block, Cx { extend: self.s.f.forever, ..Cx::want(want) });
+        self.go(id);
+        let val = self.end_const_block(constant, val);
+        self.node_done(id, val)
+    }
+
     // Ways out.
 
     fn walk_return(&mut self, id: NodeId, of: Option<NodeId>) -> Val {
@@ -759,6 +801,27 @@ impl<W: Door> Check<'_, '_, W> {
         self.jump(block);
         self.begin_labeled(self.name_at(Some(name)), cx.want);
         let val = self.block(cx.want, cx.extend);
+        let val = self.end_labeled(val, outer);
+        self.loop_done(id, val)
+    }
+    /// `{ let v = { .. }; Try::from_output(v) }`, which a `?` within leaves.
+    fn walk_try(&mut self, id: NodeId, block: u32, cx: Cx) -> Val {
+        let outer = self.s.f.diverges;
+        self.jump(block);
+        let ty = match self.any_wanted(cx.want) {
+            Some(ty) => ty,
+            None => self.sol.ty.var(),
+        };
+        let of = self.sol.lang.try_;
+        let output = self.sol.trait_assoc(of, 0);
+        let args = self.sol.ty.make_list(&[ty]);
+        let output = self.sol.norm(output, args);
+        self.flush();
+        self.begin_try(ty);
+        let val = self.block(Want::Is(output), cx.extend);
+        let val = self.fit(val, output, false);
+        self.hold(val);
+        let val = self.call_lang(of, 0, &[ty], 1, ty);
         let val = self.end_labeled(val, outer);
         self.loop_done(id, val)
     }
@@ -882,7 +945,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.done(val, first)
     }
 
-    fn arm_node(&self, arms: NodeList, i: u32) -> (PatId, Option<NodeId>, NodeId) {
+    fn arm_node(&self, arms: NodeList, i: u32) -> (PatId, Guard, NodeId) {
         match self.node(self.s.nodes.nth(arms, i)) {
             Node::Arm { pat, guard, body } => (pat, guard, body),
             _ => unreachable!("a match has only arms"),
@@ -916,8 +979,17 @@ impl<W: Door> Check<'_, '_, W> {
             } else {
                 self.arm_pattern(&mut m, pat)
             }
-            let mut arm = self.arm_begin(&mut m, pat, guard.is_some());
-            if let Some(guard) = guard {
+            let mut arm = self.arm_begin(&mut m, pat, !matches!(guard, Guard::None));
+            if let Guard::Conds(conds) = guard {
+                let mut cond = self.conds_begin(&arm);
+                self.walk_conds(&mut cond, conds);
+                self.conds_hold(&m, &mut arm);
+                let val = self.ready(body, Cx { want: m.want, extend: cx.extend, ..Cx::NONE });
+                self.guarded_arm_end(&mut m, arm, cond, val);
+                self.forget_names(names);
+                continue;
+            }
+            if let Guard::Value(guard) = guard {
                 self.guard_begin(&mut arm);
                 self.own_scope = Some(guard);
                 let val = self.walk(guard, Cx::want(Want::Is(self.sol.ty.plain.bool)));
@@ -964,7 +1036,8 @@ impl<W: Door> Check<'_, '_, W> {
         self.open_scope();
         let rhs = self.walk(rhs, Cx { extend: Some(block), ..Cx::NONE });
         let rhs = self.init_of_any(rhs);
-        self.let_value(pat, rhs, None, PatOf::Assign);
+        let home = ScopeNo::new(self.scope().index() - 1);
+        self.let_value(pat, rhs, None, PatOf::Assign, home);
         self.forget_names(names);
         let locals = self.pattern_names(pat);
         for (place, (_, local)) in places.into_iter().zip(locals) {
@@ -1027,7 +1100,7 @@ impl<W: Door> Check<'_, '_, W> {
                             self.pattern_place(places.len(), name)
                         }
                     };
-                    items.push((self.s.tape.tok(name).sym, item));
+                    items.push((self.s.tape.tok(name), item));
                 }
                 self.jump(first);
                 let path = self.inside(|this| this.read_path());

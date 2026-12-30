@@ -456,13 +456,14 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             errs.check(g, || g.endless());
         }
         match o.core {
-            crate::opts::Core::Check => eprint!("{}", crate::door::survey::report(g, errs.none())),
-            crate::opts::Core::Tell => eprint!("{}", g.core_tally.told()),
-            crate::opts::Core::Off | crate::opts::Core::On => {}
+            crate::opts::CoreTells::Faults => eprint!("{}", crate::door::survey::report(g)),
+            crate::opts::CoreTells::Counts => eprint!("{}", g.core_tally.told()),
+            crate::opts::CoreTells::Nothing => {}
         }
         show(true);
         if errs.none() {
             errs.check(g, || g.leaked());
+            errs.check(g, || g.answer_later());
         }
     }
 

@@ -62,13 +62,15 @@ pub fn all(g: &G) {
             continue;
         }
         let read = g.reading(|| {
-            if g.consts[c].np != 0 {
-                build(g, c);
-            } else if g.consts[c].self_ty == Ty::NONE {
-                eval(g, c);
-            } else {
-                eval_of_impl(g, c);
-            }
+            unless_of_std(g, || {
+                if g.consts[c].np != 0 {
+                    build(g, c);
+                } else if g.consts[c].self_ty == Ty::NONE {
+                    eval(g, c);
+                } else {
+                    eval_of_impl(g, c);
+                }
+            })
         });
         if read.is_none() {
             g.lose_const(c);
@@ -82,6 +84,22 @@ fn eval_of_impl(g: &G, c: ConstId) {
         if !e.downcast_ref::<CompileError>().is_some_and(|e| e.is_of_run) {
             std::panic::resume_unwind(e);
         }
+    }
+}
+/// Does `read` for a constant of std, while an image of that is made. All of them are right, so an error is one of
+/// derust: the constant stays without a value, and who uses it gets the error.
+fn unless_of_std(g: &G, read: impl FnOnce()) {
+    let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)) else {
+        return;
+    };
+    match e.downcast_ref::<CompileError>() {
+        Some(error) if g.old.making && !error.is_internal() => {
+            if g.core_tells == crate::opts::CoreTells::Counts {
+                let (line, _) = g.place(error.tok);
+                eprintln!("core: std constant in line {line}: {}", error.msg.lines().next().unwrap_or_default());
+            }
+        }
+        _ => std::panic::resume_unwind(e),
     }
 }
 
@@ -119,7 +137,6 @@ pub fn eval(g: &G, c: ConstId) {
         fail(fx.p, "expected `;`");
     }
     fx.finish();
-    fx.const_drops(k.tok);
     fx.publish();
     if k.import.is_none() {
         give_value(g, c, &mut fx, v);
@@ -159,7 +176,7 @@ fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
         } else {
             fx.hide_const(hidden, ty)
         };
-        fx.const_init(ty)
+        fx.const_init(ty, false)
     })
 }
 /// Enters the scope of a const and reads its type.
@@ -213,7 +230,6 @@ fn give_value(g: &G, c: ConstId, fx: &mut Fx, v: Option<i64>) {
         lent::check_text(g, k);
     }
     let run = |fx: &mut Fx, fresh: Destination| {
-        fx.store_init(ty);
         let o = run_read(
             g,
             fx,
@@ -309,7 +325,7 @@ pub fn build(g: &G, c: ConstId) {
         if has_value {
             fx.p += 1;
             (fx.cmode, fx.kctx) = (true, true);
-            fx.const_init(k.ty.peek());
+            fx.const_init(k.ty.peek(), false);
         }
     });
     if has_value {
@@ -317,8 +333,7 @@ pub fn build(g: &G, c: ConstId) {
             fail(fx.p, "expected `;`");
         }
         fx.finish();
-        fx.const_drops(k.tok);
-        fx.store_init(k.ty.peek());
+        k.holds.set(fx.has);
         g.kbodies.row(c).set(fx.b.keep(g));
     } else if k.home.as_trait().is_none() || g.tok(fx.p) != k::SEMI {
         fail(fx.p, "expected `=`");

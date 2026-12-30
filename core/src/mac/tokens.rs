@@ -63,11 +63,6 @@ pub fn dollar(t: u32) -> bool {
     t.kind() == k::KW && t.payload() >= s::NPRE
 }
 
-/// Does a path begin with `t`?
-pub fn path_start(t: u32) -> bool {
-    matches!(t.kind(), k::IDENT | k::LT | k::SHL | k::PATH) || path_kw(t)
-}
-
 pub(super) fn path_kw(t: u32) -> bool {
     t.kind() == k::KW && (matches!(t.payload(), s::SELF | s::SELFTY | s::SUPER | s::CRATE) || t.payload() >= s::NPRE)
 }

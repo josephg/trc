@@ -385,6 +385,7 @@ pub fn check_some(g: &G, fns: &[FnId]) -> Result<(), Stop> {
     show(true);
     if errs.none() {
         errs.check(g, || g.leaked());
+        errs.check(g, || g.answer_later());
     }
     show(false);
     all_there(g)?;

@@ -82,12 +82,15 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn lookup(&mut self, within: Within, space: Space, name: Tok) -> Option<Def> {
         match within {
-            Within::Scope => self.item_named(space, name.sym),
+            Within::Scope => self.item_named(space, name),
             Within::Crates => {
                 let scope = self.scope_id();
                 self.sol.door.name_of_crate(scope, name.at, space, name.sym)
             }
-            Within::Module(module) => self.sol.door.within(module, space, name.sym),
+            Within::Module(module) => {
+                let from = self.s.tape.scope_of(name.mark);
+                self.sol.door.within(from, module, space, name.sym)
+            }
         }
     }
 
@@ -219,6 +222,15 @@ impl<W: Door> Check<'_, '_, W> {
                 let (self_ty, args) = (args[0], self.sol.ty.make_list(&args));
                 self.expect(Kind::PathSep);
                 let name = self.tok();
+                if item_named(self.sol.door.trait_(of), name.sym).is_none()
+                    && self.sol.door.edition_at(self.s.tape.tok(start).at) < 2021
+                {
+                    // `Trait::f` is `<dyn Trait>::f`.
+                    self.jump(start);
+                    let ty = self.with_types(|p| p.ty());
+                    self.expect(Kind::PathSep);
+                    return self.path_after(ty);
+                }
                 self.next();
                 let own = self.pass_args();
                 return Path0::Member { self_ty, of: Some((of, args)), name, own };
@@ -294,7 +306,7 @@ impl<W: Door> Check<'_, '_, W> {
                 {
                     // Arguments behind the variant are those of the enum.
                     let own = self.pass_args();
-                    let args = own.map_or(args, |own| self.args_at(own, &item.generics, 0));
+                    let args = own.map_or(args, |own| self.args_of_adt(own, adt));
                     return Path0::Def(
                         Def::Variant(adt, variant as u32),
                         PathArgs { of_type: Some(args), own: None, by_type: true },
@@ -321,9 +333,24 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// The arguments that stand at `own`, for the parameters from `from` on; what is left out is a variable.
     pub fn args_at(&mut self, own: u32, generics: &Generics, from: usize) -> Tys {
+        self.args_or_defaults(own, generics, from, None)
+    }
+    /// The same for a type: if some are written, defaults tell the others.
+    pub fn args_of_adt(&mut self, own: u32, adt: AdtId) -> Tys {
+        let generics = &self.sol.adt(adt).generics;
+        self.args_or_defaults(own, generics, 0, Some(Defaults::Adt(adt)))
+    }
+    fn args_or_defaults(&mut self, own: u32, generics: &Generics, from: usize, defaults: Option<Defaults>) -> Tys {
         let back = self.at;
         self.jump(own);
-        let mut args = self.with_types(|p| p.generic_args(generics, from));
+        let mut args = self.with_types(|p| {
+            p.in_expr = true;
+            let args = p.generic_args(generics, from)?;
+            match defaults {
+                Some(of) => p.fill_up(of, generics, args, from),
+                None => Ok(args),
+            }
+        });
         self.tell_args(own, PathPart::Own, generics, from);
         self.jump(back);
         // If there are too many, that was told.
@@ -516,12 +543,13 @@ impl<W: Door> Check<'_, '_, W> {
         let func = self.sol.func(id);
         let mut args = self.sol.method_args(id, of);
         if let Some(own) = own {
-            let outer = if matches!(func.container, Container::Constructor(..)) {
-                0
-            } else {
-                func.generics.outer
+            let (outer, written) = match func.container {
+                Container::Constructor(adt, _) => (0, self.args_of_adt(own, adt)),
+                _ => {
+                    let outer = func.generics.outer;
+                    (outer, self.args_at(own, &func.generics, outer))
+                }
             };
-            let written = self.args_at(own, &func.generics, outer);
             let mut all = self.sol.ty.list(args).to_vec();
             for i in 0..written.len {
                 all[outer + i as usize] = self.sol.ty.item(written, i)
@@ -549,13 +577,18 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// Whether all fields of a tuple struct or variant are visible here, so that its name stands for a function and a
     /// pattern.
-    pub fn may_construct(&self, of: &Variant) -> bool {
-        !of.is_open && of.fields.iter().all(|field| self.sol.door.is_visible(field.within))
+    pub fn may_construct(&self, of: &Variant, at: u32) -> bool {
+        !self.sol.door.is_open(of.is_open) && of.fields.iter().all(|field| self.is_visible_at(at, field.within))
+    }
+    /// Is an item visible for the one who has written this token: the body, or a `macro` that it calls?
+    pub fn is_visible_at(&self, at: u32, within: Option<ModuleId>) -> bool {
+        let from = self.s.tape.scope_of(self.s.tape.tok(at).mark);
+        self.sol.door.is_visible_from(from, within)
     }
     fn constructor_of(&mut self, adt: AdtId, variant: u32, at: u32) -> Option<FnId> {
         let variant = self.sol.adt(adt).variants.get(variant as usize)?;
         let id = variant.constructor?;
-        if !self.may_construct(variant) {
+        if !self.may_construct(variant, at) {
             self.error(Wrong::PrivateField, at)
         }
         Some(id)
@@ -612,7 +645,7 @@ impl<W: Door> Check<'_, '_, W> {
                     let tys = match args.of_type {
                         Some(tys) => tys,
                         None => match args.own {
-                            Some(own) => self.args_at(own, &item.generics, 0),
+                            Some(own) => self.args_of_adt(own, adt),
                             None => self.sol.ty.vars_for(&item.generics.kinds),
                         },
                     };
@@ -676,6 +709,19 @@ impl<W: Door> Check<'_, '_, W> {
         self.tell_path(PathTo::Value(op));
         self.val(ty, Is::Op(op))
     }
+    /// The value of a constant that is named here.
+    pub fn constant_item(&mut self, ty: Ty, id: ConstId, args: Tys) -> Operand {
+        let op = self.constant(ty, Const::Item(id, args));
+        // One of an impl is only evaluated for those who name it, a plain one in any case.
+        if self.s.f.live
+            && (args.len > 0 || self.sol.const_(id).container != Container::None)
+            && let View::Const(at) = op.view()
+            && !self.s.f.code.required.contains(&at)
+        {
+            self.s.f.code.required.push(at)
+        }
+        op
+    }
     fn const_val(&mut self, id: ConstId, args: Tys) -> Val {
         let item = self.sol.const_(id);
         let ty = self.sol.inst(item.ty.erased, args);
@@ -689,7 +735,7 @@ impl<W: Door> Check<'_, '_, W> {
             let op = self.constant(by_ref, Const::Item(id, args));
             return Val { place: true, ..self.val(ty, Is::Behind(op, by_ref)) };
         }
-        let op = self.constant(ty, Const::Item(id, args));
+        let op = self.constant_item(ty, id, args);
         self.tell_path(PathTo::Value(op));
         self.val(ty, Is::Op(op))
     }

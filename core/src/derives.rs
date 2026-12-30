@@ -1,11 +1,7 @@
 //! `#[derive(..)]`: the impls it stands for, and whether the fields have what is derived.
 use crate::lex::Token;
 use crate::marks::Extent;
-use crate::{
-    attr, fx,
-    glob::{self, *},
-    lex,
-};
+use crate::{attr, fx, glob::*, lex};
 
 /// Makes the headers of derived impls: trait and type, one fn without tokens, and a bound for each parameter.
 /// Those of a crate that uses `derive_const` count as `const`, also where it says `derive`.
@@ -279,85 +275,6 @@ pub fn derived_bounds(g: &G, from: TImplId) {
         if let Some(f) = f {
             (f.b0, f.nb) = (b0, b.len() as u16);
         }
-    }
-}
-
-/// Is `name` in a `derive_const` of `a`?
-#[cold]
-fn derived_const(g: &G, a: &glob::Adt, name: &str) -> bool {
-    use lex::k;
-    let mut q = a.tok - 1;
-    while q > 1 && !matches!(g.tok(q).kind(), k::RC | k::SEMI | k::EOF) {
-        q -= 1;
-        if g.tok(q) == lex::tok(k::IDENT, lex::s::DERIVE_CONST) {
-            return (q + 2..q + 1 + g.tok(q + 1).payload())
-                .any(|i| g.tok(i).kind() == k::IDENT && g.name(g.tok(i).payload()) == name);
-        }
-    }
-    false
-}
-
-/// What is derived must hold for every field.
-pub fn derived_fields(g: &G, fx: &mut fx::Fx, from: TImplId) {
-    for i in g.own_timpls().skip_while(|i| *i < from) {
-        fx.alone(|fx| {
-            let im = g.timpls[i];
-            let (ty, np) = (g.trargs(im.tr, &im.args)[0], g.traits[im.tr].np);
-            let a = g.adt(ty).unwrap();
-            if a.is_enum() && im.tr == g.lang_tr(La::DEFAULT) {
-                return;
-            }
-            let l = if let Some(Tk::App(_, s)) = g.itself(ty) {
-                g.list(s)
-            } else {
-                &[]
-            };
-            fx.enter_wf(im.b0, im.nb, None, im.tok);
-            // Traits that it stands on may be written by hand, with other bounds.
-            let bit = DERIVES.iter().position(|d| g.lang_tr(d.1) == im.tr).unwrap();
-            for k in [&[][..], &[0], &[0], &[1, 2], &[], &[], &[]][bit] {
-                if a.der >> k & 1 != 0 {
-                    continue;
-                }
-                let up = g.lang_tr(DERIVES[*k].1);
-                fx.demand(
-                    up.into(),
-                    if g.traits[up].np == 1 {
-                        ty
-                    } else {
-                        g.intern_tuple(&[ty, ty])
-                    },
-                    attr::name_at(g, a),
-                );
-            }
-            let konst = g.feat(Feature::DeriveConst) && !g.in_lib(g.root.peek()) && derived_const(g, a, DERIVES[bit].0);
-            attr::each_field(g, a, false, |f| {
-                let t = fx.nz(g.subst(f.ty, l));
-                if konst
-                    && g.adt(t).is_some()
-                    && g.select(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, 0)
-                        .is_some_and(|x| !g.timpls[x.im].konst)
-                {
-                    fail(
-                        a.tok - 1,
-                        format!(
-                            "cannot call the non-const `{}` of `{}` in constant functions",
-                            DERIVES[bit].0,
-                            g.tyname(t)
-                        ),
-                    );
-                }
-                fx.piece(|fx| {
-                    if g.lenient.on && im.tr == g.lang_tr(La::EQ) {
-                        fx.compared_by_derive(t, a.is_enum(), a.tok - 1);
-                    }
-                    fx.demand(im.tr.into(), if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1);
-                    if a.repr & attr::PACKED != 0 && im.tr != g.lang_tr(La::DEFAULT) {
-                        fx.demand(COPY.into(), t, a.tok - 1);
-                    }
-                });
-            });
-        });
     }
 }
 

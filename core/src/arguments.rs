@@ -1,7 +1,7 @@
 //! A call with too few or too many arguments: which are missing, which are too many, and what to change. As
 //! `report_arg_errors` of rustc (MIT or Apache-2.0), for calls where the others fit in their order. Only for errors.
 use super::*;
-use crate::around::{Called, Callee};
+use crate::around::Callee;
 use crate::fail::{unless_wrong, Applicability, Edit, Remark};
 use crate::marks::Extent;
 
@@ -66,51 +66,6 @@ fn listed(names: &[String]) -> String {
 }
 
 impl Fx<'_> {
-    /// Notes what fn `f` takes, called with the variables from `gv` on, at the cursor.
-    #[cold]
-    pub(super) fn note_taken(&mut self, f: FnId, skip: u32, gv: u32) {
-        let g = self.g;
-        g.lenient.called.lock().unwrap().insert(self.p, Called::Item(f.def()));
-        let fun = &g.fns[f];
-        let of_params = g.list(fun.params);
-        // If its signature is wrong none are known, not even `self`.
-        let params = of_params
-            .iter()
-            .skip(skip as usize)
-            .map(|ty| if fun.np != 0 { self.inst(*ty, gv) } else { *ty })
-            .collect();
-        self.taken = Some(Taken { open: self.p, params });
-    }
-    /// The same for a value of type `ty`, which is a closure that takes `params`.
-    #[cold]
-    pub(super) fn note_taken_closure(&mut self, ty: Ty, params: Ty) {
-        let g = self.g;
-        if ty.is_local() || mods(ty) != 0 {
-            return;
-        }
-        let Some(Tk::Closure(closure, _)) = g.itself(ty) else {
-            return;
-        };
-        let start = g.clos[closure].tok;
-        g.lenient.called.lock().unwrap().insert(self.p, Called::Closure { start });
-        self.taken = Some(Taken { open: self.p, params: self.elems(params) });
-    }
-    /// The same for `def`, a struct or variant of type `ty`, with `n` fields from `fields` on.
-    #[cold]
-    pub(super) fn note_taken_fields(&mut self, def: Def, ty: Ty, fields: FieldId, n: usize) {
-        let g = self.g;
-        g.lenient.called.lock().unwrap().insert(self.p, Called::Item(def));
-        // A type of the body is not in the table of `g`.
-        let is_generic = self.sh(ty).is_local() || g.adt(self.sh(ty).base()).is_some_and(|a| a.np != 0);
-        let gv = if is_generic { self.app_args(self.sh(ty)) } else { 0 };
-        let fields = g.fields.slice(fields, n);
-        let params = fields
-            .iter()
-            .map(|field| if is_generic { self.inst(field.ty, gv) } else { field.ty })
-            .collect();
-        self.taken = Some(Taken { open: self.p, params });
-    }
-
     /// `e` says that the call at `open` has another number of arguments than it should.
     #[cold]
     pub(super) fn with_arguments(&mut self, e: CompileError, open: u32) -> CompileError {
@@ -242,55 +197,4 @@ pub fn full_name<'a>(g: &G, from: u32, found: &'a str) -> &'a str {
         "&str" if g.tok(from).kind() == k::STR => "&'static str",
         found => found,
     }
-}
-
-/// `e` says that several arguments of the call at `open` are of wrong types: which, by their places, and what is said
-/// of each.
-#[cold]
-pub fn unlike(g: &G, e: CompileError, open: u32, wrong: &[(u32, String)]) -> CompileError {
-    let close = open + g.tok(open).payload();
-    let given = crate::spans::list(g, open + 1, close);
-    let mut e = e.unlabelled();
-    // The names of the types that are wanted and found.
-    let mut types = vec![];
-    for (from, label) in wrong {
-        let (wanted, found) = label.split_once(", found ").unwrap_or((label, ""));
-        let wanted = wanted.trim_start_matches("expected ").trim_matches('`').to_string();
-        let found = full_name(g, *from, found);
-        let label = if found.is_empty() {
-            label.clone()
-        } else {
-            format!("expected `{wanted}`, found `{found}`")
-        };
-        e = e.beside(*from, Extent::Expr, label);
-        types.push((wanted, found.to_string()));
-    }
-    let fits = |i: usize, j: usize| crate::conversions::coerces(&types[i].0, &types[j].1);
-    let is_swapped = wrong.len() == 2 && fits(0, 1) && fits(1, 0);
-    let places: Vec<usize> = wrong
-        .iter()
-        .filter_map(|x| given.iter().position(|from| *from == x.0))
-        .collect();
-    if let Some(definition) = Callee::of_call(g, open) {
-        e = e.remark(definition.defined_here(g, if is_swapped { &[] } else { &places }));
-    }
-    if !is_swapped {
-        return e;
-    }
-    let text = |from: u32| {
-        let last = crate::recover::part_end(g, from, close) - 1;
-        String::from_utf8_lossy(&g.src[g.offset(from)..g.offset(last) + g.text_len(last)]).to_string()
-    };
-    let replaced = |from: u32, by: u32| {
-        let to = crate::recover::part_end(g, from, close);
-        Edit { from, to, is_behind: false, with: text(by) }
-    };
-    let (a, b) = (wrong[0].0, wrong[1].0);
-    e.remark(Remark {
-        level: "help",
-        text: "swap these arguments".into(),
-        ways: vec![vec![replaced(a, b), replaced(b, a)]],
-        applicability: Applicability::HasPlaceholders,
-        ..Remark::default()
-    })
 }

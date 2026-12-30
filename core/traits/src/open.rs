@@ -240,6 +240,11 @@ impl Open {
         self.end(begun);
     }
 
+    pub fn still_open(&self) -> Vec<QuestionId> {
+        let all = (0..self.all.len() as u32).map(QuestionId);
+        all.filter(|id| self.get(*id).verdict == Verdict::Maybe).collect()
+    }
+
     /// Whether anything was asked or bound since the last `run`.
     #[inline]
     pub fn has_news<I: Items>(&self, a: &Asker<I>) -> bool {
@@ -323,8 +328,23 @@ impl Open {
     }
 
     /// The questions that wait for this unbound variable, or for one that is a subtype or supertype of it, as they
-    /// stand, oldest first. What is expected of a closure is read from them.
+    /// stand, oldest first.
     pub fn waiting_for<I: Items>(&mut self, a: &mut Asker<I>, variable: Term) -> Vec<Term> {
+        let found = self.numbers_waiting_for(a, variable);
+        found.into_iter().map(|id| a.resolve(self.get(id).goal)).collect()
+    }
+    /// The same, but in place of a question that only an impl can answer, what that impl demands, and so on. What is
+    /// expected of a closure is read from it.
+    pub fn demands_on<I: Items>(&mut self, a: &mut Asker<I>, variable: Term) -> Vec<Term> {
+        let found = self.numbers_waiting_for(a, variable);
+        found.into_iter().flat_map(|id| self.demands_of(a, id)).collect()
+    }
+    /// What the impls demand that alone can answer a question: itself if there is no such impl.
+    pub fn demands_of<I: Items>(&self, a: &mut Asker<I>, id: QuestionId) -> Vec<Term> {
+        let w = self.get(id);
+        a.demands_behind(w.goal, w.env, w.choice)
+    }
+    fn numbers_waiting_for<I: Items>(&mut self, a: &mut Asker<I>, variable: Term) -> Vec<QuestionId> {
         self.run(a);
         let mut variables = vec![a.shallow(variable)];
         let mut found: Vec<QuestionId> = vec![];
@@ -349,7 +369,7 @@ impl Open {
             }
         }
         found.sort();
-        found.into_iter().map(|id| a.resolve(self.get(id).goal)).collect()
+        found
     }
 
     /// For tests: asks all that wait once more, and counts those that move although nobody has woken them.

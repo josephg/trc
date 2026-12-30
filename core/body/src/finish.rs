@@ -13,6 +13,7 @@ use crate::solve::Tri;
 use crate::token::Mark;
 use crate::told::{Tell, Tells};
 use crate::types::{Ty, TyKind, Tys, TysAt};
+use derust_traits::term::{Flags, Kind as TermKind};
 
 /// What a closure takes for one use of a variable.
 struct Taken {
@@ -51,9 +52,18 @@ impl<W: Door> Check<'_, '_, W> {
         self.sol.fall_back();
         self.sol.settle();
         self.sol.close();
+        self.check_locals_have_size();
         for (of, tok) in std::mem::take(&mut self.s.destroyed) {
-            if !matches!(self.sol.ty.kind(of), TyKind::Param(_)) {
+            if !matches!(self.sol.ty.kind(of), TyKind::Param(_)) && !self.sol.door.may_call_drop(self.body) {
                 self.error_at(Wrong::ExplicitDrop, tok)
+            }
+        }
+        for (of, tok) in std::mem::take(&mut self.s.variadic) {
+            use derust_traits::term::Primitive::{Bool, F32, I16, I8, U16, U8};
+            // C makes them larger, so there is no such argument.
+            let is_small = matches!(self.sol.ty.head(of), TermKind::Primitive(Bool | F32 | I16 | I8 | U16 | U8));
+            if is_small || matches!(self.sol.ty.kind(of), TyKind::FnDef(..)) {
+                self.error_at(Wrong::VariadicNeedsCast, tok)
             }
         }
         for (wrong, at) in std::mem::take(&mut self.sol.s.errors) {
@@ -66,7 +76,7 @@ impl<W: Door> Check<'_, '_, W> {
                 if self.is_covered(&pats, ty, is_there) {
                     continue;
                 }
-                if pats.iter().any(|pat| self.has_named_value(*pat)) {
+                if pats.iter().any(|pat| self.has_unknown_value(*pat)) {
                     self.error_at(Missing::ConstantInMatch, tok)
                 } else {
                     self.error_at(wrong, tok)
@@ -92,14 +102,21 @@ impl<W: Door> Check<'_, '_, W> {
         if self.s.tells != Tells::Nothing {
             self.tell_ways()
         }
-        self.close_types();
+        let hidden = match self.sol.hidden_types() {
+            Ok(hidden) => hidden,
+            Err(wrong) => {
+                self.error_at(wrong, 0);
+                return Some(self.refusal());
+            }
+        };
+        self.close_types(&hidden);
         for id in 0..self.s.done.len() {
             let mut done = self.s.done[id].take().expect("every function that was begun has ended");
             let told = crate::told::in_running_order(&done);
             let mut code = std::mem::take(&mut done.code);
             code.told = told;
             let pieces: Vec<_> = done.moved.iter().map(|m| m.insts).collect();
-            code.closure = (id > 0).then(|| self.sol.s.closures[id].item);
+            code.closure = (id > 0 && !code.is_constant).then(|| self.sol.s.closures[id].item);
             code.order = crate::drops::in_order(code.insts.len() as u32, &pieces);
             debug_assert_eq!(crate::guards::leads_back(&done, &code, &self.s.out.cases), None, "a jump leads back");
             self.s.out.fns.push(code);
@@ -142,21 +159,23 @@ impl<W: Door> Check<'_, '_, W> {
             }
             // First as a coercion, which a cast may be, then what only a cast can do.
             match self.sol.coerce(from, to) {
-                Some(Adj { last, derefs, auto, .. }) => {
-                    if let Some(inst) = *inst
-                        && (last.is_some() || derefs > 0)
-                    {
-                        let inst = self.inst(*f, inst);
-                        (inst.op, inst.flags) = (Op::Cast, last.map_or(0, |l| l as u8));
+                Some(Adj { last, derefs, .. }) => {
+                    let is_reference = matches!(self.sol.ty.kind(from), TyKind::Ref { .. });
+                    // `&*r` of a reference is the same address.
+                    if derefs > u8::from(is_reference).into() {
+                        self.error_at(Missing::LateDeref, *tok)
                     }
-                    let _ = auto;
-                }
-                None if self.is_enum(from) && self.sol.ty.is_int(to) => {
-                    self.error_at(Missing::CastOfEnumToldLate, *tok)
+                    if let Some(inst) = *inst {
+                        let inst = self.inst(*f, inst);
+                        match last {
+                            Some(last) => (inst.op, inst.flags) = (Op::Coerce, last as u8),
+                            None => inst.op = Op::Cast,
+                        }
+                    }
                 }
                 None => match self.bad_cast(from, to) {
-                    Some(wrong) => self.error_at(wrong, *tok),
-                    None => {
+                    Some(wrong) if !(self.is_enum(from) && self.sol.ty.is_int(to)) => self.error_at(wrong, *tok),
+                    _ => {
                         if let Some(inst) = *inst {
                             self.inst(*f, inst).op = Op::Cast
                         }
@@ -176,6 +195,12 @@ impl<W: Door> Check<'_, '_, W> {
     fn settle_closures(&mut self) {
         for id in std::mem::take(&mut self.s.ended) {
             // BACK: what a closure takes hangs on copy or move, so on all types.
+            if let Some(done) = &mut self.s.done[id.index()]
+                && done.code.is_constant
+            {
+                done.code.signature = vec![self.sol.s.closures[id.index()].ret];
+                continue;
+            }
             let kind = self.captures(id);
             let kind = match self.sol.s.closures[id.index()].kind {
                 Some(kind) => kind,
@@ -211,6 +236,23 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// What a closure takes, and how, from the uses in its body. rustc: `upvar.rs`. Gives the kind that follows.
+    /// rustc: `ObligationCauseCode::VariableType`.
+    fn check_locals_have_size(&mut self) {
+        for n in 0..self.s.out.locals.len() {
+            let Local { ty, name: Some(_), at, .. } = self.s.out.locals[n] else {
+                continue;
+            };
+            let ty = self.sol.ty.resolve(ty);
+            if self.sol.ty.a.terms.has(ty, Flags::VAR.or(Flags::ERROR))
+                || self.sol.ty.a.is_plainly_sized(ty, self.sol.env)
+            {
+                continue;
+            }
+            if self.sol.has(ty, self.sol.lang.sized) == Tri::No {
+                self.error_at(Wrong::TraitNotThere, at)
+            }
+        }
+    }
     fn captures(&mut self, id: ClosureId) -> ClosureKind {
         let Some(mut done) = self.s.done[id.index()].take() else {
             return ClosureKind::Fn;
@@ -219,8 +261,10 @@ impl<W: Door> Check<'_, '_, W> {
         // By variable, in the order in which they are named; within one, places of which none is part of another.
         let mut found: Vec<(LocalId, Vec<(Vec<Proj>, By)>)> =
             done.mentions.iter().map(|local| (*local, Vec::new())).collect();
+        // Until edition 2021 a closure takes whole variables.
+        let takes_all = self.sol.door.edition_at(done.code.begins) < 2021;
         for Use { place, how } in &done.uses {
-            let Taken { local, way, by, kind: least } = self.taken(*place, *how, done.is_move);
+            let Taken { local, way, by, kind: least } = self.taken(*place, *how, done.is_move, takes_all);
             kind = kind.max(least);
             let slot = match found.iter().position(|(other, _)| *other == local) {
                 Some(at) => at,
@@ -294,7 +338,7 @@ impl<W: Door> Check<'_, '_, W> {
         matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_union)
     }
     /// What a use of a variable around a closure makes it take.
-    fn taken(&mut self, place: PlaceId, how: How, is_move: bool) -> Taken {
+    fn taken(&mut self, place: PlaceId, how: How, is_move: bool, takes_all: bool) -> Taken {
         let place = self.s.out.places[place.index()];
         let types = self.place_types(place);
         let mut way = self.s.out.projs[place.from as usize..][..place.len as usize].to_vec();
@@ -331,8 +375,7 @@ impl<W: Door> Check<'_, '_, W> {
         if by == By::Mut && (0..way.len()).any(|i| way[i] == Proj::Deref && self.is_raw(types[i])) {
             by = By::Ref
         }
-        // Until edition 2021 a closure takes whole variables.
-        if self.sol.door.edition() < 2021 {
+        if takes_all {
             way.clear()
         }
         // Neither what a raw pointer leads to is taken, nor a field of a union, as only `unsafe` code may name them.
@@ -438,7 +481,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn settle_operator(&mut self, late: LateBin) {
         let LateBin { f, call, op, lhs, rhs, callee, fact, sides } = late;
-        if !self.is_scalar(lhs) || !self.is_scalar(rhs) {
+        if !self.built_in(op, lhs, rhs) {
             return;
         }
         let list = self.inst(f, call).a as usize;
@@ -571,7 +614,8 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// Each type with a variable is replaced by the one it came to be, which all bodies share. Of nearly all
     /// instructions only the number is looked at.
-    fn close_types(&mut self) {
+    /// `hidden`: what is behind the opaque types that the body defines. Within it their values are of that type.
+    fn close_types(&mut self, hidden: &[(Ty, Ty)]) {
         // BACK: one look at each instruction, as an open type stands in it by its own number. The solver keeps with a
         // type what it came to be.
         let ty = &mut self.sol.ty;
@@ -579,6 +623,7 @@ impl<W: Door> Check<'_, '_, W> {
             if of.is_local() {
                 *of = ty.resolve(*of)
             }
+            *of = ty.with_hidden(*of, hidden)
         };
         for done in self.s.done.iter_mut().flatten() {
             for inst in &mut done.code.insts {
@@ -620,18 +665,23 @@ impl<W: Door> Check<'_, '_, W> {
                 }
             }
         }
+        for (opaque, ty) in hidden {
+            if let TyKind::Opaque(id, _) = self.sol.ty.raw(*opaque) {
+                self.s.out.hidden.push((id, *ty))
+            }
+        }
         // Type arguments go with the body, in one list.
         for n in 0..self.s.out.callees.len() {
             self.s.out.callees[n] = match self.s.out.callees[n] {
-                Callee::Fn { id, args, by } => Callee::Fn { id, args: self.close_args(args), by },
-                Callee::Closure { of, args } => Callee::Closure { of, args: self.close_args(args) },
+                Callee::Fn { id, args, by } => Callee::Fn { id, args: self.close_args(args, hidden), by },
+                Callee::Closure { of, args } => Callee::Closure { of, args: self.close_args(args, hidden) },
                 Callee::Value => Callee::Value,
             };
         }
         for n in 0..self.s.out.consts.len() {
             use crate::code::Const::{Call, Item};
             if let Item(_, tys) | Call { args: tys, .. } = self.s.out.consts[n].1 {
-                let closed = self.close_args(tys);
+                let closed = self.close_args(tys, hidden);
                 if let Item(_, tys) | Call { args: tys, .. } = &mut self.s.out.consts[n].1 {
                     *tys = closed
                 }
@@ -711,11 +761,12 @@ impl<W: Door> Check<'_, '_, W> {
         let item = self.sol.const_(id);
         item.is_static.then_some(item.is_mut)
     }
-    fn close_args(&mut self, args: Tys) -> Tys {
+    fn close_args(&mut self, args: Tys, hidden: &[(Ty, Ty)]) -> Tys {
         let at = self.s.out.tys.len() as u32;
         for i in 0..args.len {
             let ty = self.sol.ty.item(args, i);
             let ty = self.sol.ty.resolve(ty);
+            let ty = self.sol.ty.with_hidden(ty, hidden);
             self.s.out.tys.push(ty);
         }
         Tys { at: TysAt::List(at), len: args.len }

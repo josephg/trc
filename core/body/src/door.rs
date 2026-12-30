@@ -2,7 +2,7 @@
 
 use crate::items::*;
 use crate::problem::Missing;
-use crate::token::{Literal, LiteralRead, Symbol, Tok};
+use crate::token::{Literal, LiteralRead, Symbol, Text, Tok};
 use crate::types::{AssocId, ClosureItem, Ty};
 use derust_traits::env::{Env, Envs};
 use derust_traits::ids::{Crates, Item};
@@ -50,6 +50,16 @@ pub trait Door: Items {
     fn constant_term(&self, _: ConstId) -> Option<Ty> {
         None
     }
+    /// The value of a constant with these arguments. `None`: these don't say it, as they name parameters.
+    fn value(&self, _: ConstId, _args: &[Ty]) -> Option<Value> {
+        None
+    }
+    /// What a constant is worth that stands in a type of a body, as an argument of a type: the `N * 2` of `[u8; N *
+    /// 2]`. It is a body of its own, which sees the items of the scope but no parameters. What is wrong with it is told
+    /// by whoever implements this. `Err`: this door can't say it yet.
+    fn value_in(&self, _from: ScopeId, _is: Unnamed, _text: &mut Text, _ty: Ty) -> Result<Ty, Missing> {
+        Err(Missing::ConstantOfType)
+    }
     fn alias(&self, id: AliasId) -> &Alias;
     fn inherent_impl(&self, id: ImplId) -> &Inherent;
     /// What parameter `param` is if it is left out.
@@ -58,6 +68,10 @@ pub trait Door: Items {
     fn auto_trait_order(&self, id: TraitId) -> u128;
 
     fn body(&self, id: BodyId) -> &Body;
+    /// Does the body belong to the library, where our own text may call `Drop::drop` by name?
+    fn may_call_drop(&self, _: BodyId) -> bool {
+        false
+    }
     /// Which closure begins at this offset, or whatever `Tok::at` counts. `None`: it was not found before.
     fn closure_at(&self, body: BodyId, at: u32) -> Option<ClosureItem> {
         self.body(body).closures.iter().find(|c| c.0 == at).map(|c| c.1)
@@ -84,7 +98,16 @@ pub trait Door: Items {
     }
     /// Whether the crate has `#![feature(..)]` for it, or may use it for another reason: `rustc_private` with
     /// `-Zforce-unstable-if-unmarked`, and one that belongs to a feature it has (`implied_by`).
-    fn has_feature(&self, name: Symbol) -> bool;
+    /// `of`: the scope whose crate it is, as the body of a fn of another one may be read with this crate.
+    fn has_feature(&self, of: ScopeId, name: Symbol) -> bool;
+    /// Is a body with this scope of the crate that is compiled, and not one of the library that is read again for it?
+    fn is_of_this_crate(&self, _of: ScopeId) -> bool {
+        true
+    }
+    /// Is this item one of the crate that the scope is in?
+    fn is_own(&self, _of: ScopeId, item: Item) -> bool {
+        self.crate_of(item) == self.krate()
+    }
 }
 
 /// An item whose parameters may have defaults.
@@ -197,7 +220,13 @@ impl<'w, W: Door> Noted<'w, W> {
     /// Is an item visible in the scope of the body? `within`: as its row has it. That a module lies in another one is
     /// not noted: whoever moves a module gives it another number.
     pub fn is_visible(&self, within: Option<ModuleId>) -> bool {
-        within.is_none_or(|module| self.scope.is_none_or(|scope| self.door.reaches(scope, module)))
+        self.is_visible_from(None, within)
+    }
+    /// The same for a name that a `macro` wrote, which stands in the scope `from`, too: see `Tape::scope_of`.
+    pub fn is_visible_from(&self, from: Option<ScopeId>, within: Option<ModuleId>) -> bool {
+        let Some(module) = within else { return true };
+        let reaches = |scope| self.door.reaches(scope, module);
+        self.scope.is_none_or(reaches) || from.is_some_and(reaches)
     }
     /// Ready for a body in this scope.
     pub fn begin(&mut self, from: ScopeId) {
@@ -288,9 +317,11 @@ impl<'w, W: Door> Noted<'w, W> {
         self.note(Question::NameOfCrate(from, space, name));
         Door::name_of_crate(self.door, from, at, space, name)
     }
-    pub fn within(&mut self, module: ModuleId, space: Space, name: Symbol) -> Option<Def> {
-        self.note(Question::Within(self.scope, module, space, name));
-        self.door.within(self.scope, module, space, name)
+    /// `from`: who asks, if not the body.
+    pub fn within(&mut self, from: Option<ScopeId>, module: ModuleId, space: Space, name: Symbol) -> Option<Def> {
+        let from = from.or(self.scope);
+        self.note(Question::Within(from, module, space, name));
+        self.door.within(from, module, space, name)
     }
     pub fn traits_with(&mut self, from: ScopeId, name: Symbol) -> &'w [TraitId] {
         self.note(Question::TraitsWith(from, name));
@@ -310,9 +341,10 @@ impl<'w, W: Door> Noted<'w, W> {
             Member::Fn(id) => (self.func(id).unstable, Item::Function(id)),
             Member::Const(id) => (self.const_(id).unstable, Item::Const(id)),
         };
-        let feature = unstable.filter(|_| self.door.crate_of(item) != self.door.krate())?;
+        let scope = self.scope?;
+        let feature = unstable.filter(|_| !self.door.is_own(scope, item))?;
         self.note(Question::Feature(feature));
-        (!self.door.has_feature(feature)).then_some(feature)
+        (!self.door.has_feature(scope, feature)).then_some(feature)
     }
     pub fn func(&mut self, id: FnId) -> &'w Func {
         self.note(Question::Fn(id));
@@ -342,6 +374,14 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn constant_term(&mut self, id: ConstId) -> Option<Ty> {
         self.note(Question::Const(id));
         self.door.constant_term(id)
+    }
+    /// The body names the constant, so that was noted before.
+    pub fn value(&self, id: ConstId, args: &[Ty]) -> Option<Value> {
+        self.door.value(id, args)
+    }
+    /// What it asks is noted for the constant, which is a body itself.
+    pub fn value_in(&self, from: ScopeId, is: Unnamed, text: &mut Text, ty: Ty) -> Result<Ty, Missing> {
+        self.door.value_in(from, is, text, ty)
     }
     pub fn alias(&mut self, id: AliasId) -> &'w Alias {
         self.note(Question::Alias(id));
@@ -411,6 +451,9 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn binds_lifetimes(&self) -> bool {
         self.door.binds_lifetimes()
     }
+    pub fn may_call_drop(&self, body: BodyId) -> bool {
+        self.door.may_call_drop(body)
+    }
     pub fn body(&self, id: BodyId) -> &'w Body {
         self.door.body(id)
     }
@@ -438,6 +481,10 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn krate(&self) -> CrateId {
         self.door.krate()
+    }
+    /// Is what is marked so closed to this body? The marks are as the crate that is compiled sees them.
+    pub fn is_open(&self, mark: bool) -> bool {
+        mark && self.scope.is_none_or(|scope| self.door.is_of_this_crate(scope))
     }
     pub fn edition_at(&self, at: u32) -> u32 {
         self.door.edition_at(at)

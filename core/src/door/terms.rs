@@ -2,9 +2,9 @@
 use super::*;
 use crate::calls::ABIS;
 
-const FOREIGN: u8 = 1;
+pub const FOREIGN: u8 = 1;
 const UNSAFE: u8 = 2;
-const VARIADIC: u8 = 4;
+pub const VARIADIC: u8 = 4;
 /// What today's marks of a fn pointer say: the three above, and in the bits behind them the ABI by its number.
 fn header(w: &Global, marks: u8) -> FnHeader {
     let abi = if marks & FOREIGN == 0 {
@@ -40,59 +40,192 @@ impl G {
         l.iter().map(|t| self.term(*t)).collect()
     }
     pub(super) fn make_term(&self, ty: Ty) -> Term {
-        let w = &self.answers().terms;
+        let mut bound = vec![];
+        if self.marked(ty) {
+            self.bound_slots(ty, &mut 0, &mut bound);
+        }
+        Slots { g: self, bound, next: 0, types: 0, around: vec![] }.term(ty)
+    }
+    /// What a constant argument with 128 bits is worth, whose row has two others for its halves.
+    fn wide_value(&self, ty: Ty) -> Option<u128> {
+        let Some(Tk::Val(t::I128 | t::U128, low, high)) = self.itself(ty) else {
+            return None;
+        };
+        Some(self.num(Ty::of_bits(low)) as u64 as u128 | (self.num(Ty::of_bits(high)) as u64 as u128) << 64)
+    }
+    /// The arguments of the trait, then its own.
+    pub(super) fn proj_args(&self, it: ATyId, args: Ty) -> Vec<Term> {
+        self.with_identity(it, self.terms_of(&self.types_of_item(it, args)))
+    }
+    fn types_of_item(&self, it: ATyId, args: Ty) -> Vec<Ty> {
+        let (of, own) = self.own_split(it, args);
+        let mut l = self.trargs(self.trait_of(it), &of).to_vec();
+        if self.atys[it].np != 0 {
+            l.extend_from_slice(self.tuple_of(own));
+        }
+        l
+    }
+    /// The bounds of an `impl Trait` in the result of a trait's fn name it without the parameters of that fn: they
+    /// mean those of the declaration.
+    fn with_identity(&self, it: ATyId, mut l: Vec<Term>) -> Vec<Term> {
+        let all = self.traits[self.trait_of(it)].np + self.atys[it].np;
+        l.extend((l.len() as u32..all).map(|n| self.answers().terms.make(Kind::Param(n), &[])));
+        l
+    }
+    /// Of a type in the declaration of something with so many lifetimes: `Param(0)` is the number of the first of them.
+    pub(super) fn behind_lifetimes(&self, term: Term, count: u32) -> Term {
+        self.moved_params(term, 0, count)
+    }
+    /// The parameters from `first` on get a number that is higher by `count`.
+    pub(super) fn moved_params(&self, term: Term, first: u32, count: u32) -> Term {
+        if count == 0 {
+            return term;
+        }
+        Terms::new(&self.answers().terms).map(term, &mut |terms, part, _| match terms.kind(part) {
+            Kind::Param(n) if n >= first => Some(terms.make(Kind::Param(n + count), &[])),
+            _ => None,
+        })
+    }
+    pub(super) fn identity(&self, n: u32) -> Vec<Term> {
+        (0..n).map(|i| self.answers().terms.make(Kind::Param(i), &[])).collect()
+    }
+}
+
+/// Goes through a type in the order in which today's marks count the places for a lifetime (`G::opened`), and makes its
+/// term with the lifetimes that a `for<..>` in it binds. All others are erased.
+struct Slots<'g> {
+    g: &'g G,
+    /// Which place, bound by which fn pointer or object, counted from the outside, and which of its lifetimes. Empty
+    /// for most types: then the parts are terms that others have made.
+    bound: Vec<(u32, u32, u32)>,
+    next: u32,
+    /// How many fn pointers and objects there were.
+    types: u32,
+    /// Those around the next place, innermost last.
+    around: Vec<u32>,
+}
+impl Slots<'_> {
+    fn lifetime(&mut self) -> Term {
+        let w = &self.g.answers().terms;
+        let here = self.next;
+        self.next += 1;
+        let Some((_, of, which)) = self.bound.iter().find(|bound| bound.0 == here) else {
+            return w.erased();
+        };
+        let outwards = self.around.iter().rev().position(|around| around == of);
+        outwards.map_or(w.erased(), |outwards| w.make(Kind::Bound(outwards as u16, *which as u16), &[]))
+    }
+    fn part(&mut self, ty: Ty) -> Term {
+        if self.bound.is_empty() {
+            self.g.term(ty)
+        } else {
+            self.term(ty)
+        }
+    }
+    fn parts(&mut self, l: &[Ty]) -> Vec<Term> {
+        l.iter().map(|ty| self.part(*ty)).collect()
+    }
+    /// How many lifetimes the fn pointer or object binds that begins, and its number.
+    fn begin(&mut self) -> (u16, u32) {
+        let number = self.types;
+        self.types += 1;
+        let which = self
+            .bound
+            .iter()
+            .filter(|bound| bound.1 == number)
+            .map(|bound| bound.2 as u16 + 1);
+        (which.max().unwrap_or(0), number)
+    }
+    fn term(&mut self, ty: Ty) -> Term {
+        let g = self.g;
+        let w = &g.answers().terms;
+        if ty.is_param() && mods(ty) == 0 {
+            return w.make(Kind::Param(ty.param_number()), &[]);
+        }
         if mods(ty) != 0 {
-            let (kind, to) = self.deref(ty);
-            let to = self.term(to);
-            return match kind {
-                REF => w.make(Kind::Ref(Mutability::Not), &[w.erased(), to]),
-                MUTREF => w.make(Kind::Ref(Mutability::Mut), &[w.erased(), to]),
-                CPTR => w.make(Kind::Pointer(Mutability::Not), &[to]),
+            let (kind, to) = g.deref(ty);
+            let lifetime = (kind <= MUTREF).then(|| self.lifetime());
+            let to = self.part(to);
+            return match (kind, lifetime) {
+                (REF, Some(lifetime)) => w.make(Kind::Ref(Mutability::Not), &[lifetime, to]),
+                (_, Some(lifetime)) => w.make(Kind::Ref(Mutability::Mut), &[lifetime, to]),
+                (CPTR, _) => w.make(Kind::Pointer(Mutability::Not), &[to]),
                 _ => w.make(Kind::Pointer(Mutability::Mut), &[to]),
             };
         }
         if ty == t::UNIT {
             return w.unit();
         }
-        match self.tys[ty] {
+        match g.tys[ty] {
             Tk::Prim => match primitive(ty) {
                 Some(p) => w.primitive(p),
                 None => w.make(Kind::Other, &[]),
             },
-            Tk::Struct(a) | Tk::Enum(a) => w.make(Kind::Adt(ids::AdtId(a.bits())), &[]),
-            Tk::App(a, l) => w.make(Kind::Adt(ids::AdtId(a.bits())), &self.terms_of(self.list(l))),
-            Tk::Tuple(l) => w.make(Kind::Tuple, &self.terms_of(self.list(l))),
-            Tk::Array(of, n) => {
-                let n = self.term(self.len_ty(n));
-                w.make(Kind::Array, &[self.term(of), n])
+            // A pattern type, which today's rows have as `Is<type, from, to>`.
+            Tk::App(a, l)
+                if g.is_lang(a, La::PATTERN)
+                    && let [of, from, to] = *g.list(l)
+                    && let (Some(from), Some(to)) = (g.wide_value(from), g.wide_value(to)) =>
+            {
+                w.make(Kind::Pattern(w.text(&format!("{from:x}-{to:x}"))), &[self.part(of)])
             }
-            Tk::Slice(of) => w.make(Kind::Slice, &[self.term(of)]),
-            Tk::Ptr(to) => self.term(to),
+            Tk::Struct(a) | Tk::Enum(a) => self.adt(a, &[]),
+            Tk::App(a, l) => self.adt(a, g.list(l)),
+            Tk::Tuple(l) => {
+                let l = self.parts(g.list(l));
+                w.make(Kind::Tuple, &l)
+            }
+            Tk::Array(of, n) => {
+                let of = self.part(of);
+                w.make(Kind::Array, &[of, g.term(g.len_ty(n))])
+            }
+            Tk::Slice(of) => {
+                let of = self.part(of);
+                w.make(Kind::Slice, &[of])
+            }
+            Tk::Ptr(to) => self.part(to),
             Tk::Param(n) => w.make(Kind::Param(n), &[]),
-            Tk::Proj(it, args) if self.opaque(it) => {
+            Tk::Proj(it, args) if g.opaque(it) => {
+                self.next += g.hidden_slots(it);
                 let l = if args == t::UNIT {
                     vec![]
                 } else {
-                    self.terms_of(self.tuple_of(args))
+                    self.parts(g.tuple_of(args))
                 };
                 w.make(Kind::Opaque(ids::OpaqueId(it.bits())), &l)
             }
             Tk::Proj(it, args) => {
-                let l = self.proj_args(it, args);
-                w.make(Kind::Assoc(ids::AssocId(it.bits())), &l)
+                self.next += if g.is_hidden(it) {
+                    g.hidden_slots(it)
+                } else {
+                    g.own_life_count(it) + g.trait_life_count(it)
+                };
+                let l = self.parts(&g.types_of_item(it, args));
+                w.make(Kind::Assoc(ids::AssocId(it.bits())), &g.with_identity(it, l))
             }
             Tk::FnDef(f, args) => {
-                let id = match self.fns[f].constructs() {
-                    Some(x) => self.constructor(x),
-                    None => ids::FnId(f.bits()),
+                let (id, lifetimes) = match g.fns[f].constructs() {
+                    Some(x) => {
+                        let id = g.constructor(x);
+                        let FnRow::Constructor(a, _) = g.fn_row(id) else {
+                            unreachable!("it constructs")
+                        };
+                        (id, g.adt_lifes(a))
+                    }
+                    None => (ids::FnId(f.bits()), 0),
                 };
-                w.make(Kind::Function(id), &self.terms_of(self.tuple_of(args)))
+                let mut l = vec![w.erased(); lifetimes as usize];
+                l.extend(g.terms_of(g.tuple_of(args)));
+                w.make(Kind::Function(id), &l)
             }
             Tk::FnPtr(l, _) => {
-                let (params, ret, how) = self.ptr_sig(l);
-                let mut l = self.terms_of(params);
-                l.push(self.term(ret));
-                w.make(Kind::FnPointer(header(w, how), 0), &l)
+                let (params, ret, how) = g.ptr_sig(l);
+                let (count, number) = self.begin();
+                self.around.push(number);
+                let mut l = self.parts(params);
+                l.push(self.part(ret));
+                self.around.pop();
+                w.make(Kind::FnPointer(header(w, how), count), &l)
             }
             Tk::Val(of, lo, hi) => {
                 let size = match of {
@@ -102,52 +235,52 @@ impl G {
                     t::I128 | t::U128 => 16,
                     _ => 8,
                 };
-                let bits = if size == 16 {
-                    self.num(Ty::of_bits(lo)) as u64 as u128 | (self.num(Ty::of_bits(hi)) as u64 as u128) << 64
-                } else {
-                    (lo as u128 | (hi as u128) << 32) & (!0 >> (128 - 8 * size))
-                };
-                w.make(Kind::Value(w.text(&format!("{bits:x}/{size}"))), &[self.term(of)])
+                let narrow = (lo as u128 | (hi as u128) << 32) & (!0 >> (128 - 8 * size));
+                let bits = g.wide_value(ty).unwrap_or(narrow);
+                w.make(Kind::Value(w.text(&format!("{bits:x}/{size}"))), &[g.term(of)])
             }
-            Tk::Dyn(d, l, _) => {
-                let (tr, items, autos) = self.shape(d);
-                let l = self.tuple_of(l);
-                let (args, values) = l.split_at(l.len() - items.len());
-                let mut parts = vec![w.erased()];
-                if let Some(tr) = tr {
-                    parts.push(w.make(Kind::DynTrait(ids::TraitId(tr.bits()), 0), &self.terms_of(args)));
-                    for (it, value) in items.iter().zip(values) {
-                        // The arguments of the trait that has the item, which may be one above.
-                        let of = self.trait_of(*it);
-                        let me = self.dyn_bounds(ty).iter().find(|b| b.tr == of).map(|b| b.args);
-                        let mut l = me.map_or(vec![], |a| self.terms_of(&self.trargs(of, &a)[1..]));
-                        l.push(self.term(*value));
-                        parts.push(w.make(Kind::DynAssoc(ids::AssocId(it.bits()), 0), &l));
-                    }
-                }
-                let mut autos: Vec<TraitId> = autos.to_vec();
-                autos.sort_by_key(|a| Door::auto_trait_order(self, ids::TraitId(a.bits())));
-                parts.extend(autos.iter().map(|a| w.make(Kind::DynAuto(ids::TraitId(a.bits())), &[])));
-                w.make(Kind::Dyn, &parts)
-            }
+            Tk::Dyn(d, l, _) => self.object(ty, d, l),
             Tk::Closure(..) => w.make(Kind::Other, &[]),
         }
     }
-    /// The arguments of the trait, then its own.
-    pub(super) fn proj_args(&self, it: ATyId, args: Ty) -> Vec<Term> {
-        let (of, own) = self.own_split(it, args);
-        let mut l = self.terms_of(self.trargs(self.trait_of(it), &of));
-        let count = self.atys[it].np;
-        if count != 0 {
-            // The bounds of an `impl Trait` in the result of a trait's fn name it without the parameters of that fn:
-            // they mean those of the declaration.
-            let first = l.len() as u32;
-            l.extend(self.terms_of(self.tuple_of(own)));
-            l.extend((l.len() as u32 - first..count).map(|n| self.answers().terms.make(Kind::Param(first + n), &[])));
-        }
-        l
+    fn adt(&mut self, a: AdtId, types: &[Ty]) -> Term {
+        let count = self.g.adt_lifes(a);
+        let mut l: Vec<Term> = (0..count).map(|_| self.lifetime()).collect();
+        l.extend(self.parts(types));
+        self.g.answers().terms.make(Kind::Adt(ids::AdtId(a.bits())), &l)
     }
-    pub(super) fn identity(&self, n: u32) -> Vec<Term> {
-        (0..n).map(|i| self.answers().terms.make(Kind::Param(i), &[])).collect()
+    fn object(&mut self, ty: Ty, d: u32, l: Ty) -> Term {
+        let g = self.g;
+        let w = &g.answers().terms;
+        let (tr, items, autos) = g.shape(d);
+        let l = g.tuple_of(l);
+        let (args, values) = l.split_at(l.len() - items.len());
+        let (count, number) = self.begin();
+        // Its own lifetime is bound by what is around it.
+        let mut parts = vec![self.lifetime()];
+        if let Some(tr) = tr {
+            self.next += g.lifes_of(g.traits[tr].lt).len() as u32;
+            self.around.push(number);
+            let of_trait = self.parts(args);
+            parts.push(w.make(Kind::DynTrait(ids::TraitId(tr.bits()), count), &of_trait));
+            for (it, value) in items.iter().zip(values) {
+                // The arguments of the trait that has the item, which may be one above.
+                let of = g.trait_of(*it);
+                let me = g.dyn_bounds(ty).iter().find(|b| b.tr == of).map(|b| b.args);
+                let above = me.map_or(vec![], |a| g.trargs(of, &a)[1..].to_vec());
+                let mut l = if above == args {
+                    of_trait.clone()
+                } else {
+                    g.terms_of(&above)
+                };
+                l.push(self.part(*value));
+                parts.push(w.make(Kind::DynAssoc(ids::AssocId(it.bits()), count), &l));
+            }
+            self.around.pop();
+        }
+        let mut autos: Vec<TraitId> = autos.to_vec();
+        autos.sort_by_key(|a| Door::auto_trait_order(g, ids::TraitId(a.bits())));
+        parts.extend(autos.iter().map(|a| w.make(Kind::DynAuto(ids::TraitId(a.bits())), &[])));
+        w.make(Kind::Dyn, &parts)
     }
 }

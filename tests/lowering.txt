@@ -1,103 +1,166 @@
-AsyncBlock = 534
-AsyncCall = 60
-AsyncFn = 300
-AttributeInBody = 9
-BindingModeUnderReference = 1
-Borrows = 9
-CStringLiteral = 4
-Cast = 23
-ComputedConstant = 9
-ConstBlock = 74
-ConstFn = 191
-ConstantByValue = 4
-ConstantInMatch = 2
-ConstantOfType = 37
-DebugInfo = 3
-DivisorByName = 17
-DoesNotFit = 1
-ElementOfConstant = 5
-EqBehindAngle = 9
-Feature("arbitrary_self_types_pointers") = 6
-Feature("specialization") = 189
-Feature("trait_alias") = 22
-Feature("trivial_clone") = 7
-Feature("type_alias_impl_trait") = 18
-FloatInRange = 2
-ForeignFn = 160
-ForeignFn a = 1
-ForeignFn abs = 6
-ForeignFn add = 2
-ForeignFn answer = 1
-ForeignFn atexit = 1
-ForeignFn c = 1
-ForeignFn c2 = 1
-ForeignFn exit = 11
-ForeignFn f = 3
-ForeignFn first = 1
-ForeignFn first_of = 1
-ForeignFn fputc = 1
-ForeignFn free = 8
-ForeignFn labs = 2
-ForeignFn len = 1
-ForeignFn low = 1
-ForeignFn magnitude = 1
-ForeignFn malloc = 17
-ForeignFn method = 1
-ForeignFn no_such_function_anywhere = 1
-ForeignFn nosuch = 1
-ForeignFn nowhere_to_be_found = 1
-ForeignFn out = 2
-ForeignFn plain = 1
-ForeignFn printf = 1
-ForeignFn pthread_create = 1
-ForeignFn putchar = 684
-ForeignFn puts = 3
-ForeignFn q = 2
-ForeignFn realloc = 1
-ForeignFn sched_yield = 1
-ForeignFn snprintf = 2
-ForeignFn stat = 1
-ForeignFn strlen = 1
-ForeignFn swap = 1
-ForeignFn told = 1
-ForeignFn twice = 1
-ForeignFn wide = 2
-ForeignFn words = 1
-ForeignFn write = 1
-ItemHidesVariable = 1
-KnownLate = 18
-LetInGuard = 5
-Macro = 40
-MacroOfModule = 37
-NameInRange = 8
-NoSuchValue = 6
-NotAType = 1
-NotCallable = 28
-Object = 44
-OpaqueResult = 421
-Packed = 11
-ParameterText = 5
-PointerInConstant = 7
-SuperLet = 54
-TryBlock = 11
-TypeBehindOpaque = 1
-Unsize = 19
-Unsized = 5
-VariadicPointer = 5
-WideDiscriminant = 11
-taken = 15772
+async block = 545
+async call = 64
+async fn = 302
+attribute in body = 7
+called wrong: borrow of moved value: `z` = 1
+called wrong: cannot find this name in this scope = 1
+called wrong: cannot move out of `*d` which is behind a shared reference = 1
+called wrong: cannot move out of `c.ty` which is behind a shared reference = 1
+called wrong: cannot move out of `self.c` which is behind a shared reference = 1
+called wrong: field is private = 1
+called wrong: mismatched types = 10
+called wrong: no such field on this type = 1
+called wrong: no such method or associated item for this type in the current scope = 4
+called wrong: partially assigned binding value isn't fully initialized = 1
+called wrong: type annotations needed = 6
+called wrong: used binding `x` is possibly-uninitialized = 3
+called wrong: used binding `z` is possibly-uninitialized = 1
+different sizes = 4
+item hides variable = 1
+let in guard = 2
+no such value = 1
+not a type = 1
+parameter text = 1
+taken = 20368
+the unstable feature `arbitrary_self_types_pointers` = 7
+the unstable feature `trait_alias` = 23
+try block = 1
+type (Binder) = 55
+type (an alias with parameters) = 8
+unsize = 1
+unsized = 2
+COMPILE-FAIL tests/run_async/arrays.rs
+COMPILE-FAIL tests/run_async/assigned_later_open.rs
+COMPILE-FAIL tests/run_async/blocks.rs
+COMPILE-FAIL tests/run_async/borrowed.rs
+COMPILE-FAIL tests/run_async/clone_of_closure_in_service.rs
+COMPILE-FAIL tests/run_async/closure_boxes.rs
+COMPILE-FAIL tests/run_async/closure_in_type.rs
+COMPILE-FAIL tests/run_async/closure_of_opaque_service.rs
+COMPILE-FAIL tests/run_async/closure_parts.rs
+COMPILE-FAIL tests/run_async/closures.rs
+COMPILE-FAIL tests/run_async/closures2.rs
+COMPILE-FAIL tests/run_async/closures3.rs
+COMPILE-FAIL tests/run_async/closures_of_opaque_results.rs
+COMPILE-FAIL tests/run_async/dead.rs
+COMPILE-FAIL tests/run_async/drop_safe.rs
+COMPILE-FAIL tests/run_async/drops.rs
+COMPILE-FAIL tests/run_async/macros.rs
+COMPILE-FAIL tests/run_async/output_of_closure_in_future.rs
+COMPILE-FAIL tests/run_async/pin_later.rs
+COMPILE-FAIL tests/run_async/recursion.rs
+COMPILE-FAIL tests/run_async/send.rs
+COMPILE-FAIL tests/run_async/send_of_body_by_blanket_impl.rs
+COMPILE-FAIL tests/run_async/supervisor_async.rs
+COMPILE-FAIL tests/run_async/traits.rs
+COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
+COMPILE-FAIL tests/run_bugs/await_in_an_arm.rs
+COMPILE-FAIL tests/run_bugs/awaited_values_of_many_sizes.rs
+COMPILE-FAIL tests/run_bugs/borrow_valid.rs
+COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
+COMPILE-FAIL tests/run_bugs/break_partial.rs
+COMPILE-FAIL tests/run_bugs/capture_fold.rs
+COMPILE-FAIL tests/run_bugs/capture_fold2.rs
+COMPILE-FAIL tests/run_bugs/closure_names.rs
+COMPILE-FAIL tests/run_bugs/closure_unsized_ways.rs
+COMPILE-FAIL tests/run_bugs/early_returns_need_no_room.rs
+COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
 COMPILE-FAIL tests/run_bugs/for_output.rs
+COMPILE-FAIL tests/run_bugs/future_name.rs
+COMPILE-FAIL tests/run_bugs/future_open_fields.rs
+COMPILE-FAIL tests/run_bugs/layout_waits_for_opaque.rs
+COMPILE-FAIL tests/run_bugs/method_for_any_lifetime.rs
+COMPILE-FAIL tests/run_bugs/moved_mutable_reference.rs
+COMPILE-FAIL tests/run_bugs/object_of_trait_with_opaque.rs
 COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
+COMPILE-FAIL tests/run_bugs/programs_traits.rs
+COMPILE-FAIL tests/run_bugs/programs_types.rs
+COMPILE-FAIL tests/run_bugs/real_fut_impl.rs
+COMPILE-FAIL tests/run_bugs/real_super_let.rs
+COMPILE-FAIL tests/run_bugs/result_with_self_of_known_size.rs
 COMPILE-FAIL tests/run_bugs/tail_projection.rs
+COMPILE-FAIL tests/run_bugs/transmute_check.rs
+COMPILE-FAIL tests/run_bugs/tucked_macro.rs
+COMPILE-FAIL tests/run_bugs/two_registers_in_a_frame.rs
+COMPILE-FAIL tests/run_bugs/union_niches.rs
+COMPILE-FAIL tests/run_bugs/unused_yield.rs
+COMPILE-FAIL tests/run_bugs/writes_far_into_locals.rs
+COMPILE-FAIL tests/run_cfg/off_fn_inside.rs
+COMPILE-FAIL tests/run_closures/references_as_raw_pointers.rs
+COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
+COMPILE-FAIL tests/run_drop/moves_ok.rs
+COMPILE-FAIL tests/run_drop/operand_order.rs
+COMPILE-FAIL tests/run_gaps/alternatives.rs
 COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
+COMPILE-FAIL tests/run_generics/futures_boxed.rs
+COMPILE-FAIL tests/run_generics/opaque_aliases.rs
+COMPILE-FAIL tests/run_generics/opaque_consts.rs
+COMPILE-FAIL tests/run_generics/opaque_fields.rs
+COMPILE-FAIL tests/run_generics/opaque_scope.rs
+COMPILE-FAIL tests/run_generics/small_nightly.rs
+COMPILE-FAIL tests/run_libc/20_long_arrays.rs
+COMPILE-FAIL tests/run_linux/win64.rs
+COMPILE-FAIL tests/run_surface/22_impl_values.rs
+COMPILE-FAIL tests/run_surface/32_offset_of.rs
+COMPILE-FAIL tests/run_surface/37_try_blocks.rs
+COMPILE-FAIL tests/run_surface/56_const_closures.rs
+COMPILE-FAIL tests/run_surface/60_raw_self.rs
+COMPILE-FAIL tests/run_surface/64_trait_alias.rs
 COMPILE-FAIL tests/run_surface/68_opaque_of_item.rs
-COMPILE-FAIL tests/run_surface/bound_lifetimes_impls.rs
+COMPILE-FAIL tests/run_surface/73_const_call_marked.rs
+COMPILE-FAIL tests/run_surface/93_let_guard_alternatives.rs
+COMPILE-FAIL tests/run_surface/alias_left_out_valid.rs
+COMPILE-FAIL tests/run_surface/async_closure_lends_valid.rs
+COMPILE-FAIL tests/run_surface/async_fn_bound_valid.rs
+COMPILE-FAIL tests/run_surface/await_of_objects_valid.rs
+COMPILE-FAIL tests/run_surface/bound_before_impl_in_async_valid.rs
+COMPILE-FAIL tests/run_surface/bound_for_any_on_item_valid.rs
+COMPILE-FAIL tests/run_surface/bound_lifetimes_ids.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
-COMPILE-FAIL tests/run_surface/lifetimes_not_kept.rs
-FAIL tests/run/impls_for_closures.rs
+COMPILE-FAIL tests/run_surface/bound_lifetimes_names.rs
+COMPILE-FAIL tests/run_surface/bounds_after_comma_valid.rs
+COMPILE-FAIL tests/run_surface/call_by_supertrait_valid.rs
+COMPILE-FAIL tests/run_surface/callable_by_supertrait_valid.rs
+COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
+COMPILE-FAIL tests/run_surface/closure_of_captured_valid.rs
+COMPILE-FAIL tests/run_surface/closure_result_with_projection_valid.rs
+COMPILE-FAIL tests/run_surface/closure_returned_valid.rs
+COMPILE-FAIL tests/run_surface/closure_with_hole_valid.rs
+COMPILE-FAIL tests/run_surface/closure_with_projection_valid.rs
+COMPILE-FAIL tests/run_surface/const_life.rs
+COMPILE-FAIL tests/run_surface/copy_in_inner_closure_valid.rs
+COMPILE-FAIL tests/run_surface/copy_of_moving_closure_valid.rs
+COMPILE-FAIL tests/run_surface/coroutine_yields_valid.rs
+COMPILE-FAIL tests/run_surface/cut_parts.rs
+COMPILE-FAIL tests/run_surface/fields_far_behind.rs
+COMPILE-FAIL tests/run_surface/fn_item_becomes_pointer_valid_16.rs
+COMPILE-FAIL tests/run_surface/fn_pointers_with_items_valid.rs
+COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
+COMPILE-FAIL tests/run_surface/future_of_given_async_fn_valid.rs
+COMPILE-FAIL tests/run_surface/future_of_given_fn_valid.rs
+COMPILE-FAIL tests/run_surface/future_of_given_fn_valid_2.rs
+COMPILE-FAIL tests/run_surface/future_of_trait_object_valid.rs
+COMPILE-FAIL tests/run_surface/guard_in_scrutinee_valid.rs
+COMPILE-FAIL tests/run_surface/hidden_bound_valid.rs
+COMPILE-FAIL tests/run_surface/hidden_result_of_fn_item_valid.rs
+COMPILE-FAIL tests/run_surface/holes_and_items_of_ciphers_valid.rs
+COMPILE-FAIL tests/run_surface/impl_trait_beside_valid.rs
+COMPILE-FAIL tests/run_surface/item_in_macro_valid.rs
+COMPILE-FAIL tests/run_surface/item_in_macro_valid_2.rs
+COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
+COMPILE-FAIL tests/run_surface/native_filters_valid.rs
+COMPILE-FAIL tests/run_surface/object_of_trait_with_lifetime_valid.rs
+COMPILE-FAIL tests/run_surface/optimize_attribute.rs
+COMPILE-FAIL tests/run_surface/relations_that_were_missing_valid_2.rs
+COMPILE-FAIL tests/run_surface/supertrait_of_object_valid.rs
+COMPILE-FAIL tests/run_surface/union_macro2.rs
+COMPILE-FAIL tests/run_surface/use_in_block_of_macro_valid.rs
+COMPILE-FAIL tests/spec_cfg/13_cfg_attr.rs
 FAIL tests/run_bugs/alias_binds_lifetime.rs
-FAIL tests/run_surface/bound_lifetimes_ids.rs
-FAIL tests/run_surface/bound_lifetimes_infer.rs
-FAIL tests/run_surface/bound_lifetimes_inferred.rs
-FAIL tests/run_surface/bound_lifetimes_names.rs
+FAIL tests/run_bugs/derive_track.rs
+FAIL tests/run_bugs/packed_drop.rs
+FAIL tests/run_surface/69_items_in_types.rs
+FAIL tests/run_surface/78_box_alloc_call.rs
+FAIL tests/run_surface/derive_eq_order.rs
+FAIL tests/run_surface/tracked_as_closure.rs

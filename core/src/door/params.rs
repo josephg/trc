@@ -36,6 +36,24 @@ impl G {
             .type_params
             .get(a.bits(), || self.listed_params(false, &[self.adts[a].gt]))
     }
+    /// All parameters of a type as the new parts number them: its lifetimes, then those in today's rows.
+    pub(super) fn kinds_with_lifetimes(&self, a: AdtId, kinds: &[ParamKind]) -> Box<[ParamKind]> {
+        let lifetimes = std::iter::repeat_n(ParamKind::Lifetime, self.adt_lifes(a) as usize);
+        lifetimes.chain(kinds.iter().copied()).collect()
+    }
+    /// `Self` as the declaration of a type says it.
+    pub(super) fn declared_type(&self, a: AdtId) -> Term {
+        let w = &self.answers().terms;
+        let lifetimes = self.adt_lifes(a);
+        let mut l = vec![w.erased(); lifetimes as usize];
+        l.extend((lifetimes..lifetimes + self.adts[a].np).map(|n| w.make(Kind::Param(n), &[])));
+        w.make(Kind::Adt(ids::AdtId(a.bits())), &l)
+    }
+    pub(super) fn all_behind(&self, l: &mut [Scheme], lifetimes: u32) {
+        if lifetimes != 0 {
+            l.iter_mut().for_each(|x| *x = same(self.behind_lifetimes(x.erased, lifetimes)))
+        }
+    }
     pub(super) fn only_kinds(l: &[(u32, ParamKind)]) -> Box<[ParamKind]> {
         l.iter().map(|x| x.1).collect()
     }
@@ -62,10 +80,22 @@ impl G {
             Tk::FnPtr(l, _) | Tk::Dyn(_, l, _) => self.used_as(l, i),
             Tk::Proj(it, args) if !self.opaque(it) => {
                 let (of, _) = self.own_split(it, args);
-                any(self.trargs(self.trait_of(it), &of))
+                self.used_by_trait(self.trait_of(it), &of, i)
             }
             _ => None,
         }
+    }
+    /// The same for what a trait gets, `Self` included.
+    fn used_by_trait(&self, tr: TraitId, args: &Ty, i: u32) -> Option<ParamKind> {
+        let args = self.trargs(tr, args);
+        let own = args.iter().position(|t| *t == Ty::param(i));
+        own.map(|n| self.trait_params(tr).get(n).map_or(ParamKind::Type, |x| x.1))
+            .or_else(|| args.iter().find_map(|t| self.used_as(*t, i)))
+    }
+    /// `Self` and the parameters of a trait.
+    pub(super) fn trait_params(&self, tr: TraitId) -> &[(u32, ParamKind)] {
+        let read = || self.listed_params(true, &[self.traits[tr].gt]);
+        self.answers().trait_params.get(tr.bits(), read)
     }
     pub(super) fn impl_kinds(&self, i: TImplId) -> Box<[ParamKind]> {
         let im = &self.timpls[i];
@@ -80,8 +110,7 @@ impl G {
                 if !marked(n) {
                     return ParamKind::Type;
                 }
-                let used = self.trargs(im.tr, &im.args).iter().find_map(|t| self.used_as(*t, n));
-                used.unwrap_or(ParamKind::Const)
+                self.used_by_trait(im.tr, &im.args, n).unwrap_or(ParamKind::Const)
             })
             .collect()
     }
@@ -122,6 +151,34 @@ impl G {
                 out.push(same(goal));
             }
         }
+    }
+    /// Something that is known. Today's rows do not say which lifetimes in it a `for<..>` binds, and which are those of
+    /// something outside, so it is taken to hold for all: that is too much for some, which only a borrow checker sees,
+    /// and never too little. A demand stays as it is.
+    pub(super) fn as_fact(&self, fact: Scheme) -> Scheme {
+        let mut count = 0;
+        let general = Terms::new(&self.answers().terms).map(fact.written, &mut |terms, part, depth| {
+            (terms.kind(part) == Kind::Erased).then(|| {
+                count += 1;
+                terms.make(Kind::Bound(depth, count - 1), &[])
+            })
+        });
+        if count == 0 {
+            return fact;
+        }
+        Scheme { written: self.answers().terms.make(Kind::ForAll(count), &[general]), ..fact }
+    }
+    /// The head of an impl, where each lifetime is a parameter of its own, numbered from `first` on; and how many
+    /// there are.
+    pub(super) fn with_own_lifetimes(&self, head: Term, first: u32) -> (Scheme, u32) {
+        let mut next = first;
+        let written = Terms::new(&self.answers().terms).map(head, &mut |terms, part, _| {
+            (terms.kind(part) == Kind::Erased).then(|| {
+                next += 1;
+                terms.make(Kind::Named(next - 1), &[])
+            })
+        });
+        (Scheme { erased: head, written }, next - first)
     }
     /// The type that a clause is about: `A` in `A: B` and in `<A as B>::C == D`.
     pub(super) fn subject(&self, clause: Scheme) -> Term {
@@ -166,7 +223,7 @@ impl G {
         let t = self.answers();
         let has_types = |c: &Scheme| t.terms.has(c.erased, Flags::ASSOC);
         if !clauses.iter().any(has_types) {
-            return clauses;
+            return clauses.into_iter().map(|clause| self.as_fact(clause)).collect();
         }
         let env = t.envs.add(&t.terms, clauses.clone());
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
@@ -200,7 +257,7 @@ impl G {
                 *clause = same(new)
             }
         }
-        clauses
+        clauses.into_iter().map(|clause| self.as_fact(clause)).collect()
     }
     pub(super) fn is_sized(&self, ty: Term) -> Option<Scheme> {
         let t = self.answers();

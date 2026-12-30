@@ -3,7 +3,7 @@
 //! happens, and `elab` works out from the finished IR what is left at each `DROP`: all, nothing, or what a flag says.
 //! See docs/design/drop.md. In a crate without an impl of `Drop` (`Fx::dr`), nothing of this ever happens.
 use super::*;
-use crate::util::{retain_from, Buckets, Settled};
+use crate::util::{Buckets, Settled};
 fn root_of(b: &Body, mut q: u32) -> u32 {
     while b.paths[q as usize].par != NONE {
         q = b.paths[q as usize].par;
@@ -30,9 +30,6 @@ fn by_flag(b: &Body) -> Vec<bool> {
 }
 /// With no more paths than this, `elab` never lets flags speak for what is there.
 const FEW: usize = 32;
-/// `Sch::lim`, from the end of a `super let` until `super_let` goes on: a temporary that belongs to the statement
-/// around.
-const AROUND: u32 = u32::MAX - 1;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Own {
@@ -104,11 +101,6 @@ impl Stack {
     fn at(&mut self, i: usize) -> &mut Sch {
         self.same = self.same.min(i);
         &mut self.l[i]
-    }
-    #[inline]
-    fn from(&mut self, i: usize) -> &mut [Sch] {
-        self.same = self.same.min(i);
-        &mut self.l[i..]
     }
     fn truncate(&mut self, n: usize) {
         self.same = self.same.min(n);
@@ -278,24 +270,6 @@ pub struct Drops {
     /// How to get from the variable to the path of each captured value.
     pub chains: Vec<Vec<(u32, Ty)>>,
 }
-impl Drops {
-    /// The types of the temporaries that the last `let` in a condition left on top of the first `due` values.
-    pub(super) fn temporaries(&self, due: usize) -> impl Iterator<Item = Ty> + '_ {
-        self.sch
-            .iter()
-            .take(self.temps)
-            .skip(due)
-            .map(|s| s.ty)
-            .filter(|t| *t != Ty::NONE)
-    }
-    /// The values that are due, and their places if it is not certain that they are used.
-    pub fn owed(&self) -> impl Iterator<Item = (Ty, V)> + '_ {
-        self.sch
-            .iter()
-            .filter(|s| s.ty != Ty::NONE)
-            .map(|s| (s.ty, if s.own == Own::Part { Unit } else { L(s.p, s.off) }))
-    }
-}
 /// `Drops::tail` in the last expression of a labelled block before edition 2024.
 pub const LABT: u32 = 1 << 30;
 const LIVE_IN: u32 = 1; // `Path::fld` of a root: there from the start
@@ -307,15 +281,6 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn due(&self) -> usize {
         self.d.sch.len()
-    }
-    /// The same where the token at `q` was written: a macro may be of a crate of another edition.
-    #[inline]
-    pub(super) fn y24(&self, q: u32) -> bool {
-        if q < crate::load::X0 {
-            self.d.y24
-        } else {
-            self.g.edition_of(q) >= "2024"
-        }
     }
     #[inline(never)]
     pub(super) fn reset_drops(&mut self) {
@@ -401,13 +366,11 @@ impl Fx<'_> {
                 }
             }
             Lt::Link(_) if !t.is_local() && matches!(self.g.itself(t), Some(Tk::Closure(..))) => {
-                if self.pclos.is_empty() {
-                    self.g.needs_drop(t)
-                } else {
-                    let c = self.clo_of(t);
-                    c.caps.iter().any(|c| self.nd(*c))
-                        || matches!(c.lends, super::clo::Lends::Keeps(closure) if self.nd(self.lender(t, closure)))
-                }
+                let Some(c) = self.own_closure(t) else {
+                    return self.g.needs_drop(t);
+                };
+                c.caps.iter().any(|c| self.nd(*c))
+                    || matches!(c.lends, super::clo::Lends::Keeps(closure) if self.nd(self.lender(t, closure)))
             }
             _ => false,
         }
@@ -548,40 +511,6 @@ impl Fx<'_> {
         self.d.recs.push((p, off, ty, path));
         self.d.rec_at.push((p, off));
     }
-    /// The same place, by another access.
-    pub(super) fn note_same(&mut self, a: E, b: E) {
-        let q = self.path_at(a);
-        if let L(p, o) = b.v() {
-            if q != NONE {
-                self.push_rec(p, o, b.ty(), q);
-            }
-        }
-    }
-    #[inline]
-    pub(super) fn recs(&self) -> usize {
-        self.d.recs.len()
-    }
-    #[inline]
-    pub(super) fn trim_recs(&mut self, n: usize) {
-        self.d.recs.truncate(n);
-        self.d.rec_at.truncate(n);
-    }
-    /// Instructions from `n` on are gone.
-    pub(super) fn trim_paths(&mut self, n: u32) {
-        let Drops { boxes, through, at, placed, settled, .. } = &mut self.d;
-        let [first_box, first_through, first_placed] = settled.before(n);
-        retain_from(boxes, first_box, |q| rk(*q) != TMP || (ri(*q) as u32) < n);
-        retain_from(through, first_through, |q| (ri(*q) as u32) < n);
-        retain_from(placed, first_placed, |q| {
-            let place = &mut at[*q as usize].0;
-            let stays = rk(*place) == TMP && (ri(*place) as u32) < n;
-            if !stays && rk(*place) == TMP {
-                *place = NOREF;
-            }
-            stays
-        });
-        settled.set(n, [boxes.len(), through.len(), placed.len()]);
-    }
     fn ev(&mut self, o: Op, a: u32, b: u32) {
         if !self.dead || self.ghost {
             self.raw(o, Mode::NONE, t::UNIT, a, b);
@@ -696,37 +625,6 @@ impl Fx<'_> {
                 );
             }
             a = x.par;
-        }
-    }
-    /// The pattern has tested the place for a variant; label `fl` is where to go if it is another one.
-    #[inline]
-    pub(super) fn is_variant(&mut self, p: Ref, off: u32, ty: Ty, v: VariantId, fl: u32) {
-        if !self.b.paths.is_empty() {
-            self.is_variant1(p, off, ty, v, fl);
-        }
-    }
-    #[inline(never)]
-    fn is_variant1(&mut self, p: Ref, off: u32, ty: Ty, v: VariantId, fl: u32) {
-        let q = self.path_of(p, off, ty);
-        if q == NONE {
-            return;
-        }
-        self.ev(op::VARP, q, v.bits());
-        self.d.test = (
-            if fl != 0 && self.b.labels[fl as usize].refs == 1 {
-                fl
-            } else {
-                0
-            },
-            q,
-            v.bits(),
-        );
-    }
-    /// At label `fl`, where the pattern has failed: if one test only leads here, it is known which.
-    pub(super) fn not_variant(&mut self, fl: u32) {
-        let (l, q, v) = self.d.test;
-        if self.dr && l == fl && l != 0 && self.b.labels[fl as usize].refs == 1 {
-            self.ev(op::VARP, q, v | 1 << 31);
         }
     }
 
@@ -960,22 +858,6 @@ impl Fx<'_> {
         }
         self.d.sch.retain(m, |i, s| i >= n || s.lim <= m as u32);
     }
-    /// Those due since `n` go below those from `m` to `n`.
-    pub(super) fn under(&mut self, m: usize, n: usize) {
-        self.d.sch.from(m).rotate_left(n - m);
-    }
-    /// The values due between these heights are dropped here, on one way of several.
-    pub(super) fn drop_run(&mut self, m: usize, n: usize) {
-        let old = self.unw.then(|| self.d.sch.to_vec());
-        for i in (m..n).rev() {
-            let s = self.d.sch[i];
-            self.popped(i);
-            self.drop_due(s);
-        }
-        if let Some(l) = old {
-            self.d.sch.put(l);
-        }
-    }
     /// Is nothing due but what is on the stack?
     pub(super) fn quiet_due(&self) -> bool {
         self.d.pend.is_empty() && self.d.newest.is_none() && self.d.more.is_empty() && self.d.low == usize::MAX
@@ -1000,21 +882,6 @@ impl Fx<'_> {
     pub(super) fn exit_to(&mut self, m: usize) {
         if self.due() > m {
             self.exit_far(m, 0);
-        }
-    }
-    /// A `break` to entry `i` of `cx`, whose scope began at height `m`.
-    #[inline]
-    pub(super) fn exit_cx(&mut self, m: usize, i: usize) {
-        if self.due() > m {
-            self.exit_far(m, i as u32 + 1);
-        }
-    }
-    /// The labelled block that is entry `i` of `cx` is over: its temporaries belong to the statement around it.
-    pub(super) fn outlive(&mut self, i: usize) {
-        for k in 0..self.due() {
-            if self.d.sch[k].out == i as u32 + 1 {
-                self.d.sch.at(k).out = 0;
-            }
         }
     }
     #[inline(never)]
@@ -1056,60 +923,12 @@ impl Fx<'_> {
             self.d.sch.retain(m, |_, s| s.lim <= m as u32);
         }
     }
-    /// A variable or parameter at `v`; without a value yet unless `init`.
-    #[inline]
-    pub(super) fn declare(&mut self, ty: Ty, v: V, init: bool) {
-        if !ty.is_prim() && mods(ty) == 0 {
-            self.declare1(ty, v, init);
-        }
-    }
-    #[inline(never)]
-    fn declare1(&mut self, ty: Ty, v: V, init: bool) {
-        let p = match v {
-            L(p, 0) => p,
-            Var(l) => mk(ADDR, l),
-            _ => return,
-        };
-        if !self.nd(ty) {
-            return;
-        }
-        // An argument of an `async fn` is owned by the future, up to here.
-        let held = if self.coro.out != Ty::NONE && rk(p) == TMP {
-            self.path_of(p, 0, ty)
-        } else {
-            NONE
-        };
-        let path = if held != NONE { held } else { self.root(p, ty, 0) };
-        if held != NONE {
-            self.d.moves += 1;
-        } else if init {
-            self.ev(op::INITP, path, 0);
-        } else {
-            self.ev(op::MOVEP, path, NONE);
-        }
-        self.d.sch.push(Sch {
-            ty,
-            p,
-            off: 0,
-            path,
-            lim: u32::MAX,
-            tail: u32::MAX,
-            own: Own::Value,
-            cond: false,
-            out: 0,
-        });
-    }
     /// A value in flight at `p + off`, until `land` or `take_arg`.
     #[inline]
     pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) {
         if !ty.is_prim() && mods(ty) == 0 {
             self.part1(ty, p, off);
         }
-    }
-    /// An expression begins here whose temporaries go when it ends. Gives what is to be put back then.
-    #[inline]
-    pub(super) fn term(&mut self, end: u32) -> Term {
-        std::mem::replace(&mut self.room.d.term, Term { st: self.room.p, end, cur: 0, close: 0, dot: 0 })
     }
     /// An operand is there. Those of `Drops::term` itself, not of what is in it, live in the same scope as its
     /// temporaries: what comes last is dropped first. That is a call, or what is made of fields or elements; for
@@ -1196,46 +1015,6 @@ impl Fx<'_> {
         }
         self.d.term = x;
     }
-    /// The left operand of the operator before the cursor is there, which binds as `pr` says; it began at `st`.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn left(&mut self, st: u32, pr: u8) {
-        let (g, x) = (self.g, self.d.term);
-        // Only brackets may be before it, and nothing behind that binds less.
-        if st < x.st || st > x.st + 32 || (x.st..st).any(|q| g.tok(q).kind() != k::LP) {
-            return;
-        }
-        let (mut q, mut operand) = (self.p, false);
-        let mut open = st - x.st;
-        let ends = |t: u32| matches!(t.kind(), k::SEMI | k::RC | k::RB | k::COMMA | k::FATARROW | k::ANDAND | k::OROR);
-        loop {
-            let t = g.tok(q);
-            // They are those of a tuple, whose elements live in a scope of their own.
-            if q < x.end && open != 0 && t.kind() == k::COMMA {
-                return;
-            }
-            if q >= x.end || ends(t) || operand && t.kind() == k::LC && self.nostruct {
-                break;
-            }
-            // Behind such a bracket nothing may follow that takes it as an operand.
-            if t.kind() == k::RP {
-                open = open.saturating_sub(1);
-                q += 1;
-                if q >= x.end || ends(g.tok(q)) || matches!(g.tok(q).kind(), k::RP | k::LC) {
-                    continue;
-                }
-                return;
-            }
-            if operand && t < 64 && t != k::LT && matches!(crate::fx::prec(t), 1..) && crate::fx::prec(t) <= pr {
-                return;
-            }
-            operand = opens(t)
-                || matches!(t.kind(), k::IDENT | k::INT | k::FLOAT | k::STR | k::GT | k::KW)
-                || t == odd::QUEST;
-            q += if opens(t) { t.payload() } else { 0 } + 1;
-        }
-        self.d.tail = self.d.sch.len() as u32;
-    }
     #[inline(never)]
     fn part1(&mut self, ty: Ty, p: Ref, off: u32) {
         if self.nd(ty) || self.coro.out != Ty::NONE {
@@ -1255,12 +1034,6 @@ impl Fx<'_> {
             }
         }
     }
-    #[inline]
-    pub(super) fn land(&mut self, m: usize) {
-        if self.due() > m {
-            self.d.sch.retain(m, |_, s| s.own != Own::Part);
-        }
-    }
     #[inline(never)]
     pub(super) fn take_args(&mut self, base: usize) {
         for i in base..self.args.len() {
@@ -1269,50 +1042,6 @@ impl Fx<'_> {
                 self.d.sch.remove(k);
             }
         }
-    }
-    /// A place for an argument that is compiled later than those after it, though evaluated before them.
-    pub(super) fn reserve(&mut self, ty: Ty) -> (Ref, u32) {
-        let p = self.memlocal(ty).p;
-        let q = self.root(p, ty, 0);
-        self.ev(op::MOVEP, q, NONE);
-        (p, q)
-    }
-    /// From here on the argument may be there.
-    pub(super) fn await_(&mut self, ty: Ty, (p, path): (Ref, u32)) {
-        self.d.sch.push(Sch {
-            ty,
-            p,
-            off: 0,
-            path,
-            lim: u32::MAX,
-            tail: u32::MAX,
-            own: Own::Part,
-            cond: false,
-            out: 0,
-        });
-        if self.d.term.st != 0 {
-            self.sibling();
-        }
-    }
-    /// The last argument queued is the one.
-    pub(super) fn arrive(&mut self, (p, path): (Ref, u32)) {
-        let (a, _) = *self.args.last().unwrap();
-        let Some(k) = self.d.sch.iter().rposition(|s| s.own == Own::Part && s.p == a && s.off == 0) else {
-            return;
-        };
-        let ty = self.d.sch.remove(k).ty;
-        self.copy(ty, p, 0, a, 0);
-        self.ev(op::INITP, path, 0);
-        self.args.last_mut().unwrap().0 = p;
-    }
-    /// Is `p` in memory that a pointer leads to? That may be a box, which the end of a scope frees though its content
-    /// has moved.
-    #[cold]
-    pub(super) fn through(&self, mut p: Ref) -> bool {
-        while rk(p) == TMP && matches!(self.b.insts[ri(p)].op(), op::FIELD | op::PADD | op::ELEM) {
-            p = self.b.insts[ri(p)].a;
-        }
-        rk(p) == TMP && self.b.insts[ri(p)].op() == op::LOAD
     }
     /// Would building a value at `d` overwrite one in flight, which an exit from here on has yet to drop?
     pub(super) fn clash(&self, d: Dst, m: usize) -> bool {
@@ -1380,93 +1109,7 @@ impl Fx<'_> {
         });
         E::new(e.ty(), L(p, 0))
     }
-    /// A value nobody uses.
-    #[inline]
-    pub(super) fn drop_unused(&mut self, e: E) {
-        if self.nd(e.ty()) {
-            self.drop_unused1(e);
-        } else if let J(..) = e.v() {
-            self.rv(e);
-        }
-    }
-    #[inline(never)]
-    fn drop_unused1(&mut self, e: E) {
-        let e = self.rv(e);
-        if let M(..) = e.v() {
-            self.own_temp(e, false);
-        }
-    }
-    /// `pl = v` is about to store: drops what is there. `path` is that of the place. If that panics, `v` gets there all
-    /// the same.
-    #[inline]
-    pub(super) fn drop_old(&mut self, pl: E, path: u32, v: E) -> E {
-        if self.nd(pl.ty()) {
-            self.drop_old1(pl, path, v)
-        } else {
-            v
-        }
-    }
-    #[inline(never)]
-    fn drop_old1(&mut self, pl: E, path: u32, mut v: E) -> E {
-        let (p, off) = match pl.v() {
-            L(p, o) => (p, o),
-            Var(l) => (mk(ADDR, l), 0),
-            _ => return v,
-        };
-        if self.unw && !self.dead && !self.cmode {
-            if !matches!(v.v(), M(..) | L(..)) {
-                let d = self.memlocal(pl.ty());
-                self.put(d, v);
-                v = E::new(v.ty(), M(d.p, 0));
-            }
-            // A panic finds a static only by its address in a register or the frame.
-            let at = |s: &mut Self, p: Ref, o: u32| {
-                if rk(p) == OBJ {
-                    (s.e1(op::PADD, t::UNIT, p, o), 0)
-                } else {
-                    (p, o)
-                }
-            };
-            if let M(q, o) | L(q, o) = v.v() {
-                let ((p, off), (q, o)) = (at(self, p, off), at(self, q, o));
-                self.d.more = vec![
-                    Node { ty: pl.ty(), p, off, x: N_TO, b: path, up: 0 },
-                    Node { ty: pl.ty(), p: q, off: o, x: N_FROM, b: NONE, up: 0 },
-                ];
-            }
-        }
-        let x = if self.pk && self.unaligned(pl.ty(), p, off) != NONE {
-            Mode::UNALIGNED
-        } else {
-            Mode::NONE
-        };
-        self.drop_at(pl.ty(), p, off, path, x);
-        self.d.more.clear();
-        v
-    }
-    pub(super) fn filled(&mut self, path: u32) {
-        if path != NONE {
-            self.ev(op::INITP, path, 0);
-        }
-    }
 
-    #[inline]
-    pub(super) fn end_stmt(&mut self, m: usize) {
-        self.leave(m);
-        (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
-    }
-    /// An operator follows, so what its left operand borrows does not live on after all.
-    #[inline(never)]
-    pub(super) fn unextend(&mut self, m: usize) {
-        let lim = self.d.lim;
-        if m as u32 >= lim {
-            for s in self.d.sch.from(m) {
-                if s.lim == lim {
-                    s.lim = u32::MAX;
-                }
-            }
-        }
-    }
     /// `return e`, where building the result would overwrite something an exit has to drop first.
     pub(super) fn ret_first(&mut self, e: E) {
         let e = self.temp(e);
@@ -1478,382 +1121,10 @@ impl Fx<'_> {
     }
 
     // ------------------------------------------------------------ let
-    /// Begins the initialiser of a `let`; returns what `end_let` needs.
-    pub(super) fn begin_let(&mut self) -> (u32, u32) {
-        let old = (self.d.lim, self.d.labs | (std::mem::take(&mut self.d.sup) as u32) << 31);
-        (self.d.lim, self.d.labs, self.d.ext) = (self.due() as u32, self.b.labels.len() as u32, true);
-        old
-    }
-    /// The end of the `let` before its variables are declared: its temporaries go, those that live on belong to the
-    /// block now.
-    pub(super) fn end_let(&mut self, m: usize, old: (u32, u32)) {
-        if old.1 >> 31 == 0 {
-            if self.d.sch[m..].iter().any(|s| s.own == Own::Around) {
-                for s in self.d.sch.from(m) {
-                    if s.own == Own::Around {
-                        (s.own, s.lim) = (Own::Value, u32::MAX);
-                    }
-                }
-            }
-            self.d.low = m;
-            self.leave(m);
-            self.d.low = usize::MAX;
-            for s in self.d.sch.from(m) {
-                if s.lim == m as u32 {
-                    (s.lim, s.tail) = (u32::MAX, u32::MAX);
-                }
-            }
-        } else {
-            for s in self.d.sch.from(m) {
-                s.lim = if s.lim == m as u32 && s.own != Own::Around {
-                    u32::MAX
-                } else {
-                    AROUND
-                };
-            }
-        }
-        (self.d.lim, self.d.labs) = (old.0, old.1 << 1 >> 1);
-        (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
-    }
-    /// `super let`: its variables are named in the block that began at height `m`, but live as long as a temporary of
-    /// its last expression would. If that is until the end of the statement around, `lim` is `m` up to the end of the
-    /// block. So it always is for the temporaries of the initialiser.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn super_let(&mut self, m: usize, ext: bool, under: u32) {
-        self.g.needs(self.p, Feature::SuperLet);
-        self.p += 1;
-        let (a, labs) = (self.due(), self.b.labels.len() as u32);
-        let first = self.b.locals.len() as u32;
-        if !self.dr {
-            self.let_::<false>();
-            return self.outlives(first);
-        }
-        let (labs, lab) = (if ext { self.d.labs } else { labs }, under == LABT);
-        self.d.sup = true;
-        self.let_::<true>();
-        self.outlives(first);
-        for i in a..self.due() {
-            let mut s = self.d.sch[i];
-            if s.lim == AROUND && s.own != Own::Part {
-                s.own = if ext { Own::Around } else { Own::Value };
-            }
-            if if ext { labs != self.b.labels.len() as u32 } else { lab } {
-                if s.path == NONE {
-                    s.path = self.root(s.p, s.ty, COND);
-                    self.ev(op::INITP, s.path, 0);
-                } else {
-                    self.b.paths[s.path as usize].fld = COND;
-                }
-                self.d.moves += 1;
-                s.cond = true;
-            }
-            s.lim = if ext { self.d.lim } else { m as u32 };
-            if !ext {
-                (s.tail, s.out) = if lab { (self.d.out.1, self.d.out.0) } else { (under, 0) };
-            }
-            *self.d.sch.at(i) = s;
-        }
-    }
-    /// In a coroutine: the locals from `first` on are there until the statement around is over, and if that is a `let`,
-    /// longer.
-    fn outlives(&mut self, first: u32) {
-        if self.coro.out != Ty::NONE {
-            self.room.coro.kept.extend(first..self.room.b.locals.len() as u32);
-        }
-    }
-    /// The block is over.
-    #[inline(never)]
-    pub(super) fn end_super(&mut self, m: usize) {
-        for s in self.d.sch.from(m) {
-            if s.lim == m as u32 {
-                s.lim = u32::MAX;
-            }
-        }
-    }
-    pub(super) fn due_now(&self) -> Vec<Sch> {
-        self.d.sch.to_vec()
-    }
-    /// Goes back to where `sch` was due and drops all of it since `m`, last what was to live as long as the variables;
-    /// returns what was due instead.
-    pub(super) fn due_was(&mut self, m: usize, sch: Vec<Sch>) -> Vec<Sch> {
-        let new = self.d.sch.put(sch);
-        self.leave(m);
-        if self.due() > m {
-            for s in self.d.sch.from(m) {
-                s.lim = u32::MAX;
-            }
-            self.leave(m);
-        }
-        new
-    }
-    pub(super) fn due_again(&mut self, sch: Vec<Sch>) {
-        self.d.sch.put(sch);
-    }
-    /// The value a pattern of a `let` takes apart. With a binding by `ref` in it, it lives as long as the variables.
-    pub(super) fn let_scrut(&mut self, e: E, by_ref: bool) -> E {
-        self.d.extm = by_ref;
-        let e = self.own_temp(e, true);
-        self.d.extm = false;
-        e
-    }
 
     // ------------------------------------------------------------ patterns
-    #[inline]
-    pub(super) fn pends(&self) -> usize {
-        self.d.pend.len()
-    }
-    pub(super) fn unpend(&mut self, from: usize) {
-        self.d.pend.truncate(from);
-    }
-    /// Binds `name` (or nothing, if `NONE`) to the value at `e`: a copy for now, since the pattern or a guard may still
-    /// fail.
-    #[inline(never)]
-    pub(super) fn bind_value(&mut self, name: u32, e: E) -> V {
-        let src = self.path_at(e);
-        if !self.dead {
-            self.d.binds = true;
-            if src != NONE {
-                self.movable(src);
-            } else if let L(p, o) = e.v() {
-                if mods(e.ty()) == 0 {
-                    self.unowned(p, o, e.ty());
-                }
-            }
-            self.d.binds = false;
-        }
-        let v = self.pre0::<false>(e).v();
-        let e = E::new(e.ty(), v);
-        let old = self.bound(name);
-        let pl = match old {
-            Some(x) => {
-                self.must(x.ty(), e.ty());
-                x.v()
-            }
-            None => self.storage(e.ty()),
-        };
-        self.assign(E::new(e.ty(), pl), e);
-        if old.is_none() && name != NONE {
-            self.push_var(name, e.ty(), pl);
-        }
-        let p = match pl {
-            L(p, _) => p,
-            Var(l) => mk(ADDR, l),
-            _ => return pl,
-        };
-        self.d.pend.push(Pend { src, p, ty: e.ty(), sel: vec![], done: false });
-        pl
-    }
-    /// Binds `name` to elements `run` of the array of type `ty` at `o`, as an array `e`.
-    #[inline(never)]
-    pub(super) fn bind_run(&mut self, name: u32, e: E, o: (Ref, u32), ty: Ty, run: std::ops::Range<u32>) {
-        let whole = self.path_of(o.0, o.1, ty);
-        if whole != NONE && !self.dead {
-            self.movable(whole);
-        }
-        let n = self.pends();
-        self.bind_value(name, e);
-        if whole == NONE || self.pends() == n {
-            return;
-        }
-        let Lt::Array(el, _) = self.lk(self.sh(ty)) else {
-            unreachable!()
-        };
-        let x = self.d.pend.pop().unwrap();
-        for i in run {
-            let src = self.child(whole, i, el, (NOREF, 0));
-            self.d.pend.push(Pend { src, ..x.clone() });
-        }
-    }
-    /// Alternative `k` of an inner pattern with alternatives has matched, but the whole may still fail: remembers which
-    /// it was.
-    pub(super) fn select_alt(&mut self, from: usize, sel: &mut u32, k: u32) {
-        if *sel == NONE {
-            *sel = self.newlocal(t::USIZE, 0);
-        }
-        let v = self.imm(k as i64);
-        self.set(*sel, v);
-        for x in &mut self.d.pend[from..] {
-            x.sel.push((*sel, k));
-        }
-    }
-    /// The pattern has matched on this path: its bindings since `from` move their values.
-    #[inline(never)]
-    pub(super) fn commit(&mut self, from: usize) {
-        let mut seen: Vec<Ref> = vec![];
-        for i in from..self.pends() {
-            let x = self.d.pend[i].clone();
-            if x.done {
-                continue;
-            }
-            self.d.pend[i].done = true;
-            let copy = if x.src == NONE {
-                Answer::Yes
-            } else {
-                self.builtin(COPY, x.ty)
-            };
-            self.d.open |= copy == Answer::Maybe;
-            if copy != Answer::Yes {
-                let tk = self.p.saturating_sub(1);
-                if x.sel.is_empty() {
-                    self.ev(op::MOVEP, x.src, tk);
-                } else if !self.dead {
-                    let l = self.label();
-                    for &(s, k) in x.sel.iter().rev() {
-                        let k = self.imm(k as i64);
-                        let c = self.e2(op::EQ, t::USIZE, mk(LOC, s), k);
-                        self.br(false, c, l);
-                    }
-                    // Another alternative may move the same: only one of them does.
-                    let other = self.d.pend[from..i].iter().any(|y| y.src == x.src && y.sel != x.sel);
-                    self.ev(op::MOVEP, x.src, if other { NONE } else { tk });
-                    self.bind(l);
-                }
-            }
-            if seen.contains(&x.p) || !self.nd(x.ty) {
-                continue;
-            }
-            seen.push(x.p);
-            let q = match self.b.lroot.get(ri(x.p)) {
-                Some(&q) if q != 0 => q - 1,
-                _ => self.root(x.p, x.ty, 0),
-            };
-            self.ev(op::INITP, q, 0);
-        }
-    }
-    /// The bindings since `from` are variables now.
-    #[inline(never)]
-    pub(super) fn enter(&mut self, from: usize) {
-        let l = self.d.pend.split_off(from);
-        for (i, x) in l.iter().enumerate() {
-            if l[..i].iter().any(|y| y.p == x.p) || !self.nd(x.ty) {
-                continue;
-            }
-            let path = self.b.lroot.get(ri(x.p)).map_or(NONE, |q| q.wrapping_sub(1));
-            self.d.sch.push(Sch {
-                ty: x.ty,
-                p: x.p,
-                off: 0,
-                path,
-                lim: u32::MAX,
-                tail: u32::MAX,
-                own: Own::Value,
-                cond: false,
-                out: 0,
-            });
-        }
-    }
-    #[inline]
-    pub(super) fn matched(&mut self, from: usize) {
-        if self.pends() > from {
-            self.commit(from);
-            self.enter(from);
-        }
-    }
 
     // ------------------------------------------------------------ closures
-    /// In a new closure: what it captures by value is path 0, until it is known if it owns that.
-    pub(super) fn begin_env(&mut self) {
-        self.reset_drops();
-        self.new_path(NONE, LIVE_IN, Ty::NONE, (mk(LOC, 0), 0));
-        self.d.sch.push(Sch {
-            ty: Ty::NONE,
-            p: mk(LOC, 0),
-            off: 0,
-            path: 0,
-            lim: u32::MAX,
-            tail: u32::MAX,
-            own: Own::Env,
-            cond: false,
-            out: 0,
-        });
-    }
-    /// The place `e` is all of variable `i` of an enclosing body.
-    pub(super) fn note_captured(&mut self, i: u32, e: E) {
-        let L(p, o) = e.v() else { return };
-        if !self.nd(e.ty()) {
-            return;
-        }
-        let q = match self.d.roots.iter().find(|r| r.0 == i) {
-            Some(r) => {
-                let q = r.1;
-                self.seen_at(q, (p, o));
-                q
-            }
-            None => {
-                let q = self.new_path(NONE, LIVE_IN, e.ty(), (p, o));
-                self.d.roots.push((i, q));
-                q
-            }
-        };
-        self.push_rec(p, o, e.ty(), q);
-    }
-    /// Paths of the body with a place each has been seen at.
-    pub(super) fn path_places(&self) -> impl Iterator<Item = (u32, Path, (Ref, u32))> + '_ {
-        self.b
-            .paths
-            .iter()
-            .zip(&self.d.at)
-            .enumerate()
-            .map(|(i, (p, a))| (i as u32, *p, *a))
-    }
-    /// The outermost value around path `q` that has a `drop` of its own, so is moved as a whole.
-    pub(super) fn whole(&self, mut q: u32) -> Option<u32> {
-        let mut r = None;
-        while q != NONE {
-            let x = self.b.paths[q as usize];
-            if self.adt_of(self.sh(x.ty)).is_some_and(|d| self.g.adts[d].drop.is_some()) {
-                r = Some(q);
-            }
-            q = x.par;
-        }
-        r
-    }
-    /// The fields that lead from the variable to a path.
-    pub(super) fn chain(&self, mut q: u32) -> Vec<(u32, Ty)> {
-        let mut l = vec![];
-        while q != NONE && self.b.paths[q as usize].par != NONE {
-            let x = self.b.paths[q as usize];
-            l.push((x.fld, x.ty));
-            q = x.par;
-        }
-        l.reverse();
-        l
-    }
-    /// Path `own[k]` is what capture `k` holds by value: a part of the closure, whose type is `clo`.
-    pub(super) fn end_env(&mut self, own: &[u32], ways: Vec<Vec<(u32, Ty)>>, clo: Ty, kind: CallBy) {
-        // A future owns what it holds.
-        let kind = if self.coro.out != Ty::NONE {
-            CallBy::FnOnce
-        } else {
-            kind
-        };
-        self.d.chains = ways;
-        for (k, &q) in own.iter().enumerate() {
-            if q != NONE {
-                let x = &mut self.b.paths[q as usize];
-                (x.par, x.fld) = (0, k as u32);
-            }
-        }
-        self.b.paths[0].ty = clo;
-        for n in &mut self.b.nodes {
-            if n.ty == Ty::NONE {
-                n.ty = if kind == CallBy::FnOnce { clo } else { t::UNIT };
-            }
-        }
-        for i in 0..self.b.insts.len() {
-            let x = &mut self.b.insts[i];
-            if x.op() == op::DROP && x.ty == Ty::NONE {
-                if kind == CallBy::FnOnce {
-                    x.ty = clo;
-                } else {
-                    *x = Inst::NOP;
-                    self.b.ncalls -= 1;
-                    self.b.ndrops -= 1;
-                }
-            }
-        }
-    }
     /// The value of type `ty` in local `p` is there up to the end of the scope.
     pub(super) fn owe(&mut self, ty: Ty, p: Ref) {
         if self.nd(ty) {
@@ -1868,38 +1139,6 @@ impl Fx<'_> {
                 cond: false,
                 out: 0,
             });
-        }
-    }
-    /// `f`, for which nothing is due.
-    pub(super) fn unowing(&mut self, f: impl FnOnce(&mut Self)) {
-        let l = self.d.sch.put(vec![]);
-        f(self);
-        self.d.sch.put(l);
-    }
-    /// After a call by value of the callable at `p`: only an instance knows if the closure has dropped what it holds.
-    /// `end_let` for a value that is already at `v`.
-    pub(super) fn end_let_of(&mut self, m: usize, old: (u32, u32), ty: Ty, v: V) {
-        if let (true, L(p, off)) = (
-            self.unw && self.nd(ty),
-            match v {
-                Var(l) => L(mk(ADDR, l), 0),
-                v => v,
-            },
-        ) {
-            self.d.newest = Some(Node { ty, p, off, x: 0, b: NONE, up: 0 });
-        }
-        self.end_let(m, old);
-        self.d.newest = None;
-    }
-    pub(super) fn owe_callee(&mut self, ty: Ty, p: Ref) {
-        if self.unw && self.nd(ty) {
-            self.d.more = vec![Node::of_callee(ty, p)];
-        }
-    }
-    pub(super) fn drop_callee(&mut self, ty: Ty, p: Ref) {
-        self.d.more.clear();
-        if self.nd(ty) {
-            self.drop_at(ty, p, 0, NONE, Mode::OF_CALLEE);
         }
     }
 

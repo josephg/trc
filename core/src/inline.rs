@@ -712,11 +712,6 @@ impl<'g> Inl<'g> {
             }
         }
     }
-    /// See `Fx::relaxed_of`.
-    pub fn relaxed(&mut self, f: FnId) -> u64 {
-        let g = self.g;
-        self.first.get_or_insert_with(|| crate::fx::Fx::new(g)).relaxed_of(f)
-    }
     /// Has `f` `#[inline(always)]`, and is it to be done here?
     fn eager(&self, f: CallableBits) -> bool {
         !self.few && has_always(self.g, f)
@@ -934,7 +929,7 @@ impl<'g> Inl<'g> {
             match if f.is_closure() {
                 None
             } else {
-                self.with(|_, fx| crate::instances::wide_body(g, f.expect_fn(), Some(t), fx))
+                self.with(|_, fx| crate::instances::wide_body(g, f.expect_fn(), t, fx))
             } {
                 Some(w)
                     if w.open.iter().all(|x| g.no_size(g.subst(*x, g.tuple_of(t))))
@@ -959,7 +954,9 @@ impl<'g> Inl<'g> {
                 k
             } else {
                 let wide = raw.is_some_and(|r| !std::ptr::eq(r, k));
-                self.flat(f, k, wide)
+                (!wide)
+                    .then(|| self.flat(f, k))
+                    .flatten()
                     .filter(|k| wide || !crate::instances::is_open(g, k, t))
                     .unwrap_or(k)
             };
@@ -5797,6 +5794,10 @@ impl<'g> Inl<'g> {
     /// Call `i` at `k`: is it a `memcmp` of a few bytes, and only asked if they are the same? Then they are read here.
     fn same_bytes(&mut self, k: usize, i: Inst) -> bool {
         let g = self.g;
+        // `memcmp` has no type arguments.
+        if i.a & GENF != 0 {
+            return false;
+        }
         let e = i.b as usize + 2;
         let (a, b, n) = (self.s.extra[e], self.s.extra[e + 1], self.peek(self.s.extra[e + 2]));
         let Some(n @ 1..=16) = self.cval(n) else { return false };

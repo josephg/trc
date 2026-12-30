@@ -111,22 +111,6 @@ pub fn is_final(g: &G, f: &Func) -> bool {
     }
     g.tok(q - 1) == kw(s::FINAL)
 }
-/// Moves past the visibility at `*q`, also in the text of another crate, where `vis_at` would look for the modules of
-/// this one.
-pub fn past_vis(g: &G, q: &mut u32) {
-    if g.tok(*q) != kw(s::PUB) {
-        return;
-    }
-    *q += 1;
-    let (t, x) = (g.tok(*q), g.tok(*q + 1));
-    if t.kind() == k::LP
-        && (x == kw(s::IN)
-            || t.payload() == 2
-                && (x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER) || crate::mac::dollar(x)))
-    {
-        *q += t.payload() + 1;
-    }
-}
 /// The visibility at `*q` of something in module `m`, and moves past it.
 pub fn vis_at(g: &G, m: ModId, q: &mut u32) -> ModId {
     // What a `macro` makes in a block is seen there only: outside its tokens are elsewhere.

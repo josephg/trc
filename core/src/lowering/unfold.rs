@@ -8,13 +8,12 @@ use super::*;
 use crate::door::tokens::{literal, name, Marks};
 use crate::itemattrs;
 use crate::mac::{self, Expansion, X};
-use crate::side::DefinedIn;
 use derust_body::token::{Kind, Text, Tok, NO_MARK};
 use std::ops::Range;
 
 /// What stands between two brackets, or what a macro made.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Around {
+pub(super) enum Around {
     /// `{ .. }`, a block, or the like of it.
     Braces,
     /// What a call that is a statement has made, up to its end.
@@ -24,45 +23,54 @@ enum Around {
     Other,
 }
 
+/// Whose text it is.
+#[derive(Clone, Copy)]
+pub(super) struct Of {
+    pub body: derust_body::items::BodyId,
+    pub module: ModId,
+    /// The block that is all of a fn's body: its items are known by the scope of the body itself.
+    pub open: Option<u32>,
+    /// A constant or a `const fn`.
+    pub is_const: bool,
+}
+
 pub(super) struct Unfolder<'a, 'g> {
-    g: &'g G,
-    x: &'a mut X<'g>,
-    f: FnId,
-    text: &'a mut Text,
+    pub(super) g: &'g G,
+    pub(super) x: &'a mut X<'g>,
+    pub(super) whose: Of,
+    pub(super) text: &'a mut Text,
+    /// By the number that the text has for them.
+    pub(super) assemblies: &'a mut Vec<assembly::Assembly>,
     marks: Marks,
     /// How often a `cfg` has cut something out.
     cuts: u32,
-    /// A `macro` of the program has written something. The names there are those of its module, and the reader looks
-    /// in the one of the body.
-    other_names: bool,
 }
 
 impl<'a, 'g> Unfolder<'a, 'g> {
-    /// Fills `text` with the tokens in `of`, those of the body of `f`, and those of the patterns of its parameters.
+    /// Fills `text` with the tokens in `of`, those of the body, and those of the patterns of its parameters.
     pub(super) fn unfold(
         g: &'g G,
         x: &'a mut X<'g>,
-        f: FnId,
+        whose: Of,
         of: Range<u32>,
         params: impl Iterator<Item = Range<u32>>,
         text: &'a mut Text,
+        assemblies: &'a mut Vec<assembly::Assembly>,
     ) -> Result<(), NotTaken> {
+        assemblies.clear();
         text.params.clear();
         text.toks.clear();
         text.expansions.clear();
         text.scopes.clear();
         text.toks.reserve(of.len());
-        (x.module, x.live) = (g.fns[f].module, 0);
-        let mut unfolder = Unfolder { g, x, f, text, marks: Marks::default(), cuts: 0, other_names: false };
+        (x.module, x.live) = (whose.module, 0);
+        let mut unfolder = Unfolder { g, x, whose, text, assemblies, marks: Marks::default(), cuts: 0 };
         for param in params {
             unfolder.tokens(param, Around::Other)?;
             unfolder.sign(Kind::End, 0);
         }
         std::mem::swap(&mut unfolder.text.toks, &mut unfolder.text.params);
         unfolder.tokens(of, Around::Other)?;
-        if unfolder.other_names {
-            return Err(NotTaken::MacroOfModule);
-        }
         Ok(())
     }
 
@@ -76,11 +84,13 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         self.text.toks.last().map(|tok| tok.kind)
     }
 
-    fn tokens(&mut self, of: Range<u32>, around: Around) -> Result<(), NotTaken> {
+    pub(super) fn tokens(&mut self, of: Range<u32>, around: Around) -> Result<(), NotTaken> {
         let g = self.g;
         let from = self.text.toks.len();
         // How long the text was when a `;` was put behind a call that has none. It goes again if nothing follows.
         let mut added = None;
+        // Between a `let` and its `=`: how many `<` are open.
+        let mut angles: Option<i32> = None;
         // Where the arms of the last `match` begin.
         let mut arms = None;
         let mut q = of.start;
@@ -93,6 +103,24 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 g.tokens_for_body(&(q..end), &mut self.text.toks);
                 q = end;
                 continue;
+            }
+            match (token.kind(), &mut angles) {
+                (k::KW, _) if token == kw(s::LET) => angles = Some(0),
+                (_, None) => {}
+                (k::LT, Some(open)) => *open += 1,
+                (k::SHL, Some(open)) => *open += 2,
+                (k::GT, Some(open)) => *open -= 1,
+                (k::SHR, Some(open)) => *open -= 2,
+                (k::EQ, Some(0)) | (k::SEMI, _) => angles = None,
+                // `let a: S<T>= b`: here the sign is two.
+                (k::GE, Some(1)) | (k::SHREQ, Some(2)) => {
+                    self.sign(if token.kind() == k::GE { Kind::Gt } else { Kind::Shr }, q);
+                    self.sign(Kind::Eq, q);
+                    angles = None;
+                    q += 1;
+                    continue;
+                }
+                _ => {}
             }
             q = match token.kind() {
                 k::HASH => {
@@ -120,10 +148,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                     if let Some(module) = g.block_at(q) {
                         self.x.module = module;
                         // Those of the body itself are known by its own scope.
-                        if q != g.fns[self.f].body() {
+                        if self.whose.open != Some(q) {
                             self.text
                                 .scopes
-                                .push((self.text.toks.len() as u32, g.scope_of_block(self.f, module)))
+                                .push((self.text.toks.len() as u32, g.scope_of_block(self.whose.body, module)))
                         }
                     }
                     self.sign(Kind::OpenBrace, q);
@@ -148,20 +176,23 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 }
                 _ if token == odd::TRAP => self.known(q)?,
                 _ if token == tok(k::IDENT, s::BUILTIN) && g.tok(q + 1) == k::HASH => {
-                    // `builtin # offset_of(..)`: the reader names it as a macro that it lacks.
-                    self.push(Kind::Ident, name(s::BUILTIN), q);
+                    if matches!(g.name(g.tok(q + 2).payload()), "asm" | "naked_asm" | "global_asm") {
+                        q = self.assembly(q + 2)?;
+                        continue;
+                    }
+                    // `builtin # offset_of(..)` is a macro for the reader. It names those that it lacks.
+                    self.push(Kind::Ident, name(g.tok(q + 2).payload()), q);
                     self.sign(Kind::Not, q);
-                    self.sign(Kind::OpenParen, q);
-                    self.sign(Kind::CloseParen, q);
-                    g.behind_tree(q + 3)
+                    let after = g.behind_tree(q + 3);
+                    self.tokens(q + 3..after, Around::Other)?;
+                    after
                 }
                 _ => {
                     let first = self.text.toks.len();
                     let next = g.token_for_body(q, of.end, &mut self.text.toks);
                     if q >= crate::load::X0 {
-                        let Unfolder { x, marks, text, other_names, .. } = self;
+                        let Unfolder { x, marks, text, .. } = self;
                         let mark = marks.of(g, g.ctx(q), &mut text.expansions, &mut |context| {
-                            *other_names |= matches!(g.defined_in(context), DefinedIn::Module(m) if !g.in_lib(m));
                             let defined = x.local_of(context).and_then(|number| x.locals.get(number as usize));
                             defined.map(|local| local.undo)
                         });
@@ -308,8 +339,18 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             1 if args.is_empty() => self.panic(q, ENTERED),
             what @ (0 | 1) => {
                 // Until 2018 a message alone is no format string, and may be any value.
-                if g.edition_of(args.start) < "2021" {
-                    return Err(NotTaken::OldPanic);
+                if g.edition_of(args.start) < "2021" && mac::arguments(g, args.start, args.end).len() == 1 {
+                    self.old_panic(q, args, what == 1)?;
+                    return Ok(after);
+                }
+                // As rustc has it for constants, which can't format anything else.
+                if let (0, Some(shown)) = (what, self.shown_alone(args.clone())) {
+                    self.path_in_core(q, &["panicking", "panic_display"]);
+                    self.sign(Kind::OpenParen, q);
+                    self.sign(Kind::And, q);
+                    self.tokens(shown, Around::Other)?;
+                    self.sign(Kind::CloseParen, q);
+                    return Ok(after);
                 }
                 self.path_in_core(q, &["panicking", "panic_fmt"]);
                 self.sign(Kind::OpenParen, q);
@@ -336,6 +377,62 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         }
         Ok(after)
     }
+    /// `panic!(message)` or `unreachable!(message)` until edition 2018.
+    fn old_panic(&mut self, q: u32, arg: Range<u32>, is_entered: bool) -> Result<(), NotTaken> {
+        let g = self.g;
+        if !is_entered && self.is_text(arg.start) {
+            let mut text = vec![];
+            self.x.piece(arg.start, false, &mut text);
+            self.panic(q, &String::from_utf8_lossy(&text));
+            return Ok(());
+        }
+        let has_std = !g.feat(Feature::NoStd) && g.real_std("rt", "begin_panic", 1).is_some();
+        if is_entered {
+            self.path_in_core(q, &["panicking", "unreachable_display"]);
+        } else if has_std && !self.whose.is_const {
+            self.sign(Kind::PathSep, q);
+            self.path_in(s::STD, q, &["rt", "begin_panic"]);
+        } else {
+            self.path_in_core(q, &["panicking", "panic_str_2015"]);
+        }
+        self.sign(Kind::OpenParen, q);
+        if is_entered {
+            self.sign(Kind::And, q);
+        }
+        self.tokens(arg, Around::Other)?;
+        self.sign(Kind::CloseParen, q);
+        Ok(())
+    }
+    /// The `x` of `"{}", x`.
+    fn shown_alone(&self, args: Range<u32>) -> Option<Range<u32>> {
+        let g = self.g;
+        let token = g.tok(args.start);
+        let is_it = token.kind() == k::STR && crate::lex::str_bytes(g.lit(token.payload()), 0) == b"{}";
+        if !is_it || g.tok(args.start + 1) != k::COMMA {
+            return None;
+        }
+        match &mac::arguments(g, args.start + 2, args.end)[..] {
+            // `name = x` is no expression alone.
+            [one] if g.tok(one.start + 1) != k::EQ => Some(one.clone()),
+            _ => None,
+        }
+    }
+    /// Is what starts at `q` a string literal, or a macro that gives one?
+    fn is_text(&self, mut q: u32) -> bool {
+        let g = self.g;
+        while g.tok(q).kind() == k::NTO {
+            q += 1;
+        }
+        let token = g.tok(q);
+        match token.kind() {
+            k::STR => !matches!(g.tok(q + 1).kind(), k::DOT | k::LB),
+            k::MACID => {
+                let of_text = ["concat", "stringify", "include_str", "env", "file", "module_path"];
+                of_text.contains(&g.name(token.payload()))
+            }
+            _ => false,
+        }
+    }
     fn panic(&mut self, q: u32, text: &str) {
         self.path_in_core(q, &["panicking", "panic"]);
         self.sign(Kind::OpenParen, q);
@@ -346,10 +443,13 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         self.push(Kind::Str, literal(tok(k::STR, self.g.new_str(text.as_bytes()))), q);
     }
     fn path_in_core(&mut self, q: u32, path: &[&str]) {
+        self.path_in(self.g.crates[0].dollar, q, path)
+    }
+    fn path_in(&mut self, root: u32, q: u32, path: &[&str]) {
         let g = self.g;
-        self.push(Kind::Ident, name(g.crates[0].dollar), q);
+        self.push(Kind::Ident, name(root), q);
         for part in path {
-            let sym = g.syms.find(part).expect("core has this name");
+            let sym = g.syms.find(part).expect("the library has this name");
             self.sign(Kind::PathSep, q);
             self.push(Kind::Ident, name(sym), q);
         }

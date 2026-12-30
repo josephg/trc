@@ -1,10 +1,11 @@
 //! The door of the new parts (`core/body`, `core/traits`) over the tables of the compiler: `derust_body::door::Door`
 //! and `derust_traits::items::Items` for `G`. Each row is made from today's rows when it is first asked for, and stays.
-//!
-//! What it doesn't tell yet: lifetimes, also those that `for<..>` binds (`binds_lifetimes`), and which parameters are
-//! lifetimes. So types come erased and those parameters are not counted, as in today's rows.
+//!  Of lifetimes it tells those that a fn pointer or an object binds, from today's marks (`slots.rs`), and which a
+//! struct or enum has. What it doesn't tell yet: all others, which are erased, and the lifetime parameters of traits,
+//! impls and fns, which are not counted, as in today's rows. The bounds of declarations have no `for<..>`.
 use crate::glob::*;
-use crate::lex::{k, kw, s, Token as _};
+use crate::lex::{k, kw, s};
+use derust_body::code::AskLater;
 use derust_body::door::{Defaults, Door};
 use derust_body::items::{self as bi, Def as BodyDef, Head, Member, ModuleId, Space};
 use derust_body::token::{LiteralRead, Symbol, Tok};
@@ -13,19 +14,23 @@ use derust_traits::heads::Bucket;
 use derust_traits::ids;
 use derust_traits::items::{self as si, LangAssoc, LangTrait, ParamKind, Scheme, Variance};
 use derust_traits::known::{Known, Mode, Rules};
-use derust_traits::solve::Asker;
+use derust_traits::solve::{Asker, Own};
 use derust_traits::term::{FnHeader, Global, Kind, Mutability, Primitive, Term};
 use derust_traits::terms::Terms;
-use numbers::{FnRow, ImplRow};
+use numbers::ImplRow;
+pub use numbers::{body_row, BodyRow, FnRow};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
 use table::{Found, Table};
 
 #[path = "door/body.rs"]
 mod body;
-pub use body::NotShown;
+pub use body::{Around, Constant, NotShown};
 #[path = "door/numbers.rs"]
 mod numbers;
+#[path = "door/opaque.rs"]
+mod opaque;
 #[path = "door/params.rs"]
 mod params;
 #[path = "door/solver.rs"]
@@ -36,6 +41,7 @@ pub mod survey;
 mod table;
 #[path = "door/terms.rs"]
 mod terms;
+pub use terms::{FOREIGN, VARIADIC};
 #[path = "door/tokens.rs"]
 pub mod tokens;
 #[path = "door/types.rs"]
@@ -59,15 +65,16 @@ pub struct Answers {
     features: HashSet<u32>,
     /// Traits of which some impl is for some of the types of another one.
     special: HashSet<ids::TraitId>,
-    /// Blocks with items in them, by where they begin.
-    blocks: Vec<(u32, ModId)>,
 
     by_type: Found<Ty, Term>,
     /// How a field of a tuple is named.
     numbers: Found<u32, String>,
     type_params: Table<Vec<(u32, ParamKind)>>,
+    trait_params: Table<Vec<(u32, ParamKind)>>,
     // For the solver.
     traits: Table<si::Trait>,
+    /// Whether they allow objects, which takes the signatures of all their fns.
+    objects: Table<bool>,
     assocs: Table<si::Assoc>,
     adts: Table<si::Adt>,
     opaques: Table<si::Opaque>,
@@ -77,6 +84,8 @@ pub struct Answers {
     // For bodies.
     body_fns: Found<ids::FnId, bi::Func>,
     body_adts: Table<bi::Adt>,
+    /// Of those whose fields are just being read, for a length in one of them that names the type itself.
+    unfinished: (Table<si::Adt>, Table<bi::Adt>),
     body_traits: Table<bi::Trait>,
     consts: Table<bi::Const>,
     aliases: Table<bi::Alias>,
@@ -85,8 +94,15 @@ pub struct Answers {
     defaults: Found<(Defaults, u32), Option<Scheme>>,
     in_scope: Found<body::WithName, Vec<ids::TraitId>>,
     bodies: Table<body::Entered>,
+    /// The expressions of constants, in the order in which they came.
+    constants: table::Row<body::Entered>,
     /// By the module of the block.
     blocks_in_bodies: Table<body::Scope>,
+    modules: Table<body::Scope>,
+    /// What is behind opaque types of this crate, from the bodies that say it.
+    hidden: Table<Scheme>,
+    /// What bodies have asked that hangs on such types.
+    later: Mutex<Vec<AskLater>>,
     /// The number of the next closure; 0 is none. Nothing that is written hangs on which one gets which.
     closures: AtomicU32,
 }
@@ -144,9 +160,6 @@ impl Answers {
             .all_impls()
             .map(|i| &g.timpls[i])
             .filter(|im| im.par.is_some() && is_listed(g, im));
-        let blocks = g.own_modules().filter(|m| g.modules[*m].block).map(|m| (g.modules[m].tok, m));
-        let mut blocks: Vec<_> = blocks.collect();
-        blocks.sort_unstable_by_key(|b| b.0);
         // Nine crates have come to a term for each 30 of their tokens, small ones to more.
         let own_tokens: usize = g
             .files
@@ -168,11 +181,12 @@ impl Answers {
             edition: g.crates.last().and_then(|c| c.edition.parse().ok()).unwrap_or(2021),
             features: g.mac.named.lock().unwrap().iter().copied().collect(),
             special: special.map(|im| trait_id(im.tr)).collect(),
-            blocks,
             by_type: Found::new(),
             numbers: Found::new(),
             type_params: Table::new(),
+            trait_params: Table::new(),
             traits: Table::new(),
+            objects: Table::new(),
             assocs: Table::new(),
             adts: Table::new(),
             opaques: Table::new(),
@@ -181,6 +195,7 @@ impl Answers {
             buckets: Found::new(),
             body_fns: Found::new(),
             body_adts: Table::new(),
+            unfinished: (Table::new(), Table::new()),
             body_traits: Table::new(),
             consts: Table::new(),
             aliases: Table::new(),
@@ -189,7 +204,11 @@ impl Answers {
             defaults: Found::new(),
             in_scope: Found::new(),
             bodies: Table::new(),
+            constants: table::Row::new(),
             blocks_in_bodies: Table::new(),
+            modules: Table::new(),
+            hidden: Table::new(),
+            later: Mutex::default(),
             closures: AtomicU32::new(1),
         })
     }
@@ -215,21 +234,62 @@ fn item_at(g: &G, path: &str) -> Option<u32> {
     }
     let (home, name) = path.rsplit_once("::")?;
     let name = g.syms.find(name)?;
-    let is_home = |m: ModId| g.in_lib(m) && g.path_of(g.real(m)) == home;
-    let mut traits = TraitId::at(0).run(g.base.traits.bits());
-    let mut adts = AdtId::at(0).run(g.base.adts.bits());
+    let is_home = |m: ModId| (g.in_lib(m) || g.old.making) && g.path_of(g.real(m)) == home;
+    let mut traits = TraitId::at(0).run(g.traits.len() as u32);
+    let mut adts = AdtId::at(0).run(g.adts.len() as u32);
     let of_trait = traits.find(|t| g.traits[*t].name == name && is_home(g.traits[*t].module));
     let mut of_adt = || adts.find(|a| g.adts[*a].name == name && is_home(g.adts[*a].module));
     of_trait.map(|t| t.bits()).or_else(|| of_adt().map(|a| a.bits()))
 }
 
+/// The answers at each stage of the declarations: what is told while they are read, for a constant that one of them
+/// needs, is not all that there is. The last ones are for the bodies.
+#[derive(Default)]
+pub struct Doors([std::sync::OnceLock<Option<Box<Answers>>>; 5]);
+
 impl G {
-    /// Can the new parts work for this crate at all? Once all its declarations are read.
+    fn door_now(&self) -> &std::sync::OnceLock<Option<Box<Answers>>> {
+        &self.doors.0[self.ready.peek() as usize + self.sigs.peek() as usize]
+    }
+    /// Can the new parts work for this crate at all?
     pub fn has_door(&self) -> bool {
-        self.door.get_or_init(|| Answers::new(self).map(Box::new)).is_some()
+        self.door_now().get_or_init(|| Answers::new(self).map(Box::new)).is_some()
     }
     #[inline]
     fn answers(&self) -> &Answers {
-        self.door.get().and_then(|d| d.as_deref()).expect("`has_door` comes first")
+        self.door_now()
+            .get()
+            .and_then(|d| d.as_deref())
+            .expect("`has_door` comes first")
+    }
+    /// The row of `a` in `table`, or in `unfinished` while its fields are just being read.
+    fn row_of_type<'a, T>(
+        &'a self,
+        a: AdtId,
+        table: &'a Table<T>,
+        unfinished: &'a Table<T>,
+        make: impl FnOnce(&Adt) -> T,
+    ) -> &'a T {
+        if let Some(row) = table.there(a.bits()) {
+            return row;
+        }
+        // Before the row is begun: a length among them may need it, too.
+        let of = self.with_fields(a);
+        let table = if of.state == FieldsAre::Read { table } else { unfinished };
+        table.get(a.bits(), || make(of))
+    }
+    /// The fields of `a` are there, unless they are just being read.
+    fn with_fields(&self, a: AdtId) -> &Adt {
+        if self.adts[a].state == FieldsAre::Unread {
+            crate::fields::need(self, a);
+        }
+        &self.adts[a]
+    }
+    /// The signature of `f` is there.
+    fn with_signature(&self, f: FnId) -> &Func {
+        if !self.sigs.peek() {
+            crate::decls::early_sig(self, f);
+        }
+        &self.fns[f]
     }
 }

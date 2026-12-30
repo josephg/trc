@@ -113,14 +113,6 @@ pub fn item_attrs(g: &G, p: u32) -> (u32, Attributes) {
     }
     attrs1(g, p, 1, Attributes::default())
 }
-/// The same before a statement.
-pub fn stmt_attrs(g: &G, p: u32) -> (u32, Attributes) {
-    let r = item_attrs(g, p);
-    if r.1.foreign() && !g.item_at(r.0) {
-        unknown(g, p, false);
-    }
-    r
-}
 /// The same before a variant, where there may be `#[default]`.
 pub fn variant_attrs(g: &G, p: u32) -> (u32, Attributes) {
     if g.tok(p + 1) == k::BANG {
@@ -244,6 +236,17 @@ pub fn cut_out(g: &G, first: u32, end: u32) -> Option<u32> {
             k::FATARROW => return Some(g.skip_arm(q, end)),
             k::SEMI => break,
             k::LP | k::LB | k::LC | k::NTO => a += g.tok(a).payload(),
+            // The parameters of a closure.
+            k::OR
+                if a == q
+                    || matches!(g.tok(a - 1).kind(), k::COLON | k::COMMA | k::EQ)
+                    || g.tok(a - 1) == kw(s::MOVE) =>
+            {
+                a += 1;
+                while a < end && g.tok(a) != k::OR {
+                    a = g.behind_tree(a);
+                }
+            }
             k::LT => d += 1,
             k::SHL => d += 2,
             k::GT if d <= 0 && matches!(g.tok(first - 1).kind(), k::LT | k::COMMA) => return Some(a),

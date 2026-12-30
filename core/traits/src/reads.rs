@@ -252,7 +252,9 @@ impl<'w, I: Items> Rows<'w, I> {
     }
     #[inline]
     pub fn note(&self, read: Read) {
-        if self.is_on && !self.is_quiet.get() {
+        // That an answer is not for others counts also if nobody wants to know what was read.
+        let tells_own = matches!(read.kind(), ReadKind::Own | ReadKind::Group);
+        if (self.is_on || tells_own) && !self.is_quiet.get() {
             if self.trial.has(Mistake::NotNoted(read.kind())) {
                 return;
             }
@@ -299,7 +301,7 @@ impl<'w, I: Items> Rows<'w, I> {
     }
     /// Whether something noted since then is only good for the body that asks.
     pub fn is_own_since(&self, count: usize) -> bool {
-        self.is_on && self.groups.borrow().is_own(&self.reads.borrow()[count..])
+        self.groups.borrow().is_own(&self.reads.borrow()[count..])
     }
     /// Takes out what was noted since there were so many: each read once but for `without`, and in the place of groups
     /// what is in them.
@@ -381,6 +383,10 @@ impl<'w, I: Items> Rows<'w, I> {
         self.note_one(ReadKind::Trait, id.0);
         self.items.trait_(id)
     }
+    /// See `Items::allows_objects`. The answer belongs to the trait's row.
+    pub fn allows_objects(&self, id: TraitId) -> bool {
+        self.trait_(id).is_some() && self.items.allows_objects(id)
+    }
     pub fn assoc(&self, id: AssocId) -> Option<&'w Assoc> {
         self.note_one(ReadKind::Assoc, id.0);
         self.items.assoc(id)
@@ -420,7 +426,7 @@ impl<'w, I: Items> Rows<'w, I> {
     pub fn hidden(&self, id: OpaqueId) -> Option<Scheme> {
         self.note_one(ReadKind::Hidden, id.0);
         self.note(Read::late());
-        let hidden = self.items.opaque(id).and_then(|o| o.hidden);
+        let hidden = self.items.hidden(id);
         if hidden.is_none() {
             self.note(Read::own());
         }

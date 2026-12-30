@@ -13,14 +13,15 @@
 # Then the borrow stays in `&*p` of a raw pointer, for the check that it is a good one; and an open type to which only a `!` came is `!` in every
 # edition.
 # Before edition 2024 each `else if` has a join of its own, as in rustc: 30 bodies of six crates changed, and each of them has one.
-bstr@1.12.1 289d4afcf902687d
-hashbrown@0.17.2 6c2a7170ab3781d0
-serde_json@1.0.157 f0de59257e370062
-itertools@0.15.0 85d93e9d2b7d062f
-time@0.3.55 5487606cf6a4a21c
-rayon@1.12.0 83824955b49a4fd1
-clap_builder@4.6.7 241cbb19eebfe93a
-serde_core@1.0.230 9d92a764129df6d4
-regex_automata@0.4.19 8d93a98b39db1ba5
-syn@3.0.12 32b75e1a71da3088
-tokio@1.54.1 69d60cff512de3df
+# Then the code got a list of the constants that must have a value (`FnCode::required`), which is in the hash of every body.
+bstr@1.12.1 5d6ab035ab1f2a73
+hashbrown@0.17.2 46b942576a58c9cc
+serde_json@1.0.157 9678c48df056a62b
+itertools@0.15.0 fe3455bd670fe1b4
+time@0.3.55 cb47bd4154e3e976
+rayon@1.12.0 398d1db312119976
+clap_builder@4.6.7 a58bb8e7885540ee
+serde_core@1.0.230 cd8801dcc8191cfa
+regex_automata@0.4.19 38aafd2fabf9bc77
+syn@3.0.12 ba05a6deb3441346
+tokio@1.54.1 d1ce8b7feba94e9d

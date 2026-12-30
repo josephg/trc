@@ -76,6 +76,11 @@ pub fn listen() {
             }
         }
         let crash = format!("{text}, at {place}");
+        let trace = std::backtrace::Backtrace::capture();
+        if trace.status() == std::backtrace::BacktraceStatus::Captured {
+            // Only if `RUST_BACKTRACE` asks for it.
+            eprintln!("{crash}\n{trace}");
+        }
         if ERRORS.load(Relaxed) {
             let mut crashes = CRASHES.lock().unwrap_or_else(|e| e.into_inner());
             if !crashes.contains(&crash) {

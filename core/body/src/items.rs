@@ -109,8 +109,8 @@ pub struct Func {
     pub variadic: bool,
     /// `#[rustc_promotable]`: a call with constants is a constant behind a `&`.
     pub is_promotable: bool,
-    /// `#[rustc_legacy_const_generics]`: a call may have constants of its type arguments among the others.
-    pub takes_consts_as_args: bool,
+    /// `#[rustc_legacy_const_generics(..)]`: at these places a call may have its constant arguments among the others.
+    pub consts_as_args: Box<[u32]>,
     /// A call needs `unsafe`. One of a fn that is safe but wants features of the processor needs it, too, unless the
     /// caller has them.
     pub is_unsafe: bool,
@@ -156,6 +156,9 @@ pub struct Adt {
     pub is_union: bool,
     /// An enum with `#[non_exhaustive]` in another crate: more variants may come.
     pub is_open: bool,
+    /// An enum with `#[non_exhaustive]`, also of this crate. For what a closure takes, it counts as one of several
+    /// variants.
+    pub is_non_exhaustive: bool,
     pub krate: CrateId,
     pub variants: Vec<Variant>,
     pub needs: Vec<Scheme>,
@@ -193,12 +196,40 @@ pub struct Const {
     /// As with a function.
     pub unstable: Option<Symbol>,
 }
-/// What the value of a constant has in it. rustc: `mir_const_qualif`, by the constant's own body.
+/// Where in a body a constant without a name stands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unnamed {
+    /// The length of an array type.
+    Length,
+    /// That in `[x; n]`. It may name type parameters, if its value does not depend on them.
+    Repeat,
+    /// An argument of a type or fn: in braces, a literal or a name.
+    Argument,
+}
+/// What a constant is worth, as far as a pattern with its name can tell. rustc: `ValTree`.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Value {
+    /// Of an integer, `bool` or `char`, in the order of the type's values: those of `u128` are moved down by half, as
+    /// not all of them are an `i128`.
+    Number(i128),
+    /// A tuple or struct with its fields, or a reference with what it leads to.
+    One(Vec<Value>),
+    Variant(u32, Vec<Value>),
+    Elements(Vec<Value>),
+    /// A text, a float, a pointer: something that patterns can't list.
+    Other,
+}
+/// What the value of a constant has in it. rustc: `mir_const_qualif`, by the constant's own body.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Qualities {
     /// Something that can be changed behind a `&`.
     pub cell: bool,
     pub drops: bool,
+}
+impl Qualities {
+    pub fn and(self, other: Qualities) -> Qualities {
+        Qualities { cell: self.cell || other.cell, drops: self.drops || other.drops }
+    }
 }
 pub struct Alias {
     pub ty: Scheme,
@@ -243,19 +274,23 @@ pub struct Param {
 }
 
 macro_rules! lang {
-    (traits { $($trait_:ident: $trait_path:literal,)* } types { $($adt:ident: $adt_path:literal,)* }) => {
+    (traits { $($trait_:ident: $trait_path:literal,)* } types { $($adt:ident: $adt_path:literal,)* }
+     of_alloc { $($above:ident: $above_path:literal,)* }) => {
         /// The items that the language itself knows.
         #[derive(Clone, Copy, Debug)]
         pub struct Lang {
             $(pub $trait_: TraitId,)*
             $(pub $adt: AdtId,)*
+            $(pub $above: Option<AdtId>,)*
         }
         impl Lang {
-            /// Finds them by where they stand. `Err`: the one that is not there.
+            /// Finds them by where they stand. `Err`: the one that is not there. Those of alloc may be missing: core
+            /// itself is read without them.
             pub fn by_path(find: impl Fn(&str) -> Option<u32>) -> Result<Lang, &'static str> {
                 Ok(Lang {
                     $($trait_: TraitId(find($trait_path).ok_or($trait_path)?),)*
                     $($adt: AdtId(find($adt_path).ok_or($adt_path)?),)*
+                    $($above: find($above_path).map(AdtId),)*
                 })
             }
         }
@@ -304,6 +339,7 @@ lang! {
         shr_assign: "core::ops::bit::ShrAssign",
         try_: "core::ops::try_trait::Try",
         from_residual: "core::ops::try_trait::FromResidual",
+        residual: "core::ops::try_trait::Residual",
         sized: "core::marker::Sized",
         unsize: "core::marker::Unsize",
         coerce_unsized: "core::ops::unsize::CoerceUnsized",
@@ -318,12 +354,10 @@ lang! {
         upper_exp: "core::fmt::UpperExp",
     }
     types {
-        box_: "alloc::boxed::Box",
         option: "core::option::Option",
         result: "core::result::Result",
-        vec: "alloc::vec::Vec",
-        string: "alloc::string::String",
         arguments: "core::fmt::Arguments",
+        c_str: "core::ffi::c_str::CStr",
         range: "core::ops::range::Range",
         range_inclusive: "core::ops::range::RangeInclusive",
         range_from: "core::ops::range::RangeFrom",
@@ -334,5 +368,10 @@ lang! {
         phantom: "core::marker::PhantomData",
         unsafe_cell: "core::cell::UnsafeCell",
         control_flow: "core::ops::control_flow::ControlFlow",
+    }
+    of_alloc {
+        box_: "alloc::boxed::Box",
+        vec: "alloc::vec::Vec",
+        string: "alloc::string::String",
     }
 }

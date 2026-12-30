@@ -30,44 +30,6 @@ struct Spot {
 }
 
 impl Fx<'_> {
-    /// The parameters of fn `f`, called with the variables from `gv` on at the `(` where the cursor is.
-    #[cold]
-    pub(super) fn note_origins(&mut self, f: FnId, gv: u32) {
-        let g = self.g;
-        let fun = &g.fns[f];
-        // Of a fn that was found for a type that is known there are no variables.
-        if gv as usize + fun.np as usize > self.ltl.len() {
-            return;
-        }
-        for i in 0..fun.np as u32 {
-            let var = self.ltl[(gv + i) as usize];
-            // A parameter of the impl is one of the type that it is of.
-            let of_type = g
-                .adt(fun.self_ty)
-                .filter(|_| fun.home.is_own() && fun.self_ty != Ty::NONE)
-                .and_then(|a| {
-                    let Some(Tk::App(adt, from)) = g.itself(fun.self_ty) else {
-                        return None;
-                    };
-                    let at = g.list(from).iter().position(|t| *t == Ty::param(i))?;
-                    let _ = a;
-                    Some((adt.def(), at as u32))
-                });
-            let (owner, param) = of_type.unwrap_or((mkdef(d::FN, f.bits()), i));
-            self.room.origins.push(Origin { var, owner, param, tok: self.room.p });
-        }
-    }
-    /// The same for a struct or variant of type `adt`, whose name is before the cursor.
-    #[cold]
-    pub(super) fn note_origins_of_type(&mut self, adt: AdtId, from: u32, n: u32) {
-        for i in 0..n {
-            let var = self.ltl[(from + i) as usize];
-            self.room
-                .origins
-                .push(Origin { var, owner: adt.def(), param: i, tok: self.room.p - 1 });
-        }
-    }
-
     fn is_unsolved(&self, ty: Ty) -> bool {
         let ty = self.sh(ty);
         ty.is_local() && self.is_var(ty) && matches!(self.lk(ty), Lt::Var)

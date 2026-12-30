@@ -438,8 +438,7 @@ impl<C: Gen> Worker<'_, C> {
                 let l = g.tuple_of(ins.args);
                 let t = l[0];
                 match f {
-                    FCORO => fx.drop_coro(t),
-                    f if f > FCORO => fx.lent_shim(f.into(), t),
+                    f if f >= FCORO => fail(0, "derust can't compile this yet: async"),
                     FSPREAD => fx.spread(l),
                     f if f >= FSHIM => fx.shim(f == FONCE, l),
                     f => fx.with_meta(f.into(), t),
@@ -529,7 +528,7 @@ impl<C: Gen> Worker<'_, C> {
         let mut tried = false;
         if let Some(x) = inl.as_mut().filter(|_| !wide && !inline::busy(g, &b)) {
             // The same body with its small callees in it. It is for the pass only.
-            if let Some(k) = x.flat(ins.f, kept, false).filter(|k| !is_open(g, k, args)) {
+            if let Some(k) = x.flat(ins.f, kept).filter(|k| !is_open(g, k, args)) {
                 let mut own = ir::Own::default();
                 tried = true;
                 if let Some(b) = x.top(ins.f, &k.instance(g, args, &mut own)) {
@@ -559,7 +558,7 @@ fn body_for<'g>(g: &'g G, ins: Instance, fx: &mut Option<Fx<'g>>) -> (&'static i
     let b = match ins.f.get() {
         // A fn pointer to a method of an object: it may have no body.
         Callable::Fn(f) if g.fns[f].of_trait().is_some() && g.fn_virt(f.into(), ins.args) => {
-            return (wide_body(g, f.into(), None, fx.get_or_insert_with(|| Fx::new(g))), false);
+            return (wide_ir(g, f.into(), ins.args, true, fx.get_or_insert_with(|| Fx::new(g))), false);
         }
         Callable::Closure(c) => g.clo_ir(c, fx).expect("a closure that is called has IR"),
         Callable::Fn(f) if g.win.no == 0 && f >= g.base.fns && f < g.dfn0.peek() => {
@@ -576,10 +575,7 @@ fn body_for<'g>(g: &'g G, ins: Instance, fx: &mut Option<Fx<'g>>) -> (&'static i
     if !l.iter().any(|t| g.no_size(*t)) && !is_open(g, b, ins.args) {
         return (b, false);
     }
-    let w = wide_body(g, f.into(), Some(ins.args), fx.get_or_insert_with(|| Fx::new(g)));
-    if w.open.iter().any(|t| !g.no_size(g.subst(*t, l))) {
-        fail(0, "unsupported: a value that has a size, passed on where another has none");
-    }
+    let w = wide_body(g, f.into(), ins.args, fx.get_or_insert_with(|| Fx::new(g)));
     let wide = match ins.f.as_closure() {
         Some(c) => wide_closure(g, c, f, ins.args, fx),
         None => w,
@@ -594,7 +590,7 @@ fn wide_closure<'g>(g: &'g G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'g
     let CloIn::Fn(_, nth) = x.within.peek().get() else {
         unreachable!("a closure of a fn doesn't say which it is")
     };
-    let (wide, kept) = g.wide_clo(f, nth, fx);
+    let (wide, kept) = g.wide_clo(f, nth, args, fx);
     let y = g.clos[wide].clone();
     let captures = |c: &Clo| {
         let l = g.tuple_of(args);
@@ -677,44 +673,40 @@ pub fn is_open(g: &G, b: &ir::Kept, args: Ty) -> bool {
     }
 }
 
-/// The IR of generic fn `f` for instances with arguments that have no size, see `Fx::wide`. Without `args`: that of a
-/// trait's fn, called through a vtable.
+/// The IR of generic fn `f` for `args`, of which some have no size, see `Fx::made_for`.
 #[cold]
 #[inline(never)]
-pub fn wide_body<'g>(g: &'g G, f: FnId, args: Option<Ty>, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
+pub fn wide_body<'g>(g: &'g G, f: FnId, args: Ty, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
     // Where a generic body passes on an associated type, the argument is only known now.
-    if let Some(args) = args {
-        for (i, t) in g.tuple_of(args).iter().enumerate() {
-            if g.no_size(*t) && (i > 63 || fx.relaxed_of(f) >> i & 1 == 0) {
-                fail(0, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(*t),));
-            }
+    for (i, t) in g.tuple_of(args).iter().enumerate() {
+        if g.no_size(*t) && (i > 63 || fx.relaxed_of(f) >> i & 1 == 0) {
+            fail(0, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(*t),));
         }
     }
-    wide_ir(g, f, args.is_none(), fx)
+    wide_ir(g, f, args, false, fx)
 }
 
-/// The same, when the arguments need no look.
-pub fn wide_ir<'g>(g: &'g G, f: FnId, thunk: bool, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
+/// The same, when the arguments need no look. `thunk`: of a trait's fn, called through a vtable.
+pub fn wide_ir<'g>(g: &'g G, f: FnId, args: Ty, thunk: bool, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
     let slot = g
         .wbodies
         .lock()
         .unwrap()
-        .entry(f.bits() | (thunk as u32) << 31)
+        .entry((f.bits() | (thunk as u32) << 31, args))
         .or_default()
         .clone();
     if let (None, Some(owner)) = (slot.now(), g.other_owner(f)) {
-        return image::at_home(|| fx::with_kept(owner, true, |fx| wide_ir(owner, f, thunk, fx)));
+        return image::at_home(|| fx::with_kept(owner, true, |fx| wide_ir(owner, f, args, thunk, fx)));
     }
     filled(
         g,
         f,
         slot.get(false, || {
-            if !thunk {
-                if let Some(k) = g.old_ir(pre::WIDEIR, f.bits()) {
-                    return k;
-                }
-            }
-            let form = if thunk { BodyForm::Thunk } else { BodyForm::Wide };
+            let form = if thunk {
+                BodyForm::Thunk(args)
+            } else {
+                BodyForm::Wide(args)
+            };
             unless_error(read_as_there(g, f, fx, form), fx)
         }),
     )
@@ -811,25 +803,25 @@ impl G {
     /// before, and its IR. Both may be of an image.
     #[cold]
     #[inline(never)]
-    fn wide_clo<'g>(&'g self, f: FnId, n: u32, fx: &mut Option<fx::Fx<'g>>) -> (CloId, &'static ir::Kept) {
+    fn wide_clo<'g>(&'g self, f: FnId, n: u32, args: Ty, fx: &mut Option<fx::Fx<'g>>) -> (CloId, &'static ir::Kept) {
         let g: &G = self;
-        let now = || g.wclos.lock().unwrap().get(&(f, n)).copied();
-        if let Some(c) = now().or_else(|| g.made([pre::WCLO, f.bits(), n, 0]).map(CloId::at)) {
+        let now = || g.wclos.lock().unwrap().get(&(f, n, args)).copied();
+        if let Some(c) = now() {
             if let Some(k) = g.clo_kept(c).or_else(|| g.old_ir(pre::CLOIR, c.bits())) {
                 return (c, k);
             }
         }
         if let Some(owner) = g.other_owner(f) {
-            return image::at_home(|| owner.wide_clo(f, n, &mut None));
+            return image::at_home(|| owner.wide_clo(f, n, args, &mut None));
         }
         // That of the image is not right for this program.
-        let slot = g.wbodies.lock().unwrap().entry(f.bits() | 3 << 30).or_default().clone();
+        let slot = g.wbodies.lock().unwrap().entry((f.bits() | 3 << 30, args)).or_default().clone();
         filled(
             g,
             f,
             slot.get(false, || {
                 let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
-                unless_error(read_as_there(g, f, fx, BodyForm::Wide), fx)
+                unless_error(read_as_there(g, f, fx, BodyForm::Wide(args)), fx)
             }),
         );
         let c = now().unwrap();
@@ -888,7 +880,13 @@ impl G {
         dep_body(g, own, fx);
         // The body may have been there without being read.
         if self.clo_kept(c).is_none() {
-            let slot = g.wbodies.lock().unwrap().entry(own.bits() | 1 << 30).or_default().clone();
+            let slot = g
+                .wbodies
+                .lock()
+                .unwrap()
+                .entry((own.bits() | 1 << 30, Ty::NONE))
+                .or_default()
+                .clone();
             filled(g, own, slot.get(false, || unless_error(read_as_there(g, own, fx, BodyForm::Again), fx)));
         }
         self.clo_kept(c)

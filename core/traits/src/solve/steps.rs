@@ -64,6 +64,43 @@ impl<I: Items> Asker<'_, I> {
         self.wants_first = false;
         Outcome { verdict, choice: self.first }
     }
+    /// The goals that an open goal comes to, if an impl was `chosen` for it and nothing else can prove it: what that
+    /// demands, and the impls that alone can prove this, and so on. In rustc they are goals of the body by themselves.
+    /// Those that name types which only the impl knows are left out.
+    pub(crate) fn demands_behind(&mut self, goal: Term, env: EnvId, chosen: Choice) -> Vec<Term> {
+        let known = self.variables() as u32;
+        let mut found = self.trying(|a| {
+            let mut found = vec![];
+            a.look_behind(Pending::new(goal, env), chosen, &mut found);
+            found
+        });
+        let mut named = vec![];
+        found.retain(|&goal| {
+            named.clear();
+            self.unbound(goal, &mut named);
+            named.iter().all(|variable| *variable < known)
+        });
+        found
+    }
+    fn look_behind(&mut self, p: Pending, chosen: Choice, found: &mut Vec<Term>) {
+        /// As many levels as an impl for a type within others can sensibly need.
+        const DEEPEST: u16 = 16;
+        let Choice::Is(Source::Impl(id)) = chosen else {
+            let goal = self.resolve(p.goal);
+            found.push(goal);
+            return;
+        };
+        let mut demands = vec![];
+        if p.depth == DEEPEST || self.confirm_impl(id, p.goal, &p, &mut demands).is_none() {
+            return;
+        }
+        for demand in demands {
+            let outcome = self.try_goal(demand.clone(), Choice::Undecided);
+            if outcome.verdict == Verdict::Maybe {
+                self.look_behind(demand, outcome.choice, found)
+            }
+        }
+    }
     /// The verdict on one goal; nothing of it stays.
     pub fn probe(&mut self, p: Pending) -> Verdict {
         self.for_the_verdict(|a| a.trying(|a| a.work_on_one(p).0))
@@ -286,7 +323,7 @@ impl<I: Items> Asker<'_, I> {
                 }
             }
             Kind::DynCompatible(id) => {
-                if self.items.trait_(id).is_none_or(|t| t.is_dyn_compatible) {
+                if self.items.allows_objects(id) {
                     Step::Done
                 } else {
                     Step::No

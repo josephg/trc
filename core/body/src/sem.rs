@@ -151,16 +151,20 @@ impl<W: Door> Check<'_, '_, W> {
             || self.sol.ty.is_float(ty)
             || matches!(self.sol.ty.kind(ty), TyKind::Bool | TyKind::Char)
     }
+    /// Two of these are compared without a call, as rustc has it.
+    fn compares_directly(&self, ty: Ty) -> bool {
+        self.is_scalar(ty) || matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. } | TyKind::FnPtr(..) | TyKind::FnDef(..))
+    }
     fn may_be_built_in(&self, op: BinOp, ty: Ty) -> bool {
         self.sol.ty.is_int(ty) || self.is_scalar(ty) && self.built_in(op, ty, ty)
     }
     /// Are the operator and both types those that need no call?
-    fn built_in(&self, op: BinOp, lhs: Ty, rhs: Ty) -> bool {
+    pub fn built_in(&self, op: BinOp, lhs: Ty, rhs: Ty) -> bool {
         let both = |is: &dyn Fn(Ty) -> bool| is(lhs) && is(rhs);
         let bool = |ty: Ty| self.sol.ty.kind(ty) == TyKind::Bool;
         match op {
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => both(&|ty| self.sol.ty.is_int(ty)) || both(&bool),
-            _ if compares(op) => both(&|ty| self.is_scalar(ty)),
+            _ if compares(op) => both(&|ty| self.compares_directly(ty)),
             BinOp::Shl | BinOp::Shr => both(&|ty| self.sol.ty.is_int(ty)),
             _ => both(&|ty| self.sol.ty.is_int(ty)) || both(&|ty| self.sol.ty.is_float(ty)),
         }
@@ -258,8 +262,8 @@ impl<W: Door> Check<'_, '_, W> {
                     (self.sol.ty.error(), Const::Empty)
                 }
                 Literal::CStr => {
-                    self.error(Missing::CStringLiteral, self.at);
-                    (self.sol.ty.error(), Const::Empty)
+                    let of = self.sol.ty.make(TyKind::Adt(self.sol.lang.c_str, Tys::NONE));
+                    (self.sol.ty.make_ref(false, of), Const::Str(tok.sym))
                 }
                 Literal::Str(_) => (plain.str_ref, Const::Str(tok.sym)),
                 Literal::Char(c) => (plain.char, Const::Int(c.into())),
@@ -603,9 +607,11 @@ impl<W: Door> Check<'_, '_, W> {
                 self.sol.ty.try_unify(out, left);
             }
         }
-        if (self.sol.ty.open_var(lhs).is_some() || self.is_scalar(lhs))
-            && (self.sol.ty.open_var(rhs).is_some() || self.is_scalar(rhs))
-        {
+        let may_be = |ty: Ty| {
+            let is_open = self.sol.ty.open_var(ty).is_some();
+            is_open || self.is_scalar(ty) || compares(b.op) && self.compares_directly(ty)
+        };
+        if may_be(lhs) && may_be(rhs) {
             // BACK: a call or built in, of types not yet known.
             if let Some(call) = call {
                 self.s
@@ -876,7 +882,8 @@ impl<W: Door> Check<'_, '_, W> {
                 TyKind::Adt(adt, args) if !self.sol.adt(adt).is_enum => {
                     let fields = &self.sol.adt(adt).variants[0].fields;
                     // What is not visible here is passed over.
-                    let is_it = |f: &Field| f.name == name.sym && self.sol.door.is_visible(f.within);
+                    let from = self.s.tape.scope_of(name.mark);
+                    let is_it = |f: &Field| f.name == name.sym && self.sol.door.is_visible_from(from, f.within);
                     fields.iter().position(is_it).map(|n| {
                         let ty = self.sol.inst(fields[n].ty.erased, args);
                         (n as u32, ty)
@@ -911,6 +918,82 @@ impl<W: Door> Check<'_, '_, W> {
         self.error(code, at);
         self.error_val()
     }
+    /// The arguments of `offset_of!`: a type, then fields and variants of enums with `.` between them.
+    pub fn offset_of(&mut self, close: u32) -> Val {
+        let of = self.read_ty();
+        self.expect(Kind::Comma);
+        let (mut ty, mut variant) = (of, None);
+        let mut way = Vec::new();
+        while self.at < close {
+            let (name, at) = (self.tok(), self.at);
+            self.next();
+            match name.kind {
+                // What a macro got comes in brackets of its own.
+                Kind::Dot | Kind::OpenNone | Kind::CloseNone | Kind::Comma => continue,
+                // `0.1` is one token.
+                Kind::Float | Kind::Int => {
+                    for index in self.sol.door.text(name.sym).split('.') {
+                        let index = index.parse().ok();
+                        match self.part_of(ty, &mut variant, at, |n, _| Some(n) == index) {
+                            Some(part) => {
+                                ty = part.1;
+                                way.extend(part.0)
+                            }
+                            None => return self.error_val(),
+                        }
+                    }
+                }
+                _ => match self.part_of(ty, &mut variant, at, |_, of| of == name.sym) {
+                    Some(part) => {
+                        ty = part.1;
+                        way.extend(part.0)
+                    }
+                    None => return self.error_val(),
+                },
+            }
+        }
+        let usize_ty = self.sol.ty.int(crate::types::IntTy::Usize);
+        let offset = self.constant(usize_ty, Const::Offset { of, way });
+        self.val(usize_ty, Is::Op(offset))
+    }
+    /// The part of a value of type `ty` that `is` picks by number and name: a field and its type, or first of all a
+    /// `variant`, for the field behind it.
+    fn part_of(
+        &mut self,
+        ty: Ty,
+        variant: &mut Option<u32>,
+        at: u32,
+        is: impl Fn(u32, Symbol) -> bool,
+    ) -> Option<(Option<(u32, u32)>, Ty)> {
+        let ty = self.settle_if_open(ty);
+        let found = match self.sol.ty.kind(ty) {
+            TyKind::Error => return None,
+            TyKind::Adt(adt, args) => {
+                let item = self.sol.adt(adt);
+                if item.is_enum && variant.is_none() {
+                    let n = item.variants.iter().position(|v| is(u32::MAX, v.name));
+                    *variant = n.map(|n| n as u32);
+                    n.map(|_| (None, ty))
+                } else {
+                    let of = variant.take().unwrap_or(0);
+                    let fields = &item.variants[of as usize].fields;
+                    let is_it = |f: &(usize, &Field)| is(f.0 as u32, f.1.name) && self.sol.door.is_visible(f.1.within);
+                    let found = fields.iter().enumerate().find(is_it);
+                    found.map(|(n, field)| (Some((of, n as u32)), self.sol.inst(field.ty.erased, args)))
+                }
+            }
+            TyKind::Tuple(tys) => {
+                let n = (0..tys.len).find(|n| is(*n, Symbol(0)));
+                n.map(|n| (Some((0, n)), self.sol.ty.item(tys, n)))
+            }
+            _ => None,
+        };
+        if found.is_none() {
+            self.error(Wrong::NoFieldOfType, at)
+        }
+        found
+    }
+
     fn auto_deref(&mut self, val: Val, fact: Option<ExprFact>, hold: Option<ScopeNo>) -> Option<Val> {
         // A raw pointer is never followed unasked.
         if matches!(self.sol.ty.kind(val.ty), TyKind::Ptr { .. }) {
@@ -1117,7 +1200,17 @@ impl<W: Door> Check<'_, '_, W> {
                 let first = self.sol.s.fresh.len();
                 let wants = self.sol.inst_all(&func.params[skip..], told);
                 self.sol.s.fresh.truncate(first);
-                wants
+                // rustc forgets what makes no sense, as `(dyn Send, ())` for the argument of
+                // `fn f<T>(_: (T, ())) -> Box<T>`.
+                let makes_no_sense = |n| {
+                    let (want, param) = (self.sol.ty.item(wants, n), self.sol.ty.item(params, n));
+                    want != param && self.sol.is_ill_formed(want)
+                };
+                if (0..wants.len).any(makes_no_sense) {
+                    params
+                } else {
+                    wants
+                }
             }
             None => params,
         };
@@ -1210,9 +1303,6 @@ impl<W: Door> Check<'_, '_, W> {
     fn call_pointer(&mut self, val: Val, tys: Tys, first: u32) -> Call {
         let of = self.sol.ty.shallow(val.ty);
         let variadic = matches!(self.sol.ty.a.terms.kind(of), TermKind::FnPointer(header, _) if header.variadic);
-        if variadic {
-            self.error(Missing::VariadicPointer, first)
-        }
         if matches!(self.sol.ty.a.terms.kind(of), TermKind::FnPointer(header, _) if !header.safe) {
             self.need_unsafe(first)
         }
@@ -1308,15 +1398,29 @@ impl<W: Door> Check<'_, '_, W> {
         if self.sol.ty.has_error(ty) {
             return None;
         }
-        // rustc: `METHOD_CALL_ON_DIVERGING_INFER_VAR`.
-        if self.sol.ty.is_open(ty) && self.sol.comes_of_never(ty) {
-            self.sol.ty.unify(ty, self.sol.ty.plain.never);
-            ty = self.sol.ty.plain.never
+        // rustc: `METHOD_CALL_ON_DIVERGING_INFER_VAR`, for the type where the search for the method would end.
+        let mut end = ty;
+        while let TyKind::Ref { to, .. } = self.sol.ty.kind(end) {
+            end = to
+        }
+        if self.sol.ty.is_open(end) && self.sol.comes_of_never(end) {
+            self.sol.ty.unify(end, self.sol.ty.plain.never);
+            ty = self.sol.ty.resolve(ty)
         }
         let first = recv.first;
         let scope = self.scope_id();
         let edition = self.sol.door.edition_at(name.at);
-        let found = match self.sol.method(ty, name.sym, scope, edition) {
+        let mut found = self.sol.method(ty, name.sym, scope, edition);
+        // In the body that says what is behind an opaque type an impl may tell it.
+        if matches!(found, Err(NoMethod::None)) && !self.sol.ty.a.hidden.is_empty() {
+            let open = self.sol.with_opened(ty, false);
+            if open != ty && !self.sol.ty.is_open(open) {
+                self.sol.s.fresh.clear();
+                ty = open;
+                found = self.sol.method(ty, name.sym, scope, edition);
+            }
+        }
+        let found = match found {
             Ok(found) => found,
             Err(why) => {
                 self.sol.s.fresh.clear();
@@ -1388,6 +1492,9 @@ impl<W: Door> Check<'_, '_, W> {
     }
     pub fn arg_fit(&mut self, call: &mut Call, n: u32, val: Val) -> Val {
         if n >= call.params.len {
+            if call.variadic {
+                self.s.variadic.push((val.ty, self.s.tape.tok(val.first).at))
+            }
             return val;
         }
         let before = self.s.errors.len();
@@ -1416,12 +1523,7 @@ impl<W: Door> Check<'_, '_, W> {
                 && matches!(call.to, To::Callee(n)
                     if matches!(self.s.out.callees[n.index()], Callee::Closure { .. } | Callee::Value))
                 || matches!(call.to, To::Callee(n) if matches!(self.s.out.callees[n.index()], Callee::Value));
-            let takes_consts = matches!(call.to, To::Callee(n)
-                if matches!(self.s.out.callees[n.index()], Callee::Fn { id, .. }
-                    if self.sol.func(id).takes_consts_as_args));
-            if takes_consts {
-                self.error(Missing::ConstantAsArgument, call.first)
-            } else if is_closure {
+            if is_closure {
                 self.error(Wrong::ClosureArgCount, call.first)
             } else {
                 self.error(Wrong::ArgCount, call.first)
@@ -1564,6 +1666,14 @@ impl<W: Door> Check<'_, '_, W> {
                 .iter()
                 .any(|v| v.is_numbered && v.shape != Shape::Unit)
         {
+            // Of a variant with a name the number is a constant, whatever that enum is.
+            if let Is::Op(op) = val.is
+                && let View::Const(of) = op.view()
+                && matches!(&self.s.out.consts[of.index()].1, Const::Tree { parts, .. } if parts.is_empty())
+            {
+                let op = self.constant(to, Const::Cast(of));
+                return Val { ty: to, is: Is::Op(op), ..val };
+            }
             // The number of the variant. The enum itself is used up, if it is not `Copy`.
             let val = if self.sol.is_copy(from) == Tri::Yes {
                 val

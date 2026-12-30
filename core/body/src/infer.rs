@@ -137,6 +137,16 @@ impl<'w, W: Items> Infer<'w, W> {
         self.a.resolve(ty)
     }
 
+    /// With these types in the place of the opaque ones that they are behind.
+    pub fn with_hidden(&mut self, ty: Ty, hidden: &[(Ty, Ty)]) -> Ty {
+        if hidden.is_empty() || !self.a.terms.has(ty, Flags::OPAQUE) {
+            return ty;
+        }
+        self.a
+            .terms
+            .map(ty, &mut |_, part, _| hidden.iter().find(|(opaque, _)| *opaque == part).map(|(_, ty)| *ty))
+    }
+
     pub fn list(&self, tys: Tys) -> &[Ty] {
         match tys.at {
             TysAt::List(at) => &self.lists[at as usize..][..tys.len as usize],
@@ -364,7 +374,8 @@ impl<'w, W: Items> Infer<'w, W> {
             return true;
         }
         // Two types that are known, and not the same, are not made so by a trial.
-        if !self.a.terms.has(a, Flags::VAR.or(Flags::ERROR)) && !self.a.terms.has(b, Flags::VAR.or(Flags::ERROR)) {
+        let is_known = |ty| !self.a.terms.has(ty, Flags::VAR.or(Flags::ERROR));
+        if is_known(a) && is_known(b) && self.a.hidden.is_empty() {
             return false;
         }
         self.a.trying_to(|asker| asker.unify(a, b))

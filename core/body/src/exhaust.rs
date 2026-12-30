@@ -4,10 +4,10 @@ use crate::check::Check;
 use crate::code::Proj;
 use crate::door::Door;
 use crate::emit::{Is, Val};
-use crate::items::AdtId;
-use crate::pat::{Lit, Pat, PatField, PatId, PatList, PatNode};
+use crate::items::{AdtId, ConstId, Value};
+use crate::pat::{End, Lit, Pat, PatField, PatId, PatList, PatNode};
 use crate::solve::Within;
-use crate::types::{IntTy, Ty, TyKind};
+use crate::types::{IntTy, Ty, TyKind, Tys};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
@@ -26,6 +26,16 @@ enum P {
 }
 
 impl P {
+    fn of_value(value: Value) -> P {
+        let all = |list: Vec<Value>| list.into_iter().map(P::of_value).collect();
+        match value {
+            Value::Number(n) => P::Range(n, n),
+            Value::One(parts) => P::One(all(parts)),
+            Value::Variant(n, parts) => P::Variant(n, all(parts)),
+            Value::Elements(list) => P::Slice(all(list), Vec::new(), false),
+            Value::Other => P::Other,
+        }
+    }
     /// Whatever is chosen where it has a choice, the others do not fit then.
     fn is_apart(&self) -> bool {
         match self {
@@ -90,7 +100,7 @@ impl<W: Door> Check<'_, '_, W> {
         let is_there = is_there || pats.is_empty();
         // Nearly always each arm takes a variant whole, or all: then no type is looked at.
         let mut taken = Vec::new();
-        let is_open = matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_open);
+        let is_open = matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.is_open_adt(adt));
         if self.variants_taken(pats, &mut taken) || !is_open && !taken.is_empty() && !taken.contains(&false) {
             return true;
         }
@@ -124,14 +134,18 @@ impl<W: Door> Check<'_, '_, W> {
         self.lower(n).is_apart()
     }
 
-    /// Does it name a constant? One of a number only fits this number, but it is not looked up here either.
-    pub fn has_named_value(&self, n: PatId) -> bool {
+    /// Does it name a constant whose value nobody can tell?
+    pub fn has_unknown_value(&self, n: PatId) -> bool {
+        let is_unknown = |id, args| self.value_of(id, args).is_none();
         match self.s.pats[n].pat {
-            Pat::Const(..) => true,
-            Pat::Bind { sub, .. } => sub.is_some_and(|sub| self.has_named_value(sub)),
-            Pat::Ref { sub, .. } => self.has_named_value(sub),
+            Pat::Const(id, args) => is_unknown(id, args),
+            Pat::Range { from, to, .. } => [from, to]
+                .iter()
+                .any(|end| matches!(end, Some(End::Const(id, args)) if is_unknown(*id, *args))),
+            Pat::Bind { sub, .. } => sub.is_some_and(|sub| self.has_unknown_value(sub)),
+            Pat::Ref { sub, .. } => self.has_unknown_value(sub),
             Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } | Pat::Or { subs, .. } => {
-                self.s.pats.list(subs).iter().any(|sub| self.has_named_value(*sub))
+                self.s.pats.list(subs).iter().any(|sub| self.has_unknown_value(*sub))
             }
             _ => false,
         }
@@ -189,6 +203,20 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
+    pub fn value_of(&self, id: ConstId, args: Tys) -> Option<Value> {
+        let args: Vec<Ty> = self.sol.ty.list(args).iter().map(|ty| self.sol.ty.shallow(*ty)).collect();
+        self.sol.door.value(id, &args)
+    }
+    fn number_of_end(&self, end: End, ty: Ty) -> Option<i128> {
+        match end {
+            End::Lit(lit) => Some(self.number(lit, ty)),
+            End::Float { .. } => None,
+            End::Const(id, args) => match self.value_of(id, args) {
+                Some(Value::Number(n)) => Some(n),
+                _ => None,
+            },
+        }
+    }
     fn lower(&self, n: PatId) -> P {
         let PatNode { pat, ty, derefs, .. } = self.s.pats[n];
         let all = |list: &[PatId]| -> Vec<P> { list.iter().map(|s| self.lower(*s)).collect() };
@@ -201,14 +229,17 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Pat::Range { from, to, closed } => {
                 let (low, high) = self.ends(ty);
-                let last = match to.map(|l| self.number(l, ty)) {
-                    Some(to) if !closed => to.checked_sub(1),
-                    to => Some(to.unwrap_or(high)),
+                let number = |end| self.number_of_end(end, ty);
+                let (Some(from), Some(last)) = (from.map_or(Some(low), number), to.map_or(Some(high), number)) else {
+                    return P::Other;
                 };
+                let is_open = to.is_some() && !closed;
                 // Nothing is below the least number.
-                last.map_or(P::Other, |last| P::Range(from.map_or(low, |l| self.number(l, ty)), last))
+                let last = if is_open { last.checked_sub(1) } else { Some(last) };
+                last.map_or(P::Other, |last| P::Range(from, last))
             }
-            Pat::Str(_) | Pat::Const(..) | Pat::Bytes(_) | Pat::Float(..) => P::Other,
+            Pat::Const(id, args) => self.value_of(id, args).map_or(P::Other, P::of_value),
+            Pat::Str(_) | Pat::Bytes(_) | Pat::Float(..) => P::Other,
             Pat::Ref { sub, .. } => P::One(vec![self.lower(sub)]),
             Pat::Or { subs, .. } => P::Or(all(&self.subs(subs))),
             Pat::Tuple { subs } | Pat::Ctor { subs, .. } => {
@@ -284,10 +315,11 @@ impl<W: Door> Check<'_, '_, W> {
         let is_seen: Vec<bool> = match self.sol.ty.kind(ty) {
             TyKind::Adt(adt, _) => {
                 let variant = &self.sol.adt(adt).variants[variant as usize];
+                let is_open = self.sol.door.is_open(variant.is_open);
                 variant
                     .fields
                     .iter()
-                    .map(|f| !variant.is_open && self.sol.door.is_visible(f.within))
+                    .map(|f| !is_open && self.sol.door.is_visible(f.within))
                     .collect()
             }
             _ => Vec::new(),
@@ -384,7 +416,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         // Those that may come.
-        if self.sol.adt(adt).is_open && !self.covers(wild.clone(), rest.to_vec(), depth + 1) {
+        if self.sol.is_open_adt(adt) && !self.covers(wild.clone(), rest.to_vec(), depth + 1) {
             return false;
         }
         for n in 0..self.sol.adt(adt).variants.len() as u32 {

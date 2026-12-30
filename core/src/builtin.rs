@@ -296,6 +296,8 @@ pub mod intr {
     pub const UB: u8 = 56;
     pub const VARIANTS: u8 = 57;
     pub const HIDE: u8 = 58;
+    /// `intrinsics_::assembly`: what `asm!` is for the reader.
+    pub const ASM: u8 = 66;
     /// `Location::caller`
     pub const CALLER: u8 = 245;
     /// `intrinsics_::locate`, which the linker makes

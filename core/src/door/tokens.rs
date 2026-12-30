@@ -179,7 +179,7 @@ impl Marks {
             return *mark;
         }
         let outer = self.of(g, g.ctx(context.0), expansions, defined_at);
-        expansions.push(Expansion { outer, defined_at: defined_at(context) });
+        expansions.push(Expansion { outer, defined_at: defined_at(context), scope: g.scope_of_macro(context) });
         let mark = Mark(expansions.len() as u32);
         self.0.insert(context, mark);
         mark
@@ -197,20 +197,43 @@ impl G {
         let is_one = self.tok(q).kind() == k::HASH && self.tok(open).kind() == k::LB;
         is_one.then(|| open + self.tok(open).payload() + 1)
     }
+    /// Behind all attributes that stand at `q`.
+    pub fn behind_attributes(&self, mut q: u32) -> u32 {
+        while let Some(behind) = self.behind_attribute(q) {
+            q = behind;
+        }
+        q
+    }
     /// Does the attribute at `q` say nothing but which lints count, or something for other tools? All others, `cfg`
     /// above all, may change what the body does or be wrong at this place.
     pub fn is_for_lints(&self, q: u32) -> bool {
-        let open = if self.tok(q + 1).kind() == k::BANG {
-            q + 2
-        } else {
-            q + 1
-        };
-        let name = self.tok(open + 1);
-        name.kind() == k::IDENT
-            && matches!(
-                self.name(name.payload()),
-                "allow" | "warn" | "deny" | "expect" | "forbid" | "rustfmt" | "clippy"
-            )
+        let is_inner = self.tok(q + 1).kind() == k::BANG;
+        self.is_name_for_lints(if is_inner { q + 3 } else { q + 2 })
+    }
+    /// The same for the name of the attribute at `q`.
+    fn is_name_for_lints(&self, q: u32) -> bool {
+        if self.tok(q).kind() != k::IDENT {
+            return false;
+        }
+        match self.name(self.tok(q).payload()) {
+            "allow" | "warn" | "deny" | "expect" | "forbid" | "rustfmt" | "clippy" => true,
+            "inline" | "cold" | "optimize" => true,
+            // `Asked::flags_of_closure` looks for it.
+            "rustc_inherit_overflow_checks" => true,
+            // Whether its condition holds makes no difference if all behind it are such.
+            "cfg_attr" => {
+                let end = q + 1 + self.tok(q + 1).payload();
+                let mut at = q + 2;
+                while at < end {
+                    if self.tok(at) == k::COMMA && at + 1 < end && !self.is_name_for_lints(at + 1) {
+                        return false;
+                    }
+                    at = self.behind_tree(at);
+                }
+                true
+            }
+            _ => false,
+        }
     }
     /// Is the attribute at `q` a `cfg`?
     pub fn is_cfg(&self, q: u32) -> bool {
@@ -273,8 +296,11 @@ impl G {
         let (mut q, end) = (sig + 1, sig + self.tok(sig).payload());
         let mut list = vec![];
         while q < end {
-            if let Some(behind) = self.behind_attribute(q) {
-                q = behind;
+            if self.tok(q) == k::HASH {
+                q = match crate::itemattrs::cut_out(self, q, end) {
+                    Some(behind) => behind,
+                    None => self.behind_attribute(q)?,
+                };
                 continue;
             }
             let mut at_self = q;

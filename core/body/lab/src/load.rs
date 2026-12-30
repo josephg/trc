@@ -441,6 +441,7 @@ fn fill(
             AdtId(d.0),
             Adt {
                 is_open: false,
+                is_non_exhaustive: false,
                 name: symbols.intern(&words[2]),
                 generics: Generics { consts, ..generics(g[0], g[1], 0) },
                 is_enum: words[3] == "e",
@@ -488,7 +489,7 @@ fn fill(
             variadic: header.variadic,
             is_async: false,
             is_promotable: raw.promotable.contains(&ItemNumber(id.0)),
-            takes_consts_as_args: false,
+            consts_as_args: Box::default(),
             is_unsafe: false,
             has_features: false,
             was_safe: false,

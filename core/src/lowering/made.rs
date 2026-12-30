@@ -1,0 +1,549 @@
+//! Bodies that nobody has written: those of `#[derive(..)]`, constructors as fns, the four fns of the allocator, and
+//! what a program begins with. Each is a text in Rust, which goes the same way as all others.
+use super::*;
+use crate::attr::{PACKED, UNION};
+use crate::door::tokens;
+use crate::glob::BENCH;
+use derust_body::items as bi;
+use derust_body::token::{self as body, Kind, Symbols, Text, Tok, NO_MARK};
+use std::fmt::Write;
+
+/// Within such a text, core.
+pub(super) const CORE: &str = "__core";
+
+pub struct Made {
+    /// The names of its parameters.
+    pub params: Vec<String>,
+    pub text: String,
+    /// What names mean that nothing in the program is called.
+    pub names: Vec<(String, bi::Def)>,
+}
+impl Made {
+    /// A body for so many parameters that ends in a panic with this text.
+    pub fn panics(params: usize, says: &str) -> Made {
+        Made {
+            params: vec!["_".into(); params],
+            text: format!("{{ {CORE}::panicking::panic({says:?}) }}"),
+            names: vec![],
+        }
+    }
+    /// As the reader wants it, all at token `at`.
+    pub fn tokens(&self, g: &G, at: u32, to: &mut Text) {
+        *to = Text::default();
+        for param in &self.params {
+            cut(g, at, param, &mut to.params);
+            to.params.push(body::END);
+        }
+        cut(g, at, &self.text, &mut to.toks);
+    }
+}
+/// Cuts `text` into tokens of today's names and literals.
+pub(super) fn cut(g: &G, at: u32, text: &str, to: &mut Vec<Tok>) {
+    let mut symbols = Symbols::default();
+    let mut toks = vec![];
+    body::lex(text, 0, &mut symbols, &mut toks).unwrap_or_else(|(_, why)| panic!("{why} in a made text: {text}"));
+    to.extend(toks.into_iter().map(|tok| {
+        let spelling = symbols.text(tok.sym);
+        let sym = match tok.kind {
+            Kind::Int => tokens::number(spelling.parse().expect("made texts have small numbers")),
+            Kind::Str => match symbols.literal(tok.sym) {
+                Literal::Str(is) => tokens::literal(tok_of_text(g, is)),
+                _ => unreachable!("it was cut as a text"),
+            },
+            _ if spelling == CORE => tokens::name(g.crates[0].dollar),
+            _ if spelling.starts_with(|c: char| c == '_' || c.is_alphabetic()) => {
+                tokens::name(g.syms.find(spelling).or_else(|| g.new_name(spelling)).expect("it is a name"))
+            }
+            _ => tok.sym,
+        };
+        Tok { kind: tok.kind, mark: NO_MARK, at, sym }
+    }));
+}
+fn tok_of_text(g: &G, text: &str) -> u32 {
+    tok(k::STR, g.new_str(text.as_bytes()))
+}
+
+/// A struct, or a variant of an enum, as `Self { a: x, .. }`.
+struct Shape<'g> {
+    path: String,
+    name: &'g str,
+    is_named: bool,
+    fields: Vec<String>,
+}
+impl Shape<'_> {
+    /// Its fields as the variables `{by}0`, `{by}1` ..
+    fn pattern(&self, by: &str) -> String {
+        self.with(|n, _| format!("{by}{n}"))
+    }
+    fn with(&self, value: impl Fn(usize, &str) -> String) -> String {
+        let fields: Vec<String> = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(n, name)| format!("{name}: {}", value(n, name)))
+            .collect();
+        format!("{} {{ {} }}", self.path, fields.join(", "))
+    }
+}
+
+/// Something that is called, as the first type parameter, and what it takes as those behind.
+struct Callee {
+    /// Its type: the parameter, or a box with that in it.
+    is: Ty,
+    of: Vec<Ty>,
+    takes: Vec<Ty>,
+    bounds: Vec<Bound>,
+}
+impl Callee {
+    fn new(g: &G, t: Ty, takes: Ty) -> Callee {
+        // The reader has to know of a box, as a call by value leaves its memory to free.
+        let (is, t) = match g.itself(t) {
+            Some(Tk::App(a, l)) if g.is_box(t) => {
+                let mut args = g.list(l).to_vec();
+                args[0] = Ty::param(0);
+                (g.intern_app(a, &args), g.boxed(t))
+            }
+            _ => (Ty::param(0), t),
+        };
+        let mut of = vec![t];
+        of.extend(g.tuple_of(takes));
+        let takes = (1..of.len() as u32).map(Ty::param).collect();
+        Callee { is, of, takes, bounds: vec![] }
+    }
+    /// What leads from it to what is in the box: a box itself would only be called by the impl that comes here again.
+    fn star(&self) -> &'static str {
+        if self.is.is_param() {
+            ""
+        } else {
+            "*"
+        }
+    }
+    /// What it takes, as one type: an empty list of arguments is another one than `()`.
+    fn tuple(&self, g: &G) -> Ty {
+        if self.takes.is_empty() {
+            t::UNIT
+        } else {
+            g.intern_tuple(&self.takes)
+        }
+    }
+    /// It is called by this method of the `Fn` traits. What it gives then. One that can be called again is, also where
+    /// it is called by value, and is dropped like all else.
+    fn meets(&mut self, g: &G, by: CallBy) -> Ty {
+        let own = g.callable(self.of[0]).map(|called| called.0);
+        let by = own.filter(|_| by == CallBy::FnOnce).unwrap_or(by);
+        let args = g.intern_tuple(&[Ty::param(0), self.tuple(g)]);
+        self.bounds.push(Bound { tr: by.trait_id().into(), args });
+        g.intern(Tk::Proj(OUTPUT, args))
+    }
+}
+
+impl Fx<'_> {
+    /// The body of `FSHIM` or, if `once`, of `FONCE`, by which a callable value is called whose address is known: for
+    /// pointers to fns and tables of objects. `of`: its type; for one that has `Fn` by an impl of the program also
+    /// what it takes, as a tuple, and which of the traits is meant.
+    pub fn shim(&mut self, once: bool, of: &[Ty]) {
+        let g = self.g;
+        let t = of[0];
+        let (by, takes) = match of {
+            [_, takes, by] => (CallBy::of_tag(*by), *takes),
+            _ => match g.callable(t) {
+                Some((by, takes, _)) => (Some(by).filter(|_| !once), takes),
+                None => fail(0, format!("`{}` cannot be called", g.tyname(t))),
+            },
+        };
+        let mut callable = Callee::new(g, t, takes);
+        let mut params = vec![g.ptr_to(callable.is, MPTR)];
+        params.extend(&callable.takes);
+        let names: Vec<String> = (0..params.len()).map(|n| format!("a{n}")).collect();
+        let args = names[1..].join(", ");
+        let by = by.unwrap_or(CallBy::FnOnce);
+        let text = match by {
+            // A call would come back here.
+            _ if of.len() == 3 => {
+                let star = callable.star();
+                let (method, me) = match by {
+                    CallBy::Fn => ("Fn::call", format!("&*{star}a0")),
+                    CallBy::FnMut => ("FnMut::call_mut", format!("&mut *{star}a0")),
+                    CallBy::FnOnce => ("FnOnce::call_once", format!("{star}{CORE}::ptr::read(a0)")),
+                };
+                let comma = if params.len() > 1 { "," } else { "" };
+                format!("{{ unsafe {{ {CORE}::ops::{method}({me}, ({args}{comma})) }} }}")
+            }
+            CallBy::FnOnce => {
+                format!("{{ let mut f = unsafe {{ {CORE}::ptr::read(a0) }}; ({}f)({args}) }}", callable.star())
+            }
+            _ => format!("{{ unsafe {{ (*{}a0)({args}) }} }}", callable.star()),
+        };
+        let gives = callable.meets(g, by);
+        let made = Made { params: names, text, names: vec![] };
+        self.text_of_made(&params, gives, &made, (&callable.of, &callable.bounds))
+    }
+    /// The body of `FSPREAD`: a method of `Fn` and its kind for a callable value, whose arguments come in a tuple.
+    pub fn spread(&mut self, of: &[Ty]) {
+        let g = self.g;
+        let [t, takes, by] = *of else {
+            unreachable!("it has a type, what that takes, and a trait")
+        };
+        let by = CallBy::of_tag(by).unwrap_or(CallBy::FnOnce);
+        let mut callable = Callee::new(g, t, takes);
+        let me = match by {
+            CallBy::Fn => g.ptr_to(callable.is, REF),
+            CallBy::FnMut => g.ptr_to(callable.is, MUTREF),
+            CallBy::FnOnce => callable.is,
+        };
+        let args: Vec<String> = (0..callable.takes.len()).map(|n| format!("a1.{n}")).collect();
+        let gives = callable.meets(g, by);
+        let through = if by == CallBy::FnOnce { "" } else { "*" };
+        let made = Made {
+            params: vec!["mut a0".into(), "a1".into()],
+            text: format!("{{ ({}{through}a0)({}) }}", callable.star(), args.join(", ")),
+            names: vec![],
+        };
+        let takes = callable.tuple(g);
+        self.text_of_made(&[me, takes], gives, &made, (&callable.of, &callable.bounds))
+    }
+    /// The body of trait's fn `f` for whoever has the address of one that is called through a table.
+    pub fn thunk(&mut self, f: FnId, params: &[Ty], ret: Ty) {
+        let names: Vec<String> = (0..params.len()).map(|n| format!("a{n}")).collect();
+        let text = format!("{{ unsafe {{ __f({}) }} }}", names.join(", "));
+        let of = vec![("__f".into(), bi::Def::Fn(ids::FnId(f.bits())))];
+        self.text_of_made(params, ret, &Made { params: names, text, names: of }, (&[], &[]))
+    }
+}
+
+impl G {
+    /// The text of `f`, if nobody has written one.
+    pub fn made_body(&self, f: FnId) -> Option<Made> {
+        let fun = &self.fns[f];
+        let numbered = |count: usize| (0..count).map(|n| format!("a{n}")).collect::<Vec<_>>();
+        let params = numbered(self.list(fun.params).len());
+        let of_fn = |f: FnId| bi::Def::Fn(ids::FnId(f.bits()));
+        Some(match fun.code.get() {
+            FnCode::Constructor(x) => {
+                let shape = self.shape_of(x);
+                let text = format!("{{ {} }}", shape.with(|n, _| format!("a{n}")));
+                Made { params, text, names: vec![] }
+            }
+            FnCode::NoAlloc => Made { params, text: "{ }".into(), names: vec![] },
+            FnCode::Alloc(which) => self.made_alloc(which as usize, params),
+            FnCode::Start(_) => {
+                if !self.firsts.lock().unwrap().is_empty() {
+                    fail(fun.sig, "derust can't compile this yet: code that runs before `main`");
+                }
+                let mut names = vec![];
+                let mut text = "{ ".to_string();
+                let run = if self.testing.peek() {
+                    self.made_tests(&mut text, &mut names)
+                } else if self.procmac.peek() {
+                    self.made_macros(&mut text, &mut names)
+                } else {
+                    // `main` may be one of another crate.
+                    let start = self.start.peek().expect("this is it");
+                    let mut others = FnId::at(0).run(start.bits()).rev();
+                    others.find(|f| self.fns[*f].sig == fun.sig).expect("`main` has the same place")
+                };
+                let Some(start) = self.real_std("rt", "lang_start", 1) else {
+                    fail(fun.sig, "derust can't compile this yet: a program without the real std")
+                };
+                names.push(("__start".into(), of_fn(FnId::of(start))));
+                names.push(("__run".into(), of_fn(run)));
+                // With WASI the arguments do not come this way.
+                let args = if params.is_empty() {
+                    format!("0, {CORE}::ptr::null()")
+                } else {
+                    params.join(", ")
+                };
+                _ = write!(text, "__start(__run, {args}, 0) }}");
+                Made { params, text, names }
+            }
+            _ if fun.derived() => self.made_derive(f),
+            _ => return None,
+        })
+    }
+
+    /// `__rust_alloc` and its kind, by the program's own allocator or that of std.
+    fn made_alloc(&self, which: usize, params: Vec<String>) -> Made {
+        let bits = |name: &str| format!("{CORE}::mem::transmute({name})");
+        let own = self.galloc.load(std::sync::atomic::Ordering::Relaxed);
+        if own == 0 {
+            let name = ["__rdl_alloc", "__rdl_dealloc", "__rdl_realloc", "__rdl_alloc_zeroed"][which];
+            let std = self.symbol_fn(name).expect("std has it");
+            let args: Vec<String> = params.iter().map(|name| bits(name)).collect();
+            let text = format!("{{ unsafe {{ __std({}) }} }}", args.join(", "));
+            return Made { params, text, names: vec![("__std".into(), bi::Def::Fn(ids::FnId(std.bits())))] };
+        }
+        let takes_pointer = which == 1 || which == 2;
+        let first = usize::from(takes_pointer);
+        let layout = format!(
+            "{CORE}::alloc::Layout::from_size_alignment_unchecked({}, {})",
+            bits(&params[first]),
+            bits(&params[first + 1])
+        );
+        let mut args = vec!["&__own".to_string()];
+        args.extend(takes_pointer.then(|| bits("a0")));
+        args.push(layout);
+        args.extend((which == 2).then(|| "a3".to_string()));
+        let name = ["alloc", "dealloc", "realloc", "alloc_zeroed"][which];
+        let text = format!("{{ unsafe {{ {CORE}::alloc::GlobalAlloc::{name}({}) }} }}", args.join(", "));
+        Made { params, text, names: vec![("__own".into(), bi::Def::Const(ids::ConstId(own)))] }
+    }
+
+    /// The program of `--test`, with the crate `test` of the library: what is called here is in `lib/test_main.rs`.
+    fn made_tests(&self, text: &mut String, names: &mut Vec<(String, bi::Def)>) -> FnId {
+        let of = |name: &str| self.fn_of_support("derust_tests", name);
+        names.push(("__add".into(), bi::Def::Fn(ids::FnId(of("add").bits()))));
+        names.push(("__bench".into(), bi::Def::Fn(ids::FnId(of("bench").bits()))));
+        for (n, test) in self.test_fns().iter().enumerate() {
+            names.push((format!("__t{n}"), bi::Def::Fn(ids::FnId(test.f.bits()))));
+            let add = if test.flags & BENCH != 0 { "__bench" } else { "__add" };
+            let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+            _ = write!(
+                text,
+                "{add}(__t{n}, {:?}, {}, {:?}, {:?}, {:?}, {}, {}, {}); ",
+                test.name,
+                test.flags,
+                said(&test.why),
+                said(&test.expected),
+                test.file,
+                test.line,
+                test.col,
+                test.end
+            );
+        }
+        of("run")
+    }
+
+    /// The program of a crate of macros: see `lib/pm_main.rs`.
+    fn made_macros(&self, text: &mut String, names: &mut Vec<(String, bi::Def)>) -> FnId {
+        let of = |name: &str| self.fn_of_support("derust_macros", name);
+        let kinds = ["", "bang", "attribute", "derive"];
+        for name in ["table", "bang", "attribute", "derive"] {
+            names.push((format!("__{name}"), bi::Def::Fn(ids::FnId(of(name).bits()))));
+        }
+        let edition = &self.crates.last().expect("the program is one").edition;
+        let mut table = format!("derust proc-macro 1\nedition {edition}\n");
+        let all = self.mac_fns();
+        for x in &all {
+            _ = write!(table, "{} {}", kinds[x.kind as usize], x.name);
+            for helper in &x.helpers {
+                _ = write!(table, " {helper}");
+            }
+            table.push('\n');
+        }
+        // Who looks into the file finds its end by the zero.
+        _ = write!(text, "__table({:?}.trim_end_matches(\"\\0\")); ", format!("{table}\0"));
+        for (n, x) in all.iter().enumerate() {
+            names.push((format!("__m{n}"), bi::Def::Fn(ids::FnId(x.f.bits()))));
+            _ = write!(text, "__{}(__m{n}, {:?}); ", kinds[x.kind as usize], x.name);
+        }
+        of("serve")
+    }
+    /// A fn of one of the crates that come with this compiler.
+    fn fn_of_support(&self, krate: &str, name: &str) -> FnId {
+        let of = self.crates.iter().find(|c| c.name == krate && c.metadata == "std");
+        fmtc::fn_named(self, of.map_or(ModId::TOP, |c| c.root), name)
+    }
+
+    fn shape_of(&self, x: Def) -> Shape<'_> {
+        let (path, name, kind, first, count) = if dk(x) == d::VARIANT {
+            let v = &self.variants[VariantId::of(x)];
+            (format!("Self::{}", self.written_name(v.name)), v.name, v.kind, v.fields, v.nfields)
+        } else {
+            let a = &self.adts[AdtId::of(x)];
+            ("Self".into(), a.name, a.kind, a.fields, a.nfields)
+        };
+        let is_named = !matches!(kind, crate::glob::Form::Tuple | crate::glob::Form::Unit);
+        let fields = self.fields.slice(first, count as usize).iter().enumerate();
+        let fields = fields.map(|(n, f)| {
+            if is_named {
+                self.written_name(f.name)
+            } else {
+                n.to_string()
+            }
+        });
+        Shape { path, name: self.name(name), is_named, fields: fields.collect() }
+    }
+    /// With `r#`, if it is a word of the language.
+    fn written_name(&self, name: u32) -> String {
+        let name = self.name(name);
+        let mut toks = vec![];
+        let is_name = body::lex(name, 0, &mut Symbols::default(), &mut toks).is_ok()
+            && toks.first().is_some_and(|tok| tok.kind == Kind::Ident);
+        format!("{}{name}", if is_name { "" } else { "r#" })
+    }
+
+    fn made_derive(&self, f: FnId) -> Made {
+        let fun = &self.fns[f];
+        let (Tk::Struct(of) | Tk::Enum(of) | Tk::App(of, _)) = self.tys[fun.self_ty] else {
+            unreachable!("only a struct, enum or union derives")
+        };
+        let a = &self.adts[of];
+        let shapes: Vec<Shape> = if a.is_enum() {
+            a.variants.run(a.nvariants).map(|v| self.shape_of(v.def())).collect()
+        } else {
+            vec![self.shape_of(mkdef(d::CTOR, of.bits()))]
+        };
+        let is_packed = a.repr & PACKED != 0;
+        // What a packed one has may lie where no reference can lead, so its fields are copied out.
+        let look = |name: &str| {
+            if is_packed {
+                format!("*{name}")
+            } else {
+                name.to_string()
+            }
+        };
+        let part = |name: String| if is_packed { format!("(&{name})") } else { name };
+        let cmp = format!("{CORE}::cmp");
+        let variant = |name: &str| format!("{CORE}::intrinsics::discriminant_value({name})");
+        let name = self.name(fun.name);
+        let (params, text): (&[&str], String) = match name {
+            "clone" => {
+                let is_plain = a.derive >> COPY.bits() & 1 != 0 && a.np == 0;
+                let clone = |n: usize, _: &str| format!("{CORE}::clone::Clone::clone({})", part(format!("a{n}")));
+                let arms = shapes.iter().map(|x| format!("{} => {},", x.pattern("a"), x.with(clone)));
+                let text = if is_plain || a.repr & UNION != 0 {
+                    "{ *self }".into()
+                } else if shapes.is_empty() {
+                    "{ match *self {} }".into()
+                } else {
+                    format!("{{ match {} {{ {} }} }}", look("self"), arms.collect::<String>())
+                };
+                (&["self"], text)
+            }
+            "default" => {
+                let chosen = a
+                    .is_enum()
+                    .then(|| a.variants.run(a.nvariants).position(|v| self.variants[v].dflt));
+                let x = &shapes[chosen.flatten().unwrap_or(0)];
+                (&[], format!("{{ {} }}", x.with(|_, _| format!("{CORE}::default::Default::default()"))))
+            }
+            "eq" => {
+                let same = |x: &Shape| {
+                    let fields: Vec<String> = (0..x.fields.len())
+                        .map(|n| {
+                            let (a, b) = (part(format!("a{n}")), part(format!("b{n}")));
+                            format!("*{a} == *{b}")
+                        })
+                        .collect();
+                    if fields.is_empty() {
+                        "true".into()
+                    } else {
+                        fields.join(" && ")
+                    }
+                };
+                let arms: String = shapes
+                    .iter()
+                    .filter(|x| !x.fields.is_empty() || shapes.len() == 1)
+                    .map(|x| format!("({}, {}) => {},", x.pattern("a"), x.pattern("b"), same(x)))
+                    .collect();
+                let text = match shapes.len() {
+                    0 => "{ match *self {} }".into(),
+                    1 => format!("{{ match ({}, {}) {{ {arms} }} }}", look("self"), look("other")),
+                    _ => format!(
+                        "{{ {} == {} && match (self, other) {{ {arms} _ => true }} }}",
+                        variant("self"),
+                        variant("other")
+                    ),
+                };
+                (&["self", "other"], text)
+            }
+            "cmp" | "partial_cmp" => {
+                let is_partial = name == "partial_cmp";
+                let by = if is_partial {
+                    "PartialOrd::partial_cmp"
+                } else {
+                    "Ord::cmp"
+                };
+                let equal = if is_partial {
+                    format!("{CORE}::option::Option::Some({cmp}::Ordering::Equal)")
+                } else {
+                    format!("{cmp}::Ordering::Equal")
+                };
+                let of = |x: &Shape| {
+                    (0..x.fields.len()).rev().fold(equal.clone(), |rest, n| {
+                        let (a, b) = (part(format!("a{n}")), part(format!("b{n}")));
+                        if rest == equal {
+                            format!("{cmp}::{by}({a}, {b})")
+                        } else {
+                            format!("match {cmp}::{by}({a}, {b}) {{ {equal} => {rest}, is => is }}")
+                        }
+                    })
+                };
+                let arms = shapes
+                    .iter()
+                    .map(|x| format!("({}, {}) => {},", x.pattern("a"), x.pattern("b"), of(x)));
+                let arms: String = arms.collect();
+                let others = if shapes.len() > 1 {
+                    format!("_ => {cmp}::{by}(&{}, &{}),", variant("self"), variant("other"))
+                } else {
+                    String::new()
+                };
+                let text = if shapes.is_empty() {
+                    "{ match *self {} }".into()
+                } else {
+                    format!("{{ match ({}, {}) {{ {arms} {others} }} }}", look("self"), look("other"))
+                };
+                (&["self", "other"], text)
+            }
+            "hash" => {
+                let hash = |what: String| format!("{CORE}::hash::Hash::hash({what}, state); ");
+                let arms: String = shapes
+                    .iter()
+                    .map(|x| {
+                        let all: String = (0..x.fields.len()).map(|n| hash(part(format!("a{n}")))).collect();
+                        format!("{} => {{ {all} }}", x.pattern("a"))
+                    })
+                    .collect();
+                let first = if shapes.len() > 1 {
+                    hash(format!("&{}", variant("self")))
+                } else {
+                    String::new()
+                };
+                let text = if shapes.is_empty() {
+                    "{ match *self {} }".into()
+                } else {
+                    format!("{{ {first} match {} {{ {arms} }} }}", look("self"))
+                };
+                (&["self", "state"], text)
+            }
+            "fmt" => {
+                let formatter = format!("{CORE}::fmt::Formatter");
+                let arms: String = shapes
+                    .iter()
+                    .map(|x| {
+                        let how = match (x.fields.is_empty(), x.is_named) {
+                            (true, _) => format!("{formatter}::write_str(f, {:?})", x.name),
+                            (_, is_named) => {
+                                let begin = if is_named { "debug_struct" } else { "debug_tuple" };
+                                let fields: String = x
+                                    .fields
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(n, name)| {
+                                        let value = part(format!("a{n}"));
+                                        let plain = name.strip_prefix("r#").unwrap_or(name);
+                                        if is_named {
+                                            format!(".field({plain:?}, &{value})")
+                                        } else {
+                                            format!(".field(&{value})")
+                                        }
+                                    })
+                                    .collect();
+                                format!("{formatter}::{begin}(f, {:?}){fields}.finish()", x.name)
+                            }
+                        };
+                        format!("{} => {how},", x.pattern("a"))
+                    })
+                    .collect();
+                let text = if shapes.is_empty() {
+                    "{ match *self {} }".into()
+                } else {
+                    format!("{{ match {} {{ {arms} }} }}", look("self"))
+                };
+                (&["self", "f"], text)
+            }
+            other => unreachable!("nobody derives `{other}`"),
+        };
+        Made { params: params.iter().map(|x| x.to_string()).collect(), text, names: vec![] }
+    }
+}

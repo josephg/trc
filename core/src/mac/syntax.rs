@@ -66,13 +66,6 @@ pub struct Broken {
     pub to: u32,
 }
 
-/// Is `e` an error of syntax that ends more than an expansion? Its text alone does not tell: `use<..>` expects
-/// lifetimes too, and a macro may make what is no Rust.
-#[cold]
-pub fn is_of_text(g: &G, e: &CompileError) -> bool {
-    ends_reading(e) && first(g).is_some_and(|e| ends_reading(&e))
-}
-
 /// Does `e` have the text of those that end what is being read? Others know what was meant.
 pub fn ends_reading(e: &CompileError) -> bool {
     e.code().is_none() && is_of_syntax(&e.msg)

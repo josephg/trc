@@ -36,10 +36,6 @@ impl Cx {
 }
 
 impl<W: Door> Check<'_, '_, W> {
-    /// The whole value of a function, a constant or a closure, from the cursor on.
-    pub fn read_whole(&mut self, want: Want) -> Val {
-        self.tree_expr(Cx::want(want))
-    }
     pub fn at_end_of_value(&self) -> bool {
         self.s.f.id != ClosureId(0) || self.peek() == Kind::End
     }
@@ -50,7 +46,7 @@ impl<W: Door> Check<'_, '_, W> {
         let path = if from + 1 == to {
             match self.local_named(first) {
                 Some(_) => return false,
-                None => self.item_named(Space::Values, first.sym),
+                None => self.item_named(Space::Values, first),
             }
         } else {
             self.path_def(from)
@@ -82,7 +78,7 @@ impl<W: Door> Check<'_, '_, W> {
         if self.local_named(first).is_some() {
             return false;
         }
-        match (self.item_named(Space::Types, first.sym), self.item_named(Space::Values, first.sym)) {
+        match (self.item_named(Space::Types, first), self.item_named(Space::Values, first)) {
             (Some(Def::Adt(_) | Def::Alias(_) | Def::Type(_)), _) | (_, Some(Def::Variant(..) | Def::Adt(_))) => true,
             // A name that means nothing is the error, not what it stands in.
             (None, None) => true,
@@ -247,7 +243,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// Is there a value of this name, where something else is looked for?
     pub fn is_value(&mut self, at: u32) -> bool {
         let tok = self.s.tape.tok(at);
-        self.local_named(tok).is_some() || self.item_named(Space::Values, tok.sym).is_some()
+        self.local_named(tok).is_some() || self.item_named(Space::Values, tok).is_some()
     }
     pub fn never(&mut self, start: u32) -> Val {
         let ty = self.sol.ty.plain.never;
@@ -267,7 +263,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// The length in `[x; 3]`, at the cursor.
     pub fn array_len(&mut self) -> Ty {
         let usize_ty = self.sol.ty.int(IntTy::Usize);
-        self.with_types(|p| p.constant(Some(usize_ty)))
+        self.with_types(|p| p.constant(Some(usize_ty), Unnamed::Repeat))
     }
 
     /// The struct or variant that a literal is of.
@@ -287,8 +283,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         };
         found.map(|(adt, variant, args)| {
-            let generics = &self.sol.adt(adt).generics;
-            let of_type = args.of_type.or_else(|| args.own.map(|own| self.args_at(own, generics, 0)));
+            let of_type = args.of_type.or_else(|| args.own.map(|own| self.args_of_adt(own, adt)));
             self.struct_begin(adt, variant, of_type, want)
         })
     }
@@ -297,7 +292,7 @@ impl<W: Door> Check<'_, '_, W> {
         let val = match self.local_named(name) {
             Some(local) => Val { place: true, ..self.local_val(local) },
             None => {
-                let def = self.item_named(Space::Values, name.sym);
+                let def = self.item_named(Space::Values, name);
                 let path = self.last_of_path(def, at);
                 self.path_val(path, at)
             }
@@ -385,12 +380,16 @@ impl<W: Door> Check<'_, '_, W> {
                 continue;
             }
             if self.peek() == Kind::Super && self.peek_at(1) == Kind::Let {
-                self.error(Missing::SuperLet, self.at);
                 self.next();
+                // Its variables live as long as temporaries of the block's value do.
+                let around = ScopeNo::new(self.scope().index().saturating_sub(1));
+                self.let_(extend.unwrap_or(around));
+                continue;
             }
             if self.peek() == Kind::Let {
                 let is_written = self.tok().mark == NO_MARK;
-                self.let_();
+                let block = self.scope();
+                self.let_(block);
                 // Of a macro the `;` behind its call may be what ends this.
                 if self.at == close && is_written {
                     self.no_rust(close)
@@ -552,7 +551,8 @@ impl<W: Door> Check<'_, '_, W> {
         (at + 1..to).find(|at| kind(*at) == Kind::Ident).is_some_and(hides)
     }
 
-    fn let_(&mut self) {
+    /// `home`: where its variables live.
+    fn let_(&mut self, home: ScopeNo) {
         self.next();
         let pat = self.read_pattern();
         let mut written = None;
@@ -565,19 +565,18 @@ impl<W: Door> Check<'_, '_, W> {
             None
         };
         if !self.eat(Kind::Eq) {
-            self.let_nothing(pat, declared);
+            self.let_nothing(pat, declared, home);
             match self.s.pats[pat].pat {
                 Pat::Bind { local, .. } => self.tell_type(local, written),
                 _ => self.tell_stated(written),
             }
             return;
         }
-        let block = self.scope();
         let before = self.level();
         self.open_scope();
-        let hold = if self.binds_by_ref(pat) { Some(block) } else { None };
+        let hold = if self.binds_by_ref(pat) { Some(home) } else { None };
         let want = declared.map_or(Want::None, |ty| self.hint(ty));
-        let cx = Cx { want, extend: Some(block), hold };
+        let cx = Cx { want, extend: Some(home), hold };
         let val = self.tree_expr(cx);
         // What is written now is for this value.
         self.told_at = self.value_at;
@@ -593,7 +592,7 @@ impl<W: Door> Check<'_, '_, W> {
         };
         self.tell_value(&val, written);
         if !has_else {
-            self.let_value(pat, val, hold, PatOf::Let);
+            self.let_value(pat, val, hold, PatOf::Let, home);
             return;
         }
         let l = self.let_test(pat, val, hold, before);
@@ -606,7 +605,7 @@ impl<W: Door> Check<'_, '_, W> {
         if !self.sol.ty.try_unify(val.ty, self.sol.ty.plain.never) {
             self.mismatch(Val { first: start, ..val })
         }
-        self.let_bind(l);
+        self.let_bind(l, home);
     }
 
     /// The value of a `let` without a type.
@@ -672,8 +671,10 @@ impl<W: Door> Check<'_, '_, W> {
         };
         let of = self.sol.ty.item(args, 0);
         // What is returned is made from the error, whatever is wanted of the function's result.
-        let ret = self.s.f.ret.map(|ty| self.settle_if_open(ty));
-        let Some(ret) = ret else { return self.error_val() };
+        let block = self.question_leaves();
+        let Some(ret) = self.question_gives(block) else {
+            return self.error_val();
+        };
         let to = match self.sol.ty.kind(ret) {
             TyKind::Adt(adt, args) if adt == (if is_option { lang.option } else { lang.result }) => Some(args),
             TyKind::Error => None,
@@ -685,6 +686,11 @@ impl<W: Door> Check<'_, '_, W> {
                     .ty
                     .make(TyKind::Adt(if is_option { lang.option } else { lang.result }, vars));
                 self.sol.ty.unify(ret, is);
+                // A `try` block has the error of its `?`, if nothing says that it is another one.
+                if block.is_some() && !is_option {
+                    let (error, from) = (self.sol.ty.item(vars, 1), self.sol.ty.item(args, 1));
+                    self.sol.ty.unify(error, from);
+                }
                 Some(vars)
             }
             _ => return self.question_by_trait(Val { ty, ..val }),
@@ -714,11 +720,13 @@ impl<W: Door> Check<'_, '_, W> {
                 self.hold(converted);
                 self.make(ret, 1, 1)
             };
-            self.return_question(error);
+            self.leave_by_question(block, error);
         } else {
             self.s.f.live = false
         }
         self.put(on);
+        // The other arm leaves, so its `!` came to this type: that tells it if nothing else does.
+        self.sol.ty.mark_never(of);
         let part = self.project(pl, Proj::Field { variant: good, field: 0 });
         self.val(of, Is::Place(part))
     }
@@ -731,10 +739,18 @@ impl<W: Door> Check<'_, '_, W> {
         let of = self.sol.norm(output, args);
         let rest = self.sol.norm(residual, args);
         self.flush();
-        let Some(ret) = self.s.f.ret else {
+        let block = self.question_leaves();
+        let Some(ret) = self.question_gives(block) else {
             return self.error_val();
         };
-        let ret = self.settle_if_open(ret);
+        if block.is_some() && self.sol.ty.is_open(ret) {
+            // rustc: `residual_into_try_type`.
+            let output = self.sol.ty.var();
+            let args = self.sol.ty.make_list(&[rest, output]);
+            let same = self.sol.trait_assoc(lang.residual, 0);
+            let same = self.sol.norm(same, args);
+            self.sol.ty.unify(ret, same);
+        }
         self.hold(val);
         let flow = self.sol.lang.control_flow;
         let flow = self.sol.ty.mk(TermKind::Adt(flow), &[rest, of]);
@@ -751,7 +767,7 @@ impl<W: Door> Check<'_, '_, W> {
         let part = self.val(rest, Is::Place(part));
         self.hold(part);
         let back = self.call_lang(lang.from_residual, 0, &[ret, rest], 1, ret);
-        self.return_question(back);
+        self.leave_by_question(block, back);
         self.put(on);
         // The other arm leaves, so its `!` came to this type: that tells it if nothing else does.
         self.sol.ty.mark_never(of);

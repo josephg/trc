@@ -8,7 +8,7 @@ use crate::door::Door;
 use crate::emit::*;
 use crate::items::*;
 use crate::path::Path0;
-use crate::problem::{Missing, Problem, Wrong};
+use crate::problem::{Missing, Wrong};
 use crate::solve::Tri;
 use crate::token::{Kind, Literal, Mark, Symbol, Tok};
 use crate::types::{Ty, TyKind, Tys};
@@ -18,6 +18,14 @@ use std::cmp::Ordering;
 pub struct Lit {
     pub value: u128,
     pub ty: Ty,
+}
+
+/// Where a range begins or ends.
+#[derive(Clone, Copy, Debug)]
+pub enum End {
+    Lit(Lit),
+    Float { text: Symbol, is_negative: bool, ty: Ty },
+    Const(ConstId, Tys),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -37,8 +45,8 @@ pub enum Pat {
     Lit(Lit),
     Str(Symbol),
     Range {
-        from: Option<Lit>,
-        to: Option<Lit>,
+        from: Option<End>,
+        to: Option<End>,
         closed: bool,
     },
     Const(ConstId, Tys),
@@ -109,7 +117,8 @@ pub enum PatField {
     /// It has none: a `..`, or there are too many patterns.
     None,
     /// `S { name: .. }`, until the type is known, and later if there is no such field.
-    Named(Symbol),
+    /// The token is the name.
+    Named(Tok),
     At(u32),
 }
 
@@ -238,14 +247,9 @@ impl<W: Door> Check<'_, '_, W> {
                 self.next();
                 self.pat_node(Pat::Wild, start)
             }
-            Kind::DotDot if self.peek_at(1).begins_path() => {
-                self.error(Missing::NameInRange, start);
-                self.next();
-                self.pass_path();
-                self.pat_node(Pat::Error, start)
-            }
             Kind::DotDot
-                if !matches!(self.peek_at(1), Kind::Int | Kind::Float | Kind::Char | Kind::Byte | Kind::Minus) =>
+                if !matches!(self.peek_at(1), Kind::Int | Kind::Float | Kind::Char | Kind::Byte | Kind::Minus)
+                    && !self.peek_at(1).begins_path() =>
             {
                 self.next();
                 self.pat_node(Pat::Rest, start)
@@ -302,38 +306,17 @@ impl<W: Door> Check<'_, '_, W> {
                 let from = if matches!(tok.kind, Kind::DotDot | Kind::DotDotEq) {
                     None
                 } else {
-                    self.pat_lit()
+                    self.pat_end()
                 };
-                let closed = match self.peek() {
-                    Kind::DotDotEq => true,
-                    Kind::DotDot => false,
-                    // Until edition 2021 `0...9` was `0..=9`.
-                    Kind::DotDotDot if from.is_some() => {
-                        if self.sol.door.edition_at(self.place_of(self.at)) >= 2021 {
-                            self.error(Wrong::Syntax, self.at)
-                        }
-                        true
+                match from {
+                    _ if matches!(self.peek(), Kind::DotDot | Kind::DotDotEq | Kind::DotDotDot) => {
+                        self.pat_range(from, start)
                     }
-                    _ => {
-                        return match from {
-                            Some(lit) => self.pat_node(Pat::Lit(lit), start),
-                            None => self.pat_node(Pat::Error, start),
-                        };
-                    }
-                };
-                self.next();
-                let to = if self.peek().is_literal() || self.peek() == Kind::Minus {
-                    self.pat_lit()
-                } else {
-                    if self.peek().begins_path() {
-                        self.error(Missing::NameInRange, self.at);
-                        self.pass_range_end();
-                    } else if closed {
-                        self.error(Wrong::Syntax, self.at - 1)
-                    }
-                    None
-                };
-                self.pat_node(Pat::Range { from, to, closed }, start)
+                    Some(End::Lit(lit)) => self.pat_node(Pat::Lit(lit), start),
+                    // `-1.0` alone is a range of one.
+                    Some(end) => self.pat_node(Pat::Range { from: Some(end), to: Some(end), closed: true }, start),
+                    None => self.pat_node(Pat::Error, start),
+                }
             }
             Kind::Mut if self.peek_at(1) == Kind::Ref => {
                 self.error(Missing::MutRefPattern, start);
@@ -357,7 +340,7 @@ impl<W: Door> Check<'_, '_, W> {
                         | Kind::DotDot
                         | Kind::DotDotEq
                         | Kind::DotDotDot
-                ) && !self.names_ctor(tok.sym) =>
+                ) && !self.names_ctor(tok) =>
             {
                 self.pat_bind()
             }
@@ -374,10 +357,8 @@ impl<W: Door> Check<'_, '_, W> {
                 if !is_range(self.peek()) {
                     return pat;
                 }
-                self.error(Missing::NameInRange, start);
-                self.next();
-                self.pass_range_end();
-                self.pat_node(Pat::Error, start)
+                let from = self.end_of(pat);
+                self.pat_range(from, start)
             }
             _ => {
                 self.no_rust(start);
@@ -388,12 +369,43 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// Passes over the upper end of a range that is not read yet.
-    fn pass_range_end(&mut self) {
-        if self.eat(Kind::Minus) || self.peek().is_literal() {
-            self.next()
+    /// The rest of a range that begins with `from`. The cursor is at its sign.
+    fn pat_range(&mut self, from: Option<End>, start: u32) -> PatId {
+        let closed = match self.peek() {
+            Kind::DotDotEq => true,
+            Kind::DotDot => false,
+            // Until edition 2021 `0...9` was `0..=9`.
+            Kind::DotDotDot if from.is_some() => {
+                if self.sol.door.edition_at(self.place_of(self.at)) >= 2021 {
+                    self.error(Wrong::Syntax, self.at)
+                }
+                true
+            }
+            _ => return self.pat_node(Pat::Error, start),
+        };
+        self.next();
+        let to = if self.peek().is_literal() || self.peek() == Kind::Minus {
+            self.pat_end()
         } else if self.peek().begins_path() {
-            self.pass_path()
+            let pat = self.pat_path();
+            self.end_of(pat)
+        } else {
+            if closed {
+                self.error(Wrong::Syntax, self.at - 1)
+            }
+            None
+        };
+        self.pat_node(Pat::Range { from, to, closed }, start)
+    }
+    /// What this pattern, a path, names as an end of a range.
+    fn end_of(&mut self, path: PatId) -> Option<End> {
+        let PatNode { pat, tok, .. } = self.s.pats[path];
+        match pat {
+            Pat::Const(id, args) => return Some(End::Const(id, args)),
+            Pat::Error => {}
+            _ => self.error_at(Wrong::RangeOfOthers, tok),
         }
+        None
     }
 
     fn pat_bind(&mut self) -> PatId {
@@ -422,11 +434,11 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// `ref`, `mut` or `&` below a reference that was not written: allowed before edition 2024, but not known here.
-    fn mode_problem(&self) -> Problem {
-        if self.sol.door.edition() < 2024 {
-            Missing::BindingModeUnderReference.into()
-        } else {
-            Wrong::BindingMode.into()
+    /// `ref`, `mut` or `&` at `tok`, where a pattern around it has gone behind a reference by itself. Since edition
+    /// 2024 that is an error, before the mode began anew there.
+    fn begins_anew(&mut self, mode: Option<bool>, tok: u32) {
+        if mode.is_some() && self.sol.door.edition_at(tok) >= 2024 {
+            self.error_at(Wrong::BindingMode, tok)
         }
     }
 
@@ -458,13 +470,29 @@ impl<W: Door> Check<'_, '_, W> {
         let subs = subs.map(|all| (false, self.s.pats.add_list(all), false));
         self.pat_of_path(path, subs, at, false)
     }
-    pub fn pattern_struct(&mut self, path: Path0, fields: &[(Symbol, PatId)], rest: bool, at: u32) -> PatId {
+    pub fn pattern_struct(&mut self, path: Path0, fields: &[(Tok, PatId)], rest: bool, at: u32) -> PatId {
         for (name, sub) in fields {
             self.s.pats[*sub].field = PatField::Named(*name)
         }
         let all: Vec<_> = fields.iter().map(|field| field.1).collect();
         let subs = self.s.pats.add_list(&all);
         self.pat_of_path(path, Some((true, subs, rest)), at, false)
+    }
+
+    /// A literal where a range begins or ends.
+    fn pat_end(&mut self) -> Option<End> {
+        let is_negative = self.peek() == Kind::Minus;
+        if self.peek_at(is_negative.into()) != Kind::Float {
+            return self.pat_lit().map(End::Lit);
+        }
+        self.jump(self.at + u32::from(is_negative));
+        let text = self.tok().sym;
+        self.next();
+        let ty = match *self.sol.door.literal_there(text) {
+            Literal::Float(Some(of)) => self.sol.door.global().primitive(of),
+            _ => self.sol.ty.float_var(),
+        };
+        Some(End::Float { text, is_negative, ty })
     }
 
     fn pat_lit(&mut self) -> Option<Lit> {
@@ -486,10 +514,6 @@ impl<W: Door> Check<'_, '_, W> {
                 Literal::Byte(b) => Lit { value: b.into(), ty: self.sol.ty.int(crate::types::IntTy::U8) },
                 _ => return None,
             },
-            Kind::Float => {
-                self.error(Missing::FloatInRange, self.at - 1);
-                return None;
-            }
             _ => {
                 self.no_rust(self.at - 1);
                 return None;
@@ -520,13 +544,13 @@ impl<W: Door> Check<'_, '_, W> {
                         let field = self.tok();
                         self.next();
                         self.next();
-                        (field.sym, self.read_pattern())
+                        (field, self.read_pattern())
                     } else {
                         let sub = self.pat_bind();
                         let Pat::Bind { tok, .. } = self.s.pats[sub].pat else {
                             unreachable!("made so")
                         };
-                        (tok.sym, sub)
+                        (tok, sub)
                     };
                     self.s.pats[sub].field = PatField::Named(name);
                     all.push(sub);
@@ -622,8 +646,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.pats[node].broken = true;
             return node;
         }
-        let generics = &self.sol.adt(adt).generics;
-        let args = args.of_type.or_else(|| args.own.map(|own| self.args_at(own, generics, 0)));
+        let args = args.of_type.or_else(|| args.own.map(|own| self.args_of_adt(own, adt)));
         self.pat_node(Pat::Ctor { adt, variant, args, subs, named, rest }, start)
     }
 
@@ -708,9 +731,12 @@ impl<W: Door> Check<'_, '_, W> {
         let PatNode { pat: Pat::Bind { tok: name, by_ref, mutable, sub, .. }, tok, .. } = self.s.pats[n] else {
             unreachable!("only for these")
         };
-        if mode.is_some() && (by_ref.is_some() || mutable) {
-            self.error_at(self.mode_problem(), tok)
-        }
+        let mode = if by_ref.is_some() || mutable {
+            self.begins_anew(mode, tok);
+            None
+        } else {
+            mode
+        };
         let how = by_ref.or(mode);
         let local_ty = match how {
             Some(mutable) => self.sol.ty.make_ref(mutable, ty),
@@ -764,10 +790,19 @@ impl<W: Door> Check<'_, '_, W> {
         self.same(is, ty, tok);
     }
 
-    fn type_range(&mut self, from: Option<Lit>, to: Option<Lit>, tok: u32, ty: Ty) {
-        for lit in [from, to].into_iter().flatten() {
-            if self.sol.ty.is_int(lit.ty) || self.sol.ty.is_float(lit.ty) || self.sol.ty.kind(lit.ty) == TyKind::Char {
-                self.same(lit.ty, ty, tok)
+    fn type_range(&mut self, from: Option<End>, to: Option<End>, tok: u32, ty: Ty) {
+        for end in [from, to].into_iter().flatten() {
+            let is = match end {
+                End::Lit(lit) => lit.ty,
+                End::Float { ty, .. } => ty,
+                End::Const(id, args) => {
+                    let is = self.sol.const_(id).ty.erased;
+                    let is = self.sol.inst(is, args);
+                    self.sol.ty.shallow(is)
+                }
+            };
+            if self.sol.ty.is_int(is) || self.sol.ty.is_float(is) || self.sol.ty.kind(is) == TyKind::Char {
+                self.same(is, ty, tok)
             } else {
                 self.error_at(Wrong::RangeOfOthers, tok)
             }
@@ -788,9 +823,10 @@ impl<W: Door> Check<'_, '_, W> {
         let fields = &item.variants[variant as usize].fields;
         let all = self.subs(subs);
         let of = &item.variants[variant as usize];
-        if named && of.is_open && !rest || !named && !self.may_construct(of) {
+        let is_open = self.sol.door.is_open(of.is_open);
+        if named && is_open && !rest || !named && !self.may_construct(of, self.at) {
             self.error_at(
-                if of.is_open {
+                if is_open {
                     Wrong::MayGetMore
                 } else {
                     Wrong::PrivateField
@@ -837,13 +873,19 @@ impl<W: Door> Check<'_, '_, W> {
         let mut seen = vec![false; fields.len()];
         for &sub in all {
             let name = self.s.pats[sub].field;
-            let at = fields.iter().position(|f| name == PatField::Named(f.name));
+            let at = fields
+                .iter()
+                .position(|f| matches!(name, PatField::Named(name) if name.sym == f.name));
             let field_ty = match at {
                 Some(i) => {
                     if std::mem::replace(&mut seen[i], true) {
                         self.error_at(Wrong::FieldTwiceInPattern, self.s.pats[sub].tok)
                     }
-                    if !self.sol.door.is_visible(fields[i].within) {
+                    let from = match name {
+                        PatField::Named(name) => self.s.tape.scope_of(name.mark),
+                        PatField::None | PatField::At(_) => None,
+                    };
+                    if !self.sol.door.is_visible_from(from, fields[i].within) {
                         self.error_at(Wrong::PrivateField, self.s.pats[sub].tok)
                     }
                     self.s.pats[sub].field = PatField::At(i as u32);
@@ -911,9 +953,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     fn type_ref(&mut self, mutable: bool, sub: PatId, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
-        if mode.is_some() {
-            self.error_at(self.mode_problem(), tok)
-        }
+        self.begins_anew(mode, tok);
         if self.sol.ty.is_open(ty) {
             let to = self.sol.ty.var();
             let is = self.sol.ty.make_ref(mutable, to);
@@ -1153,12 +1193,12 @@ impl<W: Door> Check<'_, '_, W> {
                 self.compare(BinOp::Eq, pl, value, ty, fail);
             }
             Pat::Range { from, to, closed } => {
-                if let Some(lit) = from {
-                    let value = self.constant(ty, Const::Int(lit.value));
+                if let Some(end) = from {
+                    let value = self.value_of_end(end, ty);
                     self.compare(BinOp::Ge, pl, value, ty, fail);
                 }
-                if let Some(lit) = to {
-                    let value = self.constant(ty, Const::Int(lit.value));
+                if let Some(end) = to {
+                    let value = self.value_of_end(end, ty);
                     self.compare(if closed { BinOp::Le } else { BinOp::Lt }, pl, value, ty, fail);
                 }
             }
@@ -1167,7 +1207,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.compare(BinOp::Eq, pl, value, ty, fail);
             }
             Pat::Const(id, args) => {
-                let value = self.constant(ty, Const::Item(id, args));
+                let value = self.constant_item(ty, id, args);
                 match self.sol.ty.kind(ty) {
                     TyKind::Ptr { .. } | TyKind::FnPtr(_) => self.compare(BinOp::Eq, pl, value, ty, fail),
                     _ if self.is_scalar(ty) => self.compare(BinOp::Eq, pl, value, ty, fail),
@@ -1188,6 +1228,20 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Pat::Slice { subs } => self.test_slice(n, subs, pl, fail, row),
             Pat::Or { subs, .. } => self.test_or(n, subs, pl, fail, variant_of, row),
+        }
+    }
+    fn value_of_end(&mut self, end: End, ty: Ty) -> Operand {
+        match end {
+            End::Lit(lit) => self.constant(ty, Const::Int(lit.value)),
+            End::Float { text, is_negative, .. } => {
+                let value = self.constant(ty, Const::Float(text));
+                if is_negative {
+                    self.emit_un(false, ty, value)
+                } else {
+                    value
+                }
+            }
+            End::Const(id, args) => self.constant_item(ty, id, args),
         }
     }
     /// The type of the elements, if this is a reference to an array.
@@ -1264,12 +1318,20 @@ impl<W: Door> Check<'_, '_, W> {
         self.need_trait(of, args, Some(callee));
         let list = self.list(&sides);
         let call = self.emit_call(self.sol.ty.plain.bool, callee, list, 2);
+        if let Some(call) = call {
+            self.s.f.code.insts[call.index()].flags = Inst::OF_PATTERN
+        }
         self.unless(Operand::result(call), fail);
     }
 
     /// Tests which variant it is, if there are several.
     fn test_variant(&mut self, adt: AdtId, variant: u32, pl: Pl, fail: LabelId, variant_of: &mut Option<Operand>) {
-        if self.sol.adt(adt).variants.len() < 2 {
+        let of = self.sol.adt(adt);
+        if of.variants.len() < 2 {
+            if of.is_non_exhaustive {
+                let place = self.place_id(pl);
+                self.note_use(pl, place, How::Read);
+            }
             return;
         }
         let u32_ty = self.sol.ty.int(crate::types::IntTy::U32);

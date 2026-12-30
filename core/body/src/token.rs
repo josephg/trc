@@ -43,6 +43,8 @@ pub struct Expansion {
     /// Of a macro that the body defines: how many tokens of the body stand before that. It sees the variables and
     /// labels that are there.
     pub defined_at: Option<u32>,
+    /// A `macro` wrote it, or something in it: names of items are first looked up in this scope, where that stands.
+    pub scope: Option<ScopeId>,
 }
 /// The tokens of a body whose macros are expanded.
 #[derive(Clone, Default, Debug)]

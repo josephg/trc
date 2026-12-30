@@ -3,10 +3,10 @@
 //! give a value that the enum has? A check that fails ends the program.
 
 use crate::ir::{told, Op as Out, Ref, Ty};
-use crate::lower::{wrapped, Pass, Res};
+use crate::lower::{wrapped, Pass, Res, FLOAT};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{RowId, Tail};
-use crate::target::{Tags, Target};
+use crate::target::{Tags, Target, Unary};
 
 /// What is done with a place.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,7 +72,7 @@ impl<T: Target> Pass<'_, T> {
         let word = self.k.word;
         let align = self.w.raw(Out::SIZEOF, 0, ty, self.k.asks_align, 0);
         let zero = self.w.number(0);
-        let shift = self.w.one(Out::UN, word, align, self.k.counts_zeros);
+        let shift = self.w.one(Out::UN, word, align, Unary::TrailingZeros as u32);
         let below = self.w.two(Out::WSUB, word, zero, align);
         let most = self.w.two(Out::ROR, word, below, shift);
         let mut turned = self.w.two(Out::ROR, word, pointer, shift);
@@ -161,8 +161,9 @@ impl<T: Target> Pass<'_, T> {
         Ok(value)
     }
     /// The bits of a scalar as one of another type, both with their kinds.
-    fn recast(&mut self, r: Ref, from: (Ty, u8), to: (Ty, u8)) -> Ref {
-        if from.1 == to.1 {
+    pub fn recast(&mut self, r: Ref, from: (Ty, u8), to: (Ty, u8)) -> Ref {
+        // All that has 8 bytes fills a register, whatever it is: an address stays one, which constants rely on.
+        if from.1 == to.1 || (from.1 | to.1) & FLOAT == 0 && from.1 & to.1 & 3 == 3 {
             return r;
         }
         match self.w.known(r) {

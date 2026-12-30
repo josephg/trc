@@ -153,6 +153,8 @@ pub struct BodyState {
     names: Vec<Name>,
     /// Scopes of blocks that have items, with the number of names when each began.
     pub scopes: Vec<(ScopeId, u32)>,
+    /// See `Checked::has`.
+    pub has: Qualities,
     pub out: Code,
     /// By local: its path, if it is dropped; and whether it is the place of a join.
     pub path: Vec<Option<PathId>>,
@@ -175,6 +177,8 @@ pub struct BodyState {
     pub repeats: Vec<Repeated>,
     /// Types whose `Drop::drop` is called by name, with the token. Nobody may, but for the trait's own functions.
     pub destroyed: Vec<(Ty, u32)>,
+    /// Arguments that a C function takes behind its parameters, with the token.
+    pub variadic: Vec<(Ty, u32)>,
     pub pats: Pats,
     pub exhaust: Vec<Exhaust>,
     /// During a guard: what a name of the pattern stands for.
@@ -211,6 +215,7 @@ impl BodyState {
             latest,
             names,
             scopes,
+            has,
             out,
             path,
             loose,
@@ -227,6 +232,7 @@ impl BodyState {
             late,
             repeats,
             destroyed,
+            variadic,
             pats,
             exhaust,
             alias,
@@ -248,6 +254,7 @@ impl BodyState {
         tape.clear();
         params.clear();
         scopes.clear();
+        *has = Qualities::default();
         spare_code.extend(out.fns.drain(..).map(|mut code| {
             code.clear();
             code
@@ -271,6 +278,7 @@ impl BodyState {
         late.clear();
         repeats.clear();
         destroyed.clear();
+        variadic.clear();
         pats.clear();
         exhaust.clear();
         alias.clear();
@@ -324,6 +332,7 @@ fn clear_code(code: &mut Code) {
         ways,
         steps,
         spots,
+        hidden,
     } = code;
     fns.clear();
     locals.clear();
@@ -338,6 +347,7 @@ fn clear_code(code: &mut Code) {
     ways.clear();
     steps.clear();
     spots.clear();
+    hidden.clear();
 }
 
 /// What a worker keeps.
@@ -357,6 +367,7 @@ impl<'w, W: Door> Kept<'w, W> {
             asked: self.sol.door.list(),
             unstable: &self.sol.s.unstable,
             later: &self.sol.s.later,
+            has: self.body.has,
         }
     }
     pub fn tell(&mut self, tells: crate::told::Tells) {
@@ -485,7 +496,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 let name = match pattern {
                     [.., name] if name.kind == Kind::SelfValue => Some(*name),
                     [name] | [Tok { kind: Kind::Mut, .. }, name]
-                        if name.kind == Kind::Ident && !self.names_item(name.sym) =>
+                        if name.kind == Kind::Ident && !self.names_item(*name) =>
                     {
                         Some(*name)
                     }
@@ -535,14 +546,20 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             let path = self.s.path[last.local.index()].expect("it is scheduled");
             self.s.f.events.push(What::Leave(path));
         }
+        self.s.has = self.s.f.has;
         let next = self.s.new_fn(ClosureId(0));
-        self.s.done[0] = Some(std::mem::replace(&mut self.s.f, next));
+        let mut body = std::mem::replace(&mut self.s.f, next);
+        body.code.signature.push(ret);
+        self.s.done[0] = Some(body);
     }
 
     /// Reads the whole value of a function, and returns it.
     pub fn body_value(&mut self, ret: Ty) {
         self.open_scope();
-        let val = self.read_whole(Want::Is(ret));
+        // What `&` in the value of a constant or static refers to lives as long as that, for ever.
+        let is_constant = self.s.f.id == ClosureId(0) && self.sol.door.body(self.body).owner == Owner::Const;
+        self.s.f.forever = is_constant.then(|| self.scope());
+        let val = self.tree_expr(Cx { extend: self.s.f.forever, ..Cx::want(Want::Is(ret)) });
         if !self.at_end_of_value() {
             self.no_rust(self.at)
         }
@@ -643,7 +660,6 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let after = self.s.tape.kind(tok + 1);
         let closure = matches!(after, Kind::Or | Kind::OrOr | Kind::Move);
         Some(match self.s.tape.kind(tok) {
-            Kind::Const if after == Kind::OpenBrace => Missing::ConstBlock,
             Kind::Const => Missing::ConstClosure,
             Kind::Static if closure => Missing::StaticClosure,
             Kind::Use if closure => Missing::UseClosure,
@@ -728,18 +744,20 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     pub fn scope_id(&self) -> ScopeId {
         self.s.scopes.last().expect("the body has one").0
     }
-    pub fn item_named(&mut self, space: Space, sym: Symbol) -> Option<Def> {
-        let scope = self.scope_id();
-        self.sol.door.name(scope, space, sym)
+    pub fn item_named(&mut self, space: Space, name: Tok) -> Option<Def> {
+        let of_macro = self.s.tape.scope_of(name.mark);
+        of_macro
+            .and_then(|scope| self.sol.door.name(scope, space, name.sym))
+            .or_else(|| self.sol.door.name(self.scope_id(), space, name.sym))
     }
     /// In a pattern, does this name mean an item?
-    pub fn names_item(&mut self, sym: Symbol) -> bool {
-        self.item_named(Space::Values, sym).is_some_and(|def| self.is_unit_def(def))
+    pub fn names_item(&mut self, name: Tok) -> bool {
+        self.item_named(Space::Values, name).is_some_and(|def| self.is_unit_def(def))
     }
 
     /// The same, or a constructor with fields, which no variable may be called.
-    pub fn names_ctor(&mut self, sym: Symbol) -> bool {
-        matches!(self.item_named(Space::Values, sym), Some(Def::Const(_) | Def::Variant(..) | Def::Adt(_)))
+    pub fn names_ctor(&mut self, name: Tok) -> bool {
+        matches!(self.item_named(Space::Values, name), Some(Def::Const(_) | Def::Variant(..) | Def::Adt(_)))
     }
 
     /// A variable as a value.
@@ -767,6 +785,11 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let open = self.at;
         let close = self.s.tape.close(open);
         self.next();
+        if self.sol.door.text(name.sym) == "offset_of" {
+            let val = self.offset_of(close);
+            self.jump(close + 1);
+            return val;
+        }
         if self.sol.door.text(name.sym) != "format_args" {
             self.error(Missing::Macro, start);
             self.jump(close + 1);
@@ -859,6 +882,11 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             Ok(value) => {
                 self.s.holes_of_type = parser.holes;
                 self.flush();
+                let mut written = Vec::new();
+                value.each(&mut |ty| written.push(ty));
+                for ty in written {
+                    self.sol.must_make_sense(ty, self.s.tape.tok(start).at)
+                }
                 self.jump(at);
                 value
             }
@@ -993,29 +1021,47 @@ fn shows(text: &str, lang: &Lang) -> Vec<Shows> {
 /// What there is instead of something that could not be read.
 pub trait TyLike {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self;
+    /// The types that are written there.
+    fn each(&self, f: &mut dyn FnMut(Ty));
 }
 impl TyLike for Ty {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Ty {
         sol.ty.error()
+    }
+    fn each(&self, f: &mut dyn FnMut(Ty)) {
+        f(*self)
     }
 }
 impl TyLike for Option<Ty> {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
         Some(sol.ty.error())
     }
+    fn each(&self, f: &mut dyn FnMut(Ty)) {
+        self.iter().for_each(|ty| f(*ty))
+    }
 }
 impl TyLike for (Ty, Option<(TraitId, Vec<Ty>)>) {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
         (sol.ty.error(), None)
+    }
+    fn each(&self, f: &mut dyn FnMut(Ty)) {
+        f(self.0);
+        self.1.iter().flat_map(|(_, args)| args).for_each(|ty| f(*ty))
     }
 }
 impl TyLike for Vec<Ty> {
     fn wrong<W: Door>(_: &mut Solver<'_, W>) -> Vec<Ty> {
         Vec::new()
     }
+    fn each(&self, f: &mut dyn FnMut(Ty)) {
+        self.iter().for_each(|ty| f(*ty))
+    }
 }
 impl TyLike for (TraitId, Vec<Ty>, Vec<(AssocId, Vec<Ty>, Ty)>) {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
         (TraitId(0), vec![sol.ty.error()], Vec::new())
+    }
+    fn each(&self, f: &mut dyn FnMut(Ty)) {
+        self.1.iter().for_each(|ty| f(*ty))
     }
 }

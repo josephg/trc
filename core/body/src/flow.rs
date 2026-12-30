@@ -105,15 +105,15 @@ impl<W: Door> Check<'_, '_, W> {
     // `let`.
 
     /// `let x;`
-    pub fn let_nothing(&mut self, pat: PatId, declared: Option<Ty>) {
+    pub fn let_nothing(&mut self, pat: PatId, declared: Option<Ty>, home: ScopeNo) {
         let ty = declared.unwrap_or_else(|| self.sol.ty.var());
         self.type_pattern(pat, ty, PatOf::Let);
         for (_, local) in self.pattern_names(pat) {
-            self.begin_life(local, None);
+            self.begin_life(local, Some(home));
             let written = self.s.written.remove(&Written::Param(pat));
             self.tell_type(local, written);
             if self.sol.drops(ty) != Tri::No {
-                self.schedule(local, false, None)
+                self.schedule(local, false, Some(home))
             }
         }
     }
@@ -124,7 +124,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// `let pat = val;` The scope of its temporaries is open, and is closed here.
-    pub fn let_value(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>, of: PatOf) {
+    /// `home`: where the variables live.
+    pub fn let_value(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>, of: PatOf, home: ScopeNo) {
         let locals = if let Pat::Bind { by_ref: None, sub: None, .. } = self.s.pats[pat].pat {
             // A name, as nearly always: no tree is looked at again.
             self.type_pattern(pat, val.ty, of);
@@ -160,7 +161,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             self.pattern_names(pat).into_iter().map(|(_, local)| local).collect()
         };
-        self.end_let(locals);
+        self.end_let(locals, home);
     }
     /// `let _ = x;` does nothing with it: a closure does not take `x` for that, nor does it count for the order of what
     /// it takes.
@@ -176,9 +177,8 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     /// The variables are there while the temporaries of the statement are dropped, below them.
-    fn end_let(&mut self, locals: Vec<LocalId>) {
-        let block = ScopeNo::new(self.scope().index() - 1);
-        self.schedule_all(locals, Some(block));
+    fn end_let(&mut self, locals: Vec<LocalId>, home: ScopeNo) {
+        self.schedule_all(locals, Some(home));
         self.close_scope();
     }
     /// Variables were scheduled in the scope of a statement; they belong to the block.
@@ -214,14 +214,14 @@ impl<W: Door> Check<'_, '_, W> {
         self.drop_to(before, true);
         LetElse { pat, pl, on, names: bound }
     }
-    pub fn let_bind(&mut self, l: LetElse) {
+    pub fn let_bind(&mut self, l: LetElse, home: ScopeNo) {
         // Whatever the `else` leaves is not there on the way on.
         self.s.f.live = false;
         self.put(l.on);
         let from = self.s.f.sched.len();
         self.bind(l.pat, l.pl, When::All);
         self.take_out(from);
-        self.end_let(l.names.iter().map(|n| n.1).collect());
+        self.end_let(l.names.iter().map(|n| n.1).collect(), home);
         for (tok, local) in l.names {
             self.declare(tok, local)
         }
@@ -371,6 +371,34 @@ impl<W: Door> Check<'_, '_, W> {
         let guard = self.guard_start();
         Arm { pat, guarded, fail, next, rows, guard }
     }
+    /// The same for a guard with a `let`: an arm `pat if let .. => body` is `pat => if let .. { body } else { the next
+    /// arm }`.
+    pub fn conds_begin(&mut self, a: &Arm) -> Cond {
+        if a.rows.len() > 1 {
+            self.error(Missing::LetInGuard, self.at)
+        }
+        self.flush_waits();
+        self.open_cond()
+    }
+    /// The variables of the pattern get their values. They live longer than those of the guard.
+    pub fn conds_hold(&mut self, m: &Match, a: &mut Arm) {
+        self.s.alias.clear();
+        self.s.f.diverges = false;
+        let of_arm = ScopeNo::new(self.scope().index() - 1);
+        let from = self.s.f.sched.len();
+        self.arm_body(m, a);
+        self.take_out(from);
+        let locals = self.pattern_names(a.pat).into_iter().map(|(_, local)| local).collect();
+        self.schedule_all(locals, Some(of_arm));
+    }
+    pub fn guarded_arm_end(&mut self, m: &mut Match, a: Arm, c: Cond, val: Val) {
+        self.merge_value(&mut m.merge, val);
+        m.all_diverge &= self.s.f.diverges;
+        self.s.f.diverges = false;
+        self.close_cond(c, m.merge.end);
+        self.close_scope();
+        self.goto(a.next)
+    }
     /// The scope of the guard's temporaries.
     pub fn guard_begin(&mut self, a: &mut Arm) {
         self.flush_waits();
@@ -466,7 +494,7 @@ impl<W: Door> Check<'_, '_, W> {
             end,
             next,
             merge,
-            is_loop: next.is_some(),
+            what: if next.is_some() { Leaves::Loop } else { Leaves::Block },
             broken: false,
             way_out: None,
         });
@@ -562,6 +590,24 @@ impl<W: Door> Check<'_, '_, W> {
         self.merge_done(m)
     }
 
+    /// `try { .. }`, whose value is of type `ty`.
+    pub fn begin_try(&mut self, ty: Ty) {
+        self.begin_labeled(None, Want::Is(ty));
+        self.s.f.breaks.last_mut().expect("it was begun").what = Leaves::Try;
+    }
+    /// What a `?` leaves here: a `try` block or, if there is none, the fn.
+    pub fn question_leaves(&mut self) -> Option<usize> {
+        self.s.f.breaks.iter().rposition(|b| b.what == Leaves::Try)
+    }
+    /// The type of what a `?` gives that leaves `block` or the fn.
+    pub fn question_gives(&mut self, block: Option<usize>) -> Option<Ty> {
+        let ty = match block {
+            Some(n) => self.s.f.breaks[n].merge.as_ref().map(|merge| merge.want),
+            None => self.s.f.ret,
+        };
+        ty.map(|ty| self.settle_if_open(ty))
+    }
+
     /// The loop or block that `break` leaves, by its place.
     pub fn break_target(&mut self, name: Option<LoopName>, at: u32) -> Option<usize> {
         let found = match name {
@@ -569,7 +615,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let is = |label: LoopName| label.sym == name.sym && label.mark == mark && label.at < before;
                 self.s.f.breaks.iter().rposition(|b| b.name.is_some_and(is))
             }),
-            None => self.s.f.breaks.iter().rposition(|b| b.is_loop),
+            None => self.s.f.breaks.iter().rposition(|b| b.what == Leaves::Loop),
         };
         if found.is_none() {
             self.error(
@@ -640,6 +686,11 @@ impl<W: Door> Check<'_, '_, W> {
     /// `None`: `return` alone.
     pub fn return_(&mut self, val: Option<Val>, at: u32) {
         let Some(ret) = self.s.f.ret else { return };
+        if self.s.f.forever.is_some() {
+            self.error(Wrong::ReturnOutsideFn, at);
+            self.s.f.live = false;
+            return;
+        }
         let val = match val {
             Some(val) => val,
             None => {
@@ -665,31 +716,79 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.f.live = false;
     }
     /// `return`, by a `?`: the type fits.
-    pub fn return_question(&mut self, val: Val) {
-        self.return_(Some(val), 0)
+    pub fn leave_by_question(&mut self, block: Option<usize>, val: Val) {
+        match block {
+            Some(_) => self.break_to(block, Some(val), 0),
+            None => self.return_(Some(val), 0),
+        }
     }
 
     // Closures.
 
-    /// The instruction that makes a closure, before its text is read. The cursor is at it, or at brackets around it.
-    pub fn reserve_closure(&mut self) -> (ClosureId, Val) {
+    fn next_closure(&mut self) -> ClosureId {
         if self.sol.s.closures.is_empty() {
             // The body itself has number 0.
-            let unit = self.sol.ty.plain.unit;
-            self.sol.s.closures.push(ClosureSig {
-                item: ClosureItem(0),
-                ty: unit,
-                kind_var: unit,
-                sig_var: unit,
-                holds_var: unit,
-                params: unit,
-                ret: unit,
-                kind: None,
-                mentions: false,
-                tok: 0,
-            });
+            self.add_no_closure(self.sol.ty.plain.unit, 0);
         }
-        let id = ClosureId::new(self.sol.s.closures.len());
+        ClosureId::new(self.sol.s.closures.len())
+    }
+    /// A row for what has instructions of its own and is no closure. `ret`: the type of its value.
+    fn add_no_closure(&mut self, ret: Ty, tok: u32) {
+        let unit = self.sol.ty.plain.unit;
+        self.sol.s.closures.push(ClosureSig {
+            item: ClosureItem(0),
+            ty: unit,
+            kind_var: unit,
+            sig_var: unit,
+            holds_var: unit,
+            params: unit,
+            ret,
+            kind: None,
+            mentions: false,
+            tok,
+            has: Qualities::default(),
+        });
+    }
+
+    /// `const { .. }`: its types are found with those of the body around it, but its instructions are a constant's.
+    pub fn begin_const_block(&mut self, first: u32) -> ClosureId {
+        let id = self.next_closure();
+        let ret = self.sol.ty.var();
+        self.add_no_closure(ret, self.here());
+        self.s.done.push(None);
+        let mut f = self.s.new_fn(id);
+        (f.live, f.code.is_constant) = (self.s.f.live, true);
+        f.code.begins = self.place_of(first);
+        self.s.outer.push(std::mem::replace(&mut self.s.f, f));
+        self.s.closure_names.push(self.names_len());
+        self.open_scope();
+        self.s.f.ret = Some(ret);
+        let var = self.sol.ty.var();
+        self.s.f.ret_merge = Some(self.merge(var));
+        self.open_scope();
+        self.s.f.forever = Some(self.scope());
+        id
+    }
+    pub fn end_const_block(&mut self, id: ClosureId, val: Val) -> Val {
+        let first = val.first;
+        self.end_closure(id, val);
+        if self.sol.s.closures[id.index()].mentions {
+            self.error_at(Wrong::VariableInConstant, self.sol.s.closures[id.index()].tok);
+            return self.error_val();
+        }
+        let ty = self.sol.s.closures[id.index()].ret;
+        let op = self.constant(ty, Const::Block(id));
+        if self.s.f.live
+            && let View::Const(at) = op.view()
+        {
+            self.s.f.code.required.push(at)
+        }
+        Val { first, ..self.val(ty, Is::Op(op)) }
+    }
+
+    /// The instruction that makes a closure, before its text is read. The cursor is at it, or at brackets around it.
+    pub fn reserve_closure(&mut self) -> (ClosureId, Val) {
+        let id = self.next_closure();
         let mut at = self.at;
         while matches!(self.s.tape.kind(at), Kind::OpenNone | Kind::OpenParen) {
             at += 1
@@ -729,6 +828,7 @@ impl<W: Door> Check<'_, '_, W> {
             kind: None,
             mentions: true,
             tok: self.here(),
+            has: Qualities::default(),
         });
         self.s.done.push(None);
         let inst = self.emit_closure(ty, id);
@@ -772,7 +872,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             TyKind::Var(_) | TyKind::Opaque(..) => {
                 let goals = if self.sol.ty.is_open(ty) {
-                    self.sol.waiting(ty)
+                    self.sol.demands_on(ty)
                 } else {
                     self.sol.ty.a.declared_facts(ty).into_iter().map(|f| f.fact).collect()
                 };
@@ -1060,6 +1160,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.s.f.mentions.push(local)
             }
         }
+        self.sol.s.closures[id.index()].has = f.has;
         self.s.done[id.index()] = Some(f);
         self.s.ended.push(id);
         let ty = self.sol.s.closures[id.index()].ty;
@@ -1168,8 +1269,9 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn repeat(&mut self, val: Val, len: Ty) -> Val {
         let ty = self.sol.ty.make(TyKind::Array(val.ty, len));
         let op = self.use_val(val);
-        // A path to a constant may be repeated; any other value has to be `Copy`.
-        let item = matches!(op.view(), View::Const(at) if matches!(self.s.out.consts[at.index()].1, Const::Item(..)));
+        // A path to a constant and `const { .. }` may be repeated; any other value has to be `Copy`.
+        let is_constant = |of: &Const| matches!(of, Const::Item(..) | Const::Block(_));
+        let item = matches!(op.view(), View::Const(at) if is_constant(&self.s.out.consts[at.index()].1));
         // One that is not told yet, or a parameter, may be more than one.
         let count = self.sol.ty.len_of(len).unwrap_or(u32::MAX.into());
         // BACK: whether it is `Copy` is asked at the end.
@@ -1194,7 +1296,8 @@ impl<W: Door> Check<'_, '_, W> {
     // Structs.
 
     pub fn struct_begin(&mut self, adt: AdtId, variant: u32, args: Option<Tys>, want: Want) -> Struct {
-        if self.sol.adt(adt).variants[variant as usize].is_open {
+        let mark = self.sol.adt(adt).variants[variant as usize].is_open;
+        if self.sol.door.is_open(mark) {
             self.error(Wrong::MayGetMore, self.at)
         }
         let (ty, args) = self.struct_type(adt, args, want);
@@ -1219,7 +1322,7 @@ impl<W: Door> Check<'_, '_, W> {
             s.wrong = true;
             return None;
         };
-        if !self.sol.door.is_visible(fields[n].within) {
+        if !self.is_visible_at(at, fields[n].within) {
             self.error(Wrong::PrivateField, at)
         }
         let ty = self.sol.inst(fields[n].ty.erased, s.args);
@@ -1270,7 +1373,7 @@ impl<W: Door> Check<'_, '_, W> {
         // `..base` names the others, too.
         let others = self.sol.adt(s.adt).variants[s.variant as usize].fields.iter().enumerate();
         let mut others = others.filter(|(n, _)| !s.fields.contains(&(*n as u32)));
-        if base.is_some() && others.any(|(_, field)| !self.sol.door.is_visible(field.within)) {
+        if base.is_some() && others.any(|(_, field)| !self.is_visible_at(first, field.within)) {
             self.error(Wrong::PrivateField, first)
         }
         self.struct_done(s.ty, s.variant, &s.fields, count, base)

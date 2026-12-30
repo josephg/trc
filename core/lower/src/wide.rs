@@ -1,7 +1,7 @@
 //! Integers of 128 bits. They lie in memory like other aggregates; operators take them apart into two words and give
 //! two words back, `Way::Two`, low one first. What takes more than a few steps is a routine of the runtime.
 
-use crate::calls::Types;
+use crate::calls::CallAs;
 use crate::ir::{told, Op as Out, Ref};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
@@ -111,7 +111,7 @@ impl<T: Target> Pass<'_, T> {
         self.w.raw(op, 0, ty, a.0, b.0)
     }
     /// 0 is common: the upper half of what was a `u64`.
-    fn word(&mut self, op: Out, a: Ref, b: Ref) -> Ref {
+    pub fn word(&mut self, op: Out, a: Ref, b: Ref) -> Ref {
         match (op, self.w.known(a), self.w.known(b)) {
             (Out::WMUL | Out::AND, Some(0), _) => a,
             (Out::WMUL | Out::AND, _, Some(0)) => b,
@@ -131,7 +131,7 @@ impl<T: Target> Pass<'_, T> {
         }
         self.w.one(Out::CAST, self.k.ints[3], is, self.k.bool_.0)
     }
-    fn is_negative(&mut self, high: Ref) -> Ref {
+    pub fn is_negative(&mut self, high: Ref) -> Ref {
         let zero = self.w.number(0);
         self.plain(Out::LT, true, high, zero)
     }
@@ -141,7 +141,7 @@ impl<T: Target> Pass<'_, T> {
         let both = self.plain(Out::AND, false, a, b);
         self.is_negative(both)
     }
-    fn high_of_product(&mut self, a: Ref, b: Ref) -> Ref {
+    pub fn high_of_product(&mut self, a: Ref, b: Ref) -> Ref {
         match (self.w.known(a), self.w.known(b)) {
             (Some(0), _) => a,
             (_, Some(0)) => b,
@@ -214,7 +214,7 @@ impl<T: Target> Pass<'_, T> {
             _ => self.w.two(op, self.k.bool_, a, b),
         }
     }
-    fn compare(&mut self, op: Out, a: Halves, b: Halves, signed: bool) -> Ref {
+    pub fn compare(&mut self, op: Out, a: Halves, b: Halves, signed: bool) -> Ref {
         match op {
             Out::EQ | Out::NE => {
                 let (low, high) = (self.word(Out::XOR, a.0, b.0), self.word(Out::XOR, a.1, b.1));
@@ -459,7 +459,7 @@ impl<T: Target> Pass<'_, T> {
 
     /// Calls a routine of the runtime. Wide arguments go by address, and are only read. `to`: where a result in memory
     /// goes, if not where the instruction wants it. `kind`: what a panic in it says.
-    fn routine(
+    pub fn routine(
         &mut self,
         routine: Routine,
         ret: RowId,
@@ -484,7 +484,7 @@ impl<T: Target> Pass<'_, T> {
         let first = self.w.b.gargs.len() as u32;
         self.w.b.gargs.push(self.k.unit);
         let target = self.generic(self.k.routines[routine as usize], first);
-        let (inst, way) = self.emit_to(target, ret, Types::IfNeeded, to)?;
+        let (inst, way) = self.emit_to(target, ret, CallAs::PLAIN, to)?;
         if let Some(kind) = kind {
             let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
             self.w.tell_at(inst, token, kind);

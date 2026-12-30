@@ -225,6 +225,8 @@ pub struct Local {
 
 /// In the first word of a call: the result is expected at an address whatever its class.
 pub const RESULT_AT_ADDRESS: u32 = 1 << 31;
+/// In the same word: the callee is a C fn.
+pub const FOREIGN: u32 = 1 << 30;
 /// `CALL`: the callee is one of `Body::gcalls`.
 pub const GENERIC: u32 = 1 << 29;
 /// How a parameter reaches its local, in the top bits of `Body::params`.
@@ -321,6 +323,8 @@ pub struct Body<S: Shape> {
     pub gcalls: Vec<(u32, u32, u32)>,
     pub gargs: Vec<Ty>,
     pub told: Vec<Told>,
+    /// From which instruction on the code comes from which token, if `Wanted::notes_lines`.
+    pub lines: Vec<(u32, u32)>,
     pub due: Vec<(u32, u32)>,
     pub nodes: Vec<Node>,
     pub paths: Vec<Path>,
@@ -347,6 +351,7 @@ impl<S: Shape> Default for Body<S> {
             gcalls: Vec::new(),
             gargs: Vec::new(),
             told: Vec::new(),
+            lines: Vec::new(),
             due: Vec::new(),
             nodes: Vec::new(),
             paths: Vec::new(),
@@ -396,6 +401,7 @@ impl<S: Shape> Body<S> {
             gcalls,
             gargs,
             told,
+            lines,
             due,
             nodes,
             paths,
@@ -417,6 +423,7 @@ impl<S: Shape> Body<S> {
         gcalls.clear();
         gargs.clear();
         told.clear();
+        lines.clear();
         due.clear();
         nodes.clear();
         paths.clear();

@@ -651,52 +651,6 @@ impl<'g> Fx<'g> {
     pub fn demand(&mut self, tr: Asks, args: Ty, tk: u32) {
         self.oblige(tr, args, Written::at(tk));
     }
-    /// Item `sym` of a trait that `ty` implements, by a bound or a trait in scope.
-    #[cold]
-    pub(super) fn trait_item(&mut self, ty: Ty, sym: u32, tk: u32) -> Def {
-        // `<_>::f(x)`: if only one trait here has an `f`, that is meant.
-        let open = self.is_var(ty);
-        for env in [true, false] {
-            if open && env {
-                continue;
-            }
-            let mut hit = Def::NONE;
-            let mut l = self.named(sym, ty);
-            while let Some((tr, x)) = l.next(self.g) {
-                if dk(x) == d::ATYPE || !self.applies(tr, ty, env) {
-                    continue;
-                }
-                // An unstable constant of the library is no reason for doubts.
-                let new = |x: Def| dk(x) == d::CONST && crate::collect::unstable_const(self.g, ConstId::of(x), tk);
-                if hit.is_some() && !open {
-                    if new(x) {
-                        continue;
-                    }
-                    if new(hit) {
-                        hit = Def::NONE;
-                    }
-                }
-                if hit.is_some() {
-                    fail(
-                        tk,
-                        if open {
-                            "type annotations needed"
-                        } else {
-                            "multiple applicable items in scope"
-                        },
-                    );
-                }
-                hit = x;
-            }
-            if hit.is_some() {
-                return hit;
-            }
-        }
-        if open {
-            fail(tk, "type annotations needed");
-        }
-        Def::NONE
-    }
     /// Could two impl headers, each over its own parameters, be the same type?
     pub fn overlap(&mut self, a: Ty, b: Ty) -> bool {
         self.overlap_of(a, b, t::params())

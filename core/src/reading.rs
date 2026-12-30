@@ -9,24 +9,28 @@ pub enum BodyForm {
     Checked,
     /// The same once more, for whoever needs what that reading made and an image doesn't have.
     Again,
-    /// For arguments that have no size: pointers to them have two words, see `Fx::wide`.
-    Wide,
+    /// For these arguments, of which some have no size: pointers to them have two words, see `Fx::made_for`.
+    Wide(Ty),
     /// Not the body of a trait's fn but one that calls it through the vtable, for whoever needs its address.
-    Thunk,
-    /// For constants that call it; `wide` as above.
-    Constant { wide: bool },
+    Thunk(Ty),
+    /// For constants that call it, maybe with arguments as above.
+    Constant(Option<Ty>),
 }
 
 impl Fx<'_> {
     /// Reads the body of fn `f`. Its instructions are in `self.b`, for whoever makes code of them at once.
     pub fn read_fn(&mut self, f: FnId, form: BodyForm) {
-        self.wide = matches!(form, BodyForm::Wide | BodyForm::Thunk | BodyForm::Constant { wide: true });
-        self.thunk = form == BodyForm::Thunk;
-        self.cread = matches!(form, BodyForm::Constant { .. });
-        self.begin_core(f, form);
-        self.func(f);
-        self.end_core();
-        (self.wide, self.thunk, self.cread) = (false, false, false);
+        self.made_for = match form {
+            BodyForm::Wide(args) | BodyForm::Thunk(args) => Some(args),
+            BodyForm::Constant(args) => args,
+            BodyForm::Checked | BodyForm::Again => None,
+        };
+        self.thunk = matches!(form, BodyForm::Thunk(_));
+        self.cread = matches!(form, BodyForm::Constant(_));
+        let done = guard(|| self.func(f));
+        // Also after an error: the next body is not for these arguments.
+        (self.made_for, self.thunk, self.cread) = (None, false, false);
+        done.unwrap_or_else(|error| error.raise());
         if form == BodyForm::Checked {
             self.publish();
         }

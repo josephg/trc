@@ -2,6 +2,7 @@
 
 use crate::ir::{Body, Op, Shape, Ty};
 use crate::rows::{Row, Variant};
+use crate::soft::Soft;
 use derust_body::code::{ClosureId, Code};
 use derust_body::items::{ConstId, FnId};
 use derust_body::token::Symbol;
@@ -13,12 +14,8 @@ use derust_traits::items::ParamKind;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Refused {
     // Not built yet.
-    /// `f16` and `f128`: routines do their work.
-    SoftFloat,
     /// A field of a constant that is an enum: of which variant is not said, and it may be one that is not there.
     FieldOfConstantEnum,
-    /// An enum with a discriminant of 128 bits as a number.
-    WideDiscriminant,
     /// To `dyn`, or to a struct that ends in something without a size.
     Unsize,
     /// A call by the table of an object.
@@ -31,13 +28,8 @@ pub enum Refused {
     Unsized,
     /// An intrinsic for which core has no body.
     Intrinsic,
-    /// A fn that is not Rust's.
-    ForeignFn,
     /// A type that the compiler can't name yet.
     Type,
-    /// An associated type of an opaque one, or a pointer to an opaque type that may lack a size. What they are, and in
-    /// how many registers they go, is known only when the fn that defines it has been read.
-    KnownLate,
     /// A loop with two ways in.
     Loop,
     FormatName,
@@ -46,6 +38,8 @@ pub enum Refused {
     ConstantElsewhere,
     /// A panic has to drop something at an address that is worked out on some ways only.
     DropAtOpenAddress,
+    /// A `transmute` between types that differ in size, or may do so: an error, which today's reader words.
+    DifferentSizes,
     // The code says what cannot be: a fault of the reader or of this pass.
     NoEnd,
     NoSuchKind,
@@ -83,6 +77,8 @@ pub struct Known {
     pub ints: [Ty; 8],
     /// Fns that stand for something: a call of a value, of a fn pointer, a copy or `Clone`.
     pub call_value: u32,
+    /// The same with what comes with a pointer to it.
+    pub call_unsized: u32,
     pub call_pointer: u32,
     pub clone: u32,
     /// What the body has for a constant parameter; and for the low and the high word of a wide one.
@@ -90,6 +86,9 @@ pub struct Known {
     pub const_param_words: [u32; 2],
     /// A type of 16 bytes for the arguments of routines.
     pub wide: Ty,
+    pub signed_wide: Ty,
+    /// `(usize, usize)`
+    pub two_words: Ty,
     /// By `Routine`.
     pub routines: [u32; Routine::COUNT],
     /// What a `SIZEOF` asks to know whether an instance has checks for overflow.
@@ -104,8 +103,15 @@ pub struct Known {
     /// An unsigned number as large as an address, and how many bits that has.
     pub word: Ty,
     pub pointer_bits: u32,
-    /// What a `UN` does to count the zeros at the end of a number.
-    pub counts_zeros: u32,
+    /// WebAssembly: a number on its stack has a type, which one that is written out does not tell; nothing swaps
+    /// bytes; what a C fn takes behind its parameters lies in memory, and its address is the last argument.
+    pub is_wasm: bool,
+    /// Fns that measure or drop a value without a size, by what comes with a pointer to it.
+    pub size_of_tail: u32,
+    pub align_of_tail: u32,
+    pub drop_with_tail: u32,
+    /// What a `SIZEOF` asks for the length of a type's name.
+    pub asks_name: u32,
     /// By `CallBy`: what stands for it among type arguments.
     pub call_by: [Ty; 3],
 }
@@ -137,9 +143,15 @@ pub enum Routine {
     SignedToSingle,
     DoubleTo,
     DoubleToSigned,
+    // Of an `f64`, on processors that have no instruction for it.
+    Floor,
+    Ceil,
+    Trunc,
+    RoundTiesEven,
+    Round,
 }
 impl Routine {
-    pub const COUNT: usize = Routine::DoubleToSigned as usize + 1;
+    pub const COUNT: usize = Routine::Round as usize + 1;
 }
 
 /// Does an operator panic if its result does not fit?
@@ -174,25 +186,168 @@ pub struct Callee {
     pub has_body: bool,
     /// The type of its result comes before its type arguments.
     pub takes_result: bool,
+    /// It is a C fn.
+    pub foreign: Option<ForeignAbi>,
+    /// How it is called, if it is an instruction of the processor: what its first word in `Body::extra` says of that.
+    /// Else
+    /// 0.
+    pub how: u32,
+}
+/// What a call has to know of a C fn or a pointer to one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ForeignAbi {
+    /// It takes any number of arguments behind so many parameters.
+    pub fixed: Option<u32>,
+    /// Where its arguments and its result go hangs on more than on their places in the list.
+    pub by_signature: bool,
+    /// Of a trait, with a `self`.
+    pub is_method: bool,
+}
+/// Who calls a fn, and how.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Convention {
+    Rust,
+    C,
+    /// Like that of C, but what has no size takes the place of a parameter.
+    Windows,
 }
 /// What a fn of core does, if it is a few instructions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Intrinsic {
     /// What a `SIZEOF` with this number says of the type argument.
     Asks(u32),
+    /// What one says of the program.
+    AsksProgram(u32),
+    /// Are there checks of this kind?
+    HasChecks(Check),
     Transmute,
     /// Of the enum behind a reference.
     Discriminant,
+    /// The same as a number of 64 bits, whatever the enum has.
+    Number,
     /// The value behind a pointer.
     Read,
     /// A pointer so many elements further.
     Offset,
     /// Arithmetic that is never checked.
     Wraps(Op),
+    /// The same, and whether the result is wrong.
+    Overflowing(Sum),
+    /// By a `u32`, of which the low bits count.
+    Rotates {
+        left: bool,
+    },
+    Unary(Unary),
+    /// Rounds a float by a routine.
+    Rounds(Routine),
+    /// Drops what is behind a pointer.
+    Drops,
+    /// The size or the alignment of what is behind a pointer.
+    SizeOfValue,
+    AlignOfValue,
+    TypeName,
+    /// `Location::caller`.
+    Caller,
+    /// What `asm!` stands for: values in, values out.
+    Assembly,
+    /// Whatever is behind the pointer may be read or changed here.
+    Hides,
+    AtomicLoad,
+    AtomicStore,
+    /// Changes a number in memory by this and gives what was there.
+    Exchanges(Op),
+    /// Gives what was there, and whether it was what was expected.
+    ComparesAndSwaps,
+    /// `only_compiler`: no instruction comes of it.
+    Fence {
+        only_compiler: bool,
+    },
     /// Ends the program without a word.
     Stop,
     /// Nobody gets there.
     Nowhere,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Check {
+    Overflow,
+    /// `ub_checks`: whether what may not happen does not happen.
+    Undefined,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sum {
+    Add,
+    Sub,
+    Mul,
+}
+/// What a `UN` does, by its number.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unary {
+    CountOnes,
+    LeadingZeros,
+    TrailingZeros,
+    SwapBytes,
+    ReverseBits,
+    Sqrt,
+    Abs,
+    Floor,
+    Ceil,
+    Trunc,
+    RoundTiesEven,
+    Round,
+}
+impl Unary {
+    pub const ALL: [Unary; 12] = {
+        use Unary::*;
+        [
+            CountOnes,
+            LeadingZeros,
+            TrailingZeros,
+            SwapBytes,
+            ReverseBits,
+            Sqrt,
+            Abs,
+            Floor,
+            Ceil,
+            Trunc,
+            RoundTiesEven,
+            Round,
+        ]
+    };
+}
+/// What the program's flags say of something.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Setting {
+    Is(bool),
+    /// Whoever makes the code of an instance says it: what a `SIZEOF` asks.
+    ByInstance(u32),
+}
+/// What is known of an `asm!` once its operands have types.
+pub struct Assembly {
+    /// The memory through which the values go in and out.
+    pub block: Ty,
+    pub inputs: Vec<Input>,
+    /// Where each result lies in the block.
+    pub outputs: Vec<u32>,
+    /// The object with the code.
+    pub code: u32,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Input {
+    Unused,
+    /// It goes into a register from here in the block.
+    At(u32),
+    /// A constant or an address for the text: which.
+    Late(usize),
+}
+/// How an atomic access goes with others. What is not known here is `SeqCst`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ordering {
+    Relaxed,
+    Release,
+    Acquire,
+    AcqRel,
+    SeqCst,
 }
 
 pub struct Field {
@@ -258,8 +413,27 @@ pub trait Target {
     fn inner(&mut self, ty: Ty) -> Asked<Ty>;
     /// The fields of a struct, tuple or closure, or of that variant.
     fn fields(&mut self, ty: Ty, variant: u32, out: &mut Vec<Field>) -> Asked<()>;
+    /// The number of a variant of an enum, of which nothing else is asked: another variant may be told by it.
+    fn discriminant(&mut self, ty: Ty, variant: u32) -> Asked<u128>;
     fn variants(&mut self, ty: Ty) -> Asked<Vec<Variant>>;
     fn callee(&mut self, id: FnId) -> Asked<Callee>;
+    /// What the operators of the body, or of this closure in it, do. Once `closures` has been asked.
+    fn overflow(&mut self, of: ClosureId) -> Overflow;
+    /// The `asm!` that a type argument stands for, with the types of its values. `is_symbol`: which are addresses of
+    /// fns and statics.
+    fn assembly(&mut self, number: Ty, inputs: &[Ty], is_symbol: &[bool], outputs: &[Ty]) -> Asked<Assembly>;
+    /// The fn that is called for one, and how: see `Callee::how`.
+    fn runs_assembly(&mut self) -> Asked<(u32, u32)>;
+    fn has_checks(&mut self, which: Check) -> Setting;
+    /// Which ordering a type argument stands for. `None`: it is none, or not known yet.
+    fn ordering(&mut self, ty: Ty) -> Option<Ordering>;
+    /// Does it take an instruction of its own that others see no access before or after this one?
+    fn needs_fence(&mut self, how: Ordering) -> bool;
+    fn needs_atomic_load(&mut self, how: Ordering) -> bool;
+    fn needs_atomic_store(&mut self, how: Ordering) -> bool;
+    /// The object that a `&Location` to this token leads to. `None`: only the fn's caller can tell, at run time. That
+    /// does not go for a closure in it.
+    fn location(&mut self, token: u32, in_closure: bool) -> Option<u32>;
     /// Which `Fn` trait this method is of.
     fn call_by(&mut self, method: FnId) -> CallBy;
     fn is_mut(&mut self, pointer: Ty) -> bool;
@@ -268,15 +442,21 @@ pub trait Target {
     /// Where two types that are the same struct, but for what it ends in, differ: the ends themselves. Of others,
     /// these.
     fn ends(&mut self, sized: Ty, unsized_: Ty) -> (Ty, Ty);
+    fn is_enum(&mut self, ty: Ty) -> bool;
     /// `dyn Trait` itself, not what ends in it.
     fn is_object(&mut self, ty: Ty) -> bool;
     /// The fn whose name has this type, and its arguments.
     fn fn_named(&mut self, ty: Ty) -> Asked<(Callee, Vec<Ty>)>;
+    /// Is a fn pointer one to a C fn?
+    fn foreign_pointer(&mut self, ty: Ty) -> Option<ForeignAbi>;
     fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty) -> Asked<Constants>;
     /// A constant of this type whose value is what these instructions leave in their first local, and the arguments
     /// that it has here. It is evaluated once the whole body has been written.
     fn evaluate(&mut self, ty: Ty, body: &mut Body<Self::Shape>) -> Asked<(u32, u32)>;
-    fn float(&mut self, text: Symbol, ty: Ty) -> Asked<i64>;
+    /// The bits of a float of this type.
+    fn float(&mut self, text: Symbol, ty: Ty) -> Asked<u128>;
+    /// The number of the fn that does this.
+    fn soft(&mut self, what: Soft) -> Asked<u32>;
     /// An object with the bytes of this literal, and how many. `None`: a reference to an array, which says its length
     /// itself.
     fn text(&mut self, text: Symbol) -> Asked<(u32, Option<u32>)>;
@@ -285,6 +465,11 @@ pub trait Target {
     /// Size of a type whose layout is known.
     fn size(&mut self, ty: Ty) -> u32;
     fn align(&mut self, ty: Ty) -> u32;
+    /// Is it a closure, or an object of one of the `Fn` traits, that an instruction calls? Others are called by an
+    /// impl, or it isn't known yet.
+    fn has_own_call(&mut self, ty: Ty) -> bool;
+    /// Refuses `DifferentSizes` unless both types have one size, whatever their parameters are.
+    fn may_transmute(&mut self, from: Ty, to: Ty) -> Asked<()>;
     /// What says of which variant an enum is that a `transmute` makes of a value of type `from`.
     fn valid_tags(&mut self, from: Ty, to: Ty) -> Tags;
     fn array(&mut self, of: Ty, count: u32) -> Ty;
@@ -294,7 +479,7 @@ pub trait Target {
     fn format(&mut self, text: Symbol, args: &[Ty]) -> Asked<(u32, Result<Vec<FormatArg>, u32>)>;
     /// An array of so many `fmt::Argument`.
     fn format_args(&mut self, count: u32) -> Ty;
-    /// Before the closures of a body are written: gives each its type.
-    fn closures(&mut self, code: &Code, params: &[ParamKind]) -> Asked<()>;
+    /// Before anything is written: gives each closure its type, and learns what the body has told.
+    fn begin(&mut self, code: &Code, params: &[ParamKind]) -> Asked<()>;
     fn closure(&mut self, id: ClosureId) -> Ty;
 }

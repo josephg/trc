@@ -254,17 +254,19 @@ impl<T: Target> Pass<'_, T> {
     }
     pub fn field(&mut self, place: Place, variant: u32, n: u32) -> Res<Place> {
         let of = *self.s.rows.row(place.row);
-        if of.packed {
-            return no(Refused::Packed);
-        }
         let part = self.s.rows.field(self.t, place.row, variant, n)?;
         let row = *self.s.rows.row(part.row);
+        // Where such a field begins hangs on how much the struct is packed.
+        if of.packed && row.tail != Tail::Sized {
+            return no(Refused::Packed);
+        }
         let spot = match place.spot {
             Spot::Long(at, length) if row.tail != Tail::Sized => {
-                if !of.laid {
-                    return no(Refused::Unsized);
-                }
-                let at = self.w.address(at, part.offset);
+                let at = if of.laid {
+                    self.w.address(at, part.offset)
+                } else {
+                    self.w.one(Out::FIELD, of.ty, at, part.number)
+                };
                 let at = match (row.tail, row.form) {
                     (Tail::Slice, _) => at,
                     // The offset is for what is known: the object may have to stand further on.
@@ -273,18 +275,20 @@ impl<T: Target> Pass<'_, T> {
                         let align = self.w.load(self.k.usize_, length, 2 * self.k.word_size());
                         self.round_up(at, align)
                     }
-                    _ => return no(Refused::Unsized),
+                    _ => {
+                        let align = self.measured(part.row, Way::Two(at, length), false)?;
+                        self.round_up(at, align)
+                    }
                 };
                 Spot::Long(at, length)
             }
-            _ if row.class == Class::Unit && !row.drops => Spot::Nothing,
             Spot::At(at, offset) if of.laid => Spot::At(at, offset + part.offset),
             Spot::At(at, offset) => {
                 let at = self.w.address(at, offset);
                 Spot::At(self.w.one(Out::FIELD, of.ty, at, part.number), 0)
             }
             Spot::Long(at, _) if of.laid => Spot::At(at, part.offset),
-            Spot::Long(..) => return no(Refused::Unsized),
+            Spot::Long(at, _) => Spot::At(self.w.one(Out::FIELD, of.ty, at, part.number), 0),
             Spot::Nothing => Spot::Nothing,
             Spot::Registers(_) => return no(Refused::NotInMemory),
         };
@@ -399,11 +403,11 @@ impl<T: Target> Pass<'_, T> {
             way.locals().for_each(|n| self.w.hold(n));
             return way;
         }
-        let (ty, scalar) = {
+        let (class, ty, scalar) = {
             let row = self.s.rows.row(row);
-            (row.ty, row.scalar)
+            (row.class, row.ty, row.scalar)
         };
-        let word = self.k.usize_;
+        let (word, _) = self.word_of(class);
         match way {
             Way::One(r) if r.kind() == ir::Kind::Local => Way::One(if scalar & FLOAT != 0 {
                 self.w.one(Out::CAST, ty, r, ty.0)
@@ -419,18 +423,26 @@ impl<T: Target> Pass<'_, T> {
             way => way,
         }
     }
+    /// The type and the size of the two words of a value of this class: a number of 128 bits, which is in memory, has
+    /// two of 64 bits everywhere.
+    fn word_of(&self, class: Class) -> (crate::ir::Ty, u32) {
+        match class {
+            Class::Memory => (self.k.ints[3], 8),
+            _ => (self.k.usize_, self.k.word_size()),
+        }
+    }
     pub fn write(&mut self, place: Place, value: Value) -> Res<()> {
         let (class, ty) = {
             let row = self.s.rows.row(place.row);
             (row.class, row.ty)
         };
-        let word = self.k.usize_;
+        let (word, size) = self.word_of(class);
         match (place.spot, value.way) {
             (Spot::Nothing, _) | (_, Way::Nothing) => {}
             (Spot::At(at, offset), Way::One(r)) => self.w.store(ty, at, offset, r),
             (Spot::At(at, offset), Way::Two(a, b)) => {
                 self.w.store(word, at, offset, a);
-                self.w.store(word, at, offset + self.k.word_size(), b);
+                self.w.store(word, at, offset + size, b);
             }
             (Spot::At(at, offset), Way::Memory(from, before)) => {
                 if class != Class::Memory {

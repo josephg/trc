@@ -27,36 +27,36 @@
 //! - a union: `UnionInConstant`
 //! - a closure of constants: the same [`closure`]; what one captures is a variable
 //! - the number of a variant: the same [`variant`, `variant_of_part`]
-//! - casts, but from an address to a number: the same [`cast`, `pointer`]; from address to address `PointerInConstant`
+//! - casts, but from an address to a number: the same [`cast`, `pointer`]; from address to address, too
 //! - `-`, `!`, `+` and the like, also if they overflow, and comparisons, but of addresses: the same [`sum`,
 //!   `too_great`]
 //! - `/` and `%` by a known number, not 0, and not the least number by -1: the same [`divided`, `low_by_minus_one`];
-//!   with the name of a constant `DivisorByName`
+//!   a constant with a name by its value
 //! - `&` and `&*` of a reference: the same [`twice`, `slices`]
-//! - `&raw const *` of a reference, as a coercion makes it: `PointerInConstant`
+//! - `&raw const *` of a reference, as a coercion makes it: the same
 //!
 //! `validate_place`: a part of a temporary as an operand, `(1, 2).0 + 1`
 //! - a field, but of an enum or union: the same [`of_part`]
-//! - an element whose number is known: the same [`of_element`]; by the name of a constant `ElementOfConstant`
+//! - an element whose number is known: the same [`of_element`]; a constant with a name by its value
 //! - `*`, only of a static in a static: never
 //!
 //! `validate_operand`
-//! - constants: the same; but no static, outside of statics: `&&STATIC` lives for ever here, so more is accepted
+//! - constants: the same, and of a static only within constants
 //!
 //! `validate_call`
 //! - functions with `#[rustc_promotable]`: the same [`range`]
-//! - in constants and statics every `const fn` that surely runs: NOT DONE. It is a temporary here, which is wrong if
-//!   the value of the constant refers to it.
+//! - in constants and statics every `const fn` that surely runs. Here its result is a temporary of the constant, and
+//!   those stay as long as the value: see `FnCx::forever`, and `publish.rs` of the evaluator
 
 use crate::{
     check::Check,
     code::{BinOp, Borrow, Callee, Coercion, Const, ConstIx, Inst, Op, Operand, Place, PlaceId, Proj, View},
     door::Door,
     emit::Pl,
-    items::Container,
+    items::{Container, Qualities, Value},
     problem::Missing,
     solve::{Tri, Within},
-    types::{Ty, TyKind},
+    types::{IntTy, Ty, TyKind},
 };
 
 /// Why there is no constant: it is a temporary, or only the value of another constant could tell.
@@ -80,12 +80,17 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         let mut spent = Vec::new();
         let found = self.constant_of(op, &mut spent).and_then(|at| self.may_stay(at));
         let at = self.or_none(found, first, tok)?;
-        // Nothing uses these any more. The others have no effect, or panic.
+        // Nothing uses these any more, but for those of which one that stays has the result. The last one comes first.
         let nop = Inst::of(Op::Nop, self.sol.ty.plain.unit);
-        for inst in spent {
-            let inst = &mut self.s.f.code.insts[inst];
-            if matches!(inst.op, Op::Make | Op::Repeat | Op::Coerce | Op::Call) {
-                *inst = nop
+        let mut needed = Vec::new();
+        for n in spent.into_iter().rev() {
+            let inst = self.s.f.code.insts[n];
+            if matches!(inst.op, Op::Make | Op::Repeat | Op::Coerce | Op::Call) && !needed.contains(&n) {
+                self.s.f.code.insts[n] = nop
+            } else {
+                self.s
+                    .out
+                    .each_operand(&inst, |operand| needed.extend(operand.inst().map(|inst| inst.index())));
             }
         }
         Some(at)
@@ -110,6 +115,8 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         match found {
             Ok(at) => return Some(at),
             Err(Not::Constant) => {}
+            // The temporaries of a constant are there as long as its value, whoever refers to them.
+            Err(Not::Told(_)) if self.s.f.forever.is_some() => {}
             Err(Not::Told(missing)) => self.error(missing, tok),
         }
         self.s.out.consts.truncate(first);
@@ -143,7 +150,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             kind => matches!(kind, TyKind::Tuple(_)),
         }
     }
-    /// The number of an element, if it is written there and there is such an element.
+    /// The number of an element, if it is a constant and there is such an element.
     fn element_number(&self, of: ConstIx, index: Operand) -> Option<u32> {
         let View::Const(index) = index.view() else {
             return None;
@@ -151,10 +158,9 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         let TyKind::Array(_, len) = self.sol.ty.kind(self.s.out.consts[of.index()].0) else {
             return None;
         };
-        match (&self.s.out.consts[index.index()].1, self.sol.ty.len_of(len)) {
-            (Const::Int(n), Some(len)) if *n < len.into() => u32::try_from(*n).ok(),
-            _ => None,
-        }
+        let number = self.number_of(index)?;
+        let len = self.sol.ty.len_of(len)?;
+        u32::try_from(number).ok().filter(|n| u64::from(*n) < len)
     }
 
     fn new_const(&mut self, ty: Ty, value: Const) -> ConstIx {
@@ -165,6 +171,8 @@ impl<'w, W: Door> Check<'_, 'w, W> {
     /// The constant that has this value. `spent`: the instructions that computed it.
     fn constant_of(&mut self, op: Operand, spent: &mut Vec<usize>) -> Result<ConstIx, Not> {
         match op.view() {
+            // The address of a static is none, outside of constants.
+            View::Const(at) if self.s.f.forever.is_none() && self.static_at(at).is_some() => return Err(Not::Constant),
             View::Const(at) => return Ok(at),
             View::Copy(place) | View::Move(place) => return self.constant_in(place),
             View::Value(_) => {}
@@ -178,12 +186,14 @@ impl<'w, W: Door> Check<'_, 'w, W> {
                 let of = self.constant_of(operand, spent)?;
                 match (self.is_address(self.s.out.consts[of.index()].0), inst.op) {
                     (true, Op::Use) => return Ok(of),
-                    (true, _) if self.is_address(inst.ty) => return Err(Not::Told(Missing::PointerInConstant)),
-                    (true, _) => return Err(Not::Constant),
-                    (false, _) => Const::Cast(of),
+                    (true, _) if !self.is_address(inst.ty) => return Err(Not::Constant),
+                    _ => Const::Cast(of),
                 }
             }
-            Op::Borrow => return Err(self.borrowed_part(inst)),
+            Op::Borrow => match self.reborrowed(inst)? {
+                (of, true) => Const::Cast(of),
+                (of, false) => return Ok(of),
+            },
             Op::Un => Const::Un { not: inst.flags == Inst::NOT, of: self.constant_of(operand, spent)? },
             Op::Bin => self.constant_bin(inst, spent)?,
             Op::Coerce => Const::Coerce {
@@ -227,32 +237,30 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         let at = self.constant_of(held, &mut Vec::new())?;
         match self.field_within(at, Pl { local, from, len, over: None })? {
             (at, 0) => Ok(at),
-            (_, left) if self.is_by_name(self.s.out.projs[(from + len - left) as usize]) => {
-                Err(Not::Told(Missing::ElementOfConstant))
-            }
             _ => Err(Not::Constant),
         }
     }
-    /// `[N]`: rustc looks whether there is such an element.
-    fn is_by_name(&self, proj: Proj) -> bool {
-        matches!(proj, Proj::Index(index) if matches!(index.view(), View::Const(at)
-            if matches!(self.s.out.consts[at.index()].1, Const::Item(..))))
-    }
-    /// Why a reference is no constant itself, though it may lead to one.
-    fn borrowed_part(&mut self, inst: Inst) -> Not {
+    /// `&*r` and `&raw const *r` of a reference that is a constant, and whether it becomes a raw pointer. Other parts
+    /// lead into a temporary.
+    fn reborrowed(&mut self, inst: Inst) -> Result<(ConstIx, bool), Not> {
         let Place { local, from, len } = self.s.out.places[inst.a as usize];
-        let raw = matches!(Borrow::of_byte(inst.flags), Some(Borrow::RawConst | Borrow::RawMut));
+        let is_raw = matches!(Borrow::of_byte(inst.flags), Some(Borrow::RawConst));
+        let leads = len > 0 && self.s.out.projs[(from + len - 1) as usize] == Proj::Deref;
+        if !leads || !is_raw && Borrow::of_byte(inst.flags) != Some(Borrow::Shared) {
+            return Err(Not::Constant);
+        }
         let held = self.s.holds[local.index()];
-        if held == Operand::NOTHING || self.constant_of(held, &mut Vec::new()).is_err() {
-            return Not::Constant;
+        if held == Operand::NOTHING {
+            return Err(Not::Constant);
         }
-        if raw {
-            return Not::Told(Missing::PointerInConstant);
+        let at = self.constant_of(held, &mut Vec::new())?;
+        let (at, left) = self.field_within(at, Pl { local, from, len: len - 1, over: None })?;
+        let is_ref = matches!(self.sol.ty.kind(self.s.out.consts[at.index()].0), TyKind::Ref { .. });
+        if left == 0 && is_ref {
+            Ok((at, is_raw))
+        } else {
+            Err(Not::Constant)
         }
-        if (from..from + len).any(|i| self.is_by_name(self.s.out.projs[i as usize])) {
-            return Not::Told(Missing::ElementOfConstant);
-        }
-        Not::Constant
     }
     fn constants_of(&mut self, from: u32, count: u32, spent: &mut Vec<usize>) -> Result<Vec<ConstIx>, Not> {
         let mut parts = Vec::with_capacity(count as usize);
@@ -281,29 +289,35 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         }
         Ok(Const::Bin { op, sides: [lhs, rhs] })
     }
-    fn divides(&self, lhs: ConstIx, rhs: ConstIx, written: bool) -> Result<(), Not> {
-        let value = |at: ConstIx| match self.s.out.consts[at.index()].1 {
+    /// A number, written or by the name of a constant whose value hangs on no parameter.
+    fn number_of(&self, at: ConstIx) -> Option<i128> {
+        let (ty, value) = &self.s.out.consts[at.index()];
+        match value {
             Const::Int(n) => Some(n.cast_signed()),
-            _ => None,
-        };
-        match value(rhs) {
-            Some(0) => Err(Not::Constant),
-            // The least number of a type divided by -1 is none of that type.
-            Some(-1) => match (value(lhs), self.sol.ty.kind(self.s.out.consts[lhs.index()].0)) {
-                (Some(n), TyKind::Int(int)) if n > i128::MIN >> (128 - int.bits()) => Ok(()),
-                (Some(_), TyKind::Int(_)) => Err(Not::Constant),
-                (Some(n), _) if n > i8::MIN.into() => Ok(()),
-                (Some(_), _) => Err(Not::Told(Missing::DivisorByName)),
-                (None, _) if matches!(self.s.out.consts[lhs.index()].1, Const::Item(..)) => {
-                    Err(Not::Told(Missing::DivisorByName))
-                }
-                (None, _) => Err(Not::Constant),
+            Const::Item(id, args) => match self.value_of(*id, *args)? {
+                Value::Number(n) if self.sol.ty.kind(*ty) == TyKind::Int(IntTy::U128) => Some(n ^ i128::MIN),
+                Value::Number(n) => Some(n),
+                _ => None,
             },
-            Some(_) => Ok(()),
-            None if written && matches!(self.s.out.consts[rhs.index()].1, Const::Item(..)) => {
-                Err(Not::Told(Missing::DivisorByName))
-            }
-            None => Err(Not::Constant),
+            _ => None,
+        }
+    }
+    fn divides(&self, lhs: ConstIx, rhs: ConstIx, written: bool) -> Result<(), Not> {
+        let is_fine = match self.number_of(rhs).filter(|_| written) {
+            None | Some(0) => false,
+            // The least number of a type divided by -1 is none of that type.
+            Some(-1) => match (self.number_of(lhs), self.sol.ty.kind(self.s.out.consts[lhs.index()].0)) {
+                (Some(n), TyKind::Int(int)) => n > i128::MIN >> (128 - int.bits()),
+                // Its type is told later: one of 32 bits, if nothing else is.
+                (Some(n), _) => n > i8::MIN.into(),
+                (None, _) => false,
+            },
+            Some(_) => true,
+        };
+        if is_fine {
+            Ok(())
+        } else {
+            Err(Not::Constant)
         }
     }
     /// An address has no number before the program runs.
@@ -314,6 +328,63 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         self.sol
             .closure_id(closure)
             .is_some_and(|id| !self.sol.s.closures[id.index()].mentions)
+    }
+
+    /// What a value has in it that a constant gives. Where it comes from a call or a join, its type tells. rustc:
+    /// `qualifs::in_operand`, but for what is moved out of a variable before.
+    pub fn value_has(&mut self, op: Operand) -> Qualities {
+        let first = self.s.out.consts.len();
+        let has = match self.constant_of(op, &mut Vec::new()) {
+            // One that only the door could tell counts as if it had.
+            Ok(at) => [Has::Cell, Has::Drop].map(|what| self.has(at, what).unwrap_or(true)),
+            Err(_) => [Has::Cell, Has::Drop].map(|what| self.made_has(op, what)),
+        };
+        self.s.out.consts.truncate(first);
+        let [cell, drops] = has;
+        Qualities { cell, drops }
+    }
+    fn made_has(&mut self, op: Operand, what: Has) -> bool {
+        let op = match op.view() {
+            // A temporary or variable that is written once.
+            View::Copy(place) | View::Move(place) if self.s.out.places[place.index()].len == 0 => {
+                match self.s.holds[self.s.out.places[place.index()].local.index()] {
+                    Operand::NOTHING => op,
+                    held => held,
+                }
+            }
+            _ => op,
+        };
+        match op.view() {
+            View::Const(at) => self.has(at, what).unwrap_or(true),
+            View::Copy(place) | View::Move(place) => {
+                let mut ty = self.s.out.locals[self.s.out.places[place.index()].local.index()].ty;
+                let Place { from, len, .. } = self.s.out.places[place.index()];
+                for i in from..from + len {
+                    ty = self.proj_ty(ty, self.s.out.projs[i as usize]);
+                }
+                self.type_may_have(ty, what)
+            }
+            View::Value(_) => {
+                let Some(inst) = op.inst() else { return false };
+                let inst = self.s.f.code.insts[inst.index()];
+                if !self.type_may_have(inst.ty, what) {
+                    return false;
+                }
+                match inst.op {
+                    Op::Make if !self.has_itself(inst.ty, what) => {
+                        (inst.a..inst.a + inst.b).any(|i| self.made_has(self.s.out.lists[i as usize], what))
+                    }
+                    Op::Use | Op::Coerce | Op::Repeat => self.made_has(Operand::of_bits(inst.a), what),
+                    _ => true,
+                }
+            }
+        }
+    }
+    fn type_may_have(&mut self, ty: Ty, what: Has) -> bool {
+        match what {
+            Has::Cell => !self.sol.is_frozen(ty),
+            Has::Drop => self.sol.drops(ty) != Tri::No,
+        }
     }
 
     fn may_stay(&mut self, at: ConstIx) -> Result<ConstIx, Not> {
@@ -330,11 +401,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         if let Const::Field { of, .. } = &value {
             return self.has(*of, what);
         }
-        let by_type = match what {
-            Has::Cell => !self.sol.is_frozen(ty),
-            Has::Drop => self.sol.drops(ty) != Tri::No,
-        };
-        if !by_type {
+        if !self.type_may_have(ty, what) {
             return Ok(false);
         }
         match value {
@@ -355,7 +422,14 @@ impl<'w, W: Door> Check<'_, 'w, W> {
                     Has::Drop => has.drops,
                 }),
             },
-            Const::Param(_) | Const::Call { .. } => Ok(true),
+            Const::Block(id) => {
+                let has = self.sol.s.closures[id.index()].has;
+                Ok(match what {
+                    Has::Cell => has.cell,
+                    Has::Drop => has.drops,
+                })
+            }
+            Const::Param(_) | Const::Offset { .. } | Const::Call { .. } => Ok(true),
             Const::Int(_) | Const::Float(_) | Const::Str(_) | Const::Empty | Const::Format | Const::Ref(_) => Ok(false),
         }
     }

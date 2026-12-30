@@ -5,7 +5,7 @@ use crate::{
     attr, attrform, cabi,
     ceval::{self, Evaluator},
     collect,
-    derives::{copies, copy_fields, derived_bounds, derived_fields, derives},
+    derives::{copies, copy_fields, derived_bounds, derives},
     entry, fx,
     fx::{Fx, PutsOff},
     glob::{self, *},
@@ -1126,9 +1126,7 @@ fn check_impls(g: &G, fx: &mut Fx, first_derived: TImplId, traits: bool) {
         g.alone(|| attrform::staged(g));
     }
     subt("check impls");
-    if first_derived.row() != g.timpls.len() {
-        derived_fields(g, fx, first_derived);
-    }
+    if first_derived.row() != g.timpls.len() {}
     subt("derived fields");
 }
 

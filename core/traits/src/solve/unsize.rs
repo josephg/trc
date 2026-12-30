@@ -48,7 +48,7 @@ impl<I: Items> Asker<'_, I> {
         let all = self.children_of(to);
         let (&lifetime, parts) = all.split_first().expect("the lifetime of a `dyn` type");
         let is_incompatible = |&part: &Term| match self.terms.kind(part) {
-            Kind::DynTrait(id, _) => !self.items.trait_(id).is_some_and(|t| t.is_dyn_compatible),
+            Kind::DynTrait(id, _) => !self.items.allows_objects(id),
             _ => false,
         };
         if parts.iter().any(is_incompatible) {

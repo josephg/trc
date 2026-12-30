@@ -413,7 +413,7 @@ impl G {
             super::lifetimes::own_list(self, x.tok)
         }
     }
-    fn adt_lifes(&self, a: AdtId) -> u32 {
+    pub fn adt_lifes(&self, a: AdtId) -> u32 {
         let lt = self.adts[a].lt;
         if lt == 0 {
             0
@@ -473,7 +473,7 @@ impl G {
             })
             .collect()
     }
-    pub(super) fn mkmark(&self, l: &mut Vec<(u32, u32, u32)>) -> Ty {
+    pub fn mkmark(&self, l: &mut Vec<(u32, u32, u32)>) -> Ty {
         if l.is_empty() {
             return t::UNMARKED;
         }
@@ -874,7 +874,7 @@ impl<'g> Fx<'g> {
     /// its own `<..>` has, or that are left out.
     #[cold]
     #[inline(never)]
-    pub(super) fn sig_mark(&self, f: FnId) -> Ty {
+    pub fn sig_mark(&self, f: FnId) -> Ty {
         let fun = &self.g.fns[f];
         if fun.sig == 0 || !fun.is_written() || self.g.life_slots(self.g.intern_tuple(self.g.list(fun.params))) == 0 {
             return t::UNMARKED;

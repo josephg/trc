@@ -12,8 +12,6 @@ pub struct Arr {
     pub off: u32,
     pub ty: Ty,
 }
-/// Arrays of fewer stores stay as they are.
-pub const FEW: u32 = 4;
 
 /// Something in memory that a literal is made in: which bytes were set, and the addresses in it.
 struct Mem {

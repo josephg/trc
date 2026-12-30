@@ -5,6 +5,29 @@ use super::*;
 const _: () = assert!(crate::shared::ITEMS <= 1 << MARK);
 const MARK: u32 = 30;
 
+/// Where names are looked up.
+pub enum ScopeRow {
+    Body(bi::BodyId),
+    /// A block with items, by the module of these.
+    Block(ModId),
+    /// What a `macro` has written, by its module or that of the items which it has named itself.
+    Module(ModId),
+}
+pub fn scope_row(id: bi::ScopeId) -> ScopeRow {
+    let Marked { mark, row } = Marked::new(id.0);
+    match mark {
+        2 => ScopeRow::Block(ModId::at(row)),
+        3 => ScopeRow::Module(ModId::at(row)),
+        _ => ScopeRow::Body(bi::BodyId(id.0)),
+    }
+}
+pub fn scope_of_block(block: ModId) -> bi::ScopeId {
+    bi::ScopeId(marked(2, block.bits()))
+}
+pub fn scope_of_module(module: ModId) -> bi::ScopeId {
+    bi::ScopeId(marked(3, module.bits()))
+}
+
 /// Which row a fn stands for.
 pub enum FnRow {
     Fn(FnId),
@@ -19,6 +42,24 @@ pub enum ImplRow {
     OfConst(ConstId),
     /// `#[derive(Copy)]` and `#[derive(Clone)]`, which have no impl.
     Derived(AdtId, TraitId),
+}
+
+/// What has a body: its number is that of the scope in which names in it are looked up, too.
+pub enum BodyRow {
+    Fn(FnId),
+    /// The expression of a constant, static, length and the like, by its place in `Answers::constants`.
+    Constant(u32),
+}
+pub fn body_row(id: bi::BodyId) -> BodyRow {
+    let Marked { mark, row } = Marked::new(id.0);
+    match mark {
+        0 => BodyRow::Fn(FnId::at(row)),
+        1 => BodyRow::Constant(row),
+        _ => unreachable!("a body has no such number"),
+    }
+}
+pub fn of_constant(row: u32) -> bi::BodyId {
+    bi::BodyId(marked(1, row))
 }
 
 fn marked(mark: u32, row: u32) -> u32 {

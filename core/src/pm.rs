@@ -70,12 +70,11 @@ pub fn open(name: &str, path: &str) -> Option<Lib> {
         return None;
     }
     let map = map_shared(&file, 0, md.len() as usize).ok()?;
-    // It lies at a multiple of 16.
     let own;
-    let text = match (0..map.len())
-        .step_by(16)
-        .map(|i| &map[i..])
-        .find(|t| t.starts_with(TABLE.as_bytes()))
+    let text = match map
+        .windows(TABLE.len())
+        .position(|part| part == TABLE.as_bytes())
+        .map(|at| &map[at..])
     {
         Some(t) => &t[..t.iter().position(|c| *c == 0)?],
         None => {

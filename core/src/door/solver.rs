@@ -11,11 +11,26 @@ impl si::Items for G {
     fn known(&self, rules: Rules, mode: Mode) -> &Known {
         &self.answers().known[Known::index(rules, mode)]
     }
+    fn allows_objects(&self, id: ids::TraitId) -> bool {
+        *self.answers().objects.get(id.0, || {
+            let tr = TraitId::at(id.0);
+            self.trait_ready(tr);
+            let count = self.traits[tr].np;
+            let args = if count == 1 {
+                t::PARAM0
+            } else {
+                self.intern_tuple(&(0..count).map(|n| Ty::param(n)).collect::<Vec<_>>())
+            };
+            let mut all = vec![Bound { tr: tr.into(), args }];
+            self.supers(&mut all);
+            all.iter().filter(|b| b.tr.is_trait()).all(|b| self.no_dyn(b.tr).is_none())
+        })
+    }
     fn trait_(&self, id: ids::TraitId) -> Option<&si::Trait> {
         Some(self.answers().traits.get(id.0, || {
             let tr = TraitId::at(id.0);
             let x = self.trait_ready(tr);
-            let kinds = Self::only_kinds(&self.listed_params(true, &[x.gt]));
+            let kinds = Self::only_kinds(self.trait_params(tr));
             let la = x.lang.get();
             let lang = match tr {
                 COPY => Some(LangTrait::Copy),
@@ -74,6 +89,7 @@ impl si::Items for G {
                         )
                     ),
                 is_fundamental: is_sized || matches!(lang, Some(LangTrait::Fn(_))),
+                // See `allows_objects`.
                 is_dyn_compatible: true,
                 is_alias: x.is_alias(),
                 lang,
@@ -93,7 +109,7 @@ impl si::Items for G {
             let of = self.trait_of(it);
             let tr = self.trait_ready(of);
             let x = &self.atys[it];
-            let mut kinds = self.listed_params(true, &[tr.gt]);
+            let mut kinds = self.trait_params(of).to_vec();
             let of_trait = kinds.len();
             kinds.extend(self.listed_params(false, &[x.gt]));
             // An `impl Trait` in the result of a trait's fn has the parameters of that fn, and no list of its own.
@@ -109,9 +125,20 @@ impl si::Items for G {
             }
             let all = self.elaborated(all);
             // About the type itself, or about one within it.
-            let (bounds, inner_bounds) = all.into_iter().partition(|c| self.subject(*c) == me);
+            let (bounds, inner_bounds): (Vec<Scheme>, Vec<Scheme>) =
+                all.into_iter().partition(|c| self.subject(*c) == me);
+            let facts = |l: Vec<Scheme>| l.into_iter().map(|fact| self.as_fact(fact)).collect();
+            let (bounds, inner_bounds) = (facts(bounds), facts(inner_bounds));
             let mut clauses = vec![];
             self.clauses(self.bounds.slice(x.w0, x.nw as usize), &kinds, &mut clauses);
+            if kinds.contains(&ParamKind::Const) {
+                let all = crate::fx::parameters(self, self.traits[of].module, [self.traits[of].gt, x.gt], true);
+                let of_constant = |(n, param): (usize, &(u32, Option<Ty>))| {
+                    let n = w.make(Kind::Param(n as u32), &[]);
+                    Some(same(w.make(Kind::ConstHasType, &[n, self.term(param.1?)])))
+                };
+                clauses.extend(all.iter().enumerate().filter_map(of_constant));
+            }
             let lang = if it == OUTPUT {
                 Some(LangAssoc::FnOnceOutput)
             } else {
@@ -136,9 +163,8 @@ impl si::Items for G {
         }))
     }
     fn adt(&self, id: ids::AdtId) -> Option<&si::Adt> {
-        Some(self.answers().adts.get(id.0, || {
-            let a = AdtId::at(id.0);
-            let x = &self.adts[a];
+        let (t, a) = (self.answers(), AdtId::at(id.0));
+        Some(self.row_of_type(a, &t.adts, &t.unfinished.0, |x| {
             let kinds = Self::only_kinds(self.adt_kinds(a));
             let mut fields: Vec<Scheme> = vec![];
             for f in self.fields.slice(x.f0, x.nf as usize) {
@@ -161,6 +187,12 @@ impl si::Items for G {
             let mut clauses = vec![];
             self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut clauses);
             self.sized_params(&kinds, self.relaxed_type(a), &mut clauses);
+            let lifetimes = self.adt_lifes(a);
+            let behind = |x: Scheme| same(self.behind_lifetimes(x.erased, lifetimes));
+            self.all_behind(&mut fields, lifetimes);
+            self.all_behind(&mut clauses, lifetimes);
+            let kinds = self.kinds_with_lifetimes(a, &kinds);
+            let sized = sized.map(behind);
             si::Adt {
                 is_struct: !x.is_enum(),
                 is_phantom: x.is(La::PHANTOM),
@@ -181,7 +213,7 @@ impl si::Items for G {
                 sized,
                 meta_sized: sized,
                 discriminant: x.is_enum().then(|| self.term(x.int_type().unwrap_or(t::ISIZE))),
-                last,
+                last: last.map(behind),
                 fields,
                 clauses,
             }
@@ -205,10 +237,15 @@ impl si::Items for G {
             if let Some(me) = me.filter(|_| x.has_size) {
                 bounds.extend(self.is_sized(me));
             }
-            let (bounds, inner_bounds) =
+            let (bounds, inner_bounds): (Vec<Scheme>, Vec<Scheme>) =
                 self.elaborated(bounds).into_iter().partition(|c| Some(self.subject(*c)) == me);
+            let facts = |l: Vec<Scheme>| l.into_iter().map(|fact| self.as_fact(fact)).collect();
+            let (bounds, inner_bounds) = (facts(bounds), facts(inner_bounds));
             si::Opaque { hidden: None, bounds, inner_bounds, clauses: vec![] }
         }))
+    }
+    fn hidden(&self, id: ids::OpaqueId) -> Option<Scheme> {
+        self.hidden_behind(id)
     }
     fn signature(&self, id: ids::FnId) -> Option<&si::FnItem> {
         Some(self.answers().fns.get(id, || {
@@ -216,9 +253,23 @@ impl si::Items for G {
             let w = &self.answers().terms;
             let mut l = f.params.clone();
             l.push(f.ret);
+            let mut lifetimes = 0;
             let (header, is_callable) = match self.fn_row(id) {
                 FnRow::Fn(f) => {
                     let fun = &self.fns[f];
+                    let mark = if fun.asyn {
+                        t::UNMARKED
+                    } else {
+                        crate::fx::with_kept(self, false, |fx| fx.sig_mark(f))
+                    };
+                    if mark != t::UNMARKED {
+                        let mut signature = self.list(fun.params).to_vec();
+                        signature.push(fun.ret);
+                        let pointer = self.term(self.intern(Tk::FnPtr(self.intern_tuple(&signature), mark)));
+                        if let Kind::FnPointer(_, count) = w.kind(pointer) {
+                            (lifetimes, l) = (count, w.children(pointer).to_vec());
+                        }
+                    }
                     (terms::header_of(w, fun), !fun.unsaf && !fun.feat)
                 }
                 FnRow::Constructor(..) => (FnHeader { abi: w.text("Rust"), safe: true, variadic: false }, true),
@@ -227,7 +278,11 @@ impl si::Items for G {
             for n in &f.sized {
                 clauses.extend(self.is_sized(w.make(Kind::Param(*n), &[])));
             }
-            si::FnItem { is_callable, signature: same(w.make(Kind::FnPointer(header, 0), &l)), clauses }
+            si::FnItem {
+                is_callable,
+                signature: same(w.make(Kind::FnPointer(header, lifetimes), &l)),
+                clauses,
+            }
         }))
     }
     fn coroutine(&self, _: ids::CoroutineId) -> Option<&si::Coroutine> {
@@ -242,7 +297,9 @@ impl si::Items for G {
                 let kinds = Self::only_kinds(self.adt_kinds(a));
                 let of = ids::TraitId(tr.bits());
                 let own = self.identity(x.np);
-                let me = w.make(Kind::Adt(ids::AdtId(a.bits())), &own);
+                let mut args = vec![w.erased(); self.adt_lifes(a) as usize];
+                args.extend(&own);
+                let me = w.make(Kind::Adt(ids::AdtId(a.bits())), &args);
                 let mut clauses = vec![];
                 self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut clauses);
                 self.sized_params(&kinds, self.relaxed_type(a), &mut clauses);
@@ -305,6 +362,14 @@ impl si::Items for G {
             }
             let of = ids::TraitId(im.tr.bits());
             let head = self.terms_of(self.trargs(im.tr, &im.args));
+            let head = w.make(if im.neg { Kind::NotTrait(of) } else { Kind::Trait(of) }, &head);
+            let (head, lifetimes) = self.with_own_lifetimes(head, kinds.len() as u32);
+            // The own parameters of an associated type come behind all those of the impl.
+            for (_, si::AssocValue { value, .. }) in &mut l {
+                *value = value.map(|value| same(self.moved_params(value.erased, kinds.len() as u32, lifetimes)));
+            }
+            let lifetimes = std::iter::repeat_n(ParamKind::Lifetime, lifetimes as usize);
+            let kinds = kinds.iter().copied().chain(lifetimes).collect();
             si::Impl {
                 krate: numbers::crate_number(i >= self.base.timpls),
                 of,
@@ -312,7 +377,7 @@ impl si::Items for G {
                 is_default: false,
                 is_for_unsized: false,
                 params: kinds,
-                head: same(w.make(if im.neg { Kind::NotTrait(of) } else { Kind::Trait(of) }, &head)),
+                head,
                 clauses,
                 wider,
                 values: l.into_iter().collect(),
@@ -343,18 +408,26 @@ impl si::Items for G {
             let mut b = Bucket::default();
             let terms = Terms::new(&t.terms);
             let mut l = vec![];
-            let mut next = old.and_then(|h| self.first_impl(tr, h & !HEAD));
-            while let Some(i) = next {
-                if is_listed(self, &self.timpls[i]) {
-                    l.push(i);
+            // Today's rows list those for `*const T is !null` under the type that stands for patterns, here they are
+            // among those for `*const T`.
+            let patterns = Some(self.lang_adt(La::PATTERN)).filter(|a| a.row() != 0);
+            let patterns = patterns.map(|a| self.adts[a].ty.bits()).filter(|_| head.is_some());
+            for list in old.into_iter().chain(patterns) {
+                let mut next = self.first_impl(tr, list & !HEAD);
+                while let Some(i) = next {
+                    if is_listed(self, &self.timpls[i]) {
+                        l.push(i);
+                    }
+                    next = self.next_impl(i);
                 }
-                next = self.next_impl(i);
             }
             l.sort_unstable();
             for i in l {
                 let id = ids::ImplId(i.bits());
-                let head = si::Items::impl_(self, id).head.erased;
-                b.add(&terms, head, id);
+                let goal = si::Items::impl_(self, id).head.erased;
+                if head.is_none() || Head::of(&terms, terms.child(goal, 0)) == head {
+                    b.add(&terms, goal, id);
+                }
             }
             if let (COPY | CLONE, Some(Head::Adt(a))) = (tr, head) {
                 let a = AdtId::at(a.0);

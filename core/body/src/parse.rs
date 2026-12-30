@@ -272,6 +272,11 @@ impl<W: Door> Check<'_, '_, W> {
     /// `a && let P = b && c`
     fn parse_conds(&mut self) -> NodeList {
         let before = std::mem::replace(&mut self.no_struct, true);
+        let list = self.parse_conds_here();
+        self.no_struct = before;
+        list
+    }
+    fn parse_conds_here(&mut self) -> NodeList {
         let list = self.s.nodes.begin_list();
         loop {
             let first = self.at;
@@ -288,7 +293,6 @@ impl<W: Door> Check<'_, '_, W> {
                 break;
             }
         }
-        self.no_struct = before;
         self.s.nodes.end_list(list)
     }
     /// Passes over a block. Gives its first token.
@@ -330,6 +334,13 @@ impl<W: Door> Check<'_, '_, W> {
                 self.next();
                 self.parse_block();
                 Node::Block
+            }
+            Kind::Const if self.peek_at(1) == Kind::OpenBrace => {
+                self.next();
+                let first = self.at;
+                self.parse_block();
+                let block = self.add(Node::Block, first);
+                Node::ConstBlock(block)
             }
             Kind::OpenBrace => {
                 let block = self.parse_block();
@@ -376,6 +387,11 @@ impl<W: Door> Check<'_, '_, W> {
                 Node::Continue { name: self.parse_label() }
             }
             Kind::Or | Kind::OrOr | Kind::Move => self.parse_closure(),
+            // Whether it may be called in a constant is asked where that is done.
+            Kind::Const if matches!(self.peek_at(1), Kind::Or | Kind::OrOr | Kind::Move) => {
+                self.next();
+                self.parse_closure()
+            }
             _ => self.parse_named(),
         };
         self.add(node, first)
@@ -394,10 +410,8 @@ impl<W: Door> Check<'_, '_, W> {
         let first = self.at;
         match self.peek() {
             Kind::Ident | Kind::Reserved if self.peek_at(1) == Kind::OpenBrace && self.text_here() == "try" => {
-                self.error(Missing::TryBlock, first);
                 self.next();
-                self.parse_block();
-                Node::Error
+                Node::Try { block: self.parse_block() }
             }
             Kind::Ident | Kind::PathSep | Kind::Crate if self.at_macro() => {
                 while self.peek() != Kind::Not {
@@ -557,31 +571,30 @@ impl<W: Door> Check<'_, '_, W> {
     fn parse_arm(&mut self) -> (NodeId, bool) {
         let first = self.at;
         let pat = self.read_pattern();
-        let guard = self.eat(Kind::If).then(|| self.parse_guard());
+        let guard = if self.eat(Kind::If) {
+            self.parse_guard()
+        } else {
+            Guard::None
+        };
         self.expect(Kind::FatArrow);
         let (body, ends) = self.parse_statement();
         (self.add(Node::Arm { pat, guard, body }, first), ends)
     }
-    fn parse_guard(&mut self) -> NodeId {
-        loop {
-            let guard = if self.eat(Kind::Let) {
-                self.error(Missing::LetInGuard, self.at - 1);
-                self.read_pattern();
-                self.expect(Kind::Eq);
-                self.parse_expr(Tight::And.above())
-            } else {
-                self.parse_expr(Tight::ANY)
-            };
-            if !self.eat(Kind::AndAnd) {
-                return guard;
-            }
+    fn parse_guard(&mut self) -> Guard {
+        let conds = self.parse_conds_here();
+        let first = self.s.nodes.nth(conds, 0);
+        match self.s.nodes[first].node {
+            Node::Let { .. } => Guard::Conds(conds),
+            _ if conds.len() > 1 => Guard::Conds(conds),
+            _ => Guard::Value(first),
         }
     }
     /// An expression that is a statement or an arm: one that ends with its block goes on only by `.` or `?`. Gives
     /// whether it ended so.
     pub fn parse_statement(&mut self) -> (NodeId, bool) {
         let labeled = self.peek() == Kind::Lifetime;
-        if !ends_with_block(self.peek()) && !labeled && !self.at_macro_block() {
+        let is_const_block = self.peek() == Kind::Const && self.peek_at(1) == Kind::OpenBrace;
+        if !ends_with_block(self.peek()) && !labeled && !is_const_block && !self.at_macro_block() {
             return (self.parse_expr(Tight::ANY), false);
         }
         let node = self.parse_primary();

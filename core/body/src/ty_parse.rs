@@ -2,10 +2,10 @@
 
 use crate::door::{Defaults, Door};
 use crate::index::Tape;
-use crate::items::{Def, Generics, ParamKind, ScopeId, Space, TraitId};
+use crate::items::{Def, Generics, ParamKind, ScopeId, Space, TraitId, Unnamed};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
-use crate::token::{Kind, Literal, Symbol};
+use crate::token::{Kind, Literal, Symbol, Text, Tok};
 use crate::types::{mutability, AssocId, IntTy, Ty, TyKind, Tys};
 use derust_traits::items::Scheme;
 use derust_traits::term::{FnHeader, Kind as TermKind};
@@ -22,7 +22,9 @@ pub struct TyParser<'a, 'w, W> {
     pub in_expr: bool,
     /// Lifetimes that a `for<..>` or a `fn` type around this has named, innermost last; and those left out in a `fn`
     /// type.
-    binders: Vec<Vec<Symbol>>,
+    binders: Vec<Binder>,
+    /// The lifetime of the reference that was just read, for the object behind it.
+    near: Option<(usize, Ty)>,
     /// A variable for each thing that was left out, in order.
     pub holes: Vec<Ty>,
     /// The type is read as it is written: how many of the holes it has met. See `written`.
@@ -30,6 +32,36 @@ pub struct TyParser<'a, 'w, W> {
 }
 
 type Res<T> = Result<T, Problem>;
+
+/// A `for<..>`, or something that binds lifetimes without one.
+struct Binder {
+    /// Those with a name, and for each one left out a name that is none.
+    names: Vec<Symbol>,
+    elides: Elides,
+    /// Those that its parameters name, each once.
+    inputs: Vec<u16>,
+}
+/// What a lifetime means that is left out.
+#[derive(Clone, Copy)]
+enum Elides {
+    /// What is around this says it.
+    Around,
+    /// In the parameters of a fn pointer or of `Fn(..)`: one more that is bound.
+    New,
+    /// In the result: the only one in the parameters.
+    Input(Option<u16>),
+}
+impl Binder {
+    fn new(names: Vec<Symbol>) -> Self {
+        Binder { names, elides: Elides::Around, inputs: Vec::new() }
+    }
+    fn end_of_params(&mut self) {
+        self.elides = Elides::Input(match self.inputs[..] {
+            [only] => Some(only),
+            _ => None,
+        });
+    }
+}
 
 impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     pub fn new(sol: &'a mut Solver<'w, W>, scope: ScopeId, tape: &'a Tape, at: u32) -> Self {
@@ -41,6 +73,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             half: false,
             in_expr: false,
             binders: Vec::new(),
+            near: None,
             holes: Vec::new(),
             is_written: None,
         }
@@ -105,7 +138,6 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         match self.peek() {
             // The type goes on, but nothing of that name was found in it.
             Kind::PathSep => Wrong::NoSuchAssocType.into(),
-            Kind::Ge | Kind::ShrEq => Missing::EqBehindAngle.into(),
             _ => Wrong::Syntax.into(),
         }
     }
@@ -155,21 +187,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             return erased;
         }
         let left_out = name.is_none_or(|n| self.sol.door.text(n) == "'_");
-        let mut found = None;
-        if left_out {
-            // In a `fn` type each one that is left out is bound by it.
-            if let Some(binder) = self.binders.last_mut() {
-                binder.push(Symbol(u32::MAX));
-                found = Some((0, binder.len() - 1));
-            }
+        let found = if left_out {
+            self.elided()
         } else {
-            for (depth, binder) in self.binders.iter().rev().enumerate() {
-                if let Some(i) = binder.iter().position(|n| Some(*n) == name) {
-                    found = Some((depth, i));
-                    break;
-                }
-            }
-        }
+            name.and_then(|name| self.bound(name))
+        };
         match found {
             None if self.is_written.is_some()
                 && !left_out
@@ -178,14 +200,41 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 if self.sol.door.text(name) == "'static" {
                     return self.sol.ty.mk(TermKind::Static, &[]);
                 }
-                match self.ask(Space::Lifetimes, name) {
+                match self.sol.door.name(self.scope, Space::Lifetimes, name) {
                     Some(Def::Lifetime(lifetime)) => lifetime,
                     _ => erased,
                 }
             }
-            Some((depth, i)) => self.sol.ty.mk(TermKind::Bound(depth as u16, i as u16), &[]),
+            Some((depth, i)) => self.sol.ty.mk(TermKind::Bound(depth, i), &[]),
             None => erased,
         }
+    }
+    /// The binder that says what a lifetime is that is left out here, how far outwards it is, and which of its
+    /// lifetimes that is.
+    fn elided(&mut self) -> Option<(u16, u16)> {
+        let (depth, binder) = (0..)
+            .zip(self.binders.iter_mut().rev())
+            .find(|(_, binder)| !matches!(binder.elides, Elides::Around))?;
+        let which = match binder.elides {
+            Elides::Input(only) => only?,
+            Elides::New | Elides::Around => {
+                binder.names.push(Symbol(u32::MAX));
+                let new = binder.names.len() as u16 - 1;
+                binder.inputs.push(new);
+                new
+            }
+        };
+        Some((depth, which))
+    }
+    fn bound(&mut self, name: Symbol) -> Option<(u16, u16)> {
+        let (depth, binder, which) = (0..).zip(self.binders.iter_mut().rev()).find_map(|(depth, binder)| {
+            let which = binder.names.iter().rposition(|other| *other == name)?;
+            Some((depth, binder, which as u16))
+        })?;
+        if matches!(binder.elides, Elides::New) && !binder.inputs.contains(&which) {
+            binder.inputs.push(which)
+        }
+        Some((depth, which))
     }
 
     pub fn ty(&mut self) -> Res<Ty> {
@@ -220,7 +269,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let of = self.ty()?;
                 let ty = if self.eat(Kind::Semi) {
                     let usize_ty = self.sol.ty.int(IntTy::Usize);
-                    let len = self.constant(Some(usize_ty))?;
+                    let len = self.constant(Some(usize_ty), Unnamed::Length)?;
                     self.sol.ty.mk(TermKind::Array, &[of, len])
                 } else {
                     self.sol.ty.mk(TermKind::Slice, &[of])
@@ -263,6 +312,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let outer = if double { Some(self.lifetime_left_out()) } else { None };
         let life = self.lifetime();
         let mutable = self.eat(Kind::Mut);
+        // `&'a (dyn Trait)` lives for `'a`, too.
+        let brackets = (self.at..).take_while(|at| self.tape.toks[*at].kind == Kind::OpenParen).count();
+        self.near = Some((self.at + brackets, life));
         let to = self.ty()?;
         let ty = self.sol.ty.mk(TermKind::Ref(mutability(mutable)), &[life, to]);
         Ok(match outer {
@@ -290,27 +342,48 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         Ok(self.sol.ty.make_tuple(&tys))
     }
 
+    fn may_begin_bound(&self) -> bool {
+        use Kind::*;
+        matches!(self.peek(), Ident | Lifetime | PathSep | Crate | Super | SelfValue | SelfType | OpenParen | For)
+    }
     /// `dyn Trait<..> + Send + 'a`; until edition 2021 the `dyn` may be missing.
     fn dyn_ty(&mut self) -> Res<Ty> {
+        let near = self.near.filter(|(at, _)| *at == self.at).map(|(_, lifetime)| lifetime);
         self.eat(Kind::Dyn);
         let mut parts = Vec::new();
         let mut autos = Vec::new();
-        let mut lifetime = self.sol.ty.plain.erased;
+        let mut lifetime = near.unwrap_or(self.sol.ty.plain.erased);
         loop {
             let paren = self.eat(Kind::OpenParen);
             if self.peek() == Kind::Lifetime {
                 let is_named = self.sol.door.text(self.tape.toks[self.at].sym) != "'_";
-                if self.is_written.is_some() && is_named {
+                lifetime = self.sol.ty.plain.erased;
+                if is_named {
                     lifetime = self.lifetime()
                 } else {
                     self.at += 1
                 }
             } else {
                 let names = self.for_lifetimes()?;
-                self.binders.push(names);
+                self.binders.push(Binder::new(names));
                 let read = self.trait_ref(None);
-                let count = self.end_binder();
-                let (of, args, assocs) = read?;
+                // All parts have the same lifetimes, counted from the arguments of the trait on.
+                let mut all = Vec::new();
+                if let Ok((_, args, assocs)) = &read {
+                    all.extend_from_slice(args);
+                    all.extend(assocs.iter().map(|assoc| assoc.2));
+                    all.extend(assocs.iter().flat_map(|assoc| &assoc.1));
+                }
+                let count = self.end_binder(&mut all);
+                let (of, mut args, mut assocs) = read?;
+                let mut all = all.into_iter();
+                args.iter_mut().zip(&mut all).for_each(|(to, ty)| *to = ty);
+                assocs.iter_mut().zip(&mut all).for_each(|(assoc, ty)| assoc.2 = ty);
+                assocs
+                    .iter_mut()
+                    .flat_map(|assoc| &mut assoc.1)
+                    .zip(all)
+                    .for_each(|(to, ty)| *to = ty);
                 if self.sol.door.is_auto(of) {
                     autos.push(self.sol.ty.mk(TermKind::DynAuto(of), &[]))
                 } else {
@@ -325,7 +398,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             if paren {
                 self.expect(Kind::CloseParen)?
             }
-            if !self.eat(Kind::Plus) {
+            // A `+` may stand at the end.
+            if !self.eat(Kind::Plus) || !self.may_begin_bound() {
                 break;
             }
         }
@@ -358,11 +432,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.close_angle()?;
         Ok((ty, of))
     }
-    /// How many lifetimes the `for` binds that ends here.
-    fn end_binder(&mut self) -> u16 {
-        let binder = self.binders.pop().expect("pushed");
+    /// A `for` ends, around these types: they come back with its lifetimes in the order in which they stand in them, so
+    /// that two that differ in names are one. How many there are.
+    fn end_binder(&mut self, tys: &mut [Ty]) -> u16 {
+        self.binders.pop().expect("pushed");
         if self.sol.door.binds_lifetimes() {
-            binder.len() as u16
+            self.sol.ty.a.terms.in_order(tys)
         } else {
             0
         }
@@ -371,12 +446,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if !self.sol.door.binds_lifetimes() {
             return self.sol.ty.plain.erased;
         }
-        match self.binders.last_mut() {
-            Some(binder) => {
-                binder.push(Symbol(u32::MAX));
-                let i = binder.len() as u16 - 1;
-                self.sol.ty.mk(TermKind::Bound(0, i), &[])
-            }
+        match self.elided() {
+            Some((depth, which)) => self.sol.ty.mk(TermKind::Bound(depth, which), &[]),
             None => self.sol.ty.plain.erased,
         }
     }
@@ -395,7 +466,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
         self.expect(Kind::Fn)?;
         self.expect(Kind::OpenParen)?;
-        self.binders.push(names);
+        self.binders.push(Binder { elides: Elides::New, ..Binder::new(names) });
         let mut variadic = false;
         let mut read = || -> Res<Vec<Ty>> {
             let mut tys = Vec::new();
@@ -413,11 +484,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 }
             }
             self.expect(Kind::CloseParen)?;
+            self.binders.last_mut().expect("pushed").end_of_params();
             tys.push(self.result()?);
             Ok(tys)
         };
-        let tys = read();
-        let count = self.end_binder();
+        let mut tys = read();
+        let count = self.end_binder(tys.as_deref_mut().unwrap_or_default());
         let header = FnHeader { abi: self.sol.door.global().text(&abi), safe, variadic };
         Ok(self.sol.ty.mk(TermKind::FnPointer(header, count), &tys?))
     }
@@ -446,8 +518,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         Ok(names)
     }
 
-    fn ask(&mut self, space: Space, name: Symbol) -> Option<Def> {
-        self.sol.door.name(self.scope, space, name)
+    fn ask(&mut self, space: Space, name: Tok) -> Option<Def> {
+        let of_macro = self.tape.scope_of(name.mark);
+        of_macro
+            .and_then(|scope| self.sol.door.name(scope, space, name.sym))
+            .or_else(|| self.sol.door.name(self.scope, space, name.sym))
     }
 
     /// `Self`, or a plain type.
@@ -459,14 +534,72 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
     }
     /// The length of an array, or a constant as an argument. `of`: its type, if the door has told it.
-    pub fn constant(&mut self, of: Option<Ty>) -> Res<Ty> {
-        let is = self.simple_constant(of)?;
-        match self.peek() {
-            Kind::Comma | Kind::CloseBracket | Kind::CloseBrace => Ok(is),
-            Kind::Gt | Kind::Shr | Kind::Ge | Kind::ShrEq => Ok(is),
+    pub fn constant(&mut self, of: Option<Ty>, is: Unnamed) -> Res<Ty> {
+        let from = self.at;
+        match (self.simple_constant(of), self.peek()) {
+            (Ok(value), Kind::Comma | Kind::CloseBracket | Kind::CloseBrace | Kind::CloseNone) => {
+                return Ok(value);
+            }
+            (Ok(value), Kind::Gt | Kind::Shr | Kind::Ge | Kind::ShrEq) if is == Unnamed::Argument => return Ok(value),
             // `[T; 16 / N]`
-            _ => Err(Missing::ConstantOfType.into()),
+            (Ok(_) | Err(Problem::Missing(Missing::ConstantOfType)), _) => {}
+            (wrong, _) => return wrong,
         }
+        self.at = from;
+        let end = self.end_of_constant(is);
+        self.worked_out(of, is, end)
+    }
+    /// The same for one that ends before `end`, as it stands among the arguments of a call.
+    pub fn constant_up_to(&mut self, of: Option<Ty>, end: usize) -> Res<Ty> {
+        let from = self.at;
+        match self.simple_constant(of) {
+            Ok(value) if self.at == end => return Ok(value),
+            Ok(_) | Err(Problem::Missing(Missing::ConstantOfType)) => self.at = from,
+            wrong => return wrong,
+        }
+        self.worked_out(of, Unnamed::Argument, end)
+    }
+    /// The expression up to `end` is a body of its own.
+    fn worked_out(&mut self, of: Option<Ty>, is: Unnamed, end: usize) -> Res<Ty> {
+        let from = self.at;
+        let ty = of.ok_or(Missing::ConstantOfType)?;
+        let Tape { toks, expansions, scopes, .. } = self.tape;
+        let within = scopes.iter().filter(|(at, _)| (from..end).contains(&(*at as usize)));
+        let mut text = Text {
+            toks: toks[from..end].to_vec(),
+            params: Vec::new(),
+            expansions: expansions.clone(),
+            scopes: within.map(|(at, scope)| (at - from as u32, *scope)).collect(),
+        };
+        self.at = end;
+        Ok(self.sol.door.value_in(self.scope, is, &mut text, ty)?)
+    }
+    /// Behind the constant that is next. As an argument it is in braces, a literal or a name.
+    fn end_of_constant(&self, is: Unnamed) -> usize {
+        let mut at = self.at;
+        loop {
+            at = match self.tape.kind(at as u32) {
+                Kind::End | Kind::CloseBracket | Kind::CloseBrace | Kind::CloseParen => return at,
+                kind if kind.is_open() => self.tape.close(at as u32) as usize + 1,
+                _ => at + 1,
+            };
+            let goes_on = self.tape.kind(at as u32) == Kind::PathSep
+                || matches!(self.tape.kind(at as u32 - 1), Kind::PathSep | Kind::Minus);
+            if is == Unnamed::Argument && !goes_on {
+                return at;
+            }
+        }
+    }
+    /// Is there but one token in the brackets that open here, or other brackets of which that holds?
+    fn holds_one_thing(&self) -> bool {
+        let (mut open, mut close) = (self.at as u32, self.tape.close(self.at as u32));
+        while matches!(self.tape.kind(open + 1), Kind::OpenBrace | Kind::OpenNone) {
+            if self.tape.close(open + 1) + 1 != close {
+                return false;
+            }
+            (open, close) = (open + 1, close - 1);
+        }
+        open + 2 == close
     }
     fn simple_constant(&mut self, of: Option<Ty>) -> Res<Ty> {
         let tok = self.tape.toks[self.at];
@@ -498,7 +631,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.at += 1;
                 Ok(self.hole(ParamKind::Const))
             }
-            Kind::Ident if !matches!(self.peek_at(1), Kind::PathSep) => match self.ask(Space::Values, tok.sym) {
+            Kind::Ident if !matches!(self.peek_at(1), Kind::PathSep) => match self.ask(Space::Values, tok) {
                 Some(Def::ConstParam(n)) => {
                     self.at += 1;
                     Ok(self.sol.ty.mk(TermKind::Param(n), &[]))
@@ -512,9 +645,15 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 },
                 _ => Err(Missing::ConstantOfType.into()),
             },
-            Kind::OpenBrace if self.peek_at(2) == Kind::CloseBrace => {
+            Kind::OpenNone if self.holds_one_thing() => {
                 self.at += 1;
-                let ty = self.constant(of)?;
+                let ty = self.constant(of, Unnamed::Argument)?;
+                self.expect(Kind::CloseNone)?;
+                Ok(ty)
+            }
+            Kind::OpenBrace if self.holds_one_thing() => {
+                self.at += 1;
+                let ty = self.constant(of, Unnamed::Argument)?;
                 self.expect(Kind::CloseBrace)?;
                 Ok(ty)
             }
@@ -535,7 +674,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if is_of_crate {
             self.sol.door.name_of_crate(self.scope, name.at, Space::Types, name.sym)
         } else {
-            self.ask(Space::Types, name.sym)
+            self.ask(Space::Types, name)
         }
     }
     fn path(&mut self) -> Res<Ty> {
@@ -549,9 +688,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
         while let Some(Def::Module(module)) = def {
             self.expect(Kind::PathSep)?;
-            let name = self.tape.toks[self.at].sym;
+            let name = self.tape.toks[self.at];
             self.at += 1;
-            def = self.sol.door.within(module, Space::Types, name);
+            def = self
+                .sol
+                .door
+                .within(self.tape.scope_of(name.mark), module, Space::Types, name.sym);
         }
         match def {
             Some(Def::Param(n)) => {
@@ -559,6 +701,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.assoc_after(ty)
             }
             Some(Def::Type(ty)) => {
+                // `i32<>`
+                if self.peek() == Kind::Lt && self.peek_at(1) == Kind::Gt {
+                    self.at += 2
+                }
                 let ty = self.declared_self(ty);
                 self.assoc_after(ty)
             }
@@ -649,6 +795,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
 
     /// `<A, B>` or `::<A, B>`, if it is there, for the parameters from `from` on: with a place for each lifetime.
     pub fn generic_args(&mut self, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
+        // `size_of::<A>()`: within the brackets stand types, for which defaults count.
+        let in_expr = std::mem::take(&mut self.in_expr);
+        let args = self.args_in_brackets(generics, from);
+        self.in_expr = in_expr;
+        args
+    }
+    fn args_in_brackets(&mut self, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
         let kinds = &generics.kinds[from.min(generics.kinds.len())..generics.kinds.len() - generics.unnamed];
         let mut args = Vec::new();
         if self.peek() == Kind::PathSep && matches!(self.peek_at(1), Kind::Lt | Kind::Shl) {
@@ -666,10 +819,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 }
             } else {
                 while kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
-                    args.push(self.sol.ty.plain.erased)
+                    args.push(self.lifetime_left_out())
                 }
                 let arg = if kinds.get(args.len()) == Some(&ParamKind::Const) {
-                    self.constant(generics.const_type(from + args.len()))?
+                    self.constant(generics.const_type(from + args.len()), Unnamed::Argument)?
                 } else {
                     self.ty()?
                 };
@@ -711,9 +864,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let mut def = self.first_of_path();
         while let Some(Def::Module(module)) = def {
             self.expect(Kind::PathSep)?;
-            let name = self.tape.toks[self.at].sym;
+            let name = self.tape.toks[self.at];
             self.at += 1;
-            def = self.sol.door.within(module, Space::Types, name);
+            def = self
+                .sol
+                .door
+                .within(self.tape.scope_of(name.mark), module, Space::Types, name.sym);
         }
         let Some(Def::Trait(of)) = def else {
             return Err(Wrong::NoSuchTrait.into());
@@ -724,6 +880,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let mut assocs = Vec::new();
         if self.eat(Kind::OpenParen) {
             let mut params = Vec::new();
+            // Of `F: Fn(&u8)` nobody has begun a binder: there all is erased.
+            if let Some(binder) = self.binders.last_mut() {
+                binder.elides = Elides::New
+            }
             while self.peek() != Kind::CloseParen {
                 params.push(self.ty()?);
                 if !self.eat(Kind::Comma) {
@@ -732,6 +892,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             self.expect(Kind::CloseParen)?;
             args.push(self.sol.ty.make_tuple(&params));
+            if let Some(binder) = self.binders.last_mut() {
+                binder.end_of_params()
+            }
             let ret = self.result()?;
             let output = self.sol.trait_assoc(self.sol.lang.fn_once, 0);
             assocs.push((output, args.clone(), ret));
@@ -749,10 +912,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     }
                 } else {
                     while generics.kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
-                        args.push(self.sol.ty.plain.erased)
+                        args.push(self.lifetime_left_out())
                     }
                     args.push(if generics.kinds.get(args.len()) == Some(&ParamKind::Const) {
-                        self.constant(generics.const_type(args.len()))?
+                        self.constant(generics.const_type(args.len()), Unnamed::Argument)?
                     } else {
                         self.ty()?
                     });

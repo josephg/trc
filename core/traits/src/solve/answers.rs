@@ -123,7 +123,7 @@ impl<'w, I: Items> Asker<'w, I> {
         self.items.envs().cut_to(self.items.terms(), env, self.terms.node(goal).params)
     }
     /// Whether the goal names something that the body itself defines.
-    fn is_about_own(&self, goal: Term) -> bool {
+    pub fn is_about_own(&self, goal: Term) -> bool {
         if self.own.is_empty() {
             return false;
         }
@@ -277,7 +277,7 @@ impl<'w, I: Items> Asker<'w, I> {
         self.search.stack.pop();
         let (lowest, mut height) = (self.search.lowest, self.search.height);
         let reads = self.take_back(aside, worked_out);
-        if self.mode != Mode::Overlap && is_own && self.items.is_on() {
+        if self.mode != Mode::Overlap && is_own {
             self.items.note(Read::own());
         }
         // What it rests on is known to this body only, or not known yet.

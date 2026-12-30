@@ -105,9 +105,16 @@ pub(super) fn taken(g: &G, b: &mut Body, x: &mut li::Body<InToday>) {
         .iter()
         .map(|at| match (at.kind == pn::MAY).then(|| as_method(at.inst)).flatten() {
             Some(tok) => At { i: at.inst, tok, kind: pn::MAY | crate::places::HERE },
-            None => At { i: at.inst, tok: at.token, kind: at.kind },
+            // Tokens of macros are only there while the body is read, but instances are made later.
+            None => At { i: at.inst, tok: g.callpos(at.token), kind: at.kind },
         });
     b.at = told.collect();
+    b.notes.lines.clear();
+    for (inst, token) in &x.lines {
+        if let Some(spot) = g.spot(*token) {
+            crate::lines::note(&mut b.notes.lines, *inst as usize, spot, 0);
+        }
+    }
     swap(&mut b.due, &mut x.due);
     b.nodes = x
         .nodes

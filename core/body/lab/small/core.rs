@@ -83,6 +83,12 @@ pub mod clone {
         fn clone(&self) -> Self;
     }
 }
+pub mod ffi {
+    pub mod c_str {
+        #[lang = "CStr"]
+        pub struct CStr([u8]);
+    }
+}
 pub mod default {
     pub trait Default: crate::marker::Sized {
         fn default() -> Self;

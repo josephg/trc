@@ -1,5 +1,7 @@
 //! Terms of the solver as today's types: the way back from `terms`. Lifetimes are gone in both, and `for<..>` in types.
 use super::*;
+use crate::builtin::is_fn_trait;
+use crate::fx::slots::RET;
 use std::collections::HashMap;
 
 /// Why a term is no type of today.
@@ -13,6 +15,10 @@ pub enum NoType {
     Kind,
     /// A constant argument that is no plain number.
     Constant,
+    /// A pointer to a fn or an object with a lifetime parameter of a trait in it, or that of something opaque. The
+    /// terms don't say whether it binds that one, and `for<'a> fn(&'a T)` and `fn(&'static T)` are two types: see
+    /// slots.rs.
+    Binder,
 }
 
 /// The types of one body. It keeps what terms came to.
@@ -81,9 +87,12 @@ impl<'g> Types<'g> {
             }
             Kind::FnPointer(header, _) => {
                 let mut l = self.all(kids, settle)?;
+                let last = kids.len() as u32 - 1;
+                let numbered = kids.iter().zip(0..).map(|(kid, n)| (if n == last { RET } else { n }, *kid));
+                let mark = self.mark(numbered, 0)?;
                 let marks = terms::marks_of(header, &w.text_of(header.abi));
                 l.extend(std::iter::repeat_n(t::CABI, marks as usize));
-                g.intern(Tk::FnPtr(g.intern_tuple(&l), t::UNMARKED))
+                g.intern(Tk::FnPtr(g.intern_tuple(&l), mark))
             }
             Kind::Closure(id) => *self.closures.get(&id).ok_or(NoType::Closure)?,
             Kind::Assoc(id) => {
@@ -101,6 +110,14 @@ impl<'g> Types<'g> {
             Kind::Value(text) => {
                 let of = self.of(kids[0], settle)?;
                 self.constant(of, &w.text_of(text)).ok_or(NoType::Constant)?
+            }
+            Kind::Pattern(text) => {
+                let of = self.of(kids[0], settle)?;
+                let text = w.text_of(text);
+                let ends = text.split_once('-').ok_or(NoType::Constant)?;
+                let end = |text| u128::from_str_radix(text, 16).map_err(|_| NoType::Constant);
+                let args = [of, g.val128(t::U128, end(ends.0)?), g.val128(t::U128, end(ends.1)?)];
+                g.intern_app(g.lang_adt(La::PATTERN), &args)
             }
             Kind::Dyn => self.dyn_type(kids, settle)?,
             _ => return Err(NoType::Kind),
@@ -143,14 +160,24 @@ impl<'g> Types<'g> {
         let g = self.g;
         let w = &g.answers().terms;
         let (mut main, mut args, mut items, mut values, mut autos) = (None, vec![], vec![], vec![], vec![]);
+        // What a mark counts, in its order.
+        let mut marked = vec![];
         for part in parts {
             let kids = w.children(*part);
             match w.kind(*part) {
                 Kind::DynTrait(id, _) => {
                     main = Some(TraitId::at(id.0));
                     args = self.all(kids, settle)?;
+                    match kids {
+                        [inputs] if is_fn_trait(TraitId::at(id.0)) => {
+                            marked.extend((0..).zip(w.children(*inputs).iter().copied()))
+                        }
+                        _ => marked.extend(kids.iter().map(|kid| (0, *kid))),
+                    }
                 }
                 Kind::DynAssoc(id, _) => {
+                    let is_output = main.is_some_and(|tr| is_fn_trait(tr));
+                    marked.push((if is_output { RET } else { 0 }, *kids.last().expect("the value comes last")));
                     items.push(ATyId::at(id.0));
                     values.push(self.of(*kids.last().expect("the value comes last"), settle)?);
                 }
@@ -159,7 +186,105 @@ impl<'g> Types<'g> {
             }
         }
         args.append(&mut values);
-        Ok(g.intern(Tk::Dyn(g.mkshape(main, &items, &autos), g.intern_tuple(&args), t::UNMARKED)))
+        // Those of the trait itself come first.
+        let before = main.map_or(0, |tr| g.lifes_of(g.traits[tr].lt).len() as u32);
+        // Which lifetimes the trait itself has is not told yet.
+        if before != 0 {
+            return Err(NoType::Binder);
+        }
+        let mark = self.mark(marked.into_iter(), before)?;
+        Ok(g.intern(Tk::Dyn(g.mkshape(main, &items, &autos), g.intern_tuple(&args), mark)))
+    }
+    /// The mark of a fn pointer or object: which places in these parts, each with today's number for it, have a
+    /// lifetime that it binds. Parts of one number stand one behind the other, `before` places in.
+    fn mark(&self, parts: impl Iterator<Item = (u32, Term)>, before: u32) -> Result<Ty, NoType> {
+        let (mut marks, mut order) = (vec![], vec![]);
+        let (mut part, mut at) = (0, before);
+        let mut found = vec![];
+        for (number, term) in parts {
+            if number != part {
+                (part, at) = (number, 0);
+            }
+            found.clear();
+            self.places(term, 0, &mut found)?;
+            for (n, which) in (0..).zip(&found) {
+                let Some(which) = which else { continue };
+                // Counted in the order in which they turn up, whatever a `for<..>` says.
+                let known = order.iter().position(|other| other == which);
+                let life = known.unwrap_or_else(|| {
+                    order.push(*which);
+                    order.len() - 1
+                });
+                marks.push((number, at + n, life as u32));
+            }
+            at += found.len() as u32;
+        }
+        Ok(self.g.mkmark(&mut marks))
+    }
+    /// All places for a lifetime in a type, in the order of `G::opened`: which one of the binder it is that is `depth`
+    /// further out, if it is one of that.
+    fn places(&self, term: Term, depth: u16, out: &mut Vec<Option<u16>>) -> Result<(), NoType> {
+        let g = self.g;
+        let w = &g.answers().terms;
+        let kids = w.children(term);
+        let which = |lifetime: Term| match w.kind(lifetime) {
+            Kind::Bound(outwards, which) if outwards == depth => Some(which),
+            _ => None,
+        };
+        match w.kind(term) {
+            Kind::Ref(_) => {
+                out.push(which(kids[0]));
+                self.places(kids[1], depth, out)?
+            }
+            Kind::Adt(_) => {
+                for kid in kids {
+                    if w.kind(*kid).is_lifetime() {
+                        out.push(which(*kid))
+                    } else {
+                        self.places(*kid, depth, out)?
+                    }
+                }
+            }
+            Kind::Tuple | Kind::Slice | Kind::Pointer(_) => {
+                for kid in kids {
+                    self.places(*kid, depth, out)?
+                }
+            }
+            Kind::Array => self.places(kids[0], depth, out)?,
+            Kind::FnPointer(..) => {
+                for kid in kids {
+                    self.places(*kid, depth + 1, out)?
+                }
+            }
+            Kind::Dyn => {
+                out.push(which(kids[0]));
+                for part in &kids[1..] {
+                    let kids = w.children(*part);
+                    match w.kind(*part) {
+                        Kind::DynTrait(id, _) => {
+                            if g.lifes_of(g.traits[TraitId::at(id.0)].lt).len() != 0 {
+                                return Err(NoType::Binder);
+                            }
+                            for kid in kids {
+                                self.places(*kid, depth + 1, out)?
+                            }
+                        }
+                        Kind::DynAssoc(..) => {
+                            self.places(*kids.last().expect("the value comes last"), depth + 1, out)?
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // The terms do not say yet which lifetimes these have.
+            Kind::Assoc(_) | Kind::Opaque(_) => {
+                if self.known.get(&term).is_none_or(|ty| g.life_slots(*ty) > 0) {
+                    return Err(NoType::Binder);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 impl G {

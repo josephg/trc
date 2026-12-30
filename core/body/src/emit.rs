@@ -6,7 +6,7 @@ use crate::coerce::Adj;
 use crate::door::Door;
 use crate::drops::Piece;
 use crate::facts::Adjust;
-use crate::items::{Def, TraitId};
+use crate::items::{Def, Qualities, TraitId};
 use crate::paths::PathId;
 use crate::problem::Wrong;
 use crate::solve::Tri;
@@ -209,13 +209,22 @@ pub struct LoopName {
     /// Its token.
     pub at: u32,
 }
+/// What a `Breakable` is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Leaves {
+    Loop,
+    /// One with a label.
+    Block,
+    /// `try { .. }`, by `?`.
+    Try,
+}
 /// Where `break` and `continue` go.
 pub struct Breakable {
     pub name: Option<LoopName>,
     pub end: LabelId,
     pub next: Option<LabelId>,
     pub merge: Option<Merge>,
-    pub is_loop: bool,
+    pub what: Leaves,
     pub broken: bool,
     /// Of a `for`: where it goes when there is no next one, and how much was scheduled there.
     pub way_out: Option<(LabelId, Level)>,
@@ -272,6 +281,10 @@ pub struct FnCx {
     pub uses: Vec<Use>,
     /// Where `borrow_for_call` has lent a constant for ever, and the temporary that it lies in as well.
     pub of_constants: Vec<(InstId, PlaceId)>,
+    /// Of a constant or static: the scope whose temporaries are never dropped, as its value may refer to them.
+    pub forever: Option<ScopeNo>,
+    /// What the values have that it gives. Only of a constant.
+    pub has: Qualities,
     pub mentions: Vec<LocalId>,
     pub outer_paths: Vec<(LocalId, PathId)>,
     pub is_move: bool,
@@ -305,6 +318,8 @@ impl FnCx {
             moved,
             uses,
             of_constants,
+            forever,
+            has,
             mentions,
             outer_paths,
             is_move,
@@ -322,6 +337,7 @@ impl FnCx {
         moved.clear();
         uses.clear();
         of_constants.clear();
+        (*forever, *has) = (None, Qualities::default());
         mentions.clear();
         outer_paths.clear();
         (*id, *parent, *live, *diverges, *moving, *is_move) = (ClosureId(0), ClosureId(0), false, false, false, false);
@@ -354,11 +370,21 @@ impl<'w, W: Door> Check<'w, '_, W> {
     pub fn flush_drops(&mut self) {
         while self.s.f.flushed_drops < self.s.f.waits.len() {
             let i = self.s.f.flushed_drops;
-            if !matches!(self.s.f.waits[i].op.view(), View::Copy(_) | View::Const(_)) {
+            let Wait { op, ty, .. } = self.s.f.waits[i];
+            let may_drop = match op.view() {
+                View::Copy(_) => false,
+                View::Const(_) => self.constant_drops(op, ty),
+                View::Value(_) | View::Move(_) => true,
+            };
+            if may_drop {
                 self.write_out(i)
             }
             self.s.f.flushed_drops += 1;
         }
+    }
+    /// Has a constant something to drop? `None` has not, whatever its type is.
+    fn constant_drops(&mut self, op: Operand, ty: Ty) -> bool {
+        self.sol.drops(ty) != Tri::No && self.value_has(op).drops
     }
     fn write_out(&mut self, i: usize) {
         let Wait { op, ty, done, own } = self.s.f.waits[i];
@@ -366,7 +392,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             return;
         }
         let new = match op.view() {
-            View::Const(_) => op,
+            View::Const(_) if !self.constant_drops(op, ty) => op,
             View::Copy(_) => Operand::result(Some(self.write(Inst { a: op.bits(), ..Inst::of(Op::Use, ty) }))),
             View::Value(_) if self.sol.drops(ty) == Tri::No => op,
             view => {
@@ -921,6 +947,11 @@ impl<'w, W: Door> Check<'w, '_, W> {
             if self.sol.ty.kind(to) != TyKind::Never {
                 self.fact_adjust(fact, Adjust::Never);
             }
+            // Where there is a value of this type, as behind a `&!`, nobody gets.
+            if self.s.f.live && matches!(val.is, Is::Place(_) | Is::Behind(..)) {
+                self.emit_unreachable();
+                self.s.f.live = false;
+            }
             return Val { ty: to, is: Is::Op(Operand::NOTHING), ..val };
         }
         let mut now = val;
@@ -955,7 +986,12 @@ impl<'w, W: Door> Check<'w, '_, W> {
             let mutable = adj.auto == Some(true);
             self.fact_adjust(fact, Adjust::RawPointer);
             let by_ref = self.borrow(now, if mutable { Borrow::RawMut } else { Borrow::RawConst }, hold);
-            now = Val { ty: to, ..by_ref };
+            // What it leads to may still lose its size.
+            now = if adj.last.is_none() {
+                Val { ty: to, ..by_ref }
+            } else {
+                by_ref
+            };
         } else if let Some(mutable) = adj.auto {
             let kind = match (mutable, two_phase && adj.last.is_none()) {
                 (false, _) => Borrow::Shared,
@@ -1021,7 +1057,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         matches!(self.sol.ty.kind(ty), TyKind::Ref { .. } | TyKind::Ptr { .. }) || self.is_box(ty)
     }
     pub fn is_box(&self, ty: Ty) -> bool {
-        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if adt == self.sol.lang.box_)
+        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if Some(adt) == self.sol.lang.box_)
     }
     /// The facts of an adjustment whose code is written in another way.
     fn fact_adjusts(&mut self, fact: Option<ExprFact>, adj: Adj, from: Ty) {
@@ -1086,7 +1122,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
 
     /// From here on, the local is dropped at the end of scope `scope`, or of the innermost one.
     pub fn schedule(&mut self, local: LocalId, full: bool, scope: Option<ScopeNo>) {
-        if !self.s.f.live {
+        if !self.s.f.live || scope.is_some() && scope == self.s.f.forever {
             return;
         }
         let known = self.s.path[local.index()];
@@ -1311,6 +1347,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
             return;
         }
         let ty = self.sol.ty.plain.never;
+        // Operands that wait are dropped on the way, too.
+        self.flush_waits();
         if self.s.f.sched.is_empty() {
             self.emit(Inst { a: label.0, ..Inst::of(Op::Jump, ty) });
         } else {
@@ -1392,6 +1430,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
     pub fn ret(&mut self, op: Operand) {
         if !self.s.f.live {
             return;
+        }
+        if self.s.f.forever.is_some() {
+            let has = self.value_has(op);
+            self.s.f.has = self.s.f.has.and(has);
         }
         let inst = Inst { a: op.bits(), b: 0, ..Inst::of(Op::Return, self.sol.ty.plain.never) };
         self.emit(inst);
@@ -1640,7 +1682,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         match self.sol.ty.a.terms.kind(ty) {
             TermKind::Primitive(p) => !matches!(p, Primitive::Str | Primitive::Never),
             TermKind::Param(_) => true,
-            TermKind::Adt(adt) => adt != self.sol.lang.box_,
+            TermKind::Adt(adt) => Some(adt) != self.sol.lang.box_,
             // Not told yet: then it is the same whatever it will be. One that was told may be a reference by now.
             TermKind::TypeVar(_) | TermKind::IntVar(_) => self.sol.ty.open_var(ty).is_some(),
             _ => false,
@@ -1655,7 +1697,12 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let to = self.settle_if_open(to);
         let adj = self.sol.coerce(from, to)?;
         self.flush();
-        Some((self.adjust(val, adj, to, two_phase, None), adj))
+        let mut val = self.adjust(val, adj, to, two_phase, None);
+        // In the body that hides a type, a value of the opaque type fits what is behind that, and is it from here on.
+        if !self.sol.ty.a.hidden.is_empty() {
+            val.ty = to
+        }
+        Some((val, adj))
     }
     /// Coerces a value, or says that it does not fit.
     pub fn fit(&mut self, val: Val, to: Ty, two_phase: bool) -> Val {

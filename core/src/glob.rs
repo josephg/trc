@@ -149,14 +149,6 @@ pub const fn mkdef(k: u32, i: u32) -> Def {
 pub const fn dk(x: Def) -> u32 {
     x.kind()
 }
-/// What `Name {` means where `Name` is type `td` and value `vd`: types count, and variants are both.
-pub fn braced(td: Def, vd: Def) -> Def {
-    if dk(td) == d::VARIANT || dk(vd) == d::VARIANT && td.is_some() {
-        td
-    } else {
-        vd
-    }
-}
 #[inline(always)]
 pub const fn di(x: Def) -> usize {
     x.number() as usize
@@ -1164,8 +1156,8 @@ pub struct G {
     pub left: std::sync::OnceLock<crate::project::Left>,
     /// Of the ground: see `G::ground_declared`.
     pub all_declared: std::sync::OnceLock<[Vec<u32>; 2]>,
-    /// What `core/body` and `core/traits` have been told, or that they can't work here: see `G::has_door`.
-    pub door: std::sync::OnceLock<Option<Box<crate::door::Answers>>>,
+    /// What `core/body` and `core/traits` have been told: see `G::answers`.
+    pub doors: crate::door::Doors,
     pub core_tally: crate::fx::lowering::Tally,
     pub lists: Option<crate::shared::One<crate::shared::Lists>>,
     pub env: Option<&'static crate::project::Env>,
@@ -1244,7 +1236,7 @@ pub struct G {
     /// See `Fx::at_rest`; `Order`, in bodies.rs.
     pub watched: bool,
     pub body_order: crate::bodies::Order,
-    pub core_way: crate::opts::Core,
+    pub core_tells: crate::opts::CoreTells,
     /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up; 2
     /// = an inherent impl of core on a type that is not a struct or enum has it.
     pub patsym: VArr<Told<u8>>,
@@ -1293,9 +1285,9 @@ pub struct G {
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<crate::waits::Slot<crate::ir::Kept>, FnId>,
     /// The second bodies of generic fns, see `Fx::wide`, made by whoever needs one first.
-    pub wbodies: crate::shared::One<Mutex<HashMap<u32, std::sync::Arc<crate::waits::Slot<crate::ir::Kept>>>>>,
+    pub wbodies: crate::shared::One<Mutex<HashMap<(u32, Ty), std::sync::Arc<crate::waits::Slot<crate::ir::Kept>>>>>,
     /// The closures of second bodies: (fn, number there).
-    pub wclos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
+    pub wclos: crate::shared::One<Mutex<HashMap<(FnId, u32, Ty), CloId>>>,
     /// The closures of first bodies, of those fns that may have a second one. For those of the image see `nth_closure`.
     pub first_clos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
     pub done: SetOnce<crate::shared::One<[crate::inline::Done; crate::inline::SORTS]>>,
@@ -1315,7 +1307,8 @@ pub struct G {
     pub kmap: crate::shared::One<Ids>,
     pub kbodies: VArr<ToldRef<crate::ir::Kept>, ConstId>,
     /// The IR of `const fn`s that constants have called.
-    pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(CallableBits, bool), &'static crate::ir::Kept>>>,
+    pub cbodies:
+        crate::shared::One<Mutex<std::collections::HashMap<(CallableBits, Option<Ty>), &'static crate::ir::Kept>>>,
     /// Instances of constants by the numbers that they depend on, see `ceval::instances`.
     pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(ConstId, Vec<i64>), KInstId>>>,
     /// Statics that have an object but no value yet, see `ceval::turn`.

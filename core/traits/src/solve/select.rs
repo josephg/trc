@@ -322,7 +322,7 @@ impl<'w, I: Items> Asker<'w, I> {
             let Kind::DynTrait(id, lifetimes) = self.terms.kind(part) else {
                 continue;
             };
-            if !self.items.trait_(id).is_some_and(|t| t.is_dyn_compatible) {
+            if !self.items.allows_objects(id) {
                 return;
             }
             let some = self.some_lifetimes(lifetimes);

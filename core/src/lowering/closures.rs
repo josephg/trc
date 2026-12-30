@@ -5,28 +5,38 @@ impl Asked<'_, '_> {
     /// Gives each closure of `code` its row and its type.
     pub(super) fn add_closures(&mut self, code: &lc::Code) -> Asks<()> {
         self.by_number = vec![t::UNIT];
+        self.flags = vec![self.fx.b.lib];
         if code.fns.len() == 1 {
             return Ok(());
         }
         let g = self.fx.g;
-        let np = self.fx.cur.map_or(0, |f| g.fns[f].np as u32);
-        let params = self.listed((0..np).map(Ty::param).collect());
+        let params = self.listed((0..self.np).map(Ty::param).collect());
         let after = self.fx.p;
         let tok = |n: usize| code.fns[n].at.first().copied().unwrap_or(after);
         let mut rows = vec![];
         for (n, closure) in code.fns.iter().enumerate().skip(1) {
+            if closure.is_constant {
+                self.by_number.push(t::UNIT);
+                self.flags.push(self.fx.b.lib);
+                rows.push(None);
+                continue;
+            }
+            let flags = self.flags_of_closure(tok(n));
+            self.flags.push(flags);
             let id = g.new_clo(Clo::unread(g.srcpos(tok(n)), false));
             let ty = g.intern(Tk::Closure(id, params));
             self.by_number.push(ty);
-            rows.push(id);
+            rows.push(Some(id));
             self.types.closures.insert(closure.closure.ok_or(Refused::NoSuchValue)?, ty);
         }
         for (n, outer) in code.fns.iter().enumerate().skip(1) {
             for inner in outer.insts.iter().filter(|i| i.op == lc::Op::Closure) {
-                g.clos[rows[inner.a as usize - 1]].up.set(Some(rows[n - 1]));
+                let inner = rows[inner.a as usize - 1].ok_or(Refused::NoSuchValue)?;
+                g.clos[inner].up.set(rows[n - 1]);
             }
         }
         for (n, closure) in code.fns.iter().enumerate().skip(1) {
+            let Some(id) = rows[n - 1] else { continue };
             let mut real = vec![];
             for capture in &closure.captures {
                 let ty = self.type_at(code, capture.place)?;
@@ -44,7 +54,7 @@ impl Asked<'_, '_> {
             let params = self.listed(signature);
             self.captures.insert(self.by_number[n], real.clone());
             self.fx.pclos.push(clo::PClo {
-                id: rows[n - 1],
+                id,
                 kind: match closure.kind {
                     Some(lc::ClosureKind::Fn) => CloKind::Fn,
                     Some(lc::ClosureKind::FnMut) => CloKind::FnMut,
@@ -62,6 +72,38 @@ impl Asked<'_, '_> {
                 once: false,
             });
         }
+        Ok(())
+    }
+    /// Those that `Body::lib` has of a closure that begins at `at`. In the library its operators do as the program's
+    /// do only if it has an attribute for that itself.
+    fn flags_of_closure(&self, at: u32) -> u8 {
+        use crate::pre::{DEPENDS, NOCHK};
+        let fx = &*self.fx;
+        if !fx.g.in_lib(fx.module) || fx.b.lib & (NOCHK | DEPENDS) == 0 {
+            return fx.b.lib;
+        }
+        fx.b.lib & !(NOCHK | DEPENDS) | if fx.unmarked(at) { NOCHK } else { DEPENDS }
+    }
+    /// Tells all what is behind the opaque types of this body. Before its instructions are written, as these may hang
+    /// on such types of other bodies, and those on ours.
+    pub(super) fn tell_hidden(&mut self, code: &lc::Code) -> Asks<()> {
+        // In a body for certain arguments it is what the generic one has said, for these.
+        if self.fx.made_for.is_some() {
+            return Ok(());
+        }
+        self.fx.hidt.clear();
+        for (id, term) in &code.hidden {
+            let ty = self.type_of(*term)?;
+            let it = ATyId::at(id.0);
+            // Its parameters are those of the alias, and what was found names those of the fn.
+            if self.fx.g.atys[it].stands != StandsBits::RESULT && self.fx.g.hasp(ty) {
+                self.detail = "an alias with parameters".into();
+                return Err(Refused::Type);
+            }
+            self.fx.hidt.push((it, ty));
+        }
+        self.fx.g.tell_hidden(&code.hidden);
+        self.fx.publish();
         Ok(())
     }
     fn listed(&self, types: Vec<Ty>) -> Ty {

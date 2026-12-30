@@ -38,6 +38,16 @@ pub struct ClosureNode {
     pub body: NodeId,
 }
 
+/// What stands behind the `if` of an arm.
+#[derive(Clone, Copy)]
+pub enum Guard {
+    None,
+    /// Only a value.
+    Value(NodeId),
+    /// With a `let` in it.
+    Conds(NodeList),
+}
+
 /// Numbers without a type of their own are tokens.
 #[derive(Clone, Copy)]
 pub enum Node {
@@ -134,7 +144,7 @@ pub enum Node {
     },
     Arm {
         pat: PatId,
-        guard: Option<NodeId>,
+        guard: Guard,
         body: NodeId,
     },
     Loop {
@@ -157,6 +167,10 @@ pub enum Node {
         name: u32,
         block: u32,
     },
+    /// `try { .. }`
+    Try {
+        block: u32,
+    },
     Return(Option<NodeId>),
     Break {
         name: Option<u32>,
@@ -166,6 +180,8 @@ pub enum Node {
         name: Option<u32>,
     },
     Closure(ClosureNode),
+    /// `const { .. }`, with the block.
+    ConstBlock(NodeId),
     /// `base`: `..base`.
     Struct {
         fields: NodeList,

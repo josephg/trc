@@ -364,6 +364,13 @@ impl<'g> Fx<'g> {
     pub(super) fn regs(&self, t: Ty) -> bool {
         self.moves(t) != self.sh(t)
     }
+    /// `t` with the arguments that the body is written for.
+    pub(super) fn as_made_for(&self, t: Ty) -> Ty {
+        match self.made_for {
+            Some(args) if self.g.hasp(t) => self.g.subst(t, self.g.tuple_of(args)),
+            _ => t,
+        }
+    }
     pub(super) fn is_fat(&self, t: Ty) -> bool {
         if !t.is_local() {
             return self.g.is_fat(t);
@@ -401,54 +408,11 @@ impl<'g> Fx<'g> {
         }
         self.fatv.contains(&(v, open))
     }
-    /// Does a closure that uses up a value of type `t`, not known enough yet to tell, move it? The first reading of a
-    /// body says no, see `late_fat`.
-    #[cold]
-    pub(crate) fn late_move(&self, t: Ty) -> bool {
-        let t = self.sh(t).local_number();
-        self.asked.borrow_mut().push((t, true));
-        self.movev.contains(&t)
-    }
     /// Is it a pointer that is thin or fat by instance?
     #[inline]
     pub(crate) fn is_open_ptr(&self, t: Ty) -> bool {
-        self.wide && self.open_ptr(t)
-    }
-    #[inline(never)]
-    fn open_ptr(&self, t: Ty) -> bool {
-        let t = self.sh(t);
-        if mods(t) == 0 || mods(t) >> 3 != 0 {
-            return false;
-        }
-        let b = self.sh(t.base());
-        if mods(b) != 0 {
-            return false;
-        }
-        self.open_base(b)
-    }
-    /// May the pointee `b` have no size in an instance of this second body?
-    pub(super) fn open_base(&self, b: Ty) -> bool {
-        if mods(b) != 0 {
-            return false;
-        }
-        if b.is_local() {
-            return match self.lt.at(b.local_number() as usize) {
-                Lt::Var => self.late_var(b.local_number(), true),
-                Lt::Opq(it, _) if self.g.may_lack_opaque(it) => self.late_var(b.local_number(), true),
-                Lt::App(..) => {
-                    let e = self.end_var(b);
-                    e != t::UNIT && mods(e) == 0 && self.open_base(e)
-                }
-                _ => false,
-            };
-        }
-        if b.is_param() {
-            return b.param_number() < 64 && self.openp >> b.param_number() & 1 != 0;
-        }
-        if !b.is_prim() && self.g.tail(b) == OPEN_TAIL {
-            return self.open_base(self.g.tail_type(b));
-        }
-        self.g.open_proj(b)
+        _ = t;
+        false
     }
     /// Does `t`, if it is known, end in one of the parameters in `rlx`?
     #[cold]
@@ -504,7 +468,10 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn note_open(&self, t: Ty) {
         let b = self.g.deref(t).1;
-        if !self.wide && mods(b) == 0 && (self.g.open_proj(b) || !b.is_prim() && self.g.tail(b) == OPEN_TAIL) {
+        if self.made_for.is_none()
+            && mods(b) == 0
+            && (self.g.open_proj(b) || !b.is_prim() && self.g.tail(b) == OPEN_TAIL)
+        {
             let mut l = self.b.open.borrow_mut();
             if !l.contains(&b) {
                 l.push(b);
@@ -523,18 +490,6 @@ impl<'g> Fx<'g> {
         let x = self.memlocal(e.ty());
         self.copy(e.ty(), x.p, 0, d.p, 0);
         E::new(e.ty(), M(x.p, 0))
-    }
-    /// A pointer to the place `e`, whose address and metadata are known.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn pack_ref(&mut self, e: E) -> V {
-        let t = self.sh(e.ty());
-        if self.open_base(t) {
-            let t = self.ptr_to(t, REF);
-            self.pack(E::new(t, e.v())).v()
-        } else {
-            e.v()
-        }
     }
     /// Its two words. The second is 0 if it is thin.
     #[cold]
@@ -988,29 +943,6 @@ impl<'g> Fx<'g> {
         };
         self.remod(r, mods(t))
     }
-    /// Type arguments in `ltl` for a call of `f`, a generic fn of an impl, on type `own`; false if the impl is not for
-    /// that type.
-    pub(super) fn callee_args(&mut self, f: &Func, own: Ty) -> (u32, bool) {
-        if mods(f.self_ty) == 0 && self.g.canon(f.self_ty) {
-            // `impl<A, B> X<A, B>`: the parameters are the type's own arguments.
-            let own = self.sh(own);
-            if let (Tk::App(d, l), Lt::App(e, a)) = (self.g.tys[f.self_ty], self.lk(own)) {
-                if d != e {
-                    return (0, false);
-                }
-                let gv = self.ltl.len() as u32;
-                for i in 0..l.len() {
-                    let t = self.telem(a, i);
-                    self.ltl.push(t);
-                }
-                self.fresh_more(f.np as u32 - l.len());
-                return (gv, true);
-            }
-        }
-        let gv = self.fresh(f.np as u32);
-        let st = self.inst(f.self_ty, gv);
-        (gv, self.unify(st, own))
-    }
     /// Can header type `p` of an impl, whose parameters are bound in `ltl[gv..]` (`NONE` = not yet), be `t`?
     /// Changes nothing but those bindings.
     pub(super) fn mat(&mut self, p: Ty, t: Ty, gv: u32) -> Answer {
@@ -1199,24 +1131,6 @@ impl<'g> Fx<'g> {
         self.seenp.truncate(known.1);
         ok
     }
-    /// Is `def` in an impl for `self.pty`, not for other arguments of the same type?
-    pub(super) fn of_pty(&mut self, def: Def) -> bool {
-        let st = match dk(def) {
-            d::FN => self.g.fns[FnId::of(def)].self_ty,
-            d::CONST => self.g.consts[ConstId::of(def)].self_ty,
-            _ => return true,
-        };
-        if st == self.pty || st >= Ty::NONE || mods(st) != 0 {
-            return true;
-        }
-        let gv = self.ltl.len();
-        self.ltl.resize(gv + t::params() as usize, Ty::NONE);
-        let old = self.mrlx.replace(u64::MAX);
-        let ok = self.mat(st, self.pty, gv as u32) != Answer::No;
-        self.mrlx = old;
-        self.ltl.truncate(gv);
-        ok
-    }
     pub(super) fn fresh_more(&mut self, n: u32) {
         for _ in 0..n {
             let v = self.newvar(false);
@@ -1256,34 +1170,6 @@ impl<'g> Fx<'g> {
     /// Is the (nominal) type an enum without fields, held in a register?
     pub(super) fn is_cenum(&self, ty: Ty) -> bool {
         !ty.is_local() && self.g.is_cenum(ty)
-    }
-    /// Another body begins, whose instructions and locals have the same numbers: what is noted of those of this one,
-    /// for `this_body` to put back.
-    pub(crate) fn other_body(&mut self) -> About {
-        self.last_text.0 = NOREF;
-        {
-            use std::mem::take;
-            (
-                take(&mut self.raws),
-                take(&mut self.good),
-                take(&mut self.unal),
-                take(&mut self.kept),
-                take(&mut self.roots),
-            )
-        }
-    }
-    pub(crate) fn this_body(&mut self, a: About) {
-        self.last_text.0 = NOREF;
-        (self.raws, self.good, self.unal, self.kept, self.roots) = a;
-    }
-    /// The instructions from `n` on are thrown away, and others will have their numbers.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn cut_notes(&mut self, n: u32) {
-        let old = |r: Ref| rk(r) != TMP || (ri(r) as u32) < n;
-        self.raws.retain(|x| old(x.0));
-        self.good.retain(|x| x.2 <= n);
-        self.unal.retain(|x| old(x.0));
     }
     /// The type of a field or constant without parameters: it may have opaque types.
     #[inline]
