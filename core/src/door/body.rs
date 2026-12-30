@@ -798,10 +798,20 @@ impl Door for G {
             let x = self.trait_ready(tr);
             let generics = self.generics_at(x.module, Some(tr), [x.gt, 0]);
             let own = t.terms.make(Kind::Trait(id), &self.declared_args(&generics.kinds));
-            let mut supers = vec![];
+            let (mut supers, mut supers_for) = (vec![], vec![]);
             for goal in Asker::new(self, Rules::Old, Mode::Check).supertraits(own) {
-                if let Kind::Trait(of) = t.terms.kind(goal) {
-                    supers.push((of, goal));
+                let count = match t.terms.kind(goal) {
+                    Kind::ForAll(count) => count,
+                    _ => 0,
+                };
+                let mut terms = Terms::new(&t.terms);
+                let inside = terms.inside_for(goal);
+                let inside = terms.open(inside, &vec![t.terms.erased(); count as usize]);
+                if let Kind::Trait(of) = t.terms.kind(inside) {
+                    supers.push((of, inside));
+                    if count != 0 {
+                        supers_for.push((of, goal))
+                    }
                 }
             }
             bi::Trait {
@@ -823,6 +833,7 @@ impl Door for G {
                     .map(|i| (tokens::name(self.atys[i].name), ids::AssocId(i.bits())))
                     .collect(),
                 supers,
+                supers_for,
             }
         })
     }

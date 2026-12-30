@@ -172,6 +172,9 @@ pub struct Trait {
     pub assocs: Vec<(Symbol, AssocId)>,
     /// Itself, then all above it, for its own parameters.
     pub supers: Vec<(TraitId, Ty)>,
+    /// Those that a `for<..>` stands around, with it: `trait A: for<'a> Fn(&'a u8)`. In `supers` its lifetimes are
+    /// erased.
+    pub supers_for: Vec<(TraitId, Ty)>,
 }
 /// An `impl` without a trait.
 pub struct Inherent {
