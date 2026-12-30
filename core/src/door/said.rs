@@ -10,11 +10,12 @@ pub struct Said {
     impls: Table<Header>,
     /// With the types of all fields.
     types: Table<(Header, Vec<Term>)>,
+    heads_of_types: Table<Header>,
     fns: Table<Signature>,
 }
 impl Said {
     pub fn new() -> Self {
-        Said { traits: Table::new(), impls: Table::new(), types: Table::new(), fns: Table::new() }
+        Said { traits: Table::new(), impls: Table::new(), types: Table::new(), heads_of_types: Table::new(), fns: Table::new() }
     }
 }
 
@@ -26,6 +27,11 @@ impl G {
     pub(super) fn header_of_impl(&self, id: WrittenId) -> &Header {
         let read = || read_or_fail(Reader::new(self).of_impl(self.impl_at(id)));
         self.answers().said.impls.get(id.bits(), read)
+    }
+    /// Without the fields, whose types may ask for just that.
+    pub(super) fn head_of_type(&self, a: AdtId) -> &Header {
+        let read = || read_or_fail(Reader::new(self).head_of_type(a));
+        self.answers().said.heads_of_types.get(a.bits(), read)
     }
     pub(super) fn header_of_type(&self, a: AdtId) -> &(Header, Vec<Term>) {
         let read = || read_or_fail(Reader::new(self).of_type(a));
@@ -51,7 +57,14 @@ impl G {
     /// Goals as they are written, each once.
     pub(super) fn schemes(&self, goals: &[Term]) -> Vec<Scheme> {
         let mut all: Vec<Scheme> = vec![];
+        // All that this compiler has as a type has these.
+        let is_plain = |id: ids::TraitId| {
+            matches!(self.traits[TraitId::at(id.0)].lang.get(), Some(La::MSIZED | La::PSIZED))
+        };
         for goal in goals {
+            if matches!(self.answers().terms.kind(*goal), Kind::Trait(id) if is_plain(id)) {
+                continue;
+            }
             let scheme = self.as_written(*goal);
             if !all.contains(&scheme) {
                 all.push(scheme)
@@ -172,7 +185,7 @@ impl G {
         let kinds = self.kinds_of_type(a);
         let mut clauses = self.demands_of_derive(a, im.tr);
         self.sized_params(&kinds, im.rlx_said(), &mut clauses);
-        let me = self.header_of_type(a).0.me.expect("a type has one");
+        let me = self.head_of_type(a).me.expect("a type has one");
         let args = vec![me; self.trait_kinds(im.tr).len()];
         (kinds, self.as_written(w.make(proves, &args)), clauses)
     }

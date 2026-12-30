@@ -161,7 +161,7 @@ impl<'g> Fx<'g> {
                     error.raise()
                 }
                 self.b.clear();
-                Err(NotTaken::Names(error.msg))
+                { let at = self.g.place(error.tok); let line: Vec<String> = (error.tok - 14..error.tok + 10).map(|q| { let t = self.g.tok(q); if t.kind() == crate::lex::k::IDENT { self.g.name(t.payload()).to_string() } else { format!("{t:?}") } }).collect(); let line = Some(line.join(" ")); Err(NotTaken::Names(format!("{} at {at:?} {line:?} tok {} {:?}", error.msg, error.tok, std::backtrace::Backtrace::force_capture().to_string().len()))) }
             })
         } else {
             self.by_core(f, None)

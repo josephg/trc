@@ -318,7 +318,7 @@ impl si::Items for G {
                 let x = &self.adts[a];
                 let kinds = self.kinds_of_type(a);
                 let of = ids::TraitId(tr.bits());
-                let me = self.header_of_type(a).0.me.expect("a type has one");
+                let me = self.head_of_type(a).me.expect("a type has one");
                 let mut clauses = self.demands_of_derive(a, tr);
                 self.sized_params(&kinds, self.relaxed_type(a), &mut clauses);
                 return si::Impl {

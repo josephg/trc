@@ -722,7 +722,7 @@ impl Door for G {
             generics.kinds = self.kinds_of_type(a);
             let kinds = generics.kinds.clone();
             let needs = if x.is_written() {
-                self.schemes(&self.header_of_type(a).0.clauses)
+                self.schemes(&self.head_of_type(a).clauses)
             } else {
                 vec![]
             };
