@@ -57,6 +57,6 @@ pub fn needless_mut(door: &impl Door, code: &Code) -> Vec<LocalId> {
         })
     }
     // Of one that is never reached nothing is known.
-    let is_needless = |n: &usize| !seen[*n].is_changed && (seen[*n].has_begun || seen[*n].writes > 0);
+    let is_needless = |n: &usize| !seen[*n].is_changed && seen[*n].writes > 0;
     (0..code.locals.len()).filter(is_asked).filter(is_needless).map(|n| LocalId(n as u32)).collect()
 }

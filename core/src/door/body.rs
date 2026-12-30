@@ -1084,6 +1084,10 @@ impl Door for G {
     }
     fn is_structural(&self, id: ids::AdtId) -> bool {
         let a = AdtId::at(id.0);
+        // Those of the library are, but for what can't stand in a constant.
+        if a < self.base.adts {
+            return true;
+        }
         // What this compiler derives has no impl of the mark.
         let bit = crate::builtin::DERIVES.iter().position(|(_, lang)| *lang == La::EQ);
         if bit.is_some_and(|bit| self.adts[a].der >> bit & 1 != 0) {

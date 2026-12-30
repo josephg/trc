@@ -161,6 +161,8 @@ impl<W: Door> Check<'_, '_, W> {
         let first = self.first(id);
         let within = match self.node(id) {
             Node::Group(_) => return self.walk_node(id, cx),
+            // `(a, b) = c` is a `let` and two assignments.
+            Node::Assign { op: None, lhs, .. } if self.is_pattern(lhs) => None,
             Node::Block
             | Node::Labeled { .. }
             | Node::Try { .. }

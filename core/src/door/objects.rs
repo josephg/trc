@@ -47,6 +47,12 @@ impl G {
             let itself = self.header_of_trait(TraitId::at(of.0)).of.expect("a trait has one").1;
             let above = self.elaborated(vec![self.as_written(itself)]);
             let (mut asked, mut told) = (vec![], vec![]);
+            // `where Self: Other` may be what no object has.
+            let me = w.make(Kind::Param(0), &[]);
+            let needs_more = |it: ATyId| {
+                let row = si::Items::assoc(self, ids::AssocId(it.bits()));
+                row.is_some_and(|row| row.clauses.iter().any(|clause| self.subject(clause.erased) == me))
+            };
             for clause in above {
                 let inside = Terms::new(w).inside_for(clause.erased);
                 match w.kind(inside) {
@@ -59,7 +65,7 @@ impl G {
                         let x = &self.traits[TraitId::at(id.0)];
                         let is_asked = |it: &ATyId| {
                             let item = &self.atys[*it];
-                            item.name != s::IMPL && !item.sized && item.np == 0 && self.own_life_count(*it) == 0
+                            item.name != s::IMPL && !item.sized && item.np == 0 && self.own_life_count(*it) == 0 && !needs_more(*it)
                         };
                         let items = x.t0.run(x.nt).filter(is_asked).map(|it| ids::AssocId(it.bits()));
                         asked.extend(items.filter(|id| !asked.contains(id)).collect::<Vec<_>>())

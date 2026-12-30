@@ -255,7 +255,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let name = if self.peek() == Kind::Lifetime {
             self.at += 1;
             let tok = self.tape.toks[self.at - 1];
-            self.note_lifetime(tok.at);
+            if !matches!(self.sol.door.text(tok.sym), "'static" | "'_") {
+                self.note_lifetime(tok.at)
+            }
             Some(tok.sym)
         } else {
             None

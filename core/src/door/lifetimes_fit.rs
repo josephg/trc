@@ -60,7 +60,14 @@ impl Judge<'_> {
                 (Kind::Outlives, [longer, shorter]) => relating.is_known(*longer, *shorter),
                 (Kind::TypeOutlives, [ty, lifetime]) if matches!(w.kind(*ty), Kind::Param(_)) => {
                     let says = |own: &Term| match (w.kind(*own), w.children(*own)) {
-                        (Kind::TypeOutlives, [other, than]) => other == ty && relating.is_known(*than, *lifetime),
+                        (Kind::TypeOutlives, [other, than]) => {
+                            let mut is_in = false;
+                            relating.terms.visit(*other, &mut |part| {
+                                is_in |= part == *ty;
+                                !is_in
+                            });
+                            is_in && relating.is_known(*than, *lifetime)
+                        }
                         _ => false,
                     };
                     own.iter().chain(&of_impl.clauses).any(says) || relating.is_implied_for(&wanted, *ty)
