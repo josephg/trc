@@ -1486,6 +1486,8 @@ pub struct G {
     /// See `Fx::lax`.
     pub lax: std::sync::OnceLock<bool>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated.
+    /// Errors in declarations, with which all else can be read. They are told with those of the bodies.
+    pub wrong: Mutex<Vec<CompileError>>,
     /// Errors that rustc only looks for if there are no others.
     pub lasts: Mutex<Vec<CompileError>>,
 

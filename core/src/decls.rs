@@ -727,8 +727,12 @@ fn layouts(g: &G) {
     subt("layouts");
 }
 
-/// Have the impls what their traits ask for? Whether signatures and types fit is not asked yet.
+/// Do the impls fit their traits, and the types the bounds of what they are made of?
 fn check_impls(g: &G) {
+    // Those of std are right.
+    if !inside() && !g.old.making {
+        g.wrong.lock().unwrap().extend(g.wrong_declarations());
+    }
     if g.feat(Feature::ConstTraitImpl) {
         fx::cond::places(g);
     }
@@ -738,7 +742,7 @@ fn check_impls(g: &G) {
     subt("check impls");
 }
 
-/// Drop, `Copy`, unions and coercions. Whether types meet the bounds of what they are made of is not asked yet.
+/// Drop, `Copy`, unions and coercions.
 fn check_types(g: &G, traits: bool) {
     if g.packed.load(Relaxed) {
         for a in own_adts(g).iter().filter(|a| a.repr & attr::PACKED != 0 && a.tail != t::UNIT) {

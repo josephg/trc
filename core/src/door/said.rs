@@ -232,7 +232,7 @@ impl G {
         read_or_fail(read).value.map(|value| self.as_written(value))
     }
     /// Behind the name of associated type `name` in impl `id`.
-    fn item_in_impl(&self, id: WrittenId, name: u32) -> Option<u32> {
+    pub(super) fn item_in_impl(&self, id: WrittenId, name: u32) -> Option<u32> {
         let im = self.impl_at(id);
         if id >= self.base.impls {
             let mut items = self.items(im).iter();

@@ -11,10 +11,20 @@ pub struct Within {
     kinds: Box<[ParamKind]>,
 }
 
+impl Within {
+    pub(super) fn env(&self) -> ids::EnvId {
+        self.env
+    }
+}
+
 impl G {
-    fn within(&self, said: Vec<Scheme>, kinds: Box<[ParamKind]>) -> Within {
+    /// These bounds, with all that follows from them.
+    pub(super) fn env_of(&self, said: Vec<Scheme>) -> ids::EnvId {
         let t = self.answers();
-        Within { env: t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said))), kinds }
+        t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)))
+    }
+    fn within(&self, said: Vec<Scheme>, kinds: Box<[ParamKind]>) -> Within {
+        Within { env: self.env_of(said), kinds }
     }
     /// Nothing is known here.
     pub fn within_nothing(&self) -> Within {
