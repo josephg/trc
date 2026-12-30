@@ -48,6 +48,17 @@ impl G {
                 (None, Some(id)) => self.header_of_impl(id),
                 (None, None) => &none,
             };
+            // Within a `default impl` its trait holds, though the impl does not say so to anybody else.
+            let mut inside = Header::default();
+            let is_default = fun.imp.get().is_some_and(|id| self.impl_at(id).part);
+            let around = match around.of.filter(|_| is_default) {
+                Some((_, goal)) => {
+                    inside.clone_from(around);
+                    inside.clauses.push(goal);
+                    &inside
+                }
+                None => around,
+            };
             read_or_fail(Reader::new(self).of_fn(f, around))
         })
     }
