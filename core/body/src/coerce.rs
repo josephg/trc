@@ -3,7 +3,7 @@
 
 use crate::code::Coercion;
 use crate::door::{Door, Scopes};
-use crate::items::{Container, FnId, Head, Member, ParamKind, Receiver, ScopeId, TraitId};
+use crate::items::{Container, FnId, Head, Member, ParamKind, Receiver, TraitId};
 use crate::solve::{Solver, Tri};
 use crate::token::Symbol;
 use crate::types::{Ty, TyKind, Tys};

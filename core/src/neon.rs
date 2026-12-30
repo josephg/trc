@@ -489,6 +489,15 @@ impl Cg<Arm64> {
             "-" => {}
             "x" => self.mov(0, Self::A),
             "v" if k != 0 => self.number(k),
+            "k" => {
+                let (r, o) = self.base(b, sret, Self::A);
+                let made = g.adt(ret).expect("LLVM's names with such a result give a struct of core_arch");
+                for (v, f) in made.f0.run(made.nf).enumerate() {
+                    let at = o + g.field_off(ret, f.bits()) as i32;
+                    self.vmem(true, g.layout(g.fields[f].ty).size, v as u32, r, at);
+                }
+                self.vec_sync(false, self.vec_set(sret));
+            }
             _ => {
                 let n = to.parse().unwrap_or(1);
                 let z = g.layout(ret).size / n;

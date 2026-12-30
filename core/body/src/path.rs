@@ -10,8 +10,8 @@ use crate::items::*;
 use crate::problem::Wrong;
 use crate::solve::Tri;
 use crate::token::{Kind, Symbol, Tok};
-use crate::ty_parse::Takes;
 use crate::told::{PathPart, PathTo};
+use crate::ty_parse::Takes;
 use crate::types::{Ty, TyKind, Tys};
 use crate::write::ListAt;
 use derust_traits::term::Kind as TermKind;
@@ -504,7 +504,9 @@ impl<W: Door> Check<'_, '_, W> {
         let scope = self.scopes_of(name);
         let mut found = None;
         let around = self.sol.door.traits_with(scope.around, name.sym);
-        let of_macro = scope.of_macro.map_or(&[][..], |scope| self.sol.door.traits_with(scope, name.sym));
+        let of_macro = scope
+            .of_macro
+            .map_or(&[][..], |scope| self.sol.door.traits_with(scope, name.sym));
         for &of in around.iter().chain(of_macro.iter().filter(|of| !around.contains(of))) {
             let item = self.sol.trait_(of);
             let Some(is) = item_named(item, name.sym) else { continue };

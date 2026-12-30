@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """rustversion.py : prints the version of Rust that derust follows.
 
-It stands in one place, the first line of core/src/lib/std.patch: the compiler says it with `-V`, tools/rusttests.py takes the
+It stands in one place, core/src/lib/std.version: the compiler says it with `-V`, tools/rusttests.py takes the
 tests of that version, and scripts that compare with rustc import this file (bash: `. tools/rustversion.sh`), so that `rustc` and
 `cargo` are of that version and not whatever the default of the machine is. $RUSTUP_TOOLCHAIN, if set, wins.
 tools/newrust.py goes to a new version."""
@@ -9,17 +9,17 @@ import os
 import pathlib
 import sys
 
-PATCH = pathlib.Path(__file__).resolve().parent.parent / "core/src/lib/std.patch"
+VERSION_FILE = pathlib.Path(__file__).resolve().parent.parent / "core/src/lib/std.version"
 RUSTUP = pathlib.Path(os.environ.get("RUSTUP_HOME", pathlib.Path.home() / ".rustup"))
 
 
 def read(text):
-    """(version, commit) from the text of std.patch."""
-    _, version, commit, _ = text.split("\n", 1)[0].split(" ")
+    """(version, commit) from the text of std.version."""
+    _, version, commit, _ = text.split()
     return version, commit
 
 
-VERSION, COMMIT = read(PATCH.read_text())
+VERSION, COMMIT = read(VERSION_FILE.read_text())
 
 
 def toolchain(version):

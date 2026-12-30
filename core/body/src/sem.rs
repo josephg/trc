@@ -8,7 +8,7 @@ use crate::door::Door;
 use crate::emit::*;
 use crate::items::*;
 use crate::lints::Number;
-use crate::problem::{Missing, Problem, Wrong};
+use crate::problem::{Problem, Wrong};
 use crate::solve::{Tri, Within};
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::told::{Level, PathTo};

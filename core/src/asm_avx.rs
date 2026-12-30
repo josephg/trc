@@ -53,7 +53,7 @@ use Ways::*;
 struct Instruction {
     /// 0, 0x66, 0xf2 or 0xf3.
     prefix: u32,
-    /// With 0x38 or 0x3a before it if it is of these tables.
+    /// With 0x38, 0x3a or 5 before it if it is of these tables.
     opcode: u32,
     /// Does it work on elements of 8 bytes? EVEX says so in W.
     long: bool,
@@ -85,6 +85,7 @@ const TABLE: &[Row] = &[
     ("vmovdqu64", 0xf3, 0x6f, true, Move(0x7f), Full, Evex),
     ("vmovss", 0xf3, 0x10, false, MoveOne(0x11), Fixed(2), Both),
     ("vmovsd", 0xf2, 0x10, true, MoveOne(0x11), Fixed(3), Both),
+    ("vmovsh", 0xf3, 0x0510, false, MoveOne(0x0511), Fixed(1), Evex),
     ("vmovddup", 0xf2, 0x12, true, Two, Doubled, Both),
     ("vmovshdup", 0xf3, 0x16, false, Two, Full, Both),
     ("vmovsldup", 0xf3, 0x12, false, Two, Full, Both),
@@ -405,6 +406,8 @@ fn prefix_and_map(prefix: u32, opcode: u32) -> (u32, u32) {
     let map = match opcode >> 8 {
         0x38 => 2,
         0x3a => 3,
+        // Of f16.
+        5 => 5,
         _ => 1,
     };
     (prefix, map)
