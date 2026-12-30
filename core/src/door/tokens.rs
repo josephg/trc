@@ -334,6 +334,9 @@ impl G {
                 }
                 if q < end && self.tok(q).kind() == k::COLON {
                     list.push(from..q);
+                } else if self.tok(from).kind() == k::DOT2 {
+                    // `...`
+                    return None;
                 } else {
                     // Until edition 2018 a trait may say only the type.
                     list.push(from..from);

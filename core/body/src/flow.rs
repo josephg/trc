@@ -924,7 +924,13 @@ impl<W: Door> Check<'_, '_, W> {
                 } else {
                     self.sol.ty.a.declared_facts(ty).into_iter().map(|f| f.fact).collect()
                 };
-                for goal in goals {
+                for mut goal in goals {
+                    let is_of_trait = matches!(self.sol.ty.a.terms.kind(self.sol.ty.a.terms.inside_for(goal)), TermKind::Trait(_));
+                    if is_of_trait {
+                        // `F: for<'a> FnMut(Self::Item<'a>)`: types that are open may have hidden what that is.
+                        goal = self.sol.normal(goal);
+                        self.flush()
+                    }
                     let ts = &self.sol.ty.a.terms;
                     let (count, inner) = match ts.kind(goal) {
                         TermKind::ForAll(n) => (n, ts.child(goal, 0)),
@@ -959,7 +965,9 @@ impl<W: Door> Check<'_, '_, W> {
                                 (found.count, found.params) = (count, self.tuple_parts(args))
                             }
                             if is_value {
-                                found.returns = Some(value)
+                                // The body of the coroutine knows no lifetime of the `for`.
+                                let any = vec![self.sol.ty.plain.erased; count.into()];
+                                found.returns = Some(self.sol.ty.a.terms.open(value, &any))
                             } else {
                                 found.ret = Some(value)
                             }
