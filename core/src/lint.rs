@@ -460,15 +460,6 @@ impl Facts {
 }
 
 impl crate::fx::Fx<'_> {
-    /// Fn `f` will be read; of the program, or of a library.
-    #[cold]
-    pub fn begin_facts(&mut self, f: FnId) {
-        self.lnt = if f >= self.g.base.fns {
-            Some(Default::default())
-        } else {
-            None
-        };
-    }
 }
 /// What was noted while a body was read. It names tokens that macros have made, and these are there only for as long as
 /// that reading counts: when the body is read again others may come to stand at the same places, or it gets other
@@ -1409,103 +1400,7 @@ fn asked(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         );
     }
 }
-/// The names of the traits in `impl A + ?Sized + 'a` at `q`, but not `Sized`, which is always one.
-fn bound_names(g: &G, mut q: u32) -> std::collections::BTreeSet<u32> {
-    let mut l = std::collections::BTreeSet::new();
-    loop {
-        // Behind `impl` or `+`.
-        q += 1;
-        let maybe = g.tok(q) == crate::lex::odd::QUEST;
-        let mut name = NONE;
-        while !matches!(g.tok(q).kind(), k::PLUS | k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::WHERE) {
-            if g.tok(q) == k::LT {
-                q = angles(g, q);
-                continue;
-            }
-            if matches!(g.tok(q).kind(), k::LP | k::LB) {
-                q = close(g, q);
-            } else if g.tok(q).kind() == k::IDENT {
-                name = g.tok(q).payload();
-            }
-            q += 1;
-        }
-        if name != NONE && !maybe && name != s::SIZED {
-            l.insert(name);
-        }
-        if g.tok(q) != k::PLUS {
-            return l;
-        }
-    }
-}
-/// `names`, with those of all traits that the traits of these names ask for.
-fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collections::BTreeSet<u32> {
-    let mut open: Vec<u32> = names.iter().copied().collect();
-    while let Some(n) = open.pop() {
-        for i in g.all(&g.traits).filter(|i| g.traits[*i].name == n) {
-            if g.traits[i].state == BoundsAre::Unread {
-                crate::decls::trait_bounds(g, i);
-            }
-            let t = &g.traits[i];
-            let bounds = g.bounds.slice(t.b0, t.nb as usize);
-            for up in bounds.iter().filter_map(|b| b.tr.as_trait()) {
-                let up = g.traits[up].name;
-                if names.insert(up) {
-                    open.push(up);
-                }
-            }
-        }
-    }
-    names
-}
 impl crate::fx::Fx<'_> {
-    /// Fn `f` of an impl may say more of what it returns than fn `tf` of the trait, which returns `impl ..`: callers
-    /// can use that.
-    #[cold]
-    pub fn refines(&self, im: &TImpl, tf: &Func, f: &Func) {
-        let g = self.g;
-        if !g.lint.wants(l::refining_impl_trait_reachable) && !g.lint.wants(l::refining_impl_trait_internal)
-            || f.derived()
-            || f.asyn
-            || tf.asyn
-        {
-            return;
-        }
-        let result = |f: &Func| {
-            let e = f.sig + g.tok(f.sig).payload() + 1;
-            (g.tok(f.sig).kind() == k::LP && g.tok(e) == k::ARROW).then_some(e + 1)
-        };
-        let Some(of) = result(tf).filter(|q| g.tok(*q) == kw(s::IMPL)) else {
-            return;
-        };
-        let same = match result(f) {
-            Some(q) if g.tok(q) == kw(s::IMPL) => {
-                let (own, asked) = (bound_names(g, q), bound_names(g, of));
-                own.is_subset(&asked) || own.is_subset(&with_supers(g, asked))
-            }
-            // Another way to write an opaque type.
-            Some(_) => matches!(g.kind(f.ret), Tk::Proj(..)),
-            None => false,
-        };
-        if same {
-            return;
-        }
-        let public = |module: ModId, name: u32| g.open(g.names.get(module, name).tvis);
-        let of = &g.traits[im.tr];
-        let lint = if public(of.module, of.name)
-            && g.adt(g.trargs(im.tr, &im.args)[0]).is_none_or(|a| {
-                public(a.module, a.name)
-            }) {
-            l::refining_impl_trait_reachable
-        } else {
-            l::refining_impl_trait_internal
-        };
-        g.lint.note(
-            g,
-            result(f).unwrap_or(f.sig),
-            lint,
-            "impl trait in impl method signature does not match trait method signature".into(),
-        );
-    }
 }
 /// What the bodies name, see `Facts`: fields, those that are only filled, methods with their traits, fns.
 type NamedThere = (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, Option<TraitId>)>, Vec<(u32, Option<FnId>)>);

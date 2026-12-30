@@ -1,65 +1,29 @@
-//! Names that very many traits have an item of, and very many impls of one trait for one kind of type. Usually such
+//! Very many impls of one trait for one kind of type. Usually such
 //! lists are short and read from end to end. A long one is sorted once, by the kinds of types (`G::head`) in it, when
 //! it is first asked about: else each call and each impl would take longer the larger the program is.
 use crate::glob::*;
-use std::collections::HashSet;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 /// Lists up to this length are read as they are. `-Z crowd-items=N` and `-Z crowd-impls=N` set another limit, for tests
 /// and timings: what comes out is the same.
 pub const CROWD: u32 = 64;
 pub struct Crowds {
-    /// The limits for `items` and `impls`.
+    /// The limits for items and impls of one name; the second counts here.
     pub limits: (u32, u32),
-    /// For a name and a kind of `Self` the items of that name (in `titems`) in traits with an impl for that kind.
-    items: OnceLock<Layers<(u32, u32)>>,
-    /// PROTOTYPE, train.rs: what the crate below knew: names that were crowded, how many items and impls there were.
-    old_items: Option<(Layers<(u32, u32)>, HashSet<u32>, usize, usize)>,
-    old_impls: Option<(Layers<(TraitId, u32, u32)>, usize)>,
-    names: OnceLock<HashSet<u32>>,
     /// For a trait, the kind of `Self` and that of `G::second` the impls (+ 1).
-    impls: OnceLock<Layers<(TraitId, u32, u32)>>,
+    impls: OnceLock<Vec<((TraitId, u32, u32), u32)>>,
 }
 impl Crowds {
     pub fn new(limits: (u32, u32)) -> Crowds {
         Crowds {
             limits,
-            items: OnceLock::new(),
             impls: OnceLock::new(),
-            old_items: None,
-            old_impls: None,
-            names: OnceLock::new(),
         }
     }
 }
-/// Sorted lists, each at least twice as long as the next: adding to them costs little, and there are few.
-#[derive(Clone)]
-struct Layers<K> {
-    l: Vec<Arc<Vec<(K, u32)>>>,
-    /// As many items and impls were there.
-    seen: (usize, usize),
-}
-impl<K: Ord + Copy> Layers<K> {
-    fn new(l: Vec<(K, u32)>, seen: (usize, usize)) -> Self {
-        Layers { l: vec![Arc::new(l)], seen }
-    }
-    fn add(mut self, mut new: Vec<(K, u32)>, seen: (usize, usize)) -> Self {
-        while self.l.last().is_some_and(|x| x.len() < 2 * new.len()) {
-            new.extend(self.l.pop().unwrap().iter());
-            new.sort_unstable();
-            new.dedup();
-        }
-        if !new.is_empty() {
-            self.l.push(Arc::new(new));
-        }
-        self.seen = seen;
-        self
-    }
-}
-/// What sorted lists have for the keys from `a` up to `b`, without that.
-fn between<K: Ord + Copy>(l: &Layers<K>, a: K, b: K) -> impl Iterator<Item = &(K, u32)> {
-    l.l.iter()
-        .flat_map(move |l| l[l.partition_point(|x| x.0 < a)..].iter().take_while(move |x| x.0 < b))
+/// What a sorted list has for the keys from `a` up to `b`, without that.
+fn between<K: Ord + Copy>(l: &[(K, u32)], a: K, b: K) -> impl Iterator<Item = &(K, u32)> {
+    l[l.partition_point(|x| x.0 < a)..].iter().take_while(move |x| x.0 < b)
 }
 
 /// Impls of one trait for one kind of type, as `Named`.
@@ -186,26 +150,20 @@ impl G {
         self.impl_links.row(id).put(first);
         self.names.list(tr, head, n + 1, to_id);
     }
-    fn sorted_impls(&self) -> &Layers<(TraitId, u32, u32)> {
+    fn sorted_impls(&self) -> &[((TraitId, u32, u32), u32)] {
         self.crowds.impls.get_or_init(|| {
-            let from = self.crowds.old_impls.as_ref().map_or(0, |o| o.1);
             let mut l: Vec<_> = self
                 .timpls
-                .slice(TImplId::new(from), self.timpls.len() - from)
+                .slice(TImplId::new(0), self.timpls.len())
                 .iter()
                 .enumerate()
-                .map(|(i, im)| (i + from, im))
                 .filter(|x| !x.1.part && !x.1.shown && (!x.1.neg || self.is_auto(x.1.tr)))
                 .map(|(i, im)| {
                     ((im.tr, self.head(self.trargs(im.tr, &im.args)[0]), self.second(im.tr, im.args)), i as u32)
                 })
                 .collect();
             l.sort_unstable();
-            let seen = (0, self.timpls.len());
-            match &self.crowds.old_impls {
-                Some(o) => o.0.clone().add(l, seen),
-                None => Layers::new(l, seen),
-            }
+            l
         })
     }
     /// What tells impls for one kind of type apart, as a kind behind all pointers: what `Self` points to, else the next

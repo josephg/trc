@@ -141,68 +141,6 @@ impl G {
             _ => None,
         }
     }
-    /// `v`, or the smallest area of a struct or enum in `t`.
-    fn area(&self, t: Ty, mut v: ModId) -> ModId {
-        while let Some(a) = self.hidden(t, v) {
-            v = a.vis;
-        }
-        v
-    }
-    /// A struct or enum of this crate in the (global) type `t` that is not `pub`.
-    fn not_pub(&self, t: Ty) -> Option<&Adt> {
-        if t == Ty::NONE || t.is_local() || t.base().is_prim() {
-            return None;
-        }
-        let list = |a: List| self.list(a).iter().find_map(|t| self.not_pub(*t));
-        let adt = |a: AdtId| Some(&self.adts[a]).filter(|x| a >= self.base.adts && x.vis != ModId::TOP);
-        match self.kind(t) {
-            Tk::Struct(a) | Tk::Enum(a) => adt(a),
-            Tk::App(a, s) => adt(a).or_else(|| list(s)),
-            Tk::Tuple(s) => list(s),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.not_pub(e),
-            _ => None,
-        }
-    }
-    /// A trait of this crate that is not public and of which `t` names an associated type.
-    #[cold]
-    fn private_proj(&self, t: Ty) -> Option<&Trait> {
-        if t == Ty::NONE || t.is_local() || !self.hasj(t) {
-            return None;
-        }
-        let list = |a: List| self.list(a).iter().find_map(|t| self.private_proj(*t));
-        match self.kind(t) {
-            Tk::Proj(i, e) => {
-                let own = self.atys[i].of.peek().as_trait().filter(|tr| *tr >= self.base.traits);
-                let private = own.map(|tr| &self.traits[tr]);
-                let private = private.filter(|t| self.names.get(t.module, t.name).tvis != ModId::TOP);
-                if private.is_some() {
-                    private
-                } else {
-                    self.private_proj(e)
-                }
-            }
-            Tk::App(_, s) | Tk::Tuple(s) => list(s),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.private_proj(e),
-            _ => None,
-        }
-    }
-    /// `v`, or the smallest area of a trait that an object in `t` is of.
-    #[cold]
-    fn dyn_area(&self, t: Ty, v: ModId) -> ModId {
-        if t == Ty::NONE || t.is_local() || t.base().is_prim() {
-            return v;
-        }
-        let list = |a: List| self.list(a).iter().fold(v, |v, t| self.dyn_area(*t, v));
-        match self.kind(t) {
-            Tk::App(_, s) | Tk::Tuple(s) => list(s),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.dyn_area(e, v),
-            Tk::Dyn(..) => self.dyn_bounds(t.base()).iter().filter(|b| b.tr.is_trait()).fold(v, |v, b| {
-                let t = &self.traits[b.tr.expect_trait()];
-                self.narrower(v, self.names.get(t.module, t.name).tvis)
-            }),
-            _ => v,
-        }
-    }
     /// Looks `sym` up in module `m`. `ns` 0 = types, 1 = values. Explicit names, then globs.
     #[inline]
     pub fn lookup(&self, m: ModId, sym: u32, ns: usize) -> Def {
@@ -307,53 +245,6 @@ impl G {
         }
         l.reverse();
         l
-    }
-    /// The trait `sym` of those that module `m` has only from globs: the first of them counts, if all are defined where
-    /// the globs point, or if there is but one. Nothing if that is not known: names that such a module imports itself
-    /// arrive before these, in the order of the steps in which rustc resolves imports.
-    fn first_glob(&self, m: ModId, sym: u32) -> Def {
-        let (mut first, mut late, mut from) = (Def::NONE, true, vec![]);
-        for x in self.globs_of(m) {
-            if dk(x) != d::MOD {
-                if self.names.get(Owner::of_type(x.ty()), sym).val.is_some() {
-                    return Def::NONE;
-                }
-                continue;
-            }
-            let t = ModId::of(x);
-            let (r, v) = self.lookup_vis(t, sym, 0, m);
-            if r.is_none() || !self.is_visible(v, m) {
-                continue;
-            }
-            if dk(r) != d::TRAIT {
-                return Def::NONE;
-            }
-            if first.is_none() {
-                first = r;
-            }
-            // All names of another crate are known from the start.
-            late &= t < self.root.peek() || self.traits[TraitId::of(r)].module == t;
-            from.push(t);
-        }
-        if from.len() > 1 && !late {
-            return Def::NONE;
-        }
-        if from.len() == 1 && from[0] >= self.root.peek() && self.names.get(from[0], sym).ty.is_none() {
-            return self.first_glob(from[0], sym);
-        }
-        first
-    }
-    /// Does trait `tr` come through the globs of module `m` under another name than its own?
-    fn renamed_glob(&self, m: ModId, tr: TraitId, seen: &mut Vec<ModId>) -> bool {
-        if seen.contains(&m) || self.modules[m].globs == 0 {
-            return false;
-        }
-        seen.push(m);
-        self.globs_of(m).into_iter().any(|x| {
-            dk(x) == d::MOD
-                && (self.names.get(ModId::of(x), SCOPE | tr.bits()).val.is_some()
-                    || self.renamed_glob(ModId::of(x), tr, seen))
-        })
     }
     /// What `sym` is in module `m`, and where that is visible, seen from module `from`: a name that arrives in several
     /// ways counts as visible if one of them is.

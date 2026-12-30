@@ -168,18 +168,6 @@ impl G {
     pub fn behind_tree(&self, q: u32) -> u32 {
         q + if opens(self.tok(q)) { self.tok(q).payload() } else { 0 } + 1
     }
-    /// The next `=` behind `q` that is not in brackets.
-    #[cold]
-    pub fn skip_eq(&self, mut q: u32) -> Option<u32> {
-        loop {
-            match self.tok(q).kind() {
-                k::EQ => return Some(q),
-                k::SEMI | k::EOF | k::RP | k::RB | k::RC => return None,
-                _ => {}
-            }
-            q += if opens(self.tok(q)) { self.tok(q).payload() } else { 0 } + 1;
-        }
-    }
 }
 
 /// Is there a macro at `p`, or a path to one?

@@ -89,9 +89,6 @@ mod structs;
 mod crash {
     pub fn explain(_: &[String]) {}
     pub fn look_up(_: &str) {}
-    pub fn tell_known() -> bool {
-        false
-    }
     pub fn leave(code: i32) -> ! {
         std::process::exit(code)
     }
