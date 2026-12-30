@@ -129,6 +129,13 @@ impl Kind {
     }
 }
 
+/// A word that is one in every edition.
+pub fn is_keyword(text: &str) -> bool {
+    const KEPT: &str = "abstract become box do final macro override priv typeof unsized virtual";
+    let of_later_editions = matches!(text, "async" | "await" | "dyn");
+    !of_later_editions && (WORDS.iter().any(|(word, _)| *word == text) || KEPT.split(' ').any(|word| word == text))
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Literal {
     /// `5`, `0xffu8`: value, and the type written behind it.

@@ -149,6 +149,10 @@ pub trait Door: Items {
     fn may_call_drop(&self, _: BodyId) -> bool {
         false
     }
+    /// Does the body lack features of the processor that this fn asks for? Then a call needs `unsafe`.
+    fn lacks_features_of(&self, _: BodyId, _: FnId) -> bool {
+        true
+    }
     /// Which closure begins at this offset, or whatever `Tok::at` counts. `None`: it was not found before.
     fn closure_at(&self, body: BodyId, at: u32) -> Option<ClosureItem> {
         self.body(body).closures.iter().find(|c| c.0 == at).map(|c| c.1)
@@ -553,6 +557,9 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn may_call_drop(&self, body: BodyId) -> bool {
         self.door.may_call_drop(body)
+    }
+    pub fn lacks_features_of(&self, body: BodyId, id: FnId) -> bool {
+        self.door.lacks_features_of(body, id)
     }
     pub fn body(&self, id: BodyId) -> &'w Body {
         self.door.body(id)

@@ -27,7 +27,6 @@ pub const FORCE: u8 = 5;
 /// Those that are looked for: name, usual level, whether it is one of the group `unused`.
 macro_rules! lints { ($($n:ident $l:ident $u:literal)*) => {
     #[allow(non_camel_case_types, dead_code)] #[repr(u8)] enum L_ { $($n),* }
-    // Nobody finds an `unused_mut` as long as there is no borrow checker.
     #[allow(non_upper_case_globals, dead_code)] pub mod l { $(pub const $n: u8 = super::L_::$n as u8;)* }
     pub const NAMES: &[(&str, u8, bool)] = &[$((stringify!($n), $l, $u)),*];
 } }
@@ -438,6 +437,8 @@ pub struct Facts {
     idle: Vec<u32>,
 }
 const READ: u8 = 1;
+/// It is assigned to all the same.
+const ASSIGNED: u8 = 2;
 impl Facts {
     fn move_to(&mut self, all: &mut Facts) {
         for (q, x) in self.vars.drain() {
@@ -460,15 +461,6 @@ impl Facts {
 }
 
 impl crate::fx::Fx<'_> {
-    /// Fn `f` will be read; of the program, or of a library.
-    #[cold]
-    pub fn begin_facts(&mut self, f: FnId) {
-        self.lnt = if f >= self.g.base.fns {
-            Some(Default::default())
-        } else {
-            None
-        };
-    }
 }
 /// What was noted while a body was read. It names tokens that macros have made, and these are there only for as long as
 /// that reading counts: when the body is read again others may come to stand at the same places, or it gets other
@@ -567,6 +559,16 @@ impl Lints {
                 self.hold.store(true, Relaxed);
             }
             self.found.lock().unwrap().push(new);
+        }
+    }
+    /// The variables of a body: where the name of each is, and whether it is read or, if not, assigned to.
+    pub fn note_variable(&self, g: &G, q: u32, is_read: bool, is_assigned: bool) {
+        if q >= X0 && !g.mine(g.srcpos(q)) {
+            return;
+        }
+        let is = if is_read { READ } else { 0 } | if is_assigned { ASSIGNED } else { 0 };
+        if in_body(|noted| *noted.facts.vars.entry(q).or_insert(0) |= is).is_none() {
+            *self.facts.lock().unwrap().vars.entry(q).or_insert(0) |= is
         }
     }
     /// The same for a place within a token.
@@ -1409,103 +1411,7 @@ fn asked(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         );
     }
 }
-/// The names of the traits in `impl A + ?Sized + 'a` at `q`, but not `Sized`, which is always one.
-fn bound_names(g: &G, mut q: u32) -> std::collections::BTreeSet<u32> {
-    let mut l = std::collections::BTreeSet::new();
-    loop {
-        // Behind `impl` or `+`.
-        q += 1;
-        let maybe = g.tok(q) == crate::lex::odd::QUEST;
-        let mut name = NONE;
-        while !matches!(g.tok(q).kind(), k::PLUS | k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::WHERE) {
-            if g.tok(q) == k::LT {
-                q = angles(g, q);
-                continue;
-            }
-            if matches!(g.tok(q).kind(), k::LP | k::LB) {
-                q = close(g, q);
-            } else if g.tok(q).kind() == k::IDENT {
-                name = g.tok(q).payload();
-            }
-            q += 1;
-        }
-        if name != NONE && !maybe && name != s::SIZED {
-            l.insert(name);
-        }
-        if g.tok(q) != k::PLUS {
-            return l;
-        }
-    }
-}
-/// `names`, with those of all traits that the traits of these names ask for.
-fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collections::BTreeSet<u32> {
-    let mut open: Vec<u32> = names.iter().copied().collect();
-    while let Some(n) = open.pop() {
-        for i in g.all(&g.traits).filter(|i| g.traits[*i].name == n) {
-            if g.traits[i].state == BoundsAre::Unread {
-                crate::decls::trait_bounds(g, i);
-            }
-            let t = &g.traits[i];
-            let bounds = g.bounds.slice(t.b0, t.nb as usize);
-            for up in bounds.iter().filter_map(|b| b.tr.as_trait()) {
-                let up = g.traits[up].name;
-                if names.insert(up) {
-                    open.push(up);
-                }
-            }
-        }
-    }
-    names
-}
 impl crate::fx::Fx<'_> {
-    /// Fn `f` of an impl may say more of what it returns than fn `tf` of the trait, which returns `impl ..`: callers
-    /// can use that.
-    #[cold]
-    pub fn refines(&self, im: &TImpl, tf: &Func, f: &Func) {
-        let g = self.g;
-        if !g.lint.wants(l::refining_impl_trait_reachable) && !g.lint.wants(l::refining_impl_trait_internal)
-            || f.derived()
-            || f.asyn
-            || tf.asyn
-        {
-            return;
-        }
-        let result = |f: &Func| {
-            let e = f.sig + g.tok(f.sig).payload() + 1;
-            (g.tok(f.sig).kind() == k::LP && g.tok(e) == k::ARROW).then_some(e + 1)
-        };
-        let Some(of) = result(tf).filter(|q| g.tok(*q) == kw(s::IMPL)) else {
-            return;
-        };
-        let same = match result(f) {
-            Some(q) if g.tok(q) == kw(s::IMPL) => {
-                let (own, asked) = (bound_names(g, q), bound_names(g, of));
-                own.is_subset(&asked) || own.is_subset(&with_supers(g, asked))
-            }
-            // Another way to write an opaque type.
-            Some(_) => matches!(g.kind(f.ret), Tk::Proj(..)),
-            None => false,
-        };
-        if same {
-            return;
-        }
-        let public = |module: ModId, name: u32| g.open(g.names.get(module, name).tvis);
-        let of = &g.traits[im.tr];
-        let lint = if public(of.module, of.name)
-            && g.adt(g.trargs(im.tr, &im.args)[0]).is_none_or(|a| {
-                public(a.module, a.name)
-            }) {
-            l::refining_impl_trait_reachable
-        } else {
-            l::refining_impl_trait_internal
-        };
-        g.lint.note(
-            g,
-            result(f).unwrap_or(f.sig),
-            lint,
-            "impl trait in impl method signature does not match trait method signature".into(),
-        );
-    }
 }
 /// What the bodies name, see `Facts`: fields, those that are only filled, methods with their traits, fns.
 type NamedThere = (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, Option<TraitId>)>, Vec<(u32, Option<FnId>)>);
@@ -1526,7 +1432,12 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> NamedThere {
         }
         let n = g.name(t.payload());
         if x & READ == 0 && !n.starts_with('_') && !of_naked(q) {
-            found.push((q, l::unused_variables, format!("unused variable: `{n}`")));
+            let msg = if x & ASSIGNED != 0 {
+                format!("variable `{n}` is assigned to, but never used")
+            } else {
+                format!("unused variable: `{n}`")
+            };
+            found.push((q, l::unused_variables, msg));
         }
         // The name of a field is not that of a variable.
         let field = matches!(g.tok(q - 1).kind(), k::LC | k::COMMA)

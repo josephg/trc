@@ -10,8 +10,6 @@ pub enum Missing {
     PatternType,
     /// An `impl Trait` where nobody can say what it stands for.
     ImplTrait,
-    /// A call of a fn that wants features of the processor, where they may be lacking.
-    FeaturesOfFn,
     /// `[x; _]` of what has to be dropped, when it shows later that there is none.
     RepeatedNone,
     /// A macro other than `format_args!`, which must be expanded.
@@ -182,6 +180,7 @@ wrongs! {
     CastToChar 604 "only `u8` can be cast as `char`",
     NoSuchCast 605 "non-primitive cast",
     CastNeedsStep 606 "this cast is invalid",
+    ThinToWide 607 "cannot cast thin pointer to wide pointer",
     NoIndex 608 "cannot index into a value of this type",
     NoFieldOfType 609 "no such field on this type",
     NoFieldOfNumber 610 "this is a primitive type and therefore does not have fields",
@@ -194,6 +193,7 @@ wrongs! {
     MethodOfOpenNumber 689 "cannot call a method on an ambiguous numeric type",
     /// A constant names a variable of the body around it.
     VariableInConstant 435 "attempt to use a non-constant value in a constant",
+    UnlabeledInBlock 695 "unlabeled `break` or `continue` inside of a labeled block",
     ContinueOfBlock 696 "`continue` pointing to a labeled block",
     TupleForNamed 769 "a tuple variant or struct is written as one with names, or the other way round",
     CoroutineParams 628 "too many parameters for a coroutine (expected 0 or 1 parameters)",

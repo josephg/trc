@@ -8,6 +8,8 @@ pub struct Judge<'g> {
     pub(super) asker: Asker<'g, G>,
     /// The bounds in force, and whose parameters they speak of.
     env: ids::EnvId,
+    /// Where nothing is known.
+    nothing: ids::EnvId,
     pub(super) kinds: Vec<ParamKind>,
     said: Vec<Scheme>,
     pub wrong: Vec<CompileError>,
@@ -22,11 +24,12 @@ pub enum Failure {
 
 impl<'g> Judge<'g> {
     pub fn new(g: &'g G) -> Self {
-        let env = g.within_nothing().env();
+        let nothing = g.within_nothing().env();
         Judge {
             g,
             asker: Asker::new(g, Rules::Old, Mode::Check),
-            env,
+            env: nothing,
+            nothing,
             kinds: vec![],
             said: vec![],
             wrong: vec![],
@@ -83,6 +86,17 @@ impl<'g> Judge<'g> {
             return None;
         }
         Self::failure(self.asker.try_all(vec![Pending::new(goal, self.env)]).verdict)
+    }
+    /// A bound that speaks of no parameter and never holds.
+    pub(super) fn is_vain(&mut self, clause: Term) -> bool {
+        let w = &self.g.answers().terms;
+        let mut is_closed = !matches!(w.kind(clause), Kind::ForAll(_));
+        self.asker.terms.visit(clause, &mut |part| {
+            is_closed &= !matches!(w.kind(part), Kind::Param(_) | Kind::Named(_));
+            is_closed
+        });
+        let goal = self.g.as_written(clause).erased;
+        is_closed && Self::failure(self.asker.try_all(vec![Pending::new(goal, self.nothing)]).verdict).is_some()
     }
     /// Can `a` and `b` be the same type here?
     pub(super) fn are_same(&mut self, a: Term, b: Term) -> bool {
@@ -148,7 +162,7 @@ impl<'g> Judge<'g> {
             _ => CompileError::on(site, "mismatched types").with_code(308),
         }
     }
-    fn bound_text(&self, tr: ids::TraitId, me: &str, args: &[String]) -> String {
+    pub(super) fn bound_text(&self, tr: ids::TraitId, me: &str, args: &[String]) -> String {
         format!("{me}: {}{}", self.g.name(self.g.traits[TraitId::at(tr.0)].name), crate::wording::listed(args))
     }
     /// A type as messages have it.

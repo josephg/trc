@@ -84,6 +84,47 @@ impl Binder {
     }
 }
 
+/// How many arguments a list between `<` and `>` may have, and whether it may be left out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Takes {
+    /// All types and constants or none; its lifetimes are looked at where they are known.
+    OfFn,
+    /// `TyParser::fill_up` tells whether enough are there.
+    OfType,
+    OfTrait,
+    /// All that an associated type has.
+    OfItem,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct Counts {
+    lifetimes: usize,
+    /// Types and constants.
+    others: usize,
+}
+impl Counts {
+    fn of(kinds: &[ParamKind]) -> Counts {
+        let lifetimes = kinds.iter().filter(|kind| **kind == ParamKind::Lifetime).count();
+        Counts { lifetimes, others: kinds.len() - lifetimes }
+    }
+}
+impl Takes {
+    fn allows(self, given: Counts, wanted: Counts) -> Res<()> {
+        let is_right = match self {
+            Takes::OfFn => given.others == 0 || given.others == wanted.others,
+            Takes::OfType => {
+                given.others <= wanted.others && (given.lifetimes == 0 || given.lifetimes == wanted.lifetimes)
+            }
+            Takes::OfTrait => given.others <= wanted.others,
+            Takes::OfItem => given == wanted,
+        };
+        if is_right {
+            Ok(())
+        } else {
+            Err(Wrong::GenericArgCount.into())
+        }
+    }
+}
+
 impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     pub fn new(sol: &'a mut Solver<'w, W>, scope: ScopeId, tape: &'a Tape, at: u32) -> Self {
         TyParser {
@@ -129,6 +170,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 .ty
                 .a
                 .instantiate(Scheme { erased: ty.written, written: ty.written }, args);
+        }
+        let has_bound = |arg: &Ty| matches!(self.sol.ty.a.terms.kind(*arg), TermKind::Bound(..));
+        if ty.written != ty.erased && args.iter().any(has_bound) {
+            // `for<'b> fn() -> Alias<'b>`: the erased form does not say where the lifetime goes.
+            let written = Scheme { erased: ty.written, written: ty.written };
+            let given = self.sol.ty.a.instantiate(written, args);
+            let given = self.sol.ty.a.terms.erase(given);
+            return self.sol.normal(given);
         }
         let args = self.sol.ty.make_list(args);
         self.sol.inst(ty.erased, args)
@@ -813,14 +862,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             Some(Def::Adt(adt)) => {
                 let generics = self.sol.door.generics_of(Defaults::Adt(adt));
-                let args = self.args_of(Some(Defaults::Adt(adt)), generics, 0)?;
+                let args = self.args_of(Some(Defaults::Adt(adt)), generics, 0, Takes::OfType)?;
                 let args = self.fill_up(Defaults::Adt(adt), generics, args, 0)?;
                 let ty = self.sol.ty.mk(TermKind::Adt(adt), &args);
                 self.assoc_after(ty)
             }
             Some(Def::Alias(d)) => {
                 let alias = self.sol.door.alias(d);
-                let args = self.args_of(Some(Defaults::Alias(d)), &alias.generics, 0)?;
+                let args = self.args_of(Some(Defaults::Alias(d)), &alias.generics, 0, Takes::OfType)?;
                 let args = self.fill_up(Defaults::Alias(d), &alias.generics, args, 0)?;
                 let ty = self.declared(alias.ty, &args);
                 self.assoc_after(ty)
@@ -892,7 +941,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     pub fn assoc_with(&mut self, assoc: AssocId, args: Tys) -> Res<Ty> {
         let mut all = self.sol.ty.list(args).to_vec();
         let own = self.sol.door.assoc_generics(assoc, all.len());
-        let written = self.generic_args(&own, all.len())?;
+        // `T::Item::new()` leaves out what is found by its use.
+        let takes = if self.in_expr { Takes::OfFn } else { Takes::OfItem };
+        let written = self.generic_args(&own, all.len(), takes)?;
         all.extend(written);
         while all.len() < own.kinds.len() {
             let left_out = match own.kinds[all.len()] {
@@ -906,34 +957,51 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     }
 
     /// `<A, B>` or `::<A, B>`, if it is there, for the parameters from `from` on: with a place for each lifetime.
-    pub fn generic_args(&mut self, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
-        self.args_of(None, generics, from)
+    pub fn generic_args(&mut self, generics: &Generics, from: usize, takes: Takes) -> Res<Vec<Ty>> {
+        self.args_of(None, generics, from, takes)
     }
     /// `of`: the item, if objects among its arguments may have a lifetime by its bounds.
-    fn args_of(&mut self, of: Option<Defaults>, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
+    fn args_of(
+        &mut self,
+        of: Option<Defaults>,
+        generics: &Generics,
+        from: usize,
+        takes: Takes,
+    ) -> Res<Vec<Ty>> {
         // `size_of::<A>()`: within the brackets stand types, for which defaults count.
         let in_expr = std::mem::take(&mut self.in_expr);
-        let args = self.args_in_brackets(of, generics, from);
+        let args = self.args_in_brackets(of, generics, from, takes);
         self.in_expr = in_expr;
         args
     }
-    fn args_in_brackets(&mut self, of: Option<Defaults>, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
+    fn args_in_brackets(
+        &mut self,
+        of: Option<Defaults>,
+        generics: &Generics,
+        from: usize,
+        takes: Takes,
+    ) -> Res<Vec<Ty>> {
         let kinds = &generics.kinds[from.min(generics.kinds.len())..generics.kinds.len() - generics.unnamed];
         let mut args = Vec::new();
         if self.peek() == Kind::PathSep && matches!(self.peek_at(1), Kind::Lt | Kind::Shl) {
             self.at += 1
         }
+        let mut given = Counts::default();
+        let wanted = Counts::of(kinds);
         if !self.open_angle() {
+            takes.allows(given, wanted)?;
             return Ok(args);
         }
         while !self.at_close_angle() {
             if self.peek() == Kind::Lifetime {
+                given.lifetimes += 1;
                 let life = self.lifetime();
                 // One that belongs to a call counts for nothing here.
                 if kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
                     args.push(life)
                 }
             } else {
+                given.others += 1;
                 while kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
                     args.push(self.lifetime_left_out())
                 }
@@ -952,6 +1020,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
         }
         self.close_angle()?;
+        takes.allows(given, wanted)?;
         Ok(args)
     }
 
@@ -962,10 +1031,15 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             return Err(Wrong::GenericArgCount.into());
         }
         let written = !args.is_empty();
+        // In an expression all may be left out, but not some of them.
+        let is_told = kinds[..args.len()].iter().any(|kind| *kind != ParamKind::Lifetime);
         while args.len() < kinds.len() {
             let default = self.sol.door.default_of(of, (from + args.len()) as u32);
             let ty = match default {
                 Some(ty) if written || !self.in_expr => self.declared(ty, &args),
+                None if kinds[args.len()] != ParamKind::Lifetime && (is_told || !self.in_expr) => {
+                    return Err(Wrong::GenericArgCount.into());
+                }
                 _ => match kinds[args.len()] {
                     ParamKind::Lifetime => self.lifetime_left_out(),
                     kind => self.hole(kind),
@@ -1122,7 +1196,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if self.tape.kind(at as u32) == Kind::Lt {
             let here = (std::mem::replace(&mut self.at, at), std::mem::take(&mut self.half));
             let own = self.sol.door.assoc_generics(assoc, all.len());
-            let own = self.generic_args(&own, all.len());
+            let own = self.generic_args(&own, all.len(), Takes::OfItem);
             (self.at, self.half) = here;
             all.extend(own?);
         }

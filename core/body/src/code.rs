@@ -712,6 +712,8 @@ pub struct Checked<'a> {
     pub unstable: &'a [(Symbol, u32)],
     /// What hangs on types that other bodies tell. Whoever reads the bodies asks it when all are read.
     pub later: &'a [AskLater],
+    /// What rustc has lints for, with the place in the text.
+    pub lints: &'a [(crate::lints::Lint, u32)],
     /// Of a constant: what its value has in it.
     pub has: Qualities,
 }

@@ -87,6 +87,7 @@ impl<W: Door> Check<'_, '_, W> {
         if self.is_refused() {
             return Some(self.refusal());
         }
+        self.look_at_lints();
         self.settle_late();
         // BACK: the impl that a call goes to was found later than the call was written.
         for (callee, id) in self.sol.impls_of_callees() {
@@ -174,7 +175,7 @@ impl<W: Door> Check<'_, '_, W> {
                         }
                     }
                 }
-                None => match self.bad_array_cast(from, to).or_else(|| self.bad_cast(from, to)) {
+                None => match self.bad_cast(from, to) {
                     Some(wrong) if !(self.is_enum(from) && self.sol.ty.is_int(to)) => self.error_at(wrong, *tok),
                     _ => {
                         if let Some(inst) = *inst {
@@ -186,18 +187,6 @@ impl<W: Door> Check<'_, '_, W> {
             self.sol.flush(*tok);
         }
         self.s.late = late;
-    }
-    /// `&[] as *const _` as an argument: the elements are what the pointer leads to. rustc: `check_ref_cast`.
-    fn bad_array_cast(&mut self, from: Ty, to: Ty) -> Option<Wrong> {
-        let (TyKind::Ref { to: array, .. }, TyKind::Ptr { to: element, .. }) =
-            (self.sol.ty.kind(from), self.sol.ty.kind(to))
-        else {
-            return None;
-        };
-        let TyKind::Array(of, _) = self.sol.ty.kind(self.sol.ty.shallow(array)) else {
-            return None;
-        };
-        (!self.sol.ty.try_unify(of, element)).then_some(Wrong::NoSuchCast)
     }
     fn inst(&mut self, f: ClosureId, inst: InstId) -> &mut Inst {
         &mut self.s.done[f.index()].as_mut().expect("it has ended").code.insts[inst.index()]

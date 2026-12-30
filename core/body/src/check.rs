@@ -182,6 +182,7 @@ pub struct BodyState {
     pub destroyed: Vec<(Ty, u32)>,
     /// Arguments that a C function takes behind its parameters, with the token.
     pub variadic: Vec<(Ty, u32)>,
+    pub lints: crate::lints::Lints,
     pub pats: Pats,
     pub exhaust: Vec<Exhaust>,
     /// During a guard: what a name of the pattern stands for.
@@ -237,6 +238,7 @@ impl BodyState {
             repeats,
             destroyed,
             variadic,
+            lints,
             pats,
             exhaust,
             alias,
@@ -284,6 +286,7 @@ impl BodyState {
         repeats.clear();
         destroyed.clear();
         variadic.clear();
+        lints.clear();
         pats.clear();
         exhaust.clear();
         alias.clear();
@@ -372,6 +375,7 @@ impl<'w, W: Door> Kept<'w, W> {
             asked: self.sol.door.list(),
             unstable: &self.sol.s.unstable,
             later: &self.sol.s.later,
+            lints: &self.body.lints.found,
             has: self.body.has,
         }
     }
@@ -431,6 +435,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         s.clear();
         let item = sol.door.body(body);
         sol.begin(item.scope, item.env, item.own_trait);
+        sol.body = Some(body);
         sol.ty.a.own.extend_from_slice(&item.own);
         sol.ty.a.sees = Some(sol.door.sees_from(body));
         match text {
@@ -829,6 +834,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
 
     /// A variable as a value.
     pub fn local_val(&mut self, local: LocalId) -> Val {
+        self.s.lints.reads(local);
         if let Some((_, val)) = self.s.alias.iter().find(|(l, _)| *l == local) {
             let val = *val;
             return Val { first: self.at, last: self.at, ..val };
@@ -1006,6 +1012,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
     pub fn done_to(&mut self, val: Val, first: u32, last: u32) -> Val {
         let mut val = Val { first, last, fact: None, ..val };
+        self.s.f.parts_diverge = self.s.f.diverges;
         if self.sol.ty.shallow(val.ty) == self.sol.ty.plain.never {
             self.s.f.diverges = true
         }

@@ -34,7 +34,7 @@ pub struct Around<'a> {
 }
 /// `Item<'a>=&'a T`, `B<T = Vec<u8>>= T`: what ends a list there and the `=` behind it become two tokens.
 fn part_ends_of_lists(text: &mut Text) {
-    if !text.toks.iter().any(|tok| matches!(tok.kind, Kind::Ge | Kind::ShrEq)) {
+    if !text.toks.iter().any(|tok| matches!(tok.kind, Kind::Ge | Kind::ShrEq | Kind::PlusEq)) {
         return;
     }
     // How many lists `<..>` are open, within each pair of brackets that is.
@@ -47,8 +47,13 @@ fn part_ends_of_lists(text: &mut Text) {
             Kind::Shl => *lists += 2,
             Kind::Gt => *lists -= 1,
             Kind::Shr => *lists -= 2,
-            Kind::Ge | Kind::ShrEq if *lists > 0 => {
-                let (kind, count) = if tok.kind == Kind::Ge { (Kind::Gt, 1) } else { (Kind::Shr, 2) };
+            // `T: Clone += u8` in a list, too.
+            Kind::Ge | Kind::ShrEq | Kind::PlusEq if *lists > 0 => {
+                let (kind, count) = match tok.kind {
+                    Kind::Ge => (Kind::Gt, 1),
+                    Kind::ShrEq => (Kind::Shr, 2),
+                    _ => (Kind::Plus, 0),
+                };
                 *lists -= count;
                 text.toks[at].kind = kind;
                 text.toks.insert(at + 1, Tok { kind: Kind::Eq, ..tok });
@@ -243,7 +248,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                 let Some(Def::ConstParam(number)) = self.ask(Space::Values, name) else {
                     return Err(Wrong::NoSuchName.into());
                 };
-                found.push(ConstParam { number, ty });
+                found.push(ConstParam { number, ty: self.sol.ty.a.terms.erase(ty) });
                 if self.eat(Kind::Eq) {
                     self.at = self.end_of_constant(Unnamed::Argument)
                 }
@@ -270,7 +275,10 @@ impl<W: Door> TyParser<'_, '_, W> {
             self.at += 1;
             while matches!(self.peek(), Kind::Colon | Kind::Plus) {
                 self.at += 1;
-                self.skip_one()
+                // `T: Clone + = u8`
+                if !matches!(self.peek(), Kind::Eq | Kind::Comma | Kind::Plus) && !self.at_close_angle() {
+                    self.skip_one()
+                }
             }
             if self.eat(Kind::Eq) {
                 if is_it {

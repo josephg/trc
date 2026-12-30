@@ -165,7 +165,14 @@ impl G {
         }
         let types = (0..).zip(&header.kinds).filter(|(_, kind)| **kind == ParamKind::Type);
         let mut asked: Vec<Term> = types.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
-        for field in fields {
+        // It asks for `T::Item` where that is written so, not for `<T as Iterator>::Item`.
+        let names: Vec<u32> = self.adt_kinds(a).iter().map(|param| param.0).collect();
+        let names_item = |at: u32| {
+            let is_param = |q: u32| self.tok(q).kind() == k::IDENT && names.contains(&self.tok(q).payload());
+            (at..self.end_of_type(at)).any(|q| is_param(q) && self.tok(q + 1) == k::PATH && self.tok(q - 1) != k::PATH)
+        };
+        let rows = self.fields.slice(self.adts[a].f0, fields.len());
+        for (field, _) in fields.iter().zip(rows).filter(|(_, row)| names_item(row.tok)) {
             Terms::new(w).visit(*field, &mut |part| {
                 let of_param = matches!(w.kind(part), Kind::Assoc(_)) && matches!(w.kind(w.children(part)[0]), Kind::Param(_));
                 if of_param && !asked.contains(&part) {

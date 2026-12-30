@@ -610,7 +610,7 @@ impl<'g> Reader<'g> {
             .filter(|(_, kind)| **kind != ParamKind::Lifetime)
             .map(|(n, _)| w.make(Kind::Param(n), &[]))
             .collect();
-        let mut names_type_of_self = false;
+        let names_type_of_self;
         let has_self = {
             let mut toks = self.reader.tape().toks[params_at + 1..params_end].iter();
             let kinds = toks.by_ref().map(|tok| tok.kind);
@@ -837,8 +837,10 @@ impl<'g> Reader<'g> {
         } else {
             g.end_of_header(x.wh + 1)
         };
+        if list != 0 || x.wh != 0 {
+            self.begin(x.module, if list == 0 { x.wh } else { list }..end)?;
+        }
         if list != 0 {
-            self.begin(x.module, list..end)?;
             let params = listed_params(self.reader.tape(), 0).0;
             self.add_params(&mut header, &params, &[]);
         }
@@ -852,7 +854,7 @@ impl<'g> Reader<'g> {
             .collect();
         header.me = Some(w.make(Kind::Adt(ids::AdtId(a.bits())), &own));
         let scope = self.scope(&header, x.module, vec![]);
-        if list != 0 {
+        if list != 0 || x.wh != 0 {
             self.add_demands(&mut header, scope, list, x.wh)?;
         }
         Ok(header)

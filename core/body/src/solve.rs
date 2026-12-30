@@ -223,6 +223,8 @@ pub struct Solver<'w, W> {
     pub env: EnvId,
     /// In an impl of a trait: that trait for its type.
     pub own_trait: Option<(TraitId, Ty)>,
+    /// The body that is read.
+    pub body: Option<BodyId>,
     pub open: Open,
     /// How many trials are within each other now.
     trials: u32,
@@ -238,6 +240,7 @@ impl<'w, W: Door> Solver<'w, W> {
             lang: Door::lang(door),
             env: Envs::EMPTY,
             own_trait: None,
+            body: None,
             open: Open::default(),
             trials: 0,
             owed: Vec::new(),

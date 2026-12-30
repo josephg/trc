@@ -318,6 +318,18 @@ impl G {
         }
         l.iter().any(|x| x == n)
     }
+    /// Does fn `caller` say that it has all features that fn `callee` says it has?
+    #[cold]
+    pub fn has_all_features_of(&self, caller: Option<FnId>, callee: FnId) -> bool {
+        let (mut own, mut asked) = (vec![], vec![]);
+        if let Some(caller) = caller {
+            self.features_of(&self.fns[caller], &mut own);
+        }
+        self.features_of(&self.fns[callee], &mut asked);
+        // What every processor of the target has is not among those that a feature brings with it.
+        let is_base = |feature: &str| !own.is_empty() && self.target.base.split_whitespace().any(|base| base == feature);
+        asked.iter().all(|feature| own.contains(feature) || is_base(feature))
+    }
     /// The features that fn `f` says it has.
     fn features_of(&self, f: &Func, l: &mut Vec<String>) {
         // Back over the attributes, to where the item before ends.

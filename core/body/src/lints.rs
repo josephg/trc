@@ -1,0 +1,245 @@
+//! What a body does that is allowed, but that rustc tells of: found where the construct is read, and looked at when all
+//! types are known.
+use crate::check::Check;
+use crate::code::{Callee, LocalId, Op, View};
+use crate::door::Door;
+use crate::emit::{Is, Val};
+use crate::items::{AdtId, FnId, Shape};
+use crate::solve::Tri;
+use crate::token::{Symbol, Tok};
+use crate::types::{Ty, TyKind};
+use derust_traits::term::Primitive;
+
+/// What was found, for whoever has the words.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lint {
+    /// A number that its type can't have; the name of that.
+    NumberTooLarge(&'static str),
+    /// `Name` in a pattern takes everything, and the type has a variant of this name.
+    NamedLikeVariant(AdtId, u32),
+    /// What this is, is never reached.
+    Unreached(&'static str),
+    /// A variable that nobody reads.
+    Unread {
+        name: Symbol,
+        is_assigned: bool,
+    },
+    /// An `unsafe` block without need.
+    NeedlessUnsafe,
+    /// A statement gives a value of this type that nothing takes. `of`: the fn that gave it.
+    Dropped {
+        ty: Ty,
+        of: Option<FnId>,
+    },
+    /// A statement that is only a name, and whether that ends the value.
+    OnlyPath {
+        drops: bool,
+    },
+    /// The same of what an operator gives, by its name in the message.
+    DroppedResult(&'static str),
+}
+
+/// A number whose type may be too small for it, with its place in the text.
+#[derive(Clone, Copy, Debug)]
+pub struct Large {
+    pub ty: Ty,
+    pub is: Number,
+    /// `-` stands before it.
+    pub is_negative: bool,
+    pub at: u32,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Number {
+    Int(u128),
+    /// By its text.
+    Float(Symbol),
+}
+impl Number {
+    /// Does it fit each type?
+    pub fn is_small(self) -> bool {
+        matches!(self, Number::Int(0..=127))
+    }
+}
+/// A name in a pattern that begins like that of a variant, and the type of what it takes.
+#[derive(Clone, Copy, Debug)]
+pub struct NamedInPattern {
+    pub ty: Ty,
+    pub name: Tok,
+}
+
+/// What of a body is still to be looked at, and what was found: the place in the text.
+#[derive(Default)]
+pub struct Lints {
+    pub large: Vec<Large>,
+    pub names: Vec<NamedInPattern>,
+    /// By variable: how often it is read, and assigned to as a whole.
+    uses: Vec<Uses>,
+    /// By the place of each `unsafe` block, whether something in it needs that.
+    blocks: Vec<(u32, bool)>,
+    /// The outermost one around what is walked now.
+    pub block: Option<usize>,
+    pub found: Vec<(Lint, u32)>,
+}
+impl Lints {
+    pub fn clear(&mut self) {
+        let Lints { large, names, uses, blocks, block, found } = self;
+        large.clear();
+        names.clear();
+        uses.clear();
+        blocks.clear();
+        *block = None;
+        found.clear();
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Uses {
+    read: u32,
+    assigned: u32,
+}
+impl Lints {
+    fn uses_of(&mut self, local: LocalId) -> &mut Uses {
+        if self.uses.len() <= local.index() {
+            self.uses.resize(local.index() + 1, Uses::default())
+        }
+        &mut self.uses[local.index()]
+    }
+    pub fn reads(&mut self, local: LocalId) {
+        self.uses_of(local).read += 1
+    }
+    /// What was just taken for a use only puts something there, or takes it to somewhere.
+    pub fn only_assigns(&mut self, local: LocalId) {
+        let uses = self.uses_of(local);
+        uses.read -= 1;
+        uses.assigned += 1;
+    }
+    /// Something needs the `unsafe` around it.
+    pub fn needs_unsafe(&mut self) {
+        if let Some(n) = self.block {
+            self.blocks[n].1 = true
+        }
+    }
+    /// An `unsafe` block begins; what was around it comes back, for `end_unsafe`.
+    pub fn begin_unsafe(&mut self, at: u32) -> Option<usize> {
+        self.blocks.push((at, false));
+        let around = self.block;
+        // One within another is never needed.
+        self.block = around.or(Some(self.blocks.len() - 1));
+        around
+    }
+}
+
+impl<W: Door> Check<'_, '_, W> {
+    /// What begins at `tok` is not reached if something before it never ends. That is told once. rustc:
+    /// `warn_if_unreachable`.
+    pub fn warn_unreached(&mut self, tok: u32, what: &'static str) {
+        if self.s.f.diverges && !self.s.f.told_unreached {
+            self.s.f.told_unreached = true;
+            let at = self.place_of(tok);
+            self.s.lints.found.push((Lint::Unreached(what), at));
+        }
+    }
+    pub fn note_path(&mut self, val: &Val, tok: u32) {
+        let drops = self.sol.drops(val.ty) != Tri::No;
+        let at = self.place_of(tok);
+        self.s.lints.found.push((Lint::OnlyPath { drops }, at))
+    }
+    /// Notes the value of a statement, which nothing takes.
+    pub fn note_dropped(&mut self, val: &Val, result_of: Option<&'static str>, tok: u32) {
+        let ty = self.sol.ty.shallow(val.ty);
+        if matches!(self.sol.ty.kind(ty), TyKind::Never | TyKind::Error) || !self.s.f.live {
+            return;
+        }
+        let at = self.place_of(tok);
+        if let Some(what) = result_of {
+            return self.s.lints.found.push((Lint::DroppedResult(what), at));
+        }
+        let of = match val.is {
+            Is::Op(op) => match op.view() {
+                View::Value(id) => {
+                    let inst = self.s.f.code.insts[id.index()];
+                    match (inst.op == Op::Call).then(|| self.s.out.callees[inst.b as usize]) {
+                        Some(Callee::Fn { id, .. }) => Some(id),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let is_plain = matches!(self.sol.ty.kind(ty), TyKind::Int(_) | TyKind::Bool | TyKind::Float(_) | TyKind::Char);
+        if of.is_some() || !is_plain && ty != self.sol.ty.plain.unit {
+            self.s.lints.found.push((Lint::Dropped { ty, of }, at))
+        }
+    }
+    /// Notes a number that not every type can have.
+    pub fn note_number(&mut self, ty: Ty, is: Number, is_negative: bool, at: u32) {
+        if !is.is_small() {
+            self.s.lints.large.push(Large { ty, is, is_negative, at })
+        }
+    }
+    pub fn note_name(&mut self, ty: Ty, name: Tok) {
+        if self.sol.door.text(name.sym).starts_with(|c: char| c.is_uppercase()) {
+            self.s.lints.names.push(NamedInPattern { ty, name })
+        }
+    }
+    pub fn look_at_lints(&mut self) {
+        for (n, local) in self.s.out.locals.iter().enumerate() {
+            let uses = self.s.lints.uses.get(n).copied().unwrap_or_default();
+            if let Some(name) = local.name
+                && uses.read == 0
+                && local.at != 0
+            {
+                self.s.lints.found.push((Lint::Unread { name, is_assigned: uses.assigned > 0 }, local.at))
+            }
+        }
+        for (at, is_needed) in std::mem::take(&mut self.s.lints.blocks) {
+            if !is_needed {
+                self.s.lints.found.push((Lint::NeedlessUnsafe, at))
+            }
+        }
+        for large in std::mem::take(&mut self.s.lints.large) {
+            if let Some(ty) = self.is_too_large(large) {
+                self.s.lints.found.push((Lint::NumberTooLarge(ty), large.at))
+            }
+        }
+        for NamedInPattern { ty, name } in std::mem::take(&mut self.s.lints.names) {
+            let mut ty = self.sol.ty.shallow(ty);
+            while let TyKind::Ref { to, .. } = self.sol.ty.kind(ty) {
+                ty = self.sol.ty.shallow(to)
+            }
+            let TyKind::Adt(adt, _) = self.sol.ty.kind(ty) else { continue };
+            let row = self.sol.adt(adt);
+            let is_it = |v: &crate::items::Variant| v.name == name.sym && v.shape == Shape::Unit;
+            if let Some(n) = row.variants.iter().position(is_it).filter(|_| row.is_enum) {
+                self.s.lints.found.push((Lint::NamedLikeVariant(adt, n as u32), name.at))
+            }
+        }
+    }
+    /// The name of its type, if that can't have it.
+    fn is_too_large(&self, Large { ty, is, is_negative, .. }: Large) -> Option<&'static str> {
+        match is {
+            Number::Int(n) => {
+                let TyKind::Int(int) = self.sol.ty.kind(ty) else { return None };
+                let largest = if int.signed() {
+                    (1 << (int.bits() - 1)) - u128::from(!is_negative)
+                } else {
+                    u128::MAX >> (128 - int.bits())
+                };
+                (n > largest).then(|| int.name())
+            }
+            Number::Float(text) => {
+                let digits: String = self.sol.door.text(text).chars().filter(|c| *c != '_').collect();
+                let is_endless = |of: Primitive| match of {
+                    Primitive::F32 => digits.trim_end_matches("f32").parse::<f32>().is_ok_and(f32::is_infinite),
+                    Primitive::F64 => digits.trim_end_matches("f64").parse::<f64>().is_ok_and(f64::is_infinite),
+                    _ => false,
+                };
+                match self.sol.ty.kind(ty) {
+                    TyKind::Float(of) if is_endless(of) => Some(of.name()),
+                    _ => None,
+                }
+            }
+        }
+    }
+}

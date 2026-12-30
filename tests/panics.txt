@@ -53,3 +53,4 @@ tests/realstd/stops.rs
 tests/realstd/spin_intrinsic.rs
 tests/realstd/coroutine_ends.rs
 tests/realstd/extern_type_generic.rs
+tests/run_bugs/overflow_of_long_products.rs

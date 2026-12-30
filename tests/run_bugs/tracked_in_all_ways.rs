@@ -4,6 +4,7 @@ struct S; impl S { #[track_caller] fn m(&self) -> L { Location::caller() } #[tra
 trait T { #[track_caller] fn t(&self) -> L { Location::caller() } } impl T for S {} impl std::ops::Index<u8> for S { type Output = u8; #[track_caller] fn index(&self, _: u8) -> &u8 { show(Location::caller()); &5 } }
 impl std::ops::Add for S { type Output = u8; #[track_caller] fn add(self, _: S) -> u8 { show(Location::caller()); 5 } }
 fn show(l: L) { println!("{}:{}", l.line(), l.column()); }
+// prints places
 fn main() {
     show(own()); show((own)()); let f = own; show(f()); show((f)()); show(S.m()); show(S::n()); show(S::m(&S)); show(S .m ()); show(<S>::n()); show(<S as T>::t(&S)); show(S.t());
     let _ = S[3]; let _ = S + S; let _ = 3 + S [4]; show(  own
