@@ -475,7 +475,7 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
             let ty = self.place_type(Place { len, ..place });
             let terms = &self.r.asker.terms;
             (terms.kind(ty) == Kind::Array)
-                .then(|| derust_body::types::length_of(self.door.terms(), &[], terms.child(ty, 1)))
+                .then(|| derust_body::types::length_of(self.door.terms(), terms.child(ty, 1)))
                 .flatten()
         };
         (0..place.len).map(of).collect()

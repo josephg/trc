@@ -53,7 +53,7 @@ impl<'a, W: Door> Types<'a, W> {
                 .into_iter()
                 .any(|of| self.is_empty(of, depth + 1)),
             TyKind::Array(of, len) => {
-                length_of(self.door.terms(), &[], len).is_some_and(|n| n > 0) && self.is_empty(of, depth + 1)
+                length_of(self.door.terms(), len).is_some_and(|n| n > 0) && self.is_empty(of, depth + 1)
             }
             TyKind::Adt(adt, _) => {
                 let adt = Door::adt(self.door, adt);
