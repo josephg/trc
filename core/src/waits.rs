@@ -3,6 +3,9 @@
 //! - `Slot`: a value that whoever needs it first makes, such as the IR of a fn of another crate. The slot says who that
 //!   is. What is made may need other slots. Is a thread about to wait for one that waits for it in the end, or for
 //!   itself, `Circle` comes back: then what is being made needs itself, and one thread alone would find the same.
+//! - `Once`: the same for a value that is owned, in place of `OnceLock`, which tells nobody who waits. Every value whose
+//!   making may need a constant is one of these two: else a thread that evaluates constants sleeps until the value is
+//!   there, and who makes it until he may evaluate a constant. That was so with the rows of `door/table.rs`.
 //! - `Constants`: the right to evaluate constants, which one thread has at a time. A thread that has it may come to a
 //!   slot that another one fills which needs a constant for that. As long as the first waits for the second, the second
 //!   borrows the right: it does what the first would do if it filled the slot itself, in the middle of its constant.
@@ -12,7 +15,7 @@
 use crate::told::ToldRef;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering::*};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
 struct Waiting {
     who: u32,
@@ -262,5 +265,128 @@ impl<T> Slot<T> {
     }
     fn maker(&self) -> Option<u32> {
         Some(self.state.load(Acquire)).filter(|state| !matches!(*state, EMPTY | FAILED | FULL))
+    }
+}
+
+/// A value that one thread makes when somebody first asks for it.
+pub struct Once<T> {
+    value: OnceLock<T>,
+    /// Who makes it, by `me`, or 0; with `IS_AWAITED` if others wait for that.
+    maker: AtomicU32,
+}
+const IS_AWAITED: u32 = 1 << 31;
+/// This thread makes a value. If it unwinds, another one may try.
+struct Making<'a>(&'a AtomicU32);
+impl Drop for Making<'_> {
+    fn drop(&mut self) {
+        // The list of who waits is one for all threads: only who has to looks at it.
+        if self.0.swap(0, AcqRel) & IS_AWAITED != 0 {
+            made(std::ptr::from_ref(self.0).addr());
+        }
+    }
+}
+impl<T> Default for Once<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<T> Once<T> {
+    pub const fn new() -> Self {
+        Once { value: OnceLock::new(), maker: AtomicU32::new(0) }
+    }
+    #[inline]
+    pub fn get(&self) -> Option<&T> {
+        self.value.get()
+    }
+    /// The value, which `make` makes if it is not there. That may ask for others.
+    ///  If in the end it needs this one, this thread makes it once more, within itself: what one thread alone would come
+    /// to in the same place. Whoever reads something that may name itself says so there and ends that.
+    pub fn get_or_make(&self, make: impl FnOnce() -> T) -> &T {
+        loop {
+            if let Some(value) = self.get() {
+                return value;
+            }
+            if self.maker.compare_exchange(0, me(), Acquire, Relaxed).is_ok() {
+                let _making = Making(&self.maker);
+                // It may have been made since the look.
+                if let Some(value) = self.get() {
+                    return value;
+                }
+                crate::jitter::point("makes a row");
+                let value = make();
+                // Somebody within the same circle may have been first.
+                return self.value.get_or_init(|| value);
+            } else if wait(std::ptr::from_ref(&self.maker).addr(), || self.maker()).is_err() {
+                let _within = Within::enter();
+                let value = make();
+                return self.value.get_or_init(|| value);
+            }
+        }
+    }
+    /// Who makes it now, who will then tell of it.
+    fn maker(&self) -> Option<u32> {
+        let awaited = |by: u32| (by != 0).then_some(by | IS_AWAITED);
+        self.maker.try_update(AcqRel, Acquire, awaited).ok().map(|by| by & !IS_AWAITED)
+    }
+}
+/// A value is being made within itself.
+struct Within;
+impl Within {
+    /// More than any program needs, and few enough for the stack.
+    const MOST: u32 = 50;
+    fn enter() -> Within {
+        DEPTH.set(DEPTH.get() + 1);
+        assert!(DEPTH.get() <= Self::MOST, "something that is made when it is first asked for needs itself");
+        Within
+    }
+}
+impl Drop for Within {
+    fn drop(&mut self) {
+        DEPTH.set(DEPTH.get() - 1);
+    }
+}
+thread_local!(static DEPTH: Cell<u32> = const { Cell::new(0) });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{mpsc::channel, Barrier};
+
+    /// So a build hung: one thread evaluated a constant and came to a row that another one was making, for which that
+    /// one needed a constant, too.
+    #[test]
+    fn who_makes_a_value_borrows_the_constants_from_who_waits_for_it() {
+        static ROW: Once<u32> = Once::new();
+        let ((begun, has_begun), (taken, are_taken)) = (channel(), channel());
+        let maker = std::thread::spawn(move || {
+            *ROW.get_or_make(|| {
+                begun.send(()).unwrap();
+                are_taken.recv().unwrap();
+                let _constants = Constants::take();
+                7
+            })
+        });
+        has_begun.recv().unwrap();
+        let constants = Constants::take();
+        taken.send(()).unwrap();
+        assert_eq!(*ROW.get_or_make(|| unreachable!("another thread makes it")), 7);
+        drop(constants);
+        assert_eq!(maker.join().unwrap(), 7);
+    }
+    /// Two values that need each other, until whoever makes them says that it is enough.
+    #[test]
+    fn values_that_two_threads_make_for_each_other_come_to_an_end() {
+        static BOTH: [Once<u32>; 2] = [Once::new(), Once::new()];
+        static BEGUN: Barrier = Barrier::new(2);
+        fn value(which: usize, depth: u32) -> u32 {
+            *BOTH[which].get_or_make(|| {
+                if depth == 0 {
+                    BEGUN.wait();
+                }
+                if depth == 3 { 1 } else { value(1 - which, depth + 1) }
+            })
+        }
+        let other = std::thread::spawn(|| value(1, 0));
+        assert_eq!((value(0, 0), other.join().unwrap()), (1, 1));
     }
 }

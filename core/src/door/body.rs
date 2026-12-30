@@ -4,7 +4,7 @@ use super::*;
 use crate::lex::Token as _;
 use crate::side::{Context, DefinedIn};
 use derust_traits::items::CoroutineKind;
-use std::sync::OnceLock;
+use crate::waits::Once;
 
 impl G {
     /// What today's definition `x` is for a body.
@@ -240,7 +240,7 @@ impl G {
                 closures: vec![],
             },
             scope,
-            said: OnceLock::new(),
+            said: Once::new(),
         };
         numbers::of_constant(self.answers().constants.add(|n| row(numbers::of_constant(n).0)))
     }
@@ -387,7 +387,7 @@ impl G {
         Entered {
             body,
             scope: Scope { module: fun.module, blocks, names, own, of_impl, env: Some(env), impls: vec![] },
-            said: OnceLock::new(),
+            said: Once::new(),
         }
     }
     fn said_in_body(&self, f: FnId, own: &[ParamKind]) -> Option<SaidOfBody> {
@@ -484,7 +484,7 @@ pub struct Entered {
     body: bi::Body,
     scope: Scope,
     /// What the text of a fn says, for a borrow checker: hardly any other asks.
-    said: OnceLock<Option<SaidOfBody>>,
+    said: Once<Option<SaidOfBody>>,
 }
 /// The signature of a fn and what it demands with all lifetimes, and types by the numbers that they have in the body.
 struct SaidOfBody {
@@ -1160,7 +1160,7 @@ impl Door for G {
                 let entered = self.entered(id);
                 let said = entered
                     .said
-                    .get_or_init(|| self.said_in_body(f, &entered.body.generics.kinds))
+                    .get_or_make(|| self.said_in_body(f, &entered.body.generics.kinds))
                     .as_ref()?;
                 let SaidOfBody { kinds, clauses, me, of, pointer, late, gives, env } = said;
                 let (me, of, pointer, gives, env) = (*me, *of, *pointer, *gives, Some(*env));

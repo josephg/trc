@@ -1523,7 +1523,7 @@ pub struct G {
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated.
     pub galloc: std::sync::atomic::AtomicU32,
     /// With one, in a project: the IR of the fns that call it, see `instances::is_of_allocator`.
-    pub own_allocs: [std::sync::OnceLock<&'static crate::ir::Kept>; 4],
+    pub own_allocs: [crate::waits::Once<&'static crate::ir::Kept>; 4],
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(LinkedBits, u32)>>,
     /// Declared intrinsics without a body, see `collect::intrinsics`.

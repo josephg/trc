@@ -1,4 +1,5 @@
 //! Rows that are made when they are first asked for, and stay. Readers take no lock.
+use crate::waits::Once;
 use derust_traits::arena::Arena;
 use derust_traits::shared::{Entered, SharedIds};
 use std::hash::{BuildHasher, BuildHasherDefault, Hash};
@@ -17,7 +18,7 @@ struct Place {
     page: usize,
     row: usize,
 }
-type Page<T> = Box<[OnceLock<Box<T>>]>;
+type Page<T> = Box<[Once<Box<T>>]>;
 
 fn empty<T>(count: usize) -> Box<[OnceLock<T>]> {
     (0..count).map(|_| OnceLock::new()).collect()
@@ -45,8 +46,8 @@ impl<T> Table<T> {
     #[cold]
     fn make(&self, i: u32, make: impl FnOnce() -> T) -> &T {
         let Place { part, page, row } = Self::place(i);
-        let page = self.parts[part].get_or_init(|| empty(Self::PART))[page].get_or_init(|| empty(Self::PAGE));
-        page[row].get_or_init(|| Box::new(make()))
+        let page = self.parts[part].get_or_init(|| empty(Self::PART))[page].get_or_init(|| (0..Self::PAGE).map(|_| Once::new()).collect());
+        page[row].get_or_make(|| Box::new(make()))
     }
     fn place(i: u32) -> Place {
         let page = i as usize / Self::PAGE;

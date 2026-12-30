@@ -768,7 +768,7 @@ fn which_of_allocator(g: &G, f: FnId) -> Option<u32> {
 pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
     if let Some(which) = which_of_allocator(g, f) {
         let kept = &g.own_allocs[which as usize];
-        return kept.get_or_init(|| unless_error(read_as_there(g, f, fx, BodyForm::Again), fx));
+        return kept.get_or_make(|| unless_error(read_as_there(g, f, fx, BodyForm::Again), fx));
     }
     let slot = body_slot(g, f.into());
     // One of another crate of a project is read as that crate does, which checks it: nobody will do that later. The
