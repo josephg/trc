@@ -324,7 +324,7 @@ impl G {
         let ret = self.result_in_body(row.ret, fun, &opaques);
         let body = bi::Body {
             owner: bi::Owner::Fn,
-            is_unsafe: fun.unsaf,
+            is_unsafe: fun.unsaf && !fun.feat,
             scope: bi::ScopeId(f.bits()),
             toks: open..end,
             params,
@@ -710,7 +710,7 @@ impl Door for G {
                 variadic: x.vari,
 
                 is_promotable: x.konst && attribute("rustc_promotable").is_some(),
-                is_unsafe: x.unsaf,
+                is_unsafe: x.unsaf && !x.feat,
                 has_features: x.feat,
                 was_safe: x.unsaf && attribute("rustc_deprecated_safe_2024").is_some(),
                 consts_as_args: attribute("rustc_legacy_const_generics").map_or(Box::default(), |(from, end)| {
