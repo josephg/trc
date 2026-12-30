@@ -172,6 +172,11 @@ impl Open {
             return Related::No;
         };
         for goal in open {
+            // `Er<?a, u8>` and `Er<?b, ?b>`: what stands further behind has told `?b` since.
+            if a.resolve(goal) != goal {
+                self.add_known(goal, env, None);
+                continue;
+            }
             let id = self.enter(goal, env, None);
             self.list(a, id);
         }

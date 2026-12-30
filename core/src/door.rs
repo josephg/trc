@@ -60,8 +60,8 @@ pub struct Answers {
     lang: si::Lang,
     body_lang: bi::Lang,
     sees: ids::Crates,
-    /// What a body of the library sees that is read in another crate.
-    library_sees: ids::Crates,
+    /// What a body of another crate sees that is read here, by its number in `G::crates`.
+    others_see: Vec<std::sync::OnceLock<ids::Crates>>,
     edition: u32,
     /// Those that the crate has turned on.
     features: HashSet<u32>,
@@ -187,8 +187,9 @@ impl Answers {
             body_lang,
             sees: [numbers::crate_number(false), numbers::crate_number(true), numbers::LIBRARY]
                 .into_iter()
+                .chain((0..g.crates.len()).map(numbers::other_crate))
                 .collect(),
-            library_sees: [numbers::LIBRARY].into_iter().collect(),
+            others_see: g.crates.iter().map(|_| Default::default()).collect(),
             edition: g.crates.last().and_then(|c| c.edition.parse().ok()).unwrap_or(2021),
             features: g.mac.named.lock().unwrap().iter().copied().collect(),
             special: special.map(|im| trait_id(im.tr)).collect(),

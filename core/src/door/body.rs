@@ -477,11 +477,15 @@ impl G {
 impl G {
     /// See `numbers::LIBRARY`.
     pub(super) fn crate_of_impl(&self, is_own: bool, module: ModId) -> ids::CrateId {
-        if !is_own && self.in_lib(module) {
-            numbers::LIBRARY
-        } else {
-            numbers::crate_number(is_own)
+        if is_own {
+            return numbers::crate_number(true);
         }
+        if self.in_lib(module) {
+            return numbers::LIBRARY;
+        }
+        let root = self.crate_of(module);
+        let of = self.crates.iter().position(|krate| krate.root == root);
+        of.map_or(numbers::crate_number(false), numbers::other_crate)
     }
     fn make_default(&self, item: Defaults, param: u32) -> Option<Scheme> {
         let (gt, module, me) = match item {
@@ -1006,12 +1010,26 @@ impl Door for G {
         &self.answers().sees
     }
     fn sees_from(&self, body: bi::BodyId) -> &ids::Crates {
-        let (t, module) = (self.answers(), self.entered(body).scope.module);
-        if self.in_lib(module) && self.crate_of(module) != self.root.peek() {
-            &t.library_sees
-        } else {
-            &t.sees
+        let (t, root) = (self.answers(), self.crate_of(self.entered(body).scope.module));
+        if root == self.root.peek() {
+            return &t.sees;
         }
+        let Some(first) = self.crates.iter().position(|krate| krate.root == root) else {
+            return &t.sees;
+        };
+        t.others_see[first].get_or_init(|| {
+            let mut all = vec![first];
+            let mut next = 0;
+            while let Some(n) = all.get(next).copied() {
+                next += 1;
+                for (_, id) in &self.crates[n].externs {
+                    let of = self.crates.iter().position(|krate| krate.id == *id);
+                    all.extend(of.filter(|of| !all.contains(of)));
+                }
+            }
+            let own = all.into_iter().map(numbers::other_crate);
+            [numbers::LIBRARY].into_iter().chain(own).collect()
+        })
     }
     fn edition(&self) -> u32 {
         self.answers().edition
