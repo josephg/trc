@@ -457,7 +457,12 @@ impl<W: Door> Check<'_, '_, W> {
     fn parse_named(&mut self) -> Node {
         let first = self.at;
         match self.peek() {
-            Kind::Ident | Kind::Reserved if self.peek_at(1) == Kind::OpenBrace && self.text_here() == "try" => {
+            // In edition 2015 it is a name: `match try { .. }`.
+            Kind::Ident | Kind::Reserved
+                if self.peek_at(1) == Kind::OpenBrace
+                    && self.text_here() == "try"
+                    && self.sol.door.edition_at(self.s.tape.tok(first).at) >= 2018 =>
+            {
                 self.next();
                 Node::Try { block: self.parse_block() }
             }

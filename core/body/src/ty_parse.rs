@@ -1007,13 +1007,20 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let ty = self.declared(alias.ty, &args);
                 self.assoc_after(ty)
             }
-            Some(Def::Trait(_)) if self.sol.door.edition_at(first.at) < 2021 => {
+            Some(Def::Trait(_)) if self.is_bare_object(first, start) => {
                 self.at = start;
                 self.dyn_ty()
             }
             Some(_) => Err(Wrong::NotAType.into()),
             None => Err(Wrong::NoSuchName.into()),
         }
+    }
+
+    /// May the name of a trait, `first` at `start`, be a type? For `&$x` with an `$x:path` rustc asks for the edition of
+    /// the macro, whose `&` stands before it here; `assert_obj_safe!` lives by that.
+    fn is_bare_object(&self, first: Tok, start: usize) -> bool {
+        let before = start.checked_sub(1).map(|before| self.tape.toks[before]);
+        [Some(first), before].into_iter().flatten().any(|tok| self.sol.door.edition_at(tok.at) < 2021)
     }
 
     /// `T::Name`: the trait is that of a bound of `T`, or of the impl that this is in.

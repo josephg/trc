@@ -229,7 +229,7 @@ def unmet_bound(n):
 def addresses_that_wait(n):
     """An address in what a variable points to waits until it is needed, and the variable changes after each."""
     return main_of("f(&(1, 2), &(3, 4));", "#[inline(never)] fn g(x: &u32) -> u32 { *x }\n"
-                   f"fn f(mut r: &(u32, u32), q: &(u32, u32)) -> u32 {{ let mut s = 0u32; {lines(n, lambda i: 's = s.wrapping_add(g(&r.1)); r = q;')} s }}")
+                   f"fn f<'a>(mut r: &'a (u32, u32), q: &'a (u32, u32)) -> u32 {{ let mut s = 0u32; {lines(n, lambda i: 's = s.wrapping_add(g(&r.1)); r = q;')} s }}")
 
 
 def values_in_far_locals(n):
@@ -270,9 +270,13 @@ def has_perf():
     return subprocess.run(["perf", "stat", "-e", "instructions:u", "true"], capture_output=True).returncode == 0
 
 
+class Unexpected(Exception):
+    """A right program is refused, a wrong one is not, or the compiler crashed."""
+
+
 def check(r, command, refused):
     if (r.returncode != 0) != refused or r.returncode not in (0, 1):
-        raise SystemExit(f"growth: {command[1]} {'compiles' if refused else 'does not compile'}: {r.stderr[:400]}")
+        raise Unexpected(f"{os.path.basename(command[1])} {'compiles' if refused else 'does not compile'}: {r.stderr[:400]}")
 
 
 def instructions(command, folder, refused):
@@ -338,19 +342,30 @@ def main():
         words, options = words[:words.index("--")], words[words.index("--") + 1:]
     shows = "-v" in words
     compiler, *names = [w for w in words if w != "-v"]
-    bad = 0
+    bad = failed = 0
     with tempfile.TemporaryDirectory(prefix="growth") as folder:
         meter = Meter(compiler, options, folder)
         for kind, small in KINDS.items():
             if names and kind.__name__ not in names:
                 continue
-            a, b = meter.grows(kind, small)
+            try:
+                a, b = meter.grows(kind, small)
+            except Unexpected as error:
+                failed += 1
+                print(f"FAILED {kind.__name__}: {error}", flush=True)
+                continue
             wrong = b > QUICK and b > (SQUARE_LIMIT if kind in SQUARE else LIMIT) * a
             bad += wrong
             if wrong or shows:
                 print(f"{'GROWS' if wrong else 'ok':6}{kind.__name__:20} {small:6}: {a * 1000:7.1f} ms   {small * FACTOR:6}: {b * 1000:7.1f} ms   {b / a:5.1f} times", flush=True)
-    print(f"growth: {bad} of {len(names) or len(KINDS)} kinds of programs take much longer than their size says" if bad else "growth: ok")
-    return 1 if bad else 0
+    count = len(names) or len(KINDS)
+    if failed:
+        print(f"growth: {failed} of {count} kinds of programs were not measured")
+    if bad:
+        print(f"growth: {bad} of {count} kinds of programs take much longer than their size says")
+    if not bad and not failed:
+        print("growth: ok")
+    return 1 if bad or failed else 0
 
 
 if __name__ == "__main__":

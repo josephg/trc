@@ -102,13 +102,18 @@ impl Fx<'_> {
         place: &impl Fn(u32) -> u32,
     ) -> Vec<Wrong> {
         let mut found = vec![];
+        let mut types = crate::door::types::Types::new(self.g, params);
+        let may_type_drop = |ty| {
+            let ty = crate::door::types::Types::new(self.g, params).of(ty, &mut |ty| self.g.settled(ty));
+            ty.map_or(true, |ty| !self.const_drop(ty, &|ty| self.g.is_copy_in(ty, params, env)))
+        };
         for f in code.fns.iter().filter(|f| f.closure.is_none()) {
             // Most drop nothing.
             if !f.drops.is_empty() || f.insts.iter().any(|inst| inst.op == lc::Op::Drop) {
                 let has_own_drop = |ty| self.has_own_drop(ty);
                 let constant_drops =
                     |id: derust_body::items::ConstId| self.g.consts[ConstId::at(id.0)].holds.peek().has(Holds::DROP);
-                let held = destructors::Held { code, f, has_own_drop: &has_own_drop, constant_drops: &constant_drops };
+                let held = destructors::Held { code, f, has_own_drop: &has_own_drop, may_type_drop: &may_type_drop, constant_drops: &constant_drops };
                 found.extend(
                     held.dropped()
                         .into_iter()
@@ -116,7 +121,6 @@ impl Fx<'_> {
                 );
             }
         }
-        let mut types = crate::door::types::Types::new(self.g, params);
         let mut wrong = vec![];
         for (local, at) in found {
             let local = &code.locals[local.index()];

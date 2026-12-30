@@ -971,7 +971,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn walk_return(&mut self, id: NodeId, of: Option<NodeId>) -> Val {
         let first = self.first(id);
-        let want = self.s.f.ret.map_or(Want::None, |ty| self.hint(ty));
+        let want = self.return_want();
         let val = of.map(|of| self.walk(of, Cx::want(want)));
         self.return_(val, first);
         self.go(id);

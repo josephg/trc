@@ -420,7 +420,7 @@ impl Target for Asked<'_, '_> {
     }
     fn ends(&mut self, sized: li::Ty, unsized_: li::Ty) -> (li::Ty, li::Ty) {
         let (sized, unsized_) = self.fx.g.unsized_end(back(sized), back(unsized_));
-        (out(sized), out(unsized_))
+        (out(self.fx.with_items(sized)), out(self.fx.with_items(unsized_)))
     }
     fn has_cell(&mut self, ty: li::Ty) -> bool {
         let (g, ty) = (self.fx.g, back(ty));

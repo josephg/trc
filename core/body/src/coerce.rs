@@ -341,30 +341,40 @@ impl<W: Door> Solver<'_, W> {
             _ => None,
         }
     }
+    /// Quick: is the last field of a struct an item of its parameters, as `S::Buffer`? Then their own types tell nothing.
+    fn ends_in_item(&mut self, adt: derust_traits::ids::AdtId, x: Tys, y: Tys) -> bool {
+        let adt = self.adt(adt);
+        let last = adt.variants.first().filter(|_| !adt.is_enum).and_then(|variant| variant.fields.last());
+        if !last.is_some_and(|field| self.ty.a.terms.has(field.ty.erased, Flags::ASSOC)) {
+            return false;
+        }
+        // An open argument is taken for the very one.
+        (0..x.len.min(y.len)).any(|n| {
+            let (x, y) = (self.ty.shallow(self.ty.item(x, n)), self.ty.shallow(self.ty.item(y, n)));
+            x != y && !self.ty.is_open(x) && !self.ty.is_open(y)
+        })
+    }
     /// Quick: is there an argument that is a slice or `dyn` in the second, and no such thing in the first? For
     /// `Pin<Box<..>>` one level in.
-    fn unsizes_some(&self, x: Tys, y: Tys) -> bool {
-        self.ty
-            .list(x)
-            .iter()
-            .zip(self.ty.list(y))
-            .any(|(x, y)| match (self.ty.kind(*x), self.ty.kind(*y)) {
+    fn unsizes_some(&mut self, x: Tys, y: Tys) -> bool {
+        (0..x.len.min(y.len)).any(|n| {
+            let (x, y) = (&self.ty.item(x, n), &self.ty.item(y, n));
+            match (self.ty.kind(*x), self.ty.kind(*y)) {
                 // rustc does not guess what an open type may become one of: it is taken for the very type. Only what
                 // has a size can't be an object.
                 (TyKind::Var(_), TyKind::Slice(_)) if self.ty.is_open(*x) => false,
                 (TyKind::Var(_), TyKind::Dyn(..)) if self.ty.is_open(*x) => self.must_have_size(*x),
                 (_, TyKind::Slice(_) | TyKind::Dyn(..)) => true,
                 (TyKind::Param(p), TyKind::Param(q)) => p != q,
-                (TyKind::Adt(p, x), TyKind::Adt(q, y)) => p != q || self.unsizes_some(x, y),
+                (TyKind::Adt(p, x), TyKind::Adt(q, y)) => {
+                    p == q && (self.unsizes_some(x, y) || self.ends_in_item(p, x, y))
+                }
                 (TyKind::Ref { to: x, .. }, TyKind::Ref { to: y, .. }) => {
                     matches!((self.ty.kind(x), self.ty.kind(y)), (_, TyKind::Slice(_) | TyKind::Dyn(..)))
                 }
-                // The last field may be of a type that the argument only names: `S::Buffer`.
-                _ => {
-                    let is_told = !self.ty.is_open(*x) && !self.ty.is_open(*y);
-                    is_told && self.ty.head(*x) != self.ty.head(*y)
-                }
-            })
+                _ => false,
+            }
+        })
     }
     fn unsizes(&mut self, x: Ty, y: Ty) -> bool {
         let (x, y) = (self.ty.shallow(x), self.ty.shallow(y));
@@ -376,7 +386,7 @@ impl<W: Door> Solver<'_, W> {
             // rustc says so also of `dyn T` to itself.
             (TyKind::Dyn(p, _), TyKind::Dyn(q, _)) if p == q => self.ty.try_unify(x, y) || self.fewer_auto(x, y),
             // A struct whose last field does that. The solver knows it.
-            (TyKind::Adt(p, a), TyKind::Adt(q, b)) if p == q && self.unsizes_some(a, b) => {
+            (TyKind::Adt(p, a), TyKind::Adt(q, b)) if p == q && (self.unsizes_some(a, b) || self.ends_in_item(p, a, b)) => {
                 let args = self.ty.make_list(&[x, y]);
                 let of = self.lang.unsize;
                 let goal = self.goal(of, args);

@@ -723,6 +723,11 @@ impl<W: Door> Check<'_, '_, W> {
 
     // Functions.
 
+    /// What a value has to be that is returned here: in a closure what the first one was.
+    pub fn return_want(&mut self) -> Want {
+        let so_far = self.s.f.ret_merge.as_ref().and_then(|m| m.now);
+        so_far.or(self.s.f.ret).map_or(Want::None, |ty| self.hint(ty))
+    }
     /// `None`: `return` alone.
     pub fn return_(&mut self, val: Option<Val>, at: u32) {
         let Some(ret) = self.s.f.ret else { return };

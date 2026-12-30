@@ -171,9 +171,17 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     /// The type that is wanted, if it is known at all.
+    /// `ty`, or if that is the open result of the closure that is read, what was returned from it before: its end is
+    /// wanted to be that, too.
+    pub fn returned_so_far(&mut self, ty: Ty) -> Ty {
+        let is_result = |ret: Ty| self.sol.ty.shallow(ret) == self.sol.ty.shallow(ty);
+        let returned = self.s.f.ret_merge.as_ref().filter(|_| self.s.f.ret.is_some_and(is_result)).and_then(|m| m.now);
+        returned.map_or(ty, |ty| self.settle_if_open(ty))
+    }
     pub fn wanted(&mut self, want: Want) -> Option<Ty> {
         let Want::Is(ty) = want else { return None };
         let ty = self.settle_if_open(ty);
+        let ty = self.returned_so_far(ty);
         (!self.sol.ty.is_open(ty)).then_some(ty)
     }
     pub fn any_wanted(&mut self, want: Want) -> Option<Ty> {
@@ -1775,6 +1783,8 @@ impl<W: Door> Check<'_, '_, W> {
             (TyKind::Ref { to: from, .. }, TyKind::Ref { to, .. }) => {
                 !self.sol.ty.is_open(from) && !self.sol.ty.is_open(to)
             }
+            // `f as fn(_, _) -> _`: the fn tells it, and the next expression may need that.
+            (TyKind::FnDef(..), TyKind::FnPtr(..)) => !self.sol.ty.has_open(from),
             _ => !self.sol.ty.has_open(from) && !self.sol.ty.has_open(to),
         };
         if is_told && !self.is_scalar(from) {
