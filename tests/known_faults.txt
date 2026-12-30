@@ -460,7 +460,7 @@ realtests | FAIL tests/realstd/extern_type_generic.rs
 realtests | FAIL tests/realstd/extern_types.rs
 realtests | FAIL tests/realstd/f16_f128_types.rs other bytes
 realtests | FAIL tests/realstd/f32_from_literal.rs other bytes
-realtests | FAIL tests/realstd/file_in_second_go.rs other bytes
+realtests | FAIL tests/realstd/include_name_from_macro.rs other bytes
 realtests | FAIL tests/realstd/final_fns.rs other bytes
 realtests | FAIL tests/realstd/flat_unsized.rs other bytes
 realtests | FAIL tests/realstd/float_intrinsics.rs other bytes
@@ -917,7 +917,7 @@ realtests-O | FAIL tests/realstd/extern_type_generic.rs
 realtests-O | FAIL tests/realstd/extern_types.rs
 realtests-O | FAIL tests/realstd/f16_f128_types.rs other bytes
 realtests-O | FAIL tests/realstd/f32_from_literal.rs other bytes
-realtests-O | FAIL tests/realstd/file_in_second_go.rs other bytes
+realtests-O | FAIL tests/realstd/include_name_from_macro.rs other bytes
 realtests-O | FAIL tests/realstd/final_fns.rs other bytes
 realtests-O | FAIL tests/realstd/flat_unsized.rs other bytes
 realtests-O | FAIL tests/realstd/float_intrinsics.rs other bytes
