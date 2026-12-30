@@ -55,7 +55,11 @@ fn renumber(how: &str, by: &dyn Fn(usize) -> usize) -> String {
             out += part;
             break;
         };
-        let digits = front.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let mut digits = front.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        // Before a number the zero is a flag.
+        if front.len() - digits > 1 && front[digits..].starts_with('0') {
+            digits += 1;
+        }
         out += &front[..digits];
         match front[digits..].parse() {
             Ok(n) => out += &by(n).to_string(),

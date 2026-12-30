@@ -281,7 +281,14 @@ impl<'g> Fx<'g> {
     /// The body with the text `made` that takes and gives these types, and belongs to no item. If there are parameters
     /// in the types, `of` has what stands for them, and which bounds they meet: a type of another body is known to the
     /// reader only so.
-    pub(super) fn text_of_made(&mut self, params: &[Ty], ret: Ty, made: &made::Made, of: (&[Ty], &[Bound])) {
+    pub(super) fn text_of_made(
+        &mut self,
+        params: &[Ty],
+        ret: Ty,
+        made: &made::Made,
+        of: (&[Ty], &[Bound]),
+        at: Option<u32>,
+    ) {
         let g = self.g;
         self.reset();
         (self.inbody, self.gener, self.ret, self.b.ret) = (true, false, ret, ret);
@@ -299,9 +306,9 @@ impl<'g> Fx<'g> {
         self.b.ret = self.ret;
         let done = guard(|| {
             let mut core = self.core();
-            // It stands nowhere. That is for looking at what is around a token.
+            // Most stand nowhere. That is for looking at what is around a token.
             const AT: u32 = 8;
-            made.tokens(g, AT, &mut core.text);
+            made.tokens(g, at.unwrap_or(AT), &mut core.text);
             if let Err(why) = self.written(core, body) {
                 fail(0, format!("internal: a body that derust has made itself, `{}`: {}", made.text, why.words()))
             }

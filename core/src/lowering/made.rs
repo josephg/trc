@@ -190,7 +190,9 @@ impl Fx<'_> {
         };
         let gives = callable.meets(g, by);
         let made = Made { params: names, text, names: vec![] };
-        self.text_of_made(&params, gives, &made, (&callable.of, &callable.bounds))
+        // A fn that asks for its caller sees the method of the trait.
+        let at = g.place_of_method(t, by);
+        self.text_of_made(&params, gives, &made, (&callable.of, &callable.bounds), Some(at))
     }
     /// The body of `FSPREAD`: a method of `Fn` and its kind for a callable value, whose arguments come in a tuple.
     pub fn spread(&mut self, of: &[Ty]) {
@@ -214,14 +216,14 @@ impl Fx<'_> {
             names: vec![],
         };
         let takes = callable.tuple(g);
-        self.text_of_made(&[me, takes], gives, &made, (&callable.of, &callable.bounds))
+        self.text_of_made(&[me, takes], gives, &made, (&callable.of, &callable.bounds), None)
     }
     /// The body of trait's fn `f` for whoever has the address of one that is called through a table.
     pub fn thunk(&mut self, f: FnId, params: &[Ty], ret: Ty) {
         let names: Vec<String> = (0..params.len()).map(|n| format!("a{n}")).collect();
         let text = format!("{{ unsafe {{ __f({}) }} }}", names.join(", "));
         let of = vec![("__f".into(), bi::Def::Fn(ids::FnId(f.bits())))];
-        self.text_of_made(params, ret, &Made { params: names, text, names: of }, (&[], &[]))
+        self.text_of_made(params, ret, &Made { params: names, text, names: of }, (&[], &[]), None)
     }
 }
 

@@ -884,11 +884,9 @@ impl Door for G {
             // A constant asks that is needed before the aliases are read, as the length of an array in a field.
             crate::ceval::Evaluator::new(self).read_first(AliasId::at(id.0));
         }
-        self.answers().aliases.get(id.0, || {
-            bi::Alias {
-                ty: same(self.term(x.ty.peek())),
-                generics: self.generics_at(x.module, false, [x.gt, 0]),
-            }
+        self.answers().aliases.get(id.0, || bi::Alias {
+            ty: same(self.term(x.ty.peek())),
+            generics: self.generics_at(x.module, false, [x.gt, 0]),
         })
     }
     fn inherent_impl(&self, id: ids::ImplId) -> &bi::Inherent {
