@@ -310,11 +310,9 @@ impl G {
                 names: vec![("__handler".into(), of_fn(self.oom_handler().expect("else it is not made")))],
             },
             FnCode::Start(_) => {
-                if !self.firsts.lock().unwrap().is_empty() {
-                    fail(fun.sig, "derust can't compile this yet: code that runs before `main`");
-                }
                 let mut names = vec![];
                 let mut text = "{ ".to_string();
+                self.made_early(&params, &mut text, &mut names);
                 let run = if self.testing.peek() {
                     self.made_tests(&mut text, &mut names)
                 } else if self.procmac.peek() {
@@ -342,6 +340,32 @@ impl G {
             _ if fun.derived() => self.made_derive(f),
             _ => return None,
         })
+    }
+
+    /// Calls the fns in statics like `#[link_section = ".init_array"] static F: extern "C" fn() = f;` with what the
+    /// program is called with. The loader would do so, but then each format of programs would need such a table.
+    fn made_early(&self, params: &[String], text: &mut String, names: &mut Vec<(String, bi::Def)>) {
+        let mut all = self.firsts.lock().unwrap().clone();
+        all.retain(|(_, rank)| *rank >= crate::linknames::FIRST);
+        // A linker takes those of the program first, then those of what it stands on.
+        all.sort_by_key(|(id, rank)| (*rank, std::cmp::Reverse(self.crate_of(self.consts[*id].module)), *id));
+        let types = if params.is_empty() { "" } else { "isize, *const *const u8" };
+        for (n, (id, _)) in all.into_iter().enumerate() {
+            let row = &self.consts[id];
+            let size = self.layout(row.ty.peek()).size;
+            if mods(row.ty.peek()) == 0 && self.hasp(row.ty.peek()) || size % self.pw != 0 {
+                fail(row.tok, "derust can't compile this yet: a static of this type with code that runs before `main`");
+            }
+            names.push((format!("__early{n}"), bi::Def::Const(ids::ConstId(id.bits()))));
+            // One fn pointer, or an array of them.
+            for i in 0..size / self.pw {
+                _ = write!(
+                    text,
+                    "unsafe {{ (*(&raw const __early{n} as *const unsafe extern \"C\" fn({types})).add({i}))({}) }}; ",
+                    params.join(", ")
+                );
+            }
+        }
     }
 
     /// `__rust_alloc` and its kind, by the program's own allocator or that of std.

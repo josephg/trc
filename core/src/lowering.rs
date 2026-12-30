@@ -132,6 +132,13 @@ pub struct Core<'g> {
     /// The `asm!`s in it.
     assemblies: Vec<assembly::Assembly>,
 }
+/// Who has written the text of a body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WrittenBy {
+    User,
+    /// It is made, see `made.rs`.
+    Derust,
+}
 /// By reason, how many bodies are not compiled, and how many are: for `-Z core=tell`.
 #[derive(Default)]
 pub struct Tally(std::sync::Mutex<std::collections::BTreeMap<String, u32>>);
@@ -232,6 +239,7 @@ impl<'g> Fx<'g> {
             Some(says) => Some(made::Made::panics(params.len(), says)),
             None => g.made_body(f),
         };
+        let by = if made.is_some() { WrittenBy::Derust } else { WrittenBy::User };
         match made {
             // rustc says of what a derive wrote that it stands at the trait's name.
             Some(made) => made.tokens(
@@ -253,7 +261,7 @@ impl<'g> Fx<'g> {
                 &mut core.assemblies,
             )?,
         }
-        self.written(core, body)
+        self.written(core, body, by)
     }
     /// Writes the instructions of the constant expression with the text `of` into `Fx::b`, whose local 0 gets the
     /// value, of type `ty`. It belongs to the item that this has entered. The value, if it is a known number.
@@ -285,13 +293,13 @@ impl<'g> Fx<'g> {
         let whose = Of { body, module: self.module, open: None, is_const: true };
         Unfolder::unfold(g, &mut self.x, whose, of, std::iter::empty(), &mut core.text, &mut core.assemblies)?;
         self.b.clear();
-        self.written(core, body)
+        self.written(core, body, WrittenBy::User)
     }
     /// The same for the text of a constant that stands in a body, which has been expanded with that.
     pub fn expanded_const(&mut self, at: u32, body: derust_body::items::BodyId, text: &mut derust_body::token::Text) {
         let mut core = self.core();
         std::mem::swap(&mut core.text, text);
-        if let Err(why) = self.written(core, body) {
+        if let Err(why) = self.written(core, body, WrittenBy::User) {
             self.refuse(at, why)
         }
     }
@@ -326,7 +334,7 @@ impl<'g> Fx<'g> {
             // Most stand nowhere. That is for looking at what is around a token.
             const AT: u32 = 8;
             made.tokens(g, at.unwrap_or(AT), &mut core.text);
-            if let Err(why) = self.written(core, body) {
+            if let Err(why) = self.written(core, body, WrittenBy::Derust) {
                 fail(0, format!("internal: a body that derust has made itself, `{}`: {}", made.text, why.words()))
             }
             self.finish()
@@ -364,12 +372,12 @@ impl<'g> Fx<'g> {
         })
     }
     /// Checks the text that `core` has for `body`, and writes its instructions.
-    fn written(&mut self, mut core: Box<Core<'g>>, body: derust_body::items::BodyId) -> Result<(), NotTaken> {
-        let done = self.checked(&mut core, body);
+    fn written(&mut self, mut core: Box<Core<'g>>, body: derust_body::items::BodyId, by: WrittenBy) -> Result<(), NotTaken> {
+        let done = self.checked(&mut core, body, by);
         self.core = Some(core);
         done
     }
-    fn checked(&mut self, core: &mut Core<'g>, body: derust_body::items::BodyId) -> Result<(), NotTaken> {
+    fn checked(&mut self, core: &mut Core<'g>, body: derust_body::items::BodyId, by: WrittenBy) -> Result<(), NotTaken> {
         let g = self.g;
         let checked = core.reader.check_text(body, &mut core.text);
         let later = checked.later.to_vec();
@@ -422,8 +430,9 @@ impl<'g> Fx<'g> {
             }
             g.unstable_callee(&core.code, |n| core.reader.place(n));
             let begins = row.toks.start;
+            // What derust has written itself names fns that nobody else could, as `mod tests { #[test] fn .. }`.
             let private = g.private_type_of_body(&core.code, self.module, begins, |n| core.reader.place(n));
-            if let Some((at, a)) = private {
+            if let Some((at, a)) = private.filter(|_| by == WrittenBy::User) {
                 g.private_type(at, a).raise();
             }
         }

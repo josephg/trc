@@ -439,10 +439,12 @@ impl Judge<'_> {
             let mut reader = Reader::new(g);
             let header = declared::read_or_fail(reader.around_const(c));
             let mut said = g.schemes(&header.clauses);
+            g.sized_by_header(&header, &mut said);
             if x.home.as_trait().is_some() {
+                // `Self` has a size only if the trait says so.
+                let of_self = g.is_sized(g.answers().terms.make(Kind::Param(0), &[]));
+                said.retain(|scheme| Some(scheme) != of_self.as_ref());
                 said.extend(header.of.map(|of| g.as_written(of.1)));
-            } else {
-                g.sized_params(&header.kinds, 0, &mut said);
             }
             judge.assume(&header.kinds, said);
             let ty = declared::read_or_fail(reader.type_at(&header, x.module, x.tok + 1));
