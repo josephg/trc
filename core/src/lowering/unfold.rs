@@ -277,6 +277,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
     /// reader lacks.
     fn attribute(&mut self, q: u32, end: u32, around: Around, is_start: bool) -> u32 {
         let g = self.g;
+        // Whether the condition is one that the crate knows is a lint, also if it does not hold.
+        if g.mine(q) && g.is_cfg(q) && g.tok(q + 3).kind() == k::LP && !self.in_declaration {
+            g.cfg(&mut (q + 4));
+        }
         let cut = match around {
             Around::Arms => itemattrs::cut_from(g, q).map(|arm| g.skip_arm(arm, end)),
             // Commas don't end a statement: `#[cfg(..)] |a, b| a;`.

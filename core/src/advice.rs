@@ -57,6 +57,11 @@ fn note_of(g: &G, own: Option<(u32, u32)>, by_item: Option<(u32, u32)>, lib: boo
     }
     Some(text("note").map_or(String::new(), |n| format!(": {n}")))
 }
+/// Is item `x`, or something around it, deprecated? Whether that matters hangs on who names it.
+pub fn may_be_old(g: &G, x: crate::glob::Def) -> bool {
+    let Some(at) = crate::collect::def_at(g, x) else { return false };
+    g.mine(at) && g.deprecated_by(at).is_some() || crate::collect::item_attr(g, at, "deprecated").is_some()
+}
 /// The same for item `x`, which is named at `q`.
 pub fn old_note(g: &G, x: crate::glob::Def, q: u32) -> Option<String> {
     let at = crate::collect::def_at(g, x)?;

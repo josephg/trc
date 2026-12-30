@@ -107,6 +107,7 @@ pub struct Answers {
     has_private_types: std::sync::OnceLock<bool>,
     /// Fns of libraries that need a feature.
     marked: Table<bool>,
+    deprecated: Table<bool>,
     /// Fns of the library that rustc knows something about.
     std_fns: Table<Option<std_calls::Known>>,
     asked_of_objects: Table<Vec<ids::AssocId>>,
@@ -247,6 +248,7 @@ impl Answers {
             said: said::Said::new(),
             has_private_types: Default::default(),
             marked: Table::new(),
+            deprecated: Table::new(),
             std_fns: Table::new(),
             asked_of_objects: Table::new(),
             must_use: Found::new(),
