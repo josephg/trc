@@ -277,7 +277,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// A type of core with these arguments behind its lifetimes.
-    fn lang_type(&mut self, adt: crate::items::AdtId, types: &[Ty]) -> Ty {
+    pub fn lang_type(&mut self, adt: crate::items::AdtId, types: &[Ty]) -> Ty {
         let lives = self.sol.adt(adt).generics.kinds.len() - types.len();
         let mut args = vec![self.sol.ty.plain.erased; lives];
         args.extend_from_slice(types);

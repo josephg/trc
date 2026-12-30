@@ -123,8 +123,9 @@ impl<W: Door> Check<'_, '_, W> {
         let unit = self.sol.ty.plain.unit;
         self.emit(Inst { flags: state as u8, a: place.0, ..Inst::of(Op::Drop, unit) })
     }
-    pub fn emit_format(&mut self, ty: Ty, args: ListAt, count: usize, text: Symbol) -> Operand {
-        self.emit_value(Inst { n: count as u16, a: args.0, b: text.0, ..Inst::of(Op::Format, ty) })
+    pub fn emit_format(&mut self, ty: Ty, args: ListAt, count: usize, text: Symbol, room: FormatRoom) -> Operand {
+        let flags = room as u8;
+        self.emit_value(Inst { flags, n: count as u16, a: args.0, b: text.0, ..Inst::of(Op::Format, ty) })
     }
     pub fn emit_unreachable(&mut self) {
         let never = self.sol.ty.plain.never;

@@ -210,7 +210,12 @@ fn inst_steps(code: &Code, f: &FnCode, inst: &Inst, taken: &[(PlaceId, How)], st
         }
         // What is there while it rests is there afterwards: whoever drops it never comes back.
         Op::Yield => {
-            step(Step::Jump(f.rests[b as usize].to));
+            let rest = &f.rests[b as usize];
+            // The next call brings it.
+            if let Some(place) = rest.takes {
+                step(do_(code, How::Write, place))
+            }
+            step(Step::Jump(rest.to));
             step(Step::Stop)
         }
         Op::Exit => {

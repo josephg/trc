@@ -1201,7 +1201,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.sol.door.edition_at(self.place_of(tok)) < 2024
     }
     /// Where the temporaries of this scope go, if not there.
-    fn temps_of(&self, scope: ScopeNo) -> Option<ScopeNo> {
+    pub fn temps_of(&self, scope: ScopeNo) -> Option<ScopeNo> {
         let all = self.s.f.passed_on.iter().rev();
         all.take_while(|(from, _)| *from >= scope)
             .find(|(from, _)| *from == scope)

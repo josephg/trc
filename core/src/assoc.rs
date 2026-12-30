@@ -267,8 +267,14 @@ impl G {
     /// Fails if an opaque type of this crate is made of itself.
     #[cold]
     pub fn endless(&self) {
+        /// What is walked through now.
+        #[derive(Default)]
+        struct On {
+            opaques: Vec<ATyId>,
+            blocks: Vec<CloId>,
+        }
         /// The same for what a value of type `t` consists of.
-        fn inside(g: &G, t: Ty, depth: u32, on: &mut Vec<ATyId>, done: &mut Vec<bool>) {
+        fn inside(g: &G, t: Ty, depth: u32, on: &mut On, done: &mut Vec<bool>) {
             if t == Ty::NONE || t == t::UNIT || mods(t) != 0 || depth > 60 {
                 return;
             }
@@ -295,8 +301,8 @@ impl G {
                 _ => {}
             }
         }
-        fn walk(g: &G, t: Ty, on: &mut Vec<ATyId>, done: &mut Vec<bool>) {
-            let list = |a: List, on: &mut Vec<ATyId>, done: &mut Vec<bool>| {
+        fn walk(g: &G, t: Ty, on: &mut On, done: &mut Vec<bool>) {
+            let list = |a: List, on: &mut On, done: &mut Vec<bool>| {
                 for part in g.list(a) {
                     walk(g, *part, on, done);
                 }
@@ -310,7 +316,14 @@ impl G {
                     walk(g, e, on, done)
                 }
                 // A future may hold itself behind a pointer.
-                Tk::Closure(c, _) if g.clos[c].kind.peek().is_block() => inside(g, t, 0, on, done),
+                Tk::Closure(c, _) if g.clos[c].kind.peek().is_block() => {
+                    // It may be told among the arguments of an opaque type that it holds, which has nothing of it.
+                    if !on.blocks.contains(&c) {
+                        on.blocks.push(c);
+                        inside(g, t, 0, on, done);
+                        on.blocks.pop();
+                    }
+                }
                 Tk::Closure(c, _) => {
                     let c = &g.clos[c];
                     list(c.caps.peek(), on, done);
@@ -321,7 +334,7 @@ impl G {
                     if !x.of.peek().is_opaque() || it < g.base.atys || done[it.behind(g.base.atys) as usize] {
                         return;
                     }
-                    if on.contains(&it) {
+                    if on.opaques.contains(&it) {
                         fail(
                             x.tok,
                             if x.hid.get().is_some_and(|t| g.coro(t).is_some()) {
@@ -331,11 +344,11 @@ impl G {
                             },
                         );
                     }
-                    on.push(it);
+                    on.opaques.push(it);
                     if let Some(t) = x.hid.get() {
                         walk(g, t, on, done);
                     }
-                    on.pop();
+                    on.opaques.pop();
                     done[it.behind(g.base.atys) as usize] = true;
                 }
                 _ => {}
@@ -344,7 +357,7 @@ impl G {
         let mut done = vec![false; self.own_atys().len()];
         for it in self.own_atys() {
             if self.opaque(it) {
-                walk(self, self.intern(Tk::Proj(it, self.intern_tuple(&[]))), &mut vec![], &mut done);
+                walk(self, self.intern(Tk::Proj(it, self.intern_tuple(&[]))), &mut On::default(), &mut done);
             }
         }
     }

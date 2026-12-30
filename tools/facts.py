@@ -70,19 +70,22 @@ def own_sources(folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--short", action="store_true")
-    parser.add_argument("--seconds", type=int, default=None, help="for random projects (300; with --short 10)")
+    parser.add_argument("--seconds", type=int, default=300, help="for random projects; with --short there are as many projects on every machine")
     parser.add_argument("--data", type=Path, help="a folder with real commits; each folder in it that has `steps` is taken")
     args = parser.parse_args()
     cores = int(os.environ.get("CORES", 4))
-    seconds = args.seconds or (10 if args.short else 300)
     # That a field which nobody counts does not compile, and that numbers used too long are found.
     subprocess.run(["cargo", "test", "-q", "--locked", "-p", "derust-holding"], cwd=CORE, check=True)
     # What a build does between its rounds, and when the making of a fact panics: small tests with facts made by hand.
     subprocess.run(["cargo", "test", "-q", "--locked", "-p", "derust-facts", "--features", "trial"], cwd=CORE, check=True)
     trial = Trial(built())
     trial.run("cases", least=40_000)
-    # A slow machine does some 100 builds in a second on each core.
-    trial.run("random", 0, 10**7, seconds, cores, least=100 * seconds * cores)
+    if args.short:
+        # So many projects and not so many seconds, as other steps run beside this one: a full machine does the same, only later.
+        trial.run("random", 0, 300, 600, cores, least=10_000)
+    else:
+        # A slow machine does some 100 builds in a second on each core.
+        trial.run("random", 0, 10**7, args.seconds, cores, least=100 * args.seconds * cores)
     trial.run("mistakes", 2_000)
     with tempfile.TemporaryDirectory() as folder:
         own_sources(Path(folder))

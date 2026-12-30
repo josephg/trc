@@ -435,6 +435,8 @@ def run_step(setup, step):
     passed, said = done.returncode == 0, ""
     if not passed:
         passed, said = known_faults.verdict(name, done.stdout, setup.known)
+    elif not ran_nothing(done.stdout):
+        said = "".join(f"mended, take it out of tests/known_faults.txt: {fault}\n" for fault in sorted(setup.known.get(name, ())))
     state = "NOT RUN" if ran_nothing(done.stdout) else "ok" if done.returncode == 0 else "KNOWN" if passed else "FAILED"
     shown = done.stdout if setup.all_output else shorter(done)
     print(f"{name}: {state}, {seconds:.0f} s\n" + "".join(f"    {x}\n" for x in (said + shown).splitlines()), end="", flush=True)
