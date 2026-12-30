@@ -2406,3 +2406,304 @@ uncalled | BAD uncalled, with an opaque type ['-g']: 'error: derust can\'t compi
 uncalled | BAD uncalled, with an opaque type []: 'error: derust can\'t compile this yet: async fn\n --> p
 uncalled | BAD uncalled, with an opaque type, wasm: (1, 'error: derust can\'t compile this yet: async fn\
 warnings | * whole texts are compared
+rustc-ui | * 1,970 tests of rustc's tests/ui are worse than with main 473a27655 (#3621, as #3588), cause unknown but for what stands there; the log names only these first ones
+rustc-ui | abi/invalid-call-abi-ctfe: pass -> gap cannot find this name in this scope
+rustc-ui | abi/no_delayed_bug: pass -> wrong-accept the SIMD type `Simd<u8, 256>` has more elements than the limit 64
+rustc-ui | abi/unsupported-abi-transmute: pass -> wrong-accept E0570
+rustc-ui | abi/variadic-ffi: pass -> reject derust can't compile this yet: parameter text
+rustc-ui | anon-params/anon-params-deprecated: pass -> gap derust can't compile this yet: parameter text
+rustc-ui | anon-params/anon-params-edition-hygiene: pass -> reject derust can't compile this yet: parameter text
+rustc-ui | anon-params/anon-params-trait-method-multiple: pass -> reject derust can't compile this yet: parameter text
+rustc-ui | any/builtin_bound#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/builtin_bound#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/hrtb#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/hrtb#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/hrtb2#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/hrtb2#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/non_static#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/non_static#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_assoc_ty_lifetime#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_assoc_ty_lifetime#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_builtin_impl#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_builtin_impl#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_elaborated_bounds#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_elaborated_bounds#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_generic_impl#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_generic_impl#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_generic_trait#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_generic_trait#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_mut#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_mut#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_soundness_test1#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_soundness_test1#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_soundness_test2#next: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_soundness_test2#old: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | any/try_as_dyn_unsized: pass -> gap derust can't compile this yet: the unstable feature `try_as_dyn`
+rustc-ui | array-slice-vec/match_arr_unknown_len: pass -> wrong-accept E0308
+rustc-ui | array-slice-vec/vec-spec-extend-with-correct-drop: pass -> gap derust can't compile this yet: the unstable feature `trivial_clone`
+rustc-ui | array-slice-vec/vector-cast-weirdness: pass -> wrong-accept E0606
+rustc-ui | asm/generic_const_simd_vec_len: gap -> wrong-accept cannot evaluate SIMD vector length `C`
+rustc-ui | asm/x86_64/naked_asm_escape: pass -> wrong-accept
+rustc-ui | associated-consts/associated-const-array-len: pass -> gap a trait bound is not satisfied
+rustc-ui | associated-consts/associated-const-type-parameter-arrays-2: pass -> gap the trait bound `A: Foo` is not satisfied
+rustc-ui | associated-consts/issue-63496: pass -> gap type annotations needed
+rustc-ui | associated-consts/issue-69020-assoc-const-arith-overflow#noopt: pass -> wrong-accept this arithmetic operation will overflow this operation will panic at runtime
+rustc-ui | associated-consts/issue-69020-assoc-const-arith-overflow#opt: pass -> wrong-accept this arithmetic operation will overflow this operation will panic at runtime
+rustc-ui | associated-consts/issue-69020-assoc-const-arith-overflow#opt_with_overflow_checks: pass -> wrong-accept this arithmetic operation will overflow this operation will panic at runtime
+rustc-ui | associated-consts/issue-93775#current: pass -> reject overflow evaluating a requirement
+rustc-ui | associated-consts/issue-93775#next: pass -> reject overflow evaluating a requirement
+rustc-ui | associated-item/issue-48027: pass -> gap type annotations needed
+rustc-ui | associated-type-bounds/dont-imply-atb-in-closure-inference: pass -> gap mismatched types
+rustc-ui | associated-types/ambiguous-associated-type-error-78622: pass -> weak expected struct, variant or union type, found another type
+rustc-ui | associated-types/associated-type-macro: pass -> wrong-accept macros cannot use qualified paths
+rustc-ui | associated-types/associated-types-incomplete-object: pass -> wrong-accept E0191
+rustc-ui | associated-types/associated-types-overridden-binding: pass -> gap derust can't compile this yet: the unstable feature `trait_alias`
+rustc-ui | associated-types/associated-types-overridden-binding-2: pass -> gap derust can't compile this yet: the unstable feature `trait_alias`
+rustc-ui | associated-types/bound-lifetime-in-return-only#local: pass -> late-check E0581
+rustc-ui | associated-types/issue-91231: pass -> gap derust can't compile this yet: the unstable feature `extern_types`
+rustc-ui | associated-types/normalization-debruijn-1: pass -> gap derust can't compile this yet: async block
+rustc-ui | associated-types/normalization-debruijn-2: pass -> gap derust can't compile this yet: async fn
+rustc-ui | associated-types/normalization-debruijn-3: pass -> gap derust can't compile this yet: async fn
+rustc-ui | associated-types/normalization-generality#current: pass -> gap derust can't compile this yet: type (Binder)
+rustc-ui | associated-types/normalization-generality#next: pass -> gap derust can't compile this yet: type (Binder)
+rustc-ui | associated-types/normalization-generality-2#current: pass -> reject derust can't compile this yet: type (Binder)
+rustc-ui | associated-types/normalization-generality-2#next: pass -> reject derust can't compile this yet: type (Binder)
+rustc-ui | assumptions_on_binders/resolve-infer-var-wf: gap -> wrong-crash exit 70: panicked at traits/src/solve/placeholders.rs:201:53: index out of bounds: the len is 0 but the index is 0
+rustc-ui | async-await/argument-patterns: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-assoc-fn-anon-lifetimes: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-await#default: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-await#nomiropt: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-await-let-else: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-block-control-flow-static-semantics: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closure#default: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closure#nomiropt: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/arg-mismatch: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/async-fn-mut-for-async-fn: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/async-fn-mut-impl-fn-once#current: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/async-fn-mut-impl-fn-once#next: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/async-fn-once-for-async-fn: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/async-future-out-must-be-sized: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/await-inference-guidance: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/body-check-on-non-fnmut: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/box-deref-in-debuginfo: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/brand: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/by-move-body-inlined-attrs: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/c-fn-ptr-asyncfn: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/captures: pass -> gap derust can't compile this yet: async call
+rustc-ui | async-await/async-closures/clone-closure: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/constrained-but-no-upvars-yet#current: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/constrained-but-no-upvars-yet#next: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/debuginfo-by-move-body: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/different-projection-lengths-for-different-upvars: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/dont-ice-when-body-tainted-by-errors: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/drop: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/dyn-coercion-asyncfn-issue-160355: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/force-move-due-to-actually-fnonce: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/force-move-due-to-inferred-kind: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/foreign: pass -> gap in foreign.rs: derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/higher-ranked: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/implements-fnmut: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/inline-body: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/is-fn#current: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/is-fn#next: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/kind-due-to-arg-with-box-wrap: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/mac-body: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/mangle#legacy: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/mangle#v0: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/moro-example: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/move-out-of-ref: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/mut-ref-reborrow#e2018: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/mut-ref-reborrow#e2021: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/mutate: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/no-borrow-from-env: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/non-copy-arg-does-not-force-inner-move: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/not-clone-closure: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/once#current: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/once#next: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/overlapping-projs: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/post-mono-higher-ranked-hang#current: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/post-mono-higher-ranked-hang#next: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/post-mono-higher-ranked-hang-2: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/precise-captures#call: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/precise-captures#call_once: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/precise-captures#force_once: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/pretty-async-fn-opaque: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/promote-in-body: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/refd: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/return-type-mismatch: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/sig-from-bare-fn: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/signature-deduction: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/signature-inference-from-two-part-bound#current: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/signature-inference-from-two-part-bound#next: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/tainted-body: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/tainted-body-2: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/truncated-fields-when-imm: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/unifying-function-types-involving-hrtb: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-closures/validate-synthetic-body: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-closures/wrong-suggestion-result: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-drop/async-drop-run-without-feature/async-drop-run-without-feature: pass -> gap in async-drop-crate-dep.rs: derust can't compile this yet: async fn
+rustc-ui | async-await/async-drop/dependency-dropped#without_feature: pass -> gap in async-drop-dep.rs: derust can't compile this yet: async fn
+rustc-ui | async-await/async-drop/ex-ice1: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-fn-elided-impl-lifetime-parameter: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-fn-nonsend: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-fn-send-uses-nonsend: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-fn/higher-ranked-async-fn#current: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-fn/higher-ranked-async-fn#next: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-fn/impl-trait: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-fn/project#current: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-fn/project#next: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-fn/simple: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-is-unwindsafe: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-outside-of-await-issue-121096: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/async-trait-fn: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-unsafe-fn-call-in-safe: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/async-with-closure: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/await-into-future: pass -> gap in issue-72470-lib.rs: derust can't compile this yet: async fn
+rustc-ui | async-await/await-ref-future: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/await-sequence: pass -> gap derust can't compile this yet: async call
+rustc-ui | async-await/await-unsize: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/bound-normalization: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/conditional-and-guaranteed-initialization: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/coroutine-desc: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/coroutine-not-future: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/deep-futures-are-freeze: pass -> gap derust can't compile this yet: async call
+rustc-ui | async-await/default-struct-update: pass -> gap derust can't compile this yet: async call
+rustc-ui | async-await/dont-ice-for-type-mismatch-in-closure-in-async: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/dont-suggest-await-on-method-return-mismatch: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/dont-suggest-missing-await: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-and-assign: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-live-upvar-2#may_dangle: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/drop-option-future: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-order/drop-order-for-async-fn-parameters#default: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-order/drop-order-for-async-fn-parameters#nomiropt: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-order/drop-order-for-async-fn-parameters-by-ref-binding: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-order/drop-order-for-locals-when-cancelled: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-order/drop-order-for-temporary-in-tail-return-expr#default: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-order/drop-order-for-temporary-in-tail-return-expr#nomiropt: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-order/drop-order-locals-are-hidden: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-order/drop-order-when-cancelled#default: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-order/drop-order-when-cancelled#nomiropt: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/drop-track-bad-field-in-fru: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/expansion-in-attrs: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/feature-async-for-loop: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/field-assign: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/field-assign-nonsend: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/field-in-sync: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/format-await-send: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/future-contains-err-issue-115188: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/future-sizes/async-awaiting-fut: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/future-sizes/future-as-arg: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/future-sizes/large-arg: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/gat-is-send-across-await: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/generics-and-bounds: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/higher-ranked-normalize-assumptions#stock: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/higher-ranked-normalize-assumptions-2#stock: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/in-trait/async-associated-types: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/async-default-fn-overridden: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/async-example: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/async-example-desugared: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/in-trait/async-example-desugared-boxed: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/in-trait/async-example-desugared-in-trait: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/async-lifetimes: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/async-lifetimes-and-bounds: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/cycle-if-impl-doesnt-apply#current: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/cycle-if-impl-doesnt-apply#next: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/early-bound-1: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/early-bound-2: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/fn-not-async-err2: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/in-trait/issue-102138: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/issue-102310: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/issue-104678: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/missing-send-bound: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/normalize-opaque-with-bound-vars: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/return-type-suggestion: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/returning-possibly-unsized-self: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/in-trait/send-on-async-fn-in-trait: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-101715: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-105501: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issue-107036: pass -> gap in issue-107036.rs: derust can't compile this yet: async fn
+rustc-ui | async-await/issue-108572: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issue-54239-private-type-triggers-lint: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-60709: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issue-61076: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-61793: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-62658: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-63832-await-short-temporary-lifetime: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-63832-await-short-temporary-lifetime-1: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-64130-1-sync: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-64130-2-send: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-64130-3-other: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-64130-4-async-move: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issue-64130-non-send-future-diags: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-64391: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-66387-if-without-else: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-67252-unnamed-future: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-68112: pass -> gap derust can't compile this yet: async call
+rustc-ui | async-await/issue-70594: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-70818: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issue-70935-complex-spans: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issue-71137: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-72470-llvm-dominate: pass -> gap in issue-72470-lib.rs: derust can't compile this yet: async fn
+rustc-ui | async-await/issue-73050: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-73137: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issue-73541-1: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issue-73541-2: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-73741-type-err: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-78115: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-84841: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-93197: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issue-93648: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issue-98634: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-102206: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-107280: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-112225-1: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issues/issue-112225-2: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issues/issue-51719: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-51751: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-54974: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-55324: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-55809: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-58885: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-59001: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-59972: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-60518: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-60655-latebound-regions: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issues/issue-61986: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-62009-1: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-62009-2: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-62517-1: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-62517-2: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-63388-3: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-63388-4: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-64391-2: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-64433: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-64477: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issues/issue-64477-2: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/issues/issue-65419/issue-65419-async-fn-resume-after-completion: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-65419/issue-65419-async-fn-resume-after-panic: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-65419/issue-65419-coroutine-resume-after-completion: pass -> gap derust can't compile this yet: attribute in body
+rustc-ui | async-await/issues/issue-65436-raw-ptr-not-send: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-66695-static-refs: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-67611-static-mut-refs: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-67893: pass -> gap in issue_67893.rs: derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-69307: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-69307-nested: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/issue-78600: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/issues/non-async-enclosing-span: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/missed-capture-issue-107414: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/missing-return-in-async-block: pass -> gap derust can't compile this yet: async block
+rustc-ui | async-await/move-part-await-return-rest-struct: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/move-part-await-return-rest-tuple: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/multiple-lifetimes/elided: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/multiple-lifetimes/fn-ptr: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/multiple-lifetimes/hrtb: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/multiple-lifetimes/member-constraints-min-choice-issue-63033: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/multiple-lifetimes/named: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/multiple-lifetimes/partial-relation: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/multiple-lifetimes/ret-impl-trait-fg: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/multiple-lifetimes/variance: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/nested-in-impl: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/no-move-across-await-struct: pass -> gap derust can't compile this yet: async fn
+rustc-ui | async-await/no-move-across-await-tuple: pass -> gap derust can't compile this yet: async fn

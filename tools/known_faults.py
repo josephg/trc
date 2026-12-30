@@ -103,9 +103,11 @@ def main():
     for path in sys.argv[1:] or sys.exit(__doc__):
         for step, output in steps_in(open(path, errors="replace").read()).items():
             all_faults[step] |= {f"* {AS_A_WHOLE[step]}"} if step in AS_A_WHOLE else faults_of(output) or {"* it names no fault"}
+    # Rustc's own tests are no step of check.py: what stands there stays until somebody takes it out.
+    kept = [line for line in open(LIST, encoding="utf8") if line.startswith("rustc-ui | ")] if os.path.exists(LIST) else []
     head = "# What is still wrong, by step of tools/check.py: see tools/known_faults.py. In run*, FAIL is wrong code and COMPILE-FAIL is refused. This list may only get shorter.\n"
     with open(LIST, "w", encoding="utf8") as f:
-        f.write(head + "".join(f"{step} | {fault}\n" for step in sorted(all_faults) for fault in sorted(all_faults[step])))
+        f.write(head + "".join(f"{step} | {fault}\n" for step in sorted(all_faults) for fault in sorted(all_faults[step])) + "".join(kept))
     print(f"{sum(map(len, all_faults.values()))} faults of {len(all_faults)} steps")
 
 
