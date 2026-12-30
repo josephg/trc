@@ -669,8 +669,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 if is == Tri::No {
                     return Operand::moved(place);
                 }
-                // Copy or move is told later: the operand is where it can be changed. If it moves, parts of it must have
-                // been read before: `S { count: self.count, of: self }`.
+                // Copy or move is told later: the operand is where it can be changed. If it moves, parts of it must
+                // have been read before: `S { count: self.count, of: self }`.
                 self.flush_waits();
                 let op = self.emit_use(val.ty, Operand::moved(place));
                 // BACK: copy or move, of a type not yet known.

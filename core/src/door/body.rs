@@ -54,7 +54,14 @@ impl G {
             let Scope { module, names, own, of_impl, env, .. } = &self.entered(body).scope;
             let outer = |m: &ModId| Some(self.modules[*m].parent).filter(|m| self.modules[*m].block);
             let blocks = std::iter::successors(Some(block), outer).collect();
-            Scope { module: *module, blocks, names: names.clone(), own: *own, of_impl: *of_impl, env: *env }
+            Scope {
+                module: *module,
+                blocks,
+                names: names.clone(),
+                own: *own,
+                of_impl: *of_impl,
+                env: *env,
+            }
         });
         numbers::scope_of_block(block)
     }
@@ -332,7 +339,10 @@ impl G {
         let is_alone = me.is_none();
         let around = || is_alone.then(|| self.trait_of_impl_around(fun.module)).flatten();
         let own = own_impl.map(|im| im.tr).or(fun.of_trait()).or_else(around);
-        Entered { body, scope: Scope { module: fun.module, blocks, names, own, of_impl, env: Some(env) } }
+        Entered {
+            body,
+            scope: Scope { module: fun.module, blocks, names, own, of_impl, env: Some(env) },
+        }
     }
     fn constructor_row(&self, a: AdtId, v: Option<VariantId>) -> bi::Func {
         let own = Door::adt(self, ids::AdtId(a.bits()));

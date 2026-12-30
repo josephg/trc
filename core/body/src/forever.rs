@@ -195,9 +195,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
                 let was = self.s.out.consts[of.index()].0;
                 match (self.is_address(was), inst.op) {
                     // `&[] as &[u8]`, whose elements are told by the cast.
-                    (_, Op::Use) if self.loses_length(was, inst.ty) => {
-                        Const::Coerce { coercion: Coercion::Unsize, of }
-                    }
+                    (_, Op::Use) if self.loses_length(was, inst.ty) => Const::Coerce { coercion: Coercion::Unsize, of },
                     (true, Op::Use) => return Ok(of),
                     (true, _) if !self.is_address(inst.ty) => return Err(Not::Constant),
                     _ => Const::Cast(of),
