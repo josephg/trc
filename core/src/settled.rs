@@ -26,11 +26,9 @@ impl<'g> Fx<'g> {
     pub(super) fn cls(&self, t: Ty) -> Cls {
         let g = self.g;
         if mods(t) != 0 {
-            let to = g.deref(t).1;
+            // A pointer to what may lack a size counts as thin: for types that do, the body is read once more.
             return if g.is_fat(t) {
                 Cls::Fat
-            } else if self.gener && self.may_lack_size(to) {
-                Cls::Agg
             } else {
                 Cls::Scalar
             };
@@ -48,16 +46,6 @@ impl<'g> Fx<'g> {
             Tk::Enum(_) if g.is_cenum(t) => Cls::Scalar,
             Tk::FnPtr(_, _) => Cls::Scalar,
             _ => Cls::Agg,
-        }
-    }
-    /// Does it hang on a parameter without `Sized` whether a value of this type has a size?
-    fn may_lack_size(&self, t: Ty) -> bool {
-        let end = self.g.end_of(t);
-        match self.g.itself(end) {
-            _ if mods(end) != 0 => false,
-            Some(Tk::Param(n)) => n >= 64 || self.cur.is_some_and(|f| self.g.relaxed_of(f) >> n & 1 != 0),
-            Some(Tk::Proj(..)) => self.g.open_proj(end),
-            _ => false,
         }
     }
     pub(crate) fn kind(&self, t: Ty) -> u8 {
@@ -78,7 +66,7 @@ impl<'g> Fx<'g> {
             return Ty::NONE;
         }
         if mods(t) != 0 {
-            return if self.cls(t) == Cls::Agg { Ty::NONE } else { t };
+            return t;
         }
         if t.is_prim() {
             return t;

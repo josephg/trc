@@ -105,6 +105,10 @@ pub fn overlaps(g: &G) {
 
 /// Is negative impl `i` for a type that another impl is for? It is in no list, so this looks at all.
 fn negative(g: &G, i: TImplId) {
+    // Those of std are right.
+    if g.old.making {
+        return;
+    }
     let a = g.timpls[i];
     let conflict = |later: &TImpl, first: Option<&TImpl>| {
         let name = g.name(g.traits[a.tr].name);

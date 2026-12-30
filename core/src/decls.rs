@@ -744,7 +744,8 @@ fn check_types(g: &G, traits: bool) {
             }
         }
     }
-    if g.lang[La::COERCE as usize].peek() != 0 {
+    // Those of std are right.
+    if g.lang[La::COERCE as usize].peek() != 0 && !g.old.making {
         coercions(g);
     }
     copy_fields(g);
