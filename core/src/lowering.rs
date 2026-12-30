@@ -410,6 +410,15 @@ impl<'g> Fx<'g> {
                 g.private_type(at, a).raise();
             }
         }
+        if !self.of_lib() && g.lint.wants(crate::lint::l::unused_mut) {
+            for local in derust_borrows::needless::needless_mut(g, &core.code) {
+                let at = core.code.locals[local.index()].at;
+                if at != 0 {
+                    let msg = "variable does not need to be mutable";
+                    crate::fx::denied::found(g, at, crate::lint::l::unused_mut, msg);
+                }
+            }
+        }
         for (lint, at) in lints {
             self.tell_lint(lint, at);
         }

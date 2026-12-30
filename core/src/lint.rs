@@ -27,7 +27,6 @@ pub const FORCE: u8 = 5;
 /// Those that are looked for: name, usual level, whether it is one of the group `unused`.
 macro_rules! lints { ($($n:ident $l:ident $u:literal)*) => {
     #[allow(non_camel_case_types, dead_code)] #[repr(u8)] enum L_ { $($n),* }
-    // Nobody finds an `unused_mut` as long as there is no borrow checker.
     #[allow(non_upper_case_globals, dead_code)] pub mod l { $(pub const $n: u8 = super::L_::$n as u8;)* }
     pub const NAMES: &[(&str, u8, bool)] = &[$((stringify!($n), $l, $u)),*];
 } }
