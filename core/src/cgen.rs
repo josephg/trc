@@ -251,15 +251,16 @@ impl Fx<'_> {
         let Some(Tk::Val(ty, lo, _)) = g.itself(v) else {
             unreachable!()
         };
-        let d = Dst { p: mk(ADDR, 0), off };
+        let at = mk(ADDR, 0);
         if is_wide(ty) {
             let v = crate::ceval::wide_of(g, v);
-            let e = self.wlit(ty, v);
-            return self.put(d, e);
+            let (low, high) = (self.imm(v as i64), self.imm((v >> 64) as i64));
+            self.store(t::U64, at, off, low);
+            return self.store(t::U64, at, off + 8, high);
         }
         if self.plain(ty) {
             let c = self.imm(g.num(v));
-            return self.put(d, E::new(ty, S(c)));
+            return self.store(ty, at, off, c);
         }
         let l = g.tuple_of(Ty::of_bits(lo));
         if mods(ty) != 0 {
@@ -270,12 +271,13 @@ impl Fx<'_> {
                 e
             } else {
                 let o = crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, l[0]));
-                return self.put(d, E::new(ty, S(mk(OBJ, o))));
+                return self.store(ty, at, off, mk(OBJ, o));
             };
             let a = g.intern(Tk::Val(g.intern(Tk::Array(el, Len::of(l.len() as u32))), lo, 0));
             let (p, n) =
                 (mk(OBJ, crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, a))), self.imm(l.len() as i64));
-            return self.put(d, E::new(ty, F(p, n)));
+            self.store(t::USIZE, at, off, p);
+            return self.store(t::USIZE, at, off + g.pw, n);
         }
         if let Some(Tk::Array(e, _)) = g.itself(ty) {
             let z = g.layout(e).size;
@@ -290,7 +292,7 @@ impl Fx<'_> {
             (None, l)
         };
         if let Some(is) = is {
-            self.tag(is.def(), d, ty);
+            self.tag(is.def(), Dst { p: at, off }, ty);
         }
         for ((_, f, _), v) in g.all_fields(ty).into_iter().filter(|f| f.0 == is).zip(l) {
             self.plant(*v, off + g.field_off(ty, f) as u32);
