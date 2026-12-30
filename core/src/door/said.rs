@@ -99,6 +99,28 @@ impl G {
             _ => None,
         })
     }
+    /// The parameters of fn `f`, which has a text, and its result behind them, for its parameters as `kinds` has them.
+    /// The lifetimes that a call chooses are erased.
+    pub(super) fn types_of_fn(&self, f: FnId, kinds: &[ParamKind]) -> Vec<Term> {
+        let w = &self.answers().terms;
+        let read = self.signature_of_fn(f);
+        let parts = w.children(read.pointer).iter();
+        parts.map(|part| self.type_in_fn(read, *part, kinds)).collect()
+    }
+    /// What the future of `async fn` `f` gives.
+    pub(super) fn given_by_fn(&self, f: FnId, kinds: &[ParamKind]) -> Option<Term> {
+        let read = self.signature_of_fn(f);
+        read.gives.map(|gives| self.type_in_fn(read, gives, kinds))
+    }
+    fn type_in_fn(&self, read: &Signature, part: Term, kinds: &[ParamKind]) -> Term {
+        let w = &self.answers().terms;
+        let count = match w.kind(read.pointer) {
+            Kind::FnPointer(_, count) => count,
+            _ => 0,
+        };
+        let part = Terms::new(w).open(part, &vec![w.erased(); count as usize]);
+        self.as_written(self.renumbered(part, &read.header.kinds, kinds)).erased
+    }
     /// What fn `f`, which has a text, demands, for its parameters as `kinds` has them.
     pub(super) fn demands_of_fn(&self, f: FnId, kinds: &[ParamKind]) -> Vec<Scheme> {
         let header = &self.signature_of_fn(f).header;

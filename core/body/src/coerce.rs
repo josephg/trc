@@ -247,12 +247,16 @@ impl<W: Door> Solver<'_, W> {
             .list(sig)
             .to_vec()
             .into_iter()
-            .map(|ty| self.ty.a.terms.open(ty, &erased))
+            .map(|ty| {
+                let open = self.ty.a.terms.open(ty, &erased);
+                self.normal(open)
+            })
             .collect();
         self.trying_to(|sol| {
             let fits = sig.len() == all.len()
                 && sig.iter().zip(all).all(|(a, b)| {
                     let b = sol.ty.a.terms.open(*b, &erased);
+                    let b = sol.normal(b);
                     sol.ty.unify(*a, b)
                 });
             fits.then_some(Adj { last: Some(last), ..Adj::default() })
