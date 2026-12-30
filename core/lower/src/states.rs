@@ -7,7 +7,7 @@ use crate::lower::{Pass, Res};
 use crate::order::Span;
 use crate::places::{Place, Spot, Value, Way};
 use crate::resting::{Resting, What};
-use crate::rows::{Class, RowId};
+use crate::rows::{Class, Row, RowId};
 use crate::target::{no, Refused, Target};
 use derust_body::code::{By, Coroutine, FnCode, Inst, InstId, LabelId, Op, Operand, PlaceId, View};
 use derust_traits::items::CoroutineKind;
@@ -356,11 +356,19 @@ impl<T: Target> Pass<'_, T> {
     }
     /// Nobody looks at what a call gives that only drops.
     fn return_nothing(&mut self) -> Res<()> {
-        let class = self.s.rows.row(self.ret.ok_or(Refused::NotAType)?).class;
+        let Row { class, ty, .. } = *self.s.rows.row(self.ret.ok_or(Refused::NotAType)?);
+        if let Some(at) = self.ret_at {
+            self.return_from(at, ty);
+            return Ok(());
+        }
         let zero = self.w.number(0);
+        let mut used = || {
+            self.w.uses(zero);
+            zero
+        };
         let (first, second) = match class {
-            Class::One => (zero, Ref::NONE),
-            Class::Two => (zero, zero),
+            Class::One => (used(), Ref::NONE),
+            Class::Two => (used(), used()),
             Class::Unit | Class::Memory => (Ref::NONE, Ref::NONE),
         };
         self.w.raw(Out::RET, 0, self.k.unit, first.0, second.0);

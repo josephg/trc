@@ -10,16 +10,9 @@ bodies | * numbers of bodies, and hashes
 bodies-ui | * tells only how many
 body-order | * programs hang on the order in which bodies are read
 both-ways | * crashes in ceval/instances.rs and what follows from them
+both-ways-wasm | BAD tests/run_opt/rings.rs
 build-command | * 3 of its stories
 caught | * the crashes that other steps name
-core-traits | BAD check-out: 13 new trait: verdict N for M
-core-traits | BAD check-out: 13 old trait: verdict N for M
-core-traits | BAD check-out: app_web@0.0.0.play 1353 3 3 9 35
-core-traits | BAD check-out: axum@0.8.9.play 47367 3 3 26 318
-core-traits | BAD check-out: tokio@1.54.1.play 65644 7 7 188 851
-core-traits | BAD check-third-out: 7 new trait: verdict N for M
-core-traits | BAD check-third-out: 7 old trait: verdict N for M
-core-traits | BAD check-third-out: sqlx_core@0.9.1.play 18784 10 10 29 457
 cpus | * core/25_intrinsics.rs and run_opt/cpu.rs: other bytes without the code of the images
 crates | BAD 19_extern_statics.rs
 crates | BAD 28_decl_macros.rs
@@ -62,18 +55,16 @@ crates_err | BAD 98_unsized_value_by_argument_and_cast.rs
 crates_err | BAD 99_unsized_value_by_cast.rs
 edits | * by chance other programs than from a new process
 edits-items | * as edits
-full-tables | * by chance: with -j8 a table that has to grow (tylist, insts) crashes, each time another one
 growth | GROWS closures
 growth | GROWS else_ifs
 growth | GROWS fields
+growth | GROWS long_pattern
 growth | GROWS long_pattern_moved
 growth | GROWS macro_made
 growth | GROWS questions
 growth | GROWS rest_moved
 growth | GROWS variables
 lowering | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
-lowering | new FAIL tests/run_async/sizes.rs
-lowering | new FAIL tests/run_bugs/early_returns_need_no_room.rs
 messages | BAD 105: differs
 messages | BAD 106: differs
 messages | BAD 114: differs
@@ -193,7 +184,7 @@ realtests | FAIL tests/core/38_unsized_layout.rs other bytes
 realtests | FAIL tests/core/39_dyn.rs other bytes
 realtests | FAIL tests/core/39_dyn_fn.rs other bytes
 realtests | FAIL tests/core/39_dyn_implied.rs other bytes
-realtests | FAIL tests/core/39_dyn_items.rs
+realtests | FAIL tests/core/39_dyn_items.rs other bytes
 realtests | FAIL tests/core/39_dyn_layout.rs other bytes
 realtests | FAIL tests/core/39_dyn_packed.rs other bytes
 realtests | FAIL tests/core/39_dyn_slots.rs other bytes
@@ -424,7 +415,6 @@ realtests | FAIL tests/realstd/constant_addresses.rs other bytes
 realtests | FAIL tests/realstd/copies.rs other bytes
 realtests | FAIL tests/realstd/copy_by_impl.rs other bytes
 realtests | FAIL tests/realstd/coroutine_ends.rs other bytes
-realtests | FAIL tests/realstd/coroutines.rs another output
 realtests | FAIL tests/realstd/coroutines.rs other bytes
 realtests | FAIL tests/realstd/crates_syntax.rs other bytes
 realtests | FAIL tests/realstd/crates_types.rs
@@ -468,9 +458,7 @@ realtests | FAIL tests/realstd/include_name_from_macro.rs other bytes
 realtests | FAIL tests/realstd/index_or_deref.rs other bytes
 realtests | FAIL tests/realstd/intrinsic_with_body.rs other bytes
 realtests | FAIL tests/realstd/iterators.rs other bytes
-realtests | FAIL tests/realstd/kept_over_await.rs another output
 realtests | FAIL tests/realstd/kept_over_await.rs other bytes
-realtests | FAIL tests/realstd/kept_over_yield.rs another output
 realtests | FAIL tests/realstd/kept_over_yield.rs other bytes
 realtests | FAIL tests/realstd/known_values.rs other bytes
 realtests | FAIL tests/realstd/large_values.rs another output
@@ -553,7 +541,7 @@ realtests | FAIL tests/realstd/transmute.rs
 realtests | FAIL tests/realstd/try_as_dyn.rs
 realtests | FAIL tests/realstd/two_results.rs other bytes
 realtests | FAIL tests/realstd/type_name_within.rs other bytes
-realtests | FAIL tests/realstd/type_names_bound.rs
+realtests | FAIL tests/realstd/type_names_bound.rs other bytes
 realtests | FAIL tests/realstd/ub_checks_twice.rs other bytes
 realtests | FAIL tests/realstd/unsized_closures.rs other bytes
 realtests | FAIL tests/realstd/unstable_items_not_named.rs another output
@@ -643,7 +631,7 @@ realtests-O | FAIL tests/core/38_unsized_layout.rs other bytes
 realtests-O | FAIL tests/core/39_dyn.rs other bytes
 realtests-O | FAIL tests/core/39_dyn_fn.rs other bytes
 realtests-O | FAIL tests/core/39_dyn_implied.rs other bytes
-realtests-O | FAIL tests/core/39_dyn_items.rs
+realtests-O | FAIL tests/core/39_dyn_items.rs other bytes
 realtests-O | FAIL tests/core/39_dyn_layout.rs other bytes
 realtests-O | FAIL tests/core/39_dyn_packed.rs other bytes
 realtests-O | FAIL tests/core/39_dyn_slots.rs other bytes
@@ -874,7 +862,6 @@ realtests-O | FAIL tests/realstd/constant_addresses.rs other bytes
 realtests-O | FAIL tests/realstd/copies.rs other bytes
 realtests-O | FAIL tests/realstd/copy_by_impl.rs other bytes
 realtests-O | FAIL tests/realstd/coroutine_ends.rs other bytes
-realtests-O | FAIL tests/realstd/coroutines.rs another output
 realtests-O | FAIL tests/realstd/coroutines.rs other bytes
 realtests-O | FAIL tests/realstd/crates_syntax.rs other bytes
 realtests-O | FAIL tests/realstd/crates_types.rs
@@ -1000,7 +987,7 @@ realtests-O | FAIL tests/realstd/transmute.rs
 realtests-O | FAIL tests/realstd/try_as_dyn.rs
 realtests-O | FAIL tests/realstd/two_results.rs other bytes
 realtests-O | FAIL tests/realstd/type_name_within.rs other bytes
-realtests-O | FAIL tests/realstd/type_names_bound.rs
+realtests-O | FAIL tests/realstd/type_names_bound.rs other bytes
 realtests-O | FAIL tests/realstd/ub_checks_twice.rs other bytes
 realtests-O | FAIL tests/realstd/unsized_closures.rs other bytes
 realtests-O | FAIL tests/realstd/unstable_items_not_named.rs another output
@@ -1493,7 +1480,6 @@ rejects | FAIL tests/reject_surface/variadic_ptr_abi.rs exit
 rejects | FAIL tests/reject_surface/variadic_ptr_fixed.rs exit
 routines | * `no core` can't be compiled yet
 run | COMPILE-FAIL tests/core/19_items_in_fns.rs
-run | COMPILE-FAIL tests/core/39_dyn_items.rs
 run | COMPILE-FAIL tests/core/52_format_args.rs
 run | COMPILE-FAIL tests/core/62_const_in_own_closure.rs
 run | COMPILE-FAIL tests/core/89_call_by_deref.rs
@@ -1503,7 +1489,6 @@ run | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run | COMPILE-FAIL tests/core/supervisor_imports.rs
-run | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
 run | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
@@ -1516,7 +1501,6 @@ run | COMPILE-FAIL tests/run_bugs/tail_projection.rs
 run | COMPILE-FAIL tests/run_bugs/transmute_check.rs
 run | COMPILE-FAIL tests/run_bugs/union_niches.rs
 run | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1534,20 +1518,15 @@ run | COMPILE-FAIL tests/run_surface/64_trait_alias.rs
 run | COMPILE-FAIL tests/run_surface/68_opaque_of_item.rs
 run | COMPILE-FAIL tests/run_surface/73_const_call_marked.rs
 run | COMPILE-FAIL tests/run_surface/93_let_guard_alternatives.rs
-run | COMPILE-FAIL tests/run_surface/bound_lifetimes_ids.rs
 run | COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
-run | COMPILE-FAIL tests/run_surface/bound_lifetimes_names.rs
 run | COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
 run | COMPILE-FAIL tests/run_surface/const_life.rs
 run | COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
 run | COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
 run | COMPILE-FAIL tests/run_surface/union_macro2.rs
 run | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
-run | FAIL tests/run_async/sizes.rs
 run | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
-run | FAIL tests/run_bugs/early_returns_need_no_room.rs exit
 run-O | COMPILE-FAIL tests/core/19_items_in_fns.rs
-run-O | COMPILE-FAIL tests/core/39_dyn_items.rs
 run-O | COMPILE-FAIL tests/core/52_format_args.rs
 run-O | COMPILE-FAIL tests/core/62_const_in_own_closure.rs
 run-O | COMPILE-FAIL tests/core/89_call_by_deref.rs
@@ -1557,7 +1536,6 @@ run-O | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run-O | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run-O | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run-O | COMPILE-FAIL tests/core/supervisor_imports.rs
-run-O | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
 run-O | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run-O | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run-O | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
@@ -1570,7 +1548,6 @@ run-O | COMPILE-FAIL tests/run_bugs/tail_projection.rs
 run-O | COMPILE-FAIL tests/run_bugs/transmute_check.rs
 run-O | COMPILE-FAIL tests/run_bugs/union_niches.rs
 run-O | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run-O | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run-O | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run-O | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run-O | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1587,20 +1564,15 @@ run-O | COMPILE-FAIL tests/run_surface/60_raw_self.rs
 run-O | COMPILE-FAIL tests/run_surface/64_trait_alias.rs
 run-O | COMPILE-FAIL tests/run_surface/73_const_call_marked.rs
 run-O | COMPILE-FAIL tests/run_surface/93_let_guard_alternatives.rs
-run-O | COMPILE-FAIL tests/run_surface/bound_lifetimes_ids.rs
 run-O | COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
-run-O | COMPILE-FAIL tests/run_surface/bound_lifetimes_names.rs
 run-O | COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
 run-O | COMPILE-FAIL tests/run_surface/const_life.rs
 run-O | COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
 run-O | COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
 run-O | COMPILE-FAIL tests/run_surface/union_macro2.rs
 run-O | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
-run-O | FAIL tests/run_async/sizes.rs
 run-O | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
-run-O | FAIL tests/run_bugs/early_returns_need_no_room.rs exit
 run-asserts | COMPILE-FAIL tests/core/19_items_in_fns.rs
-run-asserts | COMPILE-FAIL tests/core/39_dyn_items.rs
 run-asserts | COMPILE-FAIL tests/core/52_format_args.rs
 run-asserts | COMPILE-FAIL tests/core/62_const_in_own_closure.rs
 run-asserts | COMPILE-FAIL tests/core/89_call_by_deref.rs
@@ -1610,7 +1582,6 @@ run-asserts | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run-asserts | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run-asserts | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run-asserts | COMPILE-FAIL tests/core/supervisor_imports.rs
-run-asserts | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
@@ -1623,7 +1594,6 @@ run-asserts | COMPILE-FAIL tests/run_bugs/tail_projection.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/transmute_check.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/union_niches.rs
 run-asserts | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run-asserts | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run-asserts | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run-asserts | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run-asserts | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1640,20 +1610,15 @@ run-asserts | COMPILE-FAIL tests/run_surface/60_raw_self.rs
 run-asserts | COMPILE-FAIL tests/run_surface/64_trait_alias.rs
 run-asserts | COMPILE-FAIL tests/run_surface/73_const_call_marked.rs
 run-asserts | COMPILE-FAIL tests/run_surface/93_let_guard_alternatives.rs
-run-asserts | COMPILE-FAIL tests/run_surface/bound_lifetimes_ids.rs
 run-asserts | COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
-run-asserts | COMPILE-FAIL tests/run_surface/bound_lifetimes_names.rs
 run-asserts | COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
 run-asserts | COMPILE-FAIL tests/run_surface/const_life.rs
 run-asserts | COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
 run-asserts | COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
 run-asserts | COMPILE-FAIL tests/run_surface/union_macro2.rs
 run-asserts | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
-run-asserts | FAIL tests/run_async/sizes.rs
 run-asserts | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
-run-asserts | FAIL tests/run_bugs/early_returns_need_no_room.rs exit
 run-wasm-O | COMPILE-FAIL tests/core/19_items_in_fns.rs
-run-wasm-O | COMPILE-FAIL tests/core/39_dyn_items.rs
 run-wasm-O | COMPILE-FAIL tests/core/52_format_args.rs
 run-wasm-O | COMPILE-FAIL tests/core/62_const_in_own_closure.rs
 run-wasm-O | COMPILE-FAIL tests/core/89_call_by_deref.rs
@@ -1663,7 +1628,6 @@ run-wasm-O | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run-wasm-O | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run-wasm-O | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run-wasm-O | COMPILE-FAIL tests/core/supervisor_imports.rs
-run-wasm-O | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
@@ -1677,7 +1641,6 @@ run-wasm-O | COMPILE-FAIL tests/run_bugs/transmute_check.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/union_niches.rs
 run-wasm-O | COMPILE-FAIL tests/run_c/calls_both_ways.rs
 run-wasm-O | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run-wasm-O | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run-wasm-O | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run-wasm-O | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run-wasm-O | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1692,9 +1655,7 @@ run-wasm-O | COMPILE-FAIL tests/run_surface/60_raw_self.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/64_trait_alias.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/73_const_call_marked.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/93_let_guard_alternatives.rs
-run-wasm-O | COMPILE-FAIL tests/run_surface/bound_lifetimes_ids.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
-run-wasm-O | COMPILE-FAIL tests/run_surface/bound_lifetimes_names.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/const_life.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/const_pointer_offsets.rs
@@ -1730,12 +1691,10 @@ run-wasm-O | FAIL tests/run/operand_known_late.rs exit
 run-wasm-O | FAIL tests/run/wide1.rs
 run-wasm-O | FAIL tests/run/wide2.rs
 run-wasm-O | FAIL tests/run_async/drop_safe.rs
-run-wasm-O | FAIL tests/run_async/sizes.rs
 run-wasm-O | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
 run-wasm-O | FAIL tests/run_bugs/assert_wide.rs exit
 run-wasm-O | FAIL tests/run_bugs/bounds_behind_impls.rs
 run-wasm-O | FAIL tests/run_bugs/discriminant_of_open_types.rs exit
-run-wasm-O | FAIL tests/run_bugs/early_returns_need_no_room.rs exit
 run-wasm-O | FAIL tests/run_bugs/extern_fat.rs
 run-wasm-O | FAIL tests/run_bugs/formats_with_captured_sizes.rs
 run-wasm-O | FAIL tests/run_bugs/generic_result_to_an_address.rs
@@ -1755,7 +1714,6 @@ run-wasm-O | FAIL tests/run_bugs/told_by_second_bound.rs
 run-wasm-O | FAIL tests/run_bugs/transparent.rs exit
 run-wasm-O | FAIL tests/run_bugs/transparent_c.rs
 run-wasm-O | FAIL tests/run_bugs/transparent_enum.rs
-run-wasm-O | FAIL tests/run_bugs/two_registers_in_a_frame.rs exit
 run-wasm-O | FAIL tests/run_bugs/wide_and_never.rs exit
 run-wasm-O | FAIL tests/run_bugs/writes_far_into_locals.rs
 run-wasm-O | FAIL tests/run_gaps/cast_calls.rs exit
@@ -1803,7 +1761,6 @@ run-wasm-O | ORACLE-PANICS tests/run_impl_trait/results.rs
 run-wasm-O | ORACLE-PANICS tests/run_surface/const_old_panic.rs
 run-wasm-O | ORACLE-REJECTS tests/run_surface/const_legacy_generics.rs
 split | BAD tests/core/19_items_in_fns.rs
-split | BAD tests/core/39_dyn_items.rs
 split | BAD tests/core/52_format_args.rs
 split | BAD tests/core/62_const_in_own_closure.rs
 split | BAD tests/core/89_call_by_deref.rs
@@ -1814,7 +1771,6 @@ split | BAD tests/core/99_unsize_bound.rs
 split | BAD tests/core/99_unsized_by_value.rs
 split | BAD tests/core/discriminant_of_no_enum.rs
 split | BAD tests/core/supervisor_imports.rs
-split | BAD tests/run_bugs/arms_lent_on.rs
 split | BAD tests/run_bugs/bounds_of_only_lifetimes_held.rs
 split | BAD tests/run_bugs/enum_of_opaque.rs
 split | BAD tests/run_bugs/fn_of_own_type.rs
@@ -1830,7 +1786,6 @@ split | BAD tests/run_bugs/tail_projection.rs
 split | BAD tests/run_bugs/transmute_check.rs
 split | BAD tests/run_bugs/union_niches.rs
 split | BAD tests/run_drop/borrowck_parts_ok.rs
-split | BAD tests/run_gaps/alternatives.rs
 split | BAD tests/run_gaps/field_said_by_bound.rs
 split | BAD tests/run_generics/opaque_aliases.rs
 split | BAD tests/run_generics/opaque_consts.rs
@@ -1848,9 +1803,7 @@ split | BAD tests/run_surface/64_trait_alias.rs
 split | BAD tests/run_surface/68_opaque_of_item.rs
 split | BAD tests/run_surface/73_const_call_marked.rs
 split | BAD tests/run_surface/93_let_guard_alternatives.rs
-split | BAD tests/run_surface/bound_lifetimes_ids.rs
 split | BAD tests/run_surface/bound_lifetimes_items.rs
-split | BAD tests/run_surface/bound_lifetimes_names.rs
 split | BAD tests/run_surface/clones_that_are_copies.rs
 split | BAD tests/run_surface/const_life.rs
 split | BAD tests/run_surface/fn_value_bound_valid.rs
@@ -1862,6 +1815,7 @@ steady | * by chance another message
 tempfuzz | * WRONG CODE: what `pin!` makes is dropped at the wrong time; `format_args!` and `pin!` by path
 tempfuzz-O | * as tempfuzz
 trees | WORSE bitvec
+trees | WORSE pyo3
 trees | WORSE wasmparser
 trees | WORSE wasmprinter
 uncalled | BAD uncalled, a chain of them, found too late: True, not False
@@ -2187,11 +2141,11 @@ rustc-ui | async-await/multiple-lifetimes/variance: pass -> gap derust can't com
 rustc-ui | async-await/nested-in-impl: pass -> gap derust can't compile this yet: async fn
 rustc-ui | async-await/no-move-across-await-struct: pass -> gap derust can't compile this yet: async fn
 rustc-ui | async-await/no-move-across-await-tuple: pass -> gap derust can't compile this yet: async fn
-rustc-ui | async-await/normalize-output-in-signature-deduction#current: gap -> wrong-crash exit 70: panicked at src/types.rs:803:47: internal error: entered unreachable code
-rustc-ui | async-await/normalize-output-in-signature-deduction#next: gap -> wrong-crash exit 70: panicked at src/types.rs:803:47: internal error: entered unreachable code
 rustc-ui | async-await/recursive-async-impl-trait-type: pass -> gap recursion in an async fn requires boxing
 rustc-ui | attributes/args-checked: pass -> weak unsupported attribute `test_runner`
 rustc-ui | attributes/key-value-expansion-scope: pass -> wrong-accept cannot find macro `in_block` in this scope cannot find macro `in_mod_escape` in the current scope wh
+rustc-ui | borrowck/alias-liveness/escaping-bounds#current: pass -> reject derust can't compile this yet: type (Binder)
+rustc-ui | borrowck/alias-liveness/escaping-bounds#next: pass -> reject derust can't compile this yet: type (Binder)
 rustc-ui | borrowck/borrowck-describe-field-generic-param-owned-box: pass -> gap unsupported: a lang item `drop` of a program
 rustc-ui | cast/ptr-to-trait-obj-add-auto: gap -> wrong-accept E0804
 rustc-ui | cast/ptr-to-trait-obj-different-regions-misc: pass -> gap derust can't compile this yet: type (Binder)
@@ -2205,7 +2159,6 @@ rustc-ui | coroutine/delayed-obligations-emit#next: pass -> wrong-accept E0275
 rustc-ui | coroutine/discriminant: gap -> wrong-run exit 101
 rustc-ui | coroutine/gen_block_move: pass -> late-borrowck E0373
 rustc-ui | coroutine/layout-error: pass -> gap mismatched types
-rustc-ui | coroutine/overlap-locals: gap -> wrong-run exit 101
 rustc-ui | coroutine/size-moved-locals: gap -> wrong-run exit 101
 rustc-ui | error-emitter/highlighting: weak -> wrong-accept
 rustc-ui | error-emitter/unicode-output: weak -> wrong-accept
@@ -2233,7 +2186,7 @@ rustc-ui | self/arbitrary_self_types_pin_lifetime_impl_trait-async: pass -> wron
 rustc-ui | self/arbitrary_self_types_pin_lifetime_mismatch-async: pass -> late-borrowck lifetime may not live long enough
 rustc-ui | traits/const-traits/inline-incorrect-early-bound-in-ctfe: pass -> gap cannot call non-const function `foo` in constants
 rustc-ui | traits/eval-caching-error-region: pass -> gap cannot add `N` to `&N`
-rustc-ui | traits/next-solver/coroutine_query_cycle: gap -> wrong-crash signal 6: overflowed its stack
+rustc-ui | traits/next-solver/corecursive-trait-solver-issue-162343: pass -> wrong-accept E0275
 rustc-ui | traits/next-solver/unsize-goal-mismatch#current: gap -> wrong-accept E0283
 rustc-ui | type-alias-impl-trait/const_generic_type#infer: pass -> wrong-crash the compiler crashed while it looked for other errors: internal error: entered unreachable code, at
 rustc-ui | type-alias-impl-trait/const_generic_type#no_infer: pass -> wrong-crash the compiler crashed while it looked for other errors: internal error: entered unreachable code, at

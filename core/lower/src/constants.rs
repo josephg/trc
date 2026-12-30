@@ -7,7 +7,7 @@ use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, RowId};
 use crate::target::{no, Constants, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
-use derust_body::code::{ClosureId, Const, ConstIx};
+use derust_body::code::{ClosureId, Const, ConstIx, Operand, View};
 use derust_body::items::ConstId;
 use derust_body::types::Tys;
 
@@ -199,13 +199,7 @@ impl<T: Target> Pass<'_, T> {
             Class::Unit => Way::Nothing,
             Class::Memory => {
                 let at = self.w.new_memory(row.ty);
-                for (n, part) in parts.iter().enumerate() {
-                    let value = self.constant(*part)?;
-                    self.put_part(id, variant, n as u32, (at, 0), value)?;
-                }
-                if row.form == Form::Enum {
-                    self.set_variant(id, variant, at, 0)?;
-                }
+                self.write_tree(id, variant, parts, at)?;
                 Way::Memory(at, 0)
             }
             _ => {
@@ -214,6 +208,27 @@ impl<T: Target> Pass<'_, T> {
             }
         };
         Ok(Value { way, row: Some(id) })
+    }
+    fn write_tree(&mut self, id: RowId, variant: u32, parts: &[ConstIx], at: Ref) -> Res<()> {
+        for (n, part) in parts.iter().enumerate() {
+            let value = self.constant(*part)?;
+            self.put_part(id, variant, n as u32, (at, 0), value)?;
+        }
+        if self.s.rows.row(id).form == Form::Enum {
+            self.set_variant(id, variant, at, 0)?;
+        }
+        Ok(())
+    }
+    /// Writes what is returned to its place. One that is put together, as `Poll::Pending`, is made there.
+    pub fn write_result(&mut self, a: Operand, ret: RowId, at: Ref) -> Res<()> {
+        if let View::Const(of) = a.view()
+            && let (_, Const::Tree { variant, parts }) = &self.code.consts[of.index()]
+            && self.s.rows.row(ret).class == Class::Memory
+        {
+            return self.write_tree(ret, *variant, parts, at);
+        }
+        let value = self.operand(a)?;
+        self.write(Place { spot: Spot::At(at, 0), row: ret }, Value { row: Some(ret), ..value })
     }
     /// The address of a constant that lives for ever.
     #[inline(never)]

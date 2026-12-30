@@ -10,15 +10,19 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 /// What the checker of borrows asks for its words.
-pub struct Called<'a>(pub &'a G);
+pub struct Called<'a> {
+    pub g: &'a G,
+    /// The parameters of the body's item.
+    pub params: &'a [ParamKind],
+}
 impl derust_borrows::words::Names for Called<'_> {
     fn ty(&self, ty: derust_body::types::Ty) -> String {
-        types::Types::new(self.0)
+        types::Types::new(self.g, self.params)
             .of(ty, &mut |ty| ty)
-            .map_or("?".into(), |ty| self.0.tyname(ty))
+            .map_or("?".into(), |ty| self.g.tyname(ty))
     }
     fn static_(&self, id: derust_body::items::ConstId) -> String {
-        G::name(self.0, self.0.consts[crate::door::ConstId::at(id.0)].name).to_string()
+        G::name(self.g, self.g.consts[crate::door::ConstId::at(id.0)].name).to_string()
     }
 }
 
@@ -63,7 +67,8 @@ pub fn report(g: &G) -> String {
             Verdict::Code(code) => {
                 for fault in derust_borrows::check(g, body, code) {
                     let (line, code_) = (g.place(fault.at).0, fault.what.code());
-                    let words = derust_borrows::words::words(g, &Called(g), code, &fault);
+                    let params = &Door::body(g, body).generics.kinds;
+                    let words = derust_borrows::words::words(g, &Called { g, params }, code, &fault);
                     _ = writeln!(borrows, "core borrow: line {line}: E{code_:04} {words}");
                 }
                 Read::Taken

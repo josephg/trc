@@ -5,7 +5,7 @@ use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Passing, RowId};
 use crate::target::{no, CallBy, ForeignAbi, FormatArg, Refused, Target};
-use derust_body::code::{Callee, Inst, Operand, View};
+use derust_body::code::{Callee, FormatRoom, Inst, Operand, View};
 use derust_body::types::Tys;
 
 /// How a call is written, beside its callee and arguments.
@@ -397,20 +397,37 @@ impl<T: Target> Pass<'_, T> {
 
     /// `Op::Format`: `fmt::Arguments`, a text and an array of what is shown in it.
     pub fn format(&mut self, x: Inst) -> Res<()> {
-        let list = &self.code.lists[x.a as usize..][..x.n as usize];
+        let mut list = &self.code.lists[x.a as usize..][..x.n as usize];
+        let mut room = None;
+        if let (Some(FormatRoom::Given), Some((last, others))) = (FormatRoom::of_byte(x.flags), list.split_last()) {
+            list = others;
+            let value = self.operand(*last)?;
+            let whole = self.s.rows.inner(self.t, value.row()?)?;
+            let whole = Place { spot: Spot::At(self.one(value)?, 0), row: whole };
+            room = Some((self.field(whole, 0, 0)?, self.field(whole, 0, 1)?))
+        }
         let mut parts = std::mem::take(&mut self.s.parts);
         self.s.arg_types.clear();
         let mut types = vec![];
-        for operand in list {
+        for (n, operand) in list.iter().enumerate() {
             let value = self.operand(*operand)?;
             let id = value.row()?;
             // One without a size is shown by a reference to it, which can be shown as well.
             let (value, shown) = match value.way {
                 Way::One(_) => (value, self.s.rows.inner(self.t, id)?),
                 _ => {
-                    let at = self.w.new_memory(self.s.rows.row(id).ty);
-                    self.write(Place { spot: Spot::At(at, 0), row: id }, value)?;
-                    (Value { way: Way::One(at), row: Some(id) }, id)
+                    let place = match room {
+                        Some((_, refs)) => self.field(refs, 0, n as u32)?,
+                        None => {
+                            let at = self.w.new_memory(self.s.rows.row(id).ty);
+                            Place { spot: Spot::At(at, 0), row: id }
+                        }
+                    };
+                    self.write(place, value)?;
+                    let Spot::At(at, offset) = place.spot else {
+                        return no(Refused::NotInMemory);
+                    };
+                    (Value { way: Way::One(self.w.address(at, offset)), row: Some(id) }, id)
                 }
             };
             parts.push(value);
@@ -425,7 +442,11 @@ impl<T: Target> Pass<'_, T> {
             Err(length) => self.w.number((length as i64) << 1 | 1),
             Ok(args) => {
                 let ty = self.t.format_args(args.len() as u32);
-                let array = self.w.new_memory(ty);
+                let array = match room {
+                    Some((Place { spot: Spot::At(at, offset), .. }, _)) => self.w.address(at, offset),
+                    Some(_) => return no(Refused::NotInMemory),
+                    None => self.w.new_memory(ty),
+                };
                 for (n, arg) in args.iter().enumerate() {
                     let offset = 2 * self.k.word_size() * n as u32;
                     let (arg, by) = match *arg {

@@ -461,6 +461,11 @@ impl<'a, T: Target> Pass<'a, T> {
         let inst = *self.s.order.run.get(self.here as usize + 1)?;
         Some((inst, self.fun.insts[inst as usize]))
     }
+    /// The instruction behind the next one.
+    fn after_next(&self) -> Option<Inst> {
+        let inst = *self.s.order.run.get(self.here as usize + 2)?;
+        Some(self.fun.insts[inst as usize])
+    }
     /// Is this what the instruction gives that is being written?
     fn is_this(&self, operand: Operand) -> bool {
         operand.inst() == Some(InstId::new(self.inst as usize))
@@ -492,9 +497,21 @@ impl<'a, T: Target> Pass<'a, T> {
                     return Ok((at, offset));
                 }
             }
-            Some((_, x)) if x.op == Op::Return && self.is_this(Operand::of_bits(x.a)) => {
+            Some((_, x)) if matches!(x.op, Op::Return | Op::Yield) && self.is_this(Operand::of_bits(x.a)) => {
                 if let Some(at) = self.ret_at {
                     return Ok((at, 0));
+                }
+            }
+            // The value of a coroutine: it is made where the `Poll` around it goes.
+            Some((made, x)) if x.op == Op::Make && x.b == 1 && self.is_this(self.code.lists[x.a as usize]) => {
+                let row = self.row_of(x.ty)?;
+                if let (Some(at), Some(back)) = (self.ret_at, self.after_next())
+                    && matches!(back.op, Op::Return | Op::Yield)
+                    && Operand::of_bits(back.a).inst() == Some(InstId::new(made as usize))
+                    && self.s.rows.row(row).form == Form::Enum
+                    && let Spot::At(at, offset) = self.field(Place { spot: Spot::At(at, 0), row }, x.n.into(), 0)?.spot
+                {
+                    return Ok((at, offset));
                 }
             }
             _ => {}
@@ -685,26 +702,14 @@ impl<'a, T: Target> Pass<'a, T> {
     pub fn return_(&mut self, x: Inst, a: Operand) -> Res<()> {
         let ret = self.ret.ok_or(Refused::NotAType)?;
         let ty = self.s.rows.row(ret).ty;
-        let value = self.operand(a)?;
         // It is read before the drops, which may free what it is in.
         if let Some(at) = self.ret_at {
-            self.write(Place { spot: Spot::At(at, 0), row: ret }, Value { row: Some(ret), ..value })?;
+            self.write_result(a, ret, at)?;
             self.leave_all(x)?;
-            let w = &mut self.w;
-            match w.b.result_at {
-                Some(to) if to != at => {
-                    w.uses(at);
-                    w.uses(to);
-                    w.raw(Out::RETG, 0, ty, at.0, to.0);
-                }
-                _ => {
-                    w.raw(Out::RET, 0, self.k.unit, Ref::NONE.0, Ref::NONE.0);
-                }
-            }
-            w.dead = true;
+            self.return_from(at, ty);
             return Ok(());
         }
-        let (first, second) = match value.way {
+        let (first, second) = match self.operand(a)?.way {
             Way::One(r) => (r, Ref::NONE),
             Way::Two(r, s) => (r, s),
             _ => (Ref::NONE, Ref::NONE),
@@ -720,6 +725,22 @@ impl<'a, T: Target> Pass<'a, T> {
         w.raw(Out::RET, 0, self.k.unit, first.0, second.0);
         w.dead = true;
         Ok(())
+    }
+
+    /// Goes back with what is in memory. An instance may give it in registers.
+    pub fn return_from(&mut self, at: Ref, ty: Ty) {
+        let w = &mut self.w;
+        match w.b.result_at {
+            Some(to) if to != at => {
+                w.uses(at);
+                w.uses(to);
+                w.raw(Out::RETG, 0, ty, at.0, to.0);
+            }
+            _ => {
+                w.raw(Out::RET, 0, self.k.unit, Ref::NONE.0, Ref::NONE.0);
+            }
+        }
+        w.dead = true;
     }
 
     fn leave_all(&mut self, x: Inst) -> Res<()> {

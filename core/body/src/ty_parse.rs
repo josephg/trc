@@ -40,9 +40,6 @@ struct Binder {
     elides: Elides,
     /// Those that its parameters name, each once.
     inputs: Vec<u16>,
-    /// How often one of them is given to the trait of an object, whose rows don't tell of lifetimes. Then the type
-    /// counts one more each time, so that nobody takes it for one that binds none there.
-    hidden: u16,
 }
 /// What a lifetime means that is left out.
 #[derive(Clone, Copy)]
@@ -56,7 +53,7 @@ enum Elides {
 }
 impl Binder {
     fn new(names: Vec<Symbol>) -> Self {
-        Binder { names, elides: Elides::Around, inputs: Vec::new(), hidden: 0 }
+        Binder { names, elides: Elides::Around, inputs: Vec::new() }
     }
     fn end_of_params(&mut self) {
         self.elides = Elides::Input(match self.inputs[..] {
@@ -438,9 +435,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// A `for` ends, around these types: they come back with its lifetimes in the order in which they stand in them, so
     /// that two that differ in names are one. How many there are.
     fn end_binder(&mut self, tys: &mut [Ty]) -> u16 {
-        let binder = self.binders.pop().expect("pushed");
+        self.binders.pop().expect("pushed");
         if self.sol.door.binds_lifetimes() {
-            self.sol.ty.a.terms.in_order(tys) + binder.hidden
+            self.sol.ty.a.terms.in_order(tys)
         } else {
             0
         }
@@ -912,11 +909,6 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     let life = self.lifetime();
                     if generics.kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
                         args.push(life)
-                    } else if self_ty.is_none()
-                        && let TermKind::Bound(outwards, _) = self.sol.ty.a.terms.kind(life)
-                    {
-                        let binder = self.binders.iter_mut().nth_back(outwards.into());
-                        binder.expect("it was found there").hidden += 1
                     }
                 } else {
                     while generics.kinds.get(args.len()) == Some(&ParamKind::Lifetime) {

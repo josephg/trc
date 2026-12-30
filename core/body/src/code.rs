@@ -256,6 +256,7 @@ pub enum Op {
     /// may be put between the two, and no other pair looks like this.
     Drop,
     /// Result, a value of type `Arguments`: format string `b` with references to the arguments, `lists[a..a + n]`.
+    /// `flags`: a `FormatRoom`.
     Format,
     /// Goes to label `a`.
     Jump,
@@ -288,6 +289,14 @@ macro_rules! byte_enum {
 }
 
 byte_enum! {
+    /// Where a `format_args!` has what its `Arguments` refer to.
+    FormatRoom {
+        /// In the memory of the call.
+        Own,
+        /// Behind the last operand, `&mut ([Argument; N], (the types of the other operands))`: the `Arguments` may be
+        /// there over an `await`.
+        Given,
+    }
     BinOp { Add, Sub, Mul, Div, Rem, BitAnd, BitOr, BitXor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge }
     Coercion {
         /// `&[T; n]` to `&[T]`, `&T` to `&dyn Trait`; the same for `&mut` and `Box`.
