@@ -171,6 +171,8 @@ pub struct SolveState {
     pub methods: u64,
     /// See `Checked::unstable`.
     pub unstable: Vec<(Symbol, u32)>,
+    /// See `Checked::lifetimes`.
+    pub lifetimes: Vec<u32>,
     /// See `Checked::later`.
     pub later: Vec<AskLater>,
     /// Room for a method lookup.
@@ -194,6 +196,7 @@ impl SolveState {
             endless,
             methods,
             unstable,
+            lifetimes,
             later,
             steps: _,
             candidates: _,
@@ -211,6 +214,7 @@ impl SolveState {
         not_general.clear();
         drops.clear();
         unstable.clear();
+        lifetimes.clear();
         later.clear();
     }
 }

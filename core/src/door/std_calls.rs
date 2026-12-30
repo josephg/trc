@@ -147,7 +147,7 @@ impl G {
                     "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" => {
                         Some((l::let_underscore_lock, "a synchronization lock"))
                     }
-                    "DropGuard" => Some((l::let_underscore_drop_guard, "a `DropGuard`")),
+                    "DropGuard" if part == ty => Some((l::let_underscore_drop_guard, "a `DropGuard`")),
                     _ => None,
                 });
             }

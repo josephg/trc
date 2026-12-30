@@ -376,6 +376,7 @@ impl<'w, W: Door> Kept<'w, W> {
             reads: self.sol.ty.a.take_reads(),
             asked: self.sol.door.list(),
             unstable: &self.sol.s.unstable,
+            lifetimes: &self.sol.s.lifetimes,
             later: &self.sol.s.later,
             lints: &self.body.lints.found,
             has: self.body.has,

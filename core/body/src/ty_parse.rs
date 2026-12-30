@@ -254,7 +254,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let erased = self.sol.ty.plain.erased;
         let name = if self.peek() == Kind::Lifetime {
             self.at += 1;
-            Some(self.tape.toks[self.at - 1].sym)
+            let tok = self.tape.toks[self.at - 1];
+            self.note_lifetime(tok.at);
+            Some(tok.sym)
         } else {
             None
         };
@@ -285,6 +287,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             Some((depth, i)) => self.sol.ty.mk(TermKind::Bound(depth, i), &[]),
             None => erased,
+        }
+    }
+    /// Whoever checks lifetimes looks at this place in the text of a body: a name, or the `(` of parameters.
+    fn note_lifetime(&mut self, at: u32) {
+        if !self.in_declaration && self.is_written.is_none() {
+            self.sol.s.lifetimes.push(at)
         }
     }
     /// See `Elides::SelfLent`.
@@ -606,6 +614,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
         }
         self.expect(Kind::Fn)?;
+        self.note_lifetime(self.tape.toks[self.at].at);
         self.expect(Kind::OpenParen)?;
         self.binders.push(Binder { elides: Elides::New, ..Binder::new(names) });
         let mut variadic = false;

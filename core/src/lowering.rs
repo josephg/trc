@@ -379,6 +379,11 @@ impl<'g> Fx<'g> {
         }
         let lints = checked.lints.to_vec();
         let unstable = checked.unstable.to_vec();
+        // What macros write is not looked at.
+        let lifetimes = checked.lifetimes.iter().copied().filter(|at| *at < crate::load::X0 && g.mine(*at));
+        if self.cur.is_some() && !checked.lifetimes.is_empty() && !self.of_lib() {
+            g.lifes.lock().unwrap().extend(lifetimes)
+        }
         core.code = core.reader.take_code(std::mem::take(&mut core.code));
         let row = Door::body(g, body);
         let params = &*row.generics.kinds;

@@ -507,7 +507,9 @@ impl<W: Door> Check<'_, '_, W> {
         let val = self.walk(of, Cx::NONE);
         (self.lent, self.spared) = (None, None);
         self.go(id);
-        if !self.has_name(&val) && !self.sol.ty.has_error(val.ty) {
+        // Assembly names fns so.
+        let is_fn = matches!(self.sol.ty.kind(val.ty), TyKind::FnDef(..));
+        if !self.has_name(&val) && !is_fn && !self.sol.ty.has_error(val.ty) {
             self.error(Wrong::TemporaryRaw, self.first(of))
         }
         let val = self.borrow(val, if mutable { Borrow::RawMut } else { Borrow::RawConst }, None);
