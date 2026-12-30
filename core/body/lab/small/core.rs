@@ -207,6 +207,50 @@ pub mod iter {
     }
 }
 pub mod ops;
+/// What `async` is made of; the reader looks these up by name.
+pub mod future {
+    pub mod future {
+        pub trait Future {
+            type Output;
+            fn poll(
+                self: crate::pin::Pin<&mut Self>,
+                cx: &mut crate::task::wake::Context<'_>,
+            ) -> crate::task::poll::Poll<Self::Output>;
+        }
+    }
+    pub mod into_future {
+        pub trait IntoFuture {
+            type Output;
+            type IntoFuture: crate::future::future::Future<Output = Self::Output>;
+            fn into_future(self) -> Self::IntoFuture;
+        }
+    }
+}
+pub mod task {
+    pub mod poll {
+        pub enum Poll<T> {
+            Ready(T),
+            Pending,
+        }
+    }
+    pub mod wake {
+        pub struct Context<'a> {
+            waker: &'a (),
+        }
+    }
+}
+pub mod pin {
+    pub struct Pin<P> {
+        pointer: P,
+    }
+    impl<P: crate::ops::deref::Deref> crate::ops::deref::Deref for Pin<P> {
+        type Target = P::Target;
+        fn deref(&self) -> &P::Target {
+            &*self.pointer
+        }
+    }
+    impl<P: crate::marker::LegacyReceiver> crate::marker::LegacyReceiver for Pin<P> {}
+}
 
 /// What the programs are about: in the program that rustc runs these print when they are dropped.
 pub mod values {
