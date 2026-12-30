@@ -56,7 +56,8 @@ impl Generics {
         self.consts.iter().find(|c| c.number as usize == param).map(|c| c.ty)
     }
 }
-/// The type of a parameter that is a constant, by the number that it has among all.
+/// The type of a parameter that is a constant, by the number that it has among all. Its lifetimes are erased, as in all
+/// types of a body: in the text they can only be `'static`.
 #[derive(Clone, Copy, Debug)]
 pub struct ConstParam {
     pub number: u32,
