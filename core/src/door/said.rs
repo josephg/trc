@@ -339,12 +339,13 @@ impl G {
         let end = q + self.tok(q).payload();
         q += 1;
         while q < end {
-            let (first, is_cut_out) = if self.tok(q) == k::HASH {
-                let (first, attributes) = crate::collect::attrs(self, q);
-                (first, attributes.cut_out())
-            } else {
-                (q, false)
-            };
+            // Only a `cfg` matters here. To look at the others makes room for what they expand to.
+            let (mut first, mut has_cfg) = (q, false);
+            while self.tok(first) == k::HASH {
+                has_cfg |= self.tok(first + 2).kind() == k::IDENT && self.name(self.tok(first + 2).payload()) == "cfg";
+                first += 2 + self.tok(first + 1).payload();
+            }
+            let is_cut_out = has_cfg && crate::collect::attrs(self, q).1.cut_out();
             // To the end of this item.
             q = first;
             while q < end && self.tok(q) != k::SEMI && self.tok(q).kind() != k::LC {

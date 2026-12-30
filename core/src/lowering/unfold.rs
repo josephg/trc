@@ -92,7 +92,8 @@ impl<'a, 'g> Unfolder<'a, 'g> {
     /// The same for a declaration. Attributes in its lists are gone, with what they cut out, and in `T: Into<U>=V` the
     /// end of the arguments and the sign are two tokens.
     pub(super) fn declaration(g: &'g G, module: ModId, of: Range<u32>, text: &mut Text) -> Result<(), NotTaken> {
-        let mut x = X::new(g);
+        // One that gives back the rest of its piece: there are thousands of declarations, of a few tokens each.
+        let mut x = X::of_evaluator(g);
         (x.module, x.live) = (module, 0);
         // It has no blocks but those of constants, whose items are found by their own bodies.
         let whose = Of { body: derust_body::items::BodyId(0), module, open: None, is_const: false };

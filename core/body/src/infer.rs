@@ -378,8 +378,9 @@ impl<'w, W: Items> Infer<'w, W> {
         if a == b {
             return true;
         }
-        // Two types that are known, and not the same, are not made so by a trial.
-        let is_known = |ty| !self.a.terms.has(ty, Flags::VAR.or(Flags::ERROR));
+        // Two types that are known, and not the same, are not made so by a trial. One that a variable was bound to may
+        // have a lifetime of the try that did so.
+        let is_known = |ty| !self.a.terms.has(ty, Flags::VAR.or(Flags::ERROR).or(Flags::LIFETIME_VAR));
         if is_known(a) && is_known(b) && self.a.hidden.is_empty() {
             return false;
         }

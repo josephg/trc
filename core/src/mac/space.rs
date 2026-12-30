@@ -147,7 +147,10 @@ impl Drop for X<'_> {
         // `Release`, and `Acquire` where it is taken: what this thread has written behind `pos` must not come after
         // what the next one writes there.
         let last = shared.next.0.compare_exchange(piece.to as usize, to, Release, Relaxed);
-        if last.is_err() && self.space.of_evaluator {
+        if last.is_ok() {
+            // Else each of many short texts would get a larger piece than the one before.
+            shared.taken.fetch_sub((piece.to as usize).saturating_sub(to), Relaxed);
+        } else if self.space.of_evaluator {
             shared.spare.lock().unwrap().push(self.space.rest());
         }
     }
