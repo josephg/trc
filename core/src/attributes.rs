@@ -62,6 +62,8 @@ pub enum Symbol {
     /// `#[rustc_std_internal_symbol]`, in the library only.
     OfStd,
     PanicHandler,
+    /// `#[alloc_error_handler]`
+    OomHandler,
     /// Ours, see `Collect::global_asm`.
     GlobalAsm,
 }

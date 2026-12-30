@@ -919,7 +919,7 @@ impl<W: Door> Check<'_, '_, W> {
             now = next;
         }
         let ty = self.sol.ty.shallow(val.ty);
-        let scope = self.scope_id();
+        let scope = self.scopes_of(name);
         let edition = self.sol.door.edition_at(name.at);
         let code = match self.sol.ty.kind(ty) {
             _ if index.is_none() && self.sol.method(ty, name.sym, scope, edition).is_ok() => Wrong::MethodAsField,
@@ -1448,7 +1448,7 @@ impl<W: Door> Check<'_, '_, W> {
             ty = self.sol.ty.resolve(ty)
         }
         let first = recv.first;
-        let scope = self.scope_id();
+        let scope = self.scopes_of(name);
         let edition = self.sol.door.edition_at(name.at);
         let mut found = self.sol.method(ty, name.sym, scope, edition);
         // In the body that says what is behind an opaque type an impl may tell it.

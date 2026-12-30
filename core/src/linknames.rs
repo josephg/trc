@@ -15,6 +15,10 @@ pub const BOUND: u32 = 1 << 29;
 pub const AT_BOUND: i64 = 2;
 /// The same of `#[panic_handler]`.
 pub const HANDLER: u32 = u32::MAX - 2;
+/// And of `#[alloc_error_handler]`.
+pub const OOM_HANDLER: u32 = u32::MAX - 3;
+/// The name of such a fn, by which nobody can call it.
+const OOM: &str = "#[alloc_error_handler]";
 /// Is a static in section `v` a list of fns that the loader calls before `main`? Which come first: `.init_array.100` is
 /// before `.init_array.200` and that before `.init_array`.
 pub fn early(g: &G, v: &[u8]) -> Option<u32> {
@@ -88,7 +92,7 @@ fn own_name_is_ascii(n: &str, lit: u32, tok: u32) {
 /// The fns that an `extern` block calls `llvm.*` are the compiler's own: nothing for the linker, and an error or a trap
 /// where one is called that we do not know. This one, the fn after `b` with the name `n`?
 pub fn llvm(g: &G, (f, n): (LinkedBits, u32), b: u32) -> bool {
-    if f.as_static().is_some() || n >= HANDLER || !str_bytes(g.lit(n), 0).starts_with(b"llvm.") {
+    if f.as_static().is_some() || n >= OOM_HANDLER || !str_bytes(g.lit(n), 0).starts_with(b"llvm.") {
         return false;
     }
     let x = g.fns.at(FnId::at(b + f.bits()));
@@ -149,6 +153,9 @@ impl G {
         if lit == HANDLER {
             return "panic_impl";
         }
+        if lit == OOM_HANDLER {
+            return OOM;
+        }
         debug_assert!(lit != ALLOCATOR, "the allocator has no name for the linker");
         let b = str_bytes(self.lit(lit), 0);
         // `\x01` says that nothing may be put in front, as we do with `_` on macOS.
@@ -204,6 +211,12 @@ impl G {
         let n = l.iter().find(|x| x.0 == f.into()).unwrap().1;
         self.linked(self.fns[f].name, n)
     }
+    /// The fn with `#[alloc_error_handler]`: that of the program, else that of std.
+    pub fn oom_handler(&self) -> Option<FnId> {
+        let exports = self.exports.lock().unwrap();
+        let all = exports.iter().filter(|x| x.1 == OOM_HANDLER).filter_map(|x| x.0.as_fn());
+        all.max()
+    }
     /// The fn called `n` for the linker.
     pub fn symbol_fn(&self, n: &str) -> Option<FnId> {
         self.exports
@@ -236,7 +249,7 @@ impl G {
         lits: &std::collections::HashMap<LinkedBits, External, Bh>,
     ) -> [Vec<(u32, u32)>; 2] {
         // What std has for alloc, see `connect`.
-        let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler", "__rg_oom"]);
+        let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler", OOM]);
         let mut l = vec![(self.fns.len() as u32, self.consts.len() as u32)];
         for i in self.all(&self.fns) {
             let x = &self.fns[i];
@@ -536,15 +549,18 @@ impl G {
                     }
                     continue;
                 }
+                if lit == OOM_HANDLER && f >= self.base.fns && !crate::inside() {
+                    self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed);
+                }
                 // The real std has two crates for that, with the same names.
                 if f < self.base.fns && others.contains(&self.crate_of(x.module)) {
                     continue;
                 }
                 // The std that a `#![no_std]` crate does not have has one too.
-                if lit == HANDLER
+                if lit >= OOM_HANDLER
                     && f < self.base.fns
                     && Some(self.crate_of(x.module)) == self.unseen.std
-                    && l.iter().any(|y| y.1 == HANDLER && y.0 != linked)
+                    && l.iter().any(|y| y.1 == lit && y.0 != linked)
                 {
                     continue;
                 }
@@ -613,9 +629,13 @@ impl G {
                 }
             }
             // What rustc puts between alloc and std.
+            if n == "__rust_alloc_error_handler" && names.contains_key(OOM) {
+                self.set_galloc(id, FnCode::AllocFailed);
+                continue;
+            }
             let f = names.get(n).or_else(|| {
                 if n == "__rust_alloc_error_handler" {
-                    names.get("__rg_oom").or_else(|| names.get("__rdl_alloc_error_handler"))
+                    names.get("__rdl_alloc_error_handler")
                 } else {
                     None
                 }

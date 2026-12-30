@@ -78,7 +78,7 @@ impl X<'_> {
         }
         let g = self.g;
         let answer = crate::pm::call(g, m, call, a, b, self.place(call), self.calls_foreign);
-        self.begin(call, DefinedIn::Items, BodyOf::NO_TEXT, &[None]);
+        self.begin(call, m.defined_in(), BodyOf::NO_TEXT, &[None]);
         let own = Context(self.space.start);
         let (front, before) = front.map_or((&[][..], vec![]), |(p, l)| (l, g.same_items(p, &answer.t)));
         self.need((answer.t.len() + front.len() * before.len()) as u32);

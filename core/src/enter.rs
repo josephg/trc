@@ -507,7 +507,7 @@ impl Placed<'_> {
             return;
         }
         let is_early = |x: &Export| {
-            (linknames::FIRST..linknames::HANDLER).contains(&x.name) || x.name & 15 << 28 == linknames::SECTION
+            (linknames::FIRST..linknames::OOM_HANDLER).contains(&x.name) || x.name & 15 << 28 == linknames::SECTION
         };
         let (early, others): (Vec<Export>, Vec<Export>) = p.exports.iter().partition(|x| is_early(x));
         let firsts = early.iter().map(|x| (x.item.expect_static().nth(b.consts), x.name));

@@ -1,6 +1,7 @@
 //! The place of a crate behind those that it may use.
 use super::{builtin::builtin, has_other_checks, Plan};
 use crate::{
+    side::DefinedIn,
     drive::Job,
     glob::*,
     image::{self, Crate},
@@ -266,6 +267,8 @@ fn name_externs(g: &G, job: &Job, foreign: Vec<ModId>) {
             if let Some(c) = g.crates.iter().find(|c| c.name == "proc_macro" && c.metadata == "std") {
                 let x = g.names.get(m, q).ty;
                 g.names.set(c.root, q, 0, x);
+                // The traits of that crate are in scope where it calls methods.
+                g.mac_of(di(x)).set_defined_in(DefinedIn::Module(c.root));
             }
             continue;
         }
