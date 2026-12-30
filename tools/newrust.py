@@ -10,8 +10,7 @@ The steps:
   toolchain  rustc VERSION with rust-src must be installed; that is for a person
   source     a checkout that has VERSION, or a clone of it alone in target/rust-VERSION.git (50 MB)
   news       docs/rust/VERSION.md: notes of the release to tick off, features and tests that are new. It is not written again
-  patch      core/src/lib/std.patch moves to the new text; what does not fit is shown, and in target/newrust/VERSION/misfits.txt.
-             Its first line says from then on which version derust is
+  version    core/src/lib/std.version says from then on which version derust is
   tables     core/src/features.txt, langitems.txt and intrinsics.txt, by tools/features.py
   library    core/src/lib/std.z, by tools/stdpack.py: the compiler has to take the new library for that
   llvm       names of LLVM's that core::arch did not call before and that the compiler has no code for: programs that reach one are rejected
@@ -35,7 +34,6 @@ import rustversion
 import stdpack
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PATCH = rustversion.PATCH
 PACKED = ROOT / "core/src/lib/std.z"
 COMPILER = ROOT / "core/target/release/derust"
 GITHUB = "https://github.com/rust-lang/rust"
@@ -204,7 +202,7 @@ def language_features(old, new):
     ]
 
 
-# ---- std.patch ----
+# ---- the library's text ----
 
 def packed_texts():
     """{path below library/: text} of std.z, which has the lines of the original, those with only a comment empty."""
@@ -228,121 +226,14 @@ def files_of(stream):
         at = end + 1 + int(size)
 
 
-def new_place(path, library):
-    """Where a file is in the new library: folders of vendored crates have a version in their name."""
-    crate = re.match(r"vendor/(.+?)-\d[^/]*/(.*)", path)
-    if not crate:
-        return path if (library / path).is_file() else None
-    found = [p for p in library.glob(f"vendor/{crate[1]}-[0-9]*/{crate[2]}")]
-    return str(found[0].relative_to(library)) if len(found) == 1 else None
-
-
-def line_map(old, new):
-    """{line in `old`: the same line in `new`}, for two lists of lines."""
-    with tempfile.TemporaryDirectory() as folder:
-        files = [pathlib.Path(folder) / n for n in ("old", "new")]
-        for file, lines in zip(files, (old, new)):
-            file.write_text("\n".join(lines) + "\n")
-        command = ["git", "diff", "--no-index", "--no-color", "--no-ext-diff", "-U0", *map(str, files)]
-        diff = subprocess.run(command, stdout=subprocess.PIPE, text=True, cwd=folder).stdout
-    places, line, shift = {}, 1, 0
-    for a, b, c, d in re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", diff, re.M):
-        removed, added = int(b or 1), int(d or 1)
-        start = int(a) + (removed == 0)  # `-N,0`: after line N
-        places.update((n, n + shift) for n in range(line, start))
-        line, shift = start + removed, shift + added - removed
-    places.update((n, n + shift) for n in range(line, len(old) + 1))
-    return places
-
-
-def moved_piece(piece, places, new):
-    """(pieces for the new text, numbers of new lines that a person has to look at or None if all is well)"""
-    if piece.startswith("+"):
-        return [piece], None
-    where, _, rest = piece.partition(" ")
-    first, _, last = where.partition("-")
-    if not last:
-        return ([f"{places[int(first)]} {rest}"], None) if int(first) in places else ([], [])
-    return moved_range(range(int(first), int(last) + 1), places, new)
-
-
-def moved_range(lines, places, new):
-    """What is still there of these lines is blank again. What is new between them may have to be."""
-    there = [places[n] for n in lines if n in places]
-    if not there:
-        return [], []
-    between = set(range(there[0], there[-1] + 1)) - set(there)
-    foreign = sorted(n for n in between if new[n - 1].strip())
-    runs, start = [], there[0]
-    for n in range(there[0], there[-1] + 1):
-        if n + 1 in foreign or n == there[-1]:
-            runs += [f"{start}-{n}"] if start <= n and n not in foreign else []
-        if n in foreign:
-            start = n + 1
-    return runs, foreign or None
-
-
-def explain(path, piece, old, new, foreign):
-    """For a person: the piece, the lines of the old text that it was for, and those that are new between them."""
-    first, last = re.match(r"(\d+)(?:-(\d+))?", piece).groups()
-    was = [f"    was: {l[:200]}" for l in old[int(first) - 1:int(last or first)] if l.strip()]
-    now = [f"    now, line {n}: {new[n - 1][:200]}" for n in foreign]
-    return "\n".join([f"= {path}", piece, *(now or was)[:12]])
-
-
-class Mover:
-    """Takes pieces of std.patch from the old library to the new one."""
-
-    def __init__(self, library):
-        self.library, self.texts, self.known = library, packed_texts(), {}
-
-    def file(self, path):
-        """(new path or None, map of the lines, old lines, new lines)"""
-        if path not in self.known:
-            place = new_place(path, self.library)
-            old = stdpack.blank_comments(self.texts[path], ()).split("\n")
-            new = stdpack.blank_comments((self.library / place).read_text(), ()).split("\n") if place else []
-            self.known[path] = place, line_map(old, new) if place else {}, old, new
-        return self.known[path]
-
-    def move(self, text):
-        """(the new pieces, those that do not fit). Pieces for a file that the compiler never reads (it is not in std.z) go."""
-        moved, misfits, path = [], [], None
-        for line in text.splitlines()[1:]:
-            if line.startswith("? "):
-                moved.append(line)
-            elif line.startswith("= "):
-                path = line[2:]
-                if path in self.texts:
-                    moved.append(f"= {self.file(path)[0] or path}")
-            elif path in self.texts:
-                place, places, old, new = self.file(path)
-                pieces, foreign = moved_piece(line, places, new)
-                moved += pieces
-                if foreign is not None:
-                    misfits.append(explain(place or f"{path}, which is gone", line, old, new, foreign))
-        return without_empty_files(moved), misfits
-
-
-def without_empty_files(lines):
-    return [l for l, following in zip(lines, [*lines[1:], "= "]) if not (l.startswith("= ") and following.startswith(("= ", "? ")))]
-
-
 def commit_of(version):
     return re.search(r"commit-hash: (\w+)", output("rustc", f"+{version}", "-vV"))[1]
 
 
-def move_patch(version, source):
-    lines, misfits = Mover(source / "library").move(PATCH.read_text())
+def write_version(version, source):
     total = output(COMPILER, "--rust-src", source, "--print", "std-sum").strip()
-    PATCH.write_text("\n".join([f"rust {version} {commit_of(version)} {total}", *lines]) + "\n")
-    step("patch", f"{sum(l[0] not in '?=' for l in lines)} pieces fit, {len(misfits)} do not")
-    if misfits:
-        report = work_folder(version) / "misfits.txt"
-        report.write_text("\n\n".join(misfits) + "\n")
-        print("\n\n".join(misfits[:20]) + ("\n\n.." if len(misfits) > 20 else ""))
-        stop(f"look at each of these in the new text, whether it is still needed; put those that are into {PATCH}\n"
-             f"with their new lines (form: core/src/realstd.rs). All: {report}. Then call this again.")
+    rustversion.VERSION_FILE.write_text(f"rust {version} {commit_of(version)} {total}\n")
+    step("version", f"is {version}")
 
 
 # ---- tables, library, program ----
@@ -407,7 +298,7 @@ def pack_library(version, source):
         return
     docs = rustversion.toolchain(version) / "share/doc/rust"
     if subprocess.run([sys.executable, ROOT / "tools/stdpack.py", COMPILER, source, docs]).returncode:
-        stop(f"the compiler does not take the new library. Mend the compiler (or, for a while, std.patch), then call this again.\n"
+        stop(f"the compiler does not take the new library. Mend the compiler, then call this again.\n"
              f"For one target: {COMPILER} --make-std TARGET --rust-src {source}")
     build()
     step("library", "packed")
@@ -417,8 +308,7 @@ def packed_is(source):
     """Is the text in std.z that of `source`?"""
     texts = packed_texts()
     library = source / "library"
-    kept = stdpack.patched_lines()
-    same = lambda path, text: (library / path).is_file() and stdpack.blank_comments((library / path).read_text(), kept.get(path, ())) == text
+    same = lambda path, text: (library / path).is_file() and stdpack.blank_comments((library / path).read_text()) == text
     return all(same(path, text) for path, text in texts.items())
 
 
@@ -499,12 +389,12 @@ def show_group(title, results):
 # ----
 
 def previous_version(version):
-    """What derust followed before: from HEAD, as the patch in the tree may have moved already."""
-    known = rustversion.read(output("git", "-C", ROOT, "show", "HEAD:core/src/lib/std.patch"))[0]
+    """What derust followed before: from HEAD, as the version in the tree may be the new one already."""
+    known = rustversion.read(output("git", "-C", ROOT, "show", "HEAD:core/src/lib/std.version"))[0]
     if known != version:
         return known
-    for commit in output("git", "-C", ROOT, "log", "--format=%H", "--", "core/src/lib/std.patch").split():
-        found = rustversion.read(output("git", "-C", ROOT, "show", f"{commit}:core/src/lib/std.patch"))[0]
+    for commit in output("git", "-C", ROOT, "log", "--format=%H", "--", "core/src/lib/std.version").split():
+        found = rustversion.read(output("git", "-C", ROOT, "show", f"{commit}:core/src/lib/std.version"))[0]
         if found != version:
             return found
     sys.exit("there is no earlier version")
@@ -525,9 +415,9 @@ def all_steps(version):
     write_news(old, version, source)
     if rustversion.VERSION != version:
         build()
-        move_patch(version, source)
+        write_version(version, source)
     else:
-        step("patch", f"is that of {version}")
+        step("version", f"is {version}")
     make_tables(version)
     build()
     pack_library(version, source)

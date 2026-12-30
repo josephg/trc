@@ -75,7 +75,7 @@ pub(super) struct Asked<'a> {
 impl Asked<'_> {
     /// Answers each `--print`.
     pub fn answer(&self, words: &Words) -> ! {
-        // For tools/realstd.sh.
+        // For tools/newrust.py.
         if words.last(Name::Print) == Some("std-sum") {
             let source = Path::new(words.last(Name::RustSrc).unwrap_or(""));
             println!("{:016x}", crate::realstd::sum(source).unwrap_or(0));
