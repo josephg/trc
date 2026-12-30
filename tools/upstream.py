@@ -703,7 +703,7 @@ def suite(a, s):
         if said and said.group() != tests_version(a): print(f'\nThe baseline is from {said.group()}, these are {tests_version(a)}: tests that rustc changed differ, too (tools/newrust.py VERSION --ui tells them apart).')
         for title, f in (('worse', lambda x, y: rank.get(y, 0) < rank.get(x, 0) or y.startswith('wrong') and not x.startswith('wrong')), ('better', lambda x, y: rank.get(y, 0) > rank.get(x, 0) or x.startswith('wrong') and not y.startswith('wrong'))):
             l = [(r[0], old.get(r[0], 'gap'), r[1], r[2]) for r in res if f(old.get(r[0], 'gap'), r[1])]
-            print(f'\n{title} than the baseline: {len(l)}'); [print(f'  {n}: {x} -> {y}  {m[:120]}') for n, x, y, m in l[:300 if title == 'worse' else 10]]
+            print(f'\n{title} than the baseline: {len(l)}'); [print(f'  {n}: {x} -> {y}  {m[:120]}') for n, x, y, m in l[:300]]
 
     if scores: compare_messages(a, os.path.join(a.baseline, label + '-messages.txt'), scores)
 
