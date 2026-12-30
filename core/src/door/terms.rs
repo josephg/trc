@@ -200,15 +200,19 @@ impl Slots<'_> {
                 w.make(Kind::Opaque(ids::OpaqueId(it.bits())), &l)
             }
             Tk::Proj(it, args) => {
-                // Which of them are bound is not told: today's types of one fn pointer say it differently, by the way
-                // they were made.
-                self.next += if g.is_hidden(it) {
-                    g.hidden_slots(it)
+                let mut lifetimes = vec![];
+                if g.is_hidden(it) {
+                    self.next += g.hidden_slots(it)
                 } else {
-                    g.own_life_count(it) + g.trait_life_count(it)
-                };
+                    // In the order of `places`: its own, then those of its trait.
+                    let own: Vec<Term> = (0..g.own_life_count(it)).map(|_| self.lifetime()).collect();
+                    lifetimes.extend((0..g.trait_life_count(it)).map(|_| self.lifetime()));
+                    lifetimes.extend(own);
+                }
                 let l = self.parts(&g.types_of_item(it, args));
-                let l = g.among_lifetimes(g.assoc_kinds(it), &g.with_identity(it, l));
+                let mut l = g.among_lifetimes(g.assoc_kinds(it), &g.with_identity(it, l));
+                let places = l.iter_mut().zip(g.assoc_kinds(it)).filter(|(_, kind)| **kind == ParamKind::Lifetime);
+                places.zip(lifetimes).for_each(|((place, _), lifetime)| *place = lifetime);
                 w.make(Kind::Assoc(ids::AssocId(it.bits())), &l)
             }
             Tk::FnDef(f, args) => {
