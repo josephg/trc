@@ -27,6 +27,9 @@ impl Errors {
         self.all.lock().unwrap()
     }
     pub fn add(&self, g: &G, mut e: CompileError) {
+        if e.is_echo {
+            return;
+        }
         g.blame(&mut e);
         if !e.is_internal() {
             crate::internal::errors_are_known();
@@ -56,6 +59,9 @@ impl Errors {
     }
     /// Adds `e`, the first error in the body of `f`: the others in it are looked for later.
     pub fn add_of_body(&self, fx: &mut Fx, f: FnId, mut e: CompileError) {
+        if e.is_echo {
+            return fx.anew();
+        }
         if e.tok == 0 {
             e.tok = fx.lost(f);
         }
@@ -247,6 +253,7 @@ fn leave_out(all: &mut Vec<Told>, doubtful: impl Fn(&Told) -> bool) {
 fn leave_out_ours(all: &mut Vec<Told>) {
     let ours = [
         "unsupported",
+        "derust can't compile this yet",
         "cannot find the library",
         "cannot find type `builtin`",
         "internal compiler error",

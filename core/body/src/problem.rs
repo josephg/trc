@@ -141,6 +141,7 @@ wrongs! {
     SeveralTraitsInObject 225 "only auto traits can be used as additional traits in a trait object",
     NoTraitInObject 224 "at least one trait is required for an object type",
     GenericArgCount 107 "wrong number of generic arguments",
+    LifetimeArgCount 107 "wrong number of lifetime arguments",
     FnAsPattern 164 "expected tuple struct or tuple variant, found another item",
     NoSuchAssocType 220 "associated type not found",
     OutsideLoop 268 "`break` or `continue` outside of a loop",
@@ -151,6 +152,9 @@ wrongs! {
     TraitNotThere 277 "a trait bound is not satisfied",
     TypeNotKnown 282 "type annotations needed",
     ImplNotKnown 283 "type annotations needed",
+    AssocNotKnown 284 "type annotations needed",
+    /// An associated type is another one than a bound says.
+    AssocMismatch 271 "type mismatch resolving an associated type",
     Mismatch 308 "mismatched types",
     IfWithoutElse 317 "`if` may be missing an `else` clause",
     NoAssignOp 368 "binary assignment operation cannot be applied to this type",
@@ -206,6 +210,18 @@ wrongs! {
     /// It lends a static that may change.
     ChangeableInPattern 0 "constant cannot be used as pattern",
     PatternTooComplex 0 "reached pattern complexity limit",
+    PlaceholderInItem 121 "the placeholder `_` is not allowed within types on item signatures",
+    /// Several globs give it.
+    AmbiguousName 659 "this name is ambiguous",
+    PrivateItem 603 "this item is private",
+    OuterGeneric 401 "can't use generic parameters from outer item",
+    VariableInItem 434 "can't capture dynamic environment in a fn item",
+    TraitAsType 782 "expected a type, found a trait",
+    NotATrait 404 "expected trait, found another item",
+    PrivateMember 624 "this method or associated item is private",
+    PrivateFieldRead 616 "this field is private",
+    AmbiguousAssocType 223 "ambiguous associated type",
+    NoSuchVariant 599 "no variant or associated item of this name",
     /// `S<if a {}>` or `S<|| ()>`.
     NoConstArgument 0 "invalid const generic expression",
     ConstArgumentWithoutBraces 0 "expressions must be enclosed in braces to be used as const generic arguments",

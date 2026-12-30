@@ -269,7 +269,7 @@ impl<W: Door> Check<'_, '_, W> {
             Path0::Error => None,
             Path0::Missing => {
                 let known = self.is_value(start);
-                self.error(if known { Wrong::NotAStruct } else { Wrong::NoSuchStruct }, start);
+                self.error_of_unnamed(if known { Wrong::NotAStruct } else { Wrong::NoSuchStruct }, start);
                 None
             }
             _ => {
@@ -288,6 +288,9 @@ impl<W: Door> Check<'_, '_, W> {
             Some(local) => Val { place: true, ..self.local_val(local) },
             None => {
                 let def = self.item_named(Space::Values, name);
+                if def.is_none() {
+                    self.note_unnamed(name, at)
+                }
                 let path = self.last_of_path(def, at);
                 self.path_val(path, at)
             }

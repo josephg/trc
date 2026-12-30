@@ -82,6 +82,8 @@ impl<'g> Types<'g> {
         let kids = w.children(term);
         Ok(match w.kind(term) {
             Kind::Primitive(p) => type_of(p),
+            // The rows have no type for that. Nobody makes anything of them then.
+            Kind::Error if g.broken.peek() => t::NEVER,
             Kind::Param(n) => Ty::param(params::number_in_rows(&self.params, n)),
             // `()` is a type of its own. An empty list of arguments is not that.
             Kind::Tuple if kids.is_empty() => t::UNIT,

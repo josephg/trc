@@ -67,7 +67,7 @@ impl G {
         });
         numbers::scope_of_block(block)
     }
-    fn scope(&self, id: bi::ScopeId) -> &Scope {
+    pub(super) fn scope(&self, id: bi::ScopeId) -> &Scope {
         match numbers::scope_row(id) {
             ScopeRow::Body(body) => &self.entered(body).scope,
             ScopeRow::Block(block) => {
@@ -541,7 +541,7 @@ impl G {
         out
     }
     /// Do the globs of a module give different things for a name that it does not have itself?
-    fn gives_several(&self, m: ModId, sym: u32, ns: usize) -> bool {
+    pub(super) fn gives_several(&self, m: ModId, sym: u32, ns: usize) -> bool {
         self.modules[m].globs != 0 && self.clash(m, sym, ns)
     }
     /// A trait that module `m` has by `use a::*;` is not in scope if its name means something else there, or another
@@ -631,6 +631,16 @@ impl Door for G {
             }
         };
         self.body_def(x, space)
+    }
+    fn why_unnamed(
+        &self,
+        from: Option<bi::ScopeId>,
+        module: Option<ModuleId>,
+        at: u32,
+        space: Space,
+        name: Symbol,
+    ) -> derust_body::problem::Wrong {
+        self.why_nothing_is_named(from, module, at, space, name)
     }
     fn traits_with(&self, from: bi::ScopeId, name: Symbol) -> &[ids::TraitId] {
         let t = self.answers();

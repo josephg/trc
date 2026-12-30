@@ -40,6 +40,11 @@ pub fn puts_constant_off() -> bool {
     is_put_off
 }
 
+/// Has somebody asked for a constant that is put off? Then what is found is of no use.
+pub fn was_put_off() -> bool {
+    CONSTANTS.get() == Constants::Asked
+}
+
 /// What an item asks of its parameters.
 #[derive(Default)]
 pub struct Asked {
@@ -87,11 +92,17 @@ pub struct Rows<'g> {
     reader: Reader<'g>,
     traits: HashMap<TraitId, Rc<Header>>,
     impls: HashMap<u32, Rc<Header>>,
+    /// `type_at` has come upon a type with an error.
+    pub met_error: bool,
 }
 impl<'g> Rows<'g> {
     pub fn new(g: &'g G) -> Self {
         assert!(g.has_door(), "a crate without core has no declarations");
-        Rows { g, reader: Reader::new(g), traits: HashMap::new(), impls: HashMap::new() }
+        Rows { g, reader: Reader::new(g), traits: HashMap::new(), impls: HashMap::new(), met_error: false }
+    }
+
+    pub fn g(&self) -> &'g G {
+        self.g
     }
 
     // ---- parts
@@ -315,6 +326,7 @@ impl<'g> Rows<'g> {
     }
     pub fn type_at(&mut self, header: &Header, module: ModId, at: u32) -> Ty {
         let term = read_or_fail(self.reader.type_at(header, module, at));
+        self.met_error |= self.g.answers().terms.has(term, derust_traits::term::Flags::ERROR);
         self.ty(term, &header.kinds, at)
     }
     pub fn alias(&mut self, a: AliasId) -> Ty {

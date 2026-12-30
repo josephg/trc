@@ -237,6 +237,9 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let fun = &g.fns[f];
         self.can_be_read()?;
+        if g.broken.peek() && (fun.code.get() == FnCode::Derived || !crate::decls::has_readable_bodies(g)) {
+            CompileError::echo().raise()
+        }
         let body = g.can_enter(f).map_err(NotTaken::NotShown)?;
         if fun.vari {
             return Err(NotTaken::VariadicFn);
@@ -464,6 +467,10 @@ impl<'g> Fx<'g> {
         }
         for (lint, at) in lints {
             self.tell_lint(lint, at);
+        }
+        // Nobody will run it, but for a constant that something else needs.
+        if g.broken.peek() && !self.kctx {
+            CompileError::echo().raise()
         }
         // Whether its value lends what may be changed shows in that.
         self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(&core.code, params);

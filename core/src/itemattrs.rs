@@ -364,13 +364,14 @@ fn unstable_inner(g: &G, first: u32, a: u32, proc: bool) {
 }
 /// The attribute at `p`, which ends before `end`.
 pub fn attr(g: &G, p: u32, end: u32, r: &mut Attributes) {
-    if g.tok(p).kind() != k::IDENT {
-        if !r.cut_out() {
-            attr::other(g, p, end, r);
+    // What is wrong with one is told with all else.
+    crate::fail::gather(g, || {
+        if g.tok(p).kind() == k::IDENT {
+            attr_as(g, p, end, r, g.tok(p).payload())
+        } else if !r.cut_out() {
+            attr::other(g, p, end, r)
         }
-        return;
-    }
-    attr_as(g, p, end, r, g.tok(p).payload())
+    });
 }
 /// The same for one that stands for `sym`.
 pub fn attr_as(g: &G, p: u32, end: u32, r: &mut Attributes, sym: u32) {

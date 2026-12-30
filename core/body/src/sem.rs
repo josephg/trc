@@ -924,6 +924,8 @@ impl<W: Door> Check<'_, '_, W> {
         let scope = self.scopes_of(name);
         let edition = self.sol.door.edition_at(name.at);
         let code = match self.sol.ty.kind(ty) {
+            // Those that can be seen were found.
+            _ if index.is_none() && self.has_private_field(ty, name.sym) => Wrong::PrivateFieldRead,
             _ if index.is_none() && self.sol.method(ty, name.sym, scope, edition).is_ok() => Wrong::MethodAsField,
             TyKind::Int(_) | TyKind::Var(_) | TyKind::Bool | TyKind::Char => Wrong::NoFieldOfNumber,
             _ => Wrong::NoFieldOfType,
@@ -1484,6 +1486,7 @@ impl<W: Door> Check<'_, '_, W> {
             Err(why) => {
                 self.sol.s.fresh.clear();
                 let (code, at) = match why {
+                    NoMethod::None if self.has_private_member(ty, name.sym) => (Wrong::PrivateMember, at),
                     NoMethod::None => (Wrong::NoSuchMember, at),
                     NoMethod::Open => (Wrong::TypeNotKnown, first),
                     NoMethod::OpenInt => (Wrong::MethodOfOpenNumber, at),

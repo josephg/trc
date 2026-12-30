@@ -24,6 +24,9 @@ pub struct Demands {
 pub struct Declarations<'w, W> {
     sol: Solver<'w, W>,
     tape: Tape,
+    wrong: Vec<(Problem, u32)>,
+    /// In the text that was begun last.
+    told_placeholder: bool,
 }
 /// Where a declaration stands and what is around it.
 pub struct Around<'a> {
@@ -78,11 +81,12 @@ impl<'w, W: Door> Declarations<'w, W> {
     pub fn new(door: &'w W) -> Self {
         let mut sol = Solver::new(door);
         sol.note(false);
-        Declarations { sol, tape: Tape::default() }
+        Declarations { sol, tape: Tape::default(), wrong: vec![], told_placeholder: false }
     }
     /// Takes the tokens of the next one.
     pub fn begin(&mut self, text: &mut Text) -> &Tape {
         self.tape.clear();
+        self.told_placeholder = false;
         part_ends_of_lists(text);
         std::mem::swap(&mut self.tape.toks, &mut text.toks);
         std::mem::swap(&mut self.tape.expansions, &mut text.expansions);
@@ -99,17 +103,32 @@ impl<'w, W: Door> Declarations<'w, W> {
         let place = self.tape.toks.iter().position(|tok| tok.at == at && tok.kind != Kind::End);
         place.unwrap_or(self.tape.toks.len() - 1)
     }
-    /// Reads from token `at` on. `Err`: what is wrong or missing, and where in the text.
+    /// What was wrong in what was read last, with its place in the text, where the reading went on.
+    pub fn take_wrong(&mut self) -> Vec<(Problem, u32)> {
+        std::mem::take(&mut self.wrong)
+    }
+    /// Reads from token `at` on. `Err`: what is wrong or missing, and where in the text. `goes_on`: see
+    /// `TyParser::going_on`.
     pub fn read<T>(
         &mut self,
         around: &Around<'_>,
         at: usize,
+        goes_on: bool,
         read: impl FnOnce(&mut TyParser<'_, 'w, W>) -> Res<T>,
     ) -> Result<T, (Problem, u32)> {
         self.sol.begin(around.scope, derust_traits::env::Envs::EMPTY, around.own_trait);
         let mut parser = TyParser::new(&mut self.sol, around.scope, &self.tape, at as u32).declaring(around.known);
+        if goes_on {
+            parser = parser.going_on()
+        }
         let result = read(&mut parser);
         let at = parser.at.min(self.tape.toks.len().saturating_sub(2));
+        self.wrong = std::mem::take(&mut self.sol.s.errors);
+        // Of all in one item rustc tells once.
+        let was_told = &mut self.told_placeholder;
+        self.wrong.retain(|(wrong, _)| {
+            *wrong != Wrong::PlaceholderInItem.into() || !std::mem::replace(was_told, true)
+        });
         result.map_err(|problem| (problem, self.tape.toks[at].at))
     }
 }
@@ -236,22 +255,29 @@ impl<W: Door> TyParser<'_, '_, W> {
     /// Only which traits a trait has above it. That hangs on nothing but names.
     pub fn traits_above(&mut self, me: Ty, supers: Option<usize>, where_: Option<usize>) -> Res<Vec<TraitId>> {
         let due = self.bounds_on_self(me, supers, where_)?;
-        due.iter()
-            .map(|one| {
-                (self.at, self.half) = (one.at, false);
-                self.eat(Kind::OpenParen);
-                self.modifiers();
-                self.eat(Kind::Not);
-                self.for_lifetimes()?;
-                self.trait_named()
-            })
-            .collect()
+        let mut found = Vec::new();
+        for one in &due {
+            match self.trait_above(one) {
+                Ok(of) => found.push(of),
+                Err(problem) => self.note(problem)?,
+            }
+        }
+        Ok(found)
     }
-    /// What bound `n` of these says.
+    fn trait_above(&mut self, one: &Due) -> Res<TraitId> {
+        (self.at, self.half) = (one.at, false);
+        self.eat(Kind::OpenParen);
+        self.modifiers();
+        self.eat(Kind::Not);
+        self.for_lifetimes()?;
+        self.trait_named()
+    }
+    /// What bound `n` of these says, those that name no trait aside.
     pub fn bound_above(&mut self, me: Ty, supers: Option<usize>, where_: Option<usize>, n: usize) -> Res<Vec<Ty>> {
         let due = self.bounds_on_self(me, supers, where_)?;
         let mut demands = Demands::default();
-        self.one_bound(&due[n], &mut demands)?;
+        let named = due.iter().filter(|one| self.trait_above(one).is_ok()).nth(n);
+        self.one_bound(named.expect("`traits_above` has counted it"), &mut demands)?;
         Ok(demands.clauses)
     }
     /// The types of the constants in the list `<..>` that begins at `list`, with the number of each.
@@ -340,6 +366,7 @@ impl<W: Door> TyParser<'_, '_, W> {
             self.bounds_of_where(&mut due)?
         }
         let mut found = Vec::new();
+        let goes_on = std::mem::take(&mut self.goes_on);
         for _ in 0..due.len() {
             let before = found.len();
             due.retain(|one| {
@@ -355,9 +382,12 @@ impl<W: Door> TyParser<'_, '_, W> {
                 break;
             }
         }
+        self.goes_on = goes_on;
         Ok(found)
     }
     fn all_of(&mut self, mut due: Vec<Due>, mut demands: Demands) -> Res<Demands> {
+        // One that can't be read now may be told by the others.
+        let goes_on = std::mem::take(&mut self.goes_on);
         while !due.is_empty() {
             let mut waiting = Vec::new();
             let mut why = None;
@@ -377,12 +407,22 @@ impl<W: Door> TyParser<'_, '_, W> {
             }
             match why {
                 Some((problem, at)) if waiting.len() == count => {
-                    self.at = at;
-                    return Err(problem);
+                    self.goes_on = goes_on;
+                    if !goes_on {
+                        self.at = at;
+                        return Err(problem);
+                    }
+                    for one in waiting {
+                        if let Err(problem) = self.one_bound(&one, &mut demands) {
+                            self.note(problem)?
+                        }
+                    }
+                    return Ok(demands);
                 }
                 _ => due = waiting,
             }
         }
+        self.goes_on = goes_on;
         Ok(demands)
     }
     /// `<'a: 'b, T: A + B = C, const N: usize = 1>`
