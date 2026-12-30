@@ -1,0 +1,7 @@
+# What passes on main, for tools/ready.sh, which reads and writes this: `project NAME TARGETS TESTS`, and `crate NAME` with the tests that tests/cratetests.txt says.
+project just 102 2593
+project nom 47 268
+project ripgrep 47 128
+crate chrono
+crate rayon-core
+crate serde_with

@@ -36,7 +36,7 @@ fn main() { unsafe {
         let mut end = std::ptr::null_mut(); let x = strtod(t.as_ptr(), &mut end); let y = strtof(t.as_ptr(), &mut end); println!("{t:?} {x:?} {y:?} {}", end.offset_from(t.as_ptr()));
     }
     for (t, b) in [(c"42abc", 10), (c" -0x1F", 0), (c"0x1F", 16), (c"077", 0), (c"zz", 36), (c"-9999999999999999999999", 10), (c"0xg", 0), (c"12", 2), (c"", 10), (c"9", 1)] {
-        let mut end = std::ptr::null_mut(); let x = strtol(t.as_ptr(), &mut end, b); let k = end.offset_from(t.as_ptr()); println!("{t:?} {b} {} {k} {}", x.clamp(i32::MIN as c_long, i32::MAX as c_long), strtoull(t.as_ptr(), &mut end, b));
+        let mut end = t.as_ptr().cast_mut(); let x = strtol(t.as_ptr(), &mut end, b); let k = end.offset_from(t.as_ptr()); println!("{t:?} {b} {} {k} {}", x.clamp(i32::MIN as c_long, i32::MAX as c_long), strtoull(t.as_ptr(), &mut end, b));
     }
     let mut l: Vec<u16> = (0..200).map(|i| (i * 7919 % 1000) as u16).collect(); let mut m = l.clone(); m.sort(); qsort(l.as_mut_ptr().cast(), l.len(), 2, by); println!("{}", l == m);
     let k = m[77]; println!("{} {}", *(bsearch(&k as *const u16 as _, l.as_ptr().cast(), 200, 2, by) as *const u16) == k, bsearch(&1001u16 as *const u16 as _, l.as_ptr().cast(), 200, 2, by).is_null());

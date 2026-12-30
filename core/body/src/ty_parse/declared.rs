@@ -791,7 +791,8 @@ impl<W: Door> TyParser<'_, '_, W> {
                     let ts = &self.sol.ty.a.terms;
                     of_self = match (&self.binders[0].inputs[..], ts.kind(ty)) {
                         ([only], _) => Some(Elides::Input(Some(*only))),
-                        ([], TermKind::Ref(_)) => Some(Elides::SelfLent(ts.child(ty, 0))),
+                        // In an impl for `&T` a plain `self` is not lent by its text.
+                        ([], TermKind::Ref(_)) if Some(ty) != me => Some(Elides::SelfLent(ts.child(ty, 0))),
                         _ => None,
                     };
                     tys.push(ty)

@@ -40,8 +40,9 @@ impl Judge<'_> {
             .to_vec()
             .into_iter()
             .map(|part| {
-                let part = relating.terms.open(part, &chosen);
-                relating.with_args(part, args)
+                // The arguments first: what is chosen has numbers of the impl, not of the trait.
+                let part = relating.with_args(part, args);
+                relating.terms.open(part, &chosen)
             })
             .collect();
         let given: Vec<Term> = w.children(is.pointer).to_vec();
@@ -53,7 +54,8 @@ impl Judge<'_> {
         wanted.iter().for_each(|ty| relating.implied_by(*ty));
         relating.known_by_header(of_impl);
         let own = asked.header.clauses.iter().copied();
-        let own: Vec<Term> = own.map(|clause| relating.with_args(clause, args)).collect();
+        let mut own: Vec<Term> = own.map(|clause| relating.with_args(clause, args)).collect();
+        relating.with_those_above(&mut own);
         own.iter().for_each(|clause| relating.known_by_clause(*clause));
         for clause in is.header.clauses.iter().filter(|clause| !of_impl.clauses.contains(clause)) {
             let is_told = match (w.kind(*clause), w.children(*clause)) {
@@ -113,6 +115,24 @@ impl<'g> Relating<'g> {
             Kind::Param(n) | Kind::Named(n) => args.get(n as usize).map(|arg| terms.inwards(*arg, depth)),
             _ => None,
         })
+    }
+    /// Adds what the traits in `clauses` ask of their `Self` themselves: `F: Any` says `F: 'static`.
+    fn with_those_above(&mut self, clauses: &mut Vec<Term>) {
+        let mut next = 0;
+        while let Some(clause) = clauses.get(next).copied() {
+            next += 1;
+            let Kind::Trait(id) = self.terms.kind(clause) else { continue };
+            let args = self.terms.children(clause).to_vec();
+            for above in &self.g.header_of_trait(TraitId::at(id.0)).clauses {
+                let is_of_self = self.terms.children(*above).first().is_some_and(|ty| self.terms.kind(*ty) == Kind::Param(0));
+                if is_of_self {
+                    let above = self.with_args(*above, &args);
+                    if !clauses.contains(&above) {
+                        clauses.push(above)
+                    }
+                }
+            }
+        }
     }
     fn lifetimes_in(&self, ty: Term) -> Vec<Term> {
         let mut found = vec![];
