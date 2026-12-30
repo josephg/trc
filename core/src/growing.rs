@@ -1,6 +1,6 @@
 //! Types that hold themselves with ever larger arguments, as `struct S<T>(Option<Box<S<Option<T>>>>)`: what the drop of
 //! a value does has no end. When code is made, the limit for instances finds that; here it is found without code.
-use crate::{fx::Fx, glob::*};
+use crate::glob::*;
 use std::collections::HashSet;
 
 /// Does this crate declare any? Seldom, so that bodies have nothing to do for it.

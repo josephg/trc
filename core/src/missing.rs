@@ -399,11 +399,6 @@ impl Fx<'_> {
             CompileError::new(q, text).label(format!("{sort} not found in `{of}`"))
         };
         let error = error.with_code(599);
-        let is_arm = g.tok(q + 1).kind() == k::LC && {
-            let behind = g.tok(q + 2 + g.tok(q + 1).payload());
-            matches!(behind, k::FATARROW | k::EQ | k::OR) || behind == kw(s::IF)
-        };
-        let in_pattern = is_arm || what.contains("pattern") || what.contains("tuple variant");
         error.raise()
     }
     /// The name of a type without arguments, as `Vec<_>`.

@@ -93,7 +93,6 @@ pub fn unions(g: &G, fx: &mut fx::Fx) {
                 let wrapped = "or be wrapped in `ManuallyDrop<...>` to be used in a union";
                 let (name, _) = attr::field_at(g, a, n as u32);
                 CompileError::new(name, format!("field must implement `Copy` {wrapped}")).raise();
-                break;
             }
         }
         // What `derive(Clone)` makes for a union is a copy.
