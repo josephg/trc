@@ -151,11 +151,7 @@ impl W<'_> {
             wrong(q, format!("invalid lifetime parameter name: `'{}`", self.g.name(sym)));
         }
         if self.names.contains(&sym) {
-            wrong(
-                self.g,
-                q,
-                format!("lifetime name `'{}` shadows a lifetime name that is already in scope", self.g.name(sym)),
-            );
+            wrong(q, format!("lifetime name `'{}` shadows a lifetime name that is already in scope", self.g.name(sym)));
         }
         self.names.push(sym);
     }
@@ -1103,7 +1099,6 @@ impl W<'_> {
                 for q in q..self.semi(q) {
                     if let Some(p) = l.iter().find(|p| self.t(**p) == self.t(q)) {
                         wrong(
-                            g,
                             *p,
                             format!(
                                 "the lifetime parameter `'{}` is not constrained by the impl trait, self type, or \
@@ -1174,11 +1169,7 @@ impl W<'_> {
                     .collect();
                 let bare: Vec<u32> = all.iter().map(|t| if t.kind() == k::LIFE { k::LIFE } else { *t }).collect();
                 if let Some(x) = seen.iter().find(|x| x.2 == bare && x.1 != all) {
-                    wrong(
-                        self.g,
-                        x.0,
-                        "type annotations needed: another bound differs from this one only in its lifetimes",
-                    );
+                    wrong(x.0, "type annotations needed: another bound differs from this one only in its lifetimes");
                 }
                 seen.push((a, all, bare));
             }
@@ -1368,7 +1359,6 @@ pub fn same_early(g: &G, tf: &Func, f: &Func) {
 fn different_early(g: &G, tf: &Func, f: &Func) {
     if early_differs(g, tf, f) {
         wrong(
-            g,
             f.sig - 1,
             format!("lifetime parameters or bounds on method `{}` do not match the trait declaration", g.name(f.name)),
         );
