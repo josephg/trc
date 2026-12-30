@@ -18,21 +18,10 @@ pub struct PClo {
     pub real: Vec<Ty>, // see `Clo::real`; of `CORO` these and then `Clo::inner`
     pub tok: u32,
     pub at: Vec<u32>, // see `Clo::at`
-    pub lends: Lends,
+    pub lends: bool,  // see `Clo::lends`
     pub body: Body,
     pub why: [(u32, u8); 2], // why it is not `Fn`, and not `FnMut`: the first use, and how
     pub once: bool,          // it was made where only `FnOnce` is asked for: so it is no more, whatever its body does
-}
-/// Does the future of an `async` closure refer to what the closure holds?
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Lends {
-    No,
-    /// By a `&mut`: the closure is no `FnMut`, but a call leaves it where it is.
-    Reborrowed,
-    /// The future has to keep a closure that is called by value.
-    Kept,
-    /// Of the future: it keeps this closure.
-    Keeps(CloId),
 }
 /// How a place is used, strongest last.
 pub(super) const READ: u8 = 0;
@@ -267,7 +256,7 @@ impl Fx<'_> {
     /// Is it an `async` closure of this body whose future refers to it? That is no `FnMut`.
     pub(super) fn lending(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        !t.is_local() && self.own_closure(t).is_some_and(|c| c.lends != Lends::No)
+        !t.is_local() && self.own_closure(t).is_some_and(|c| c.lends)
     }
     #[inline(never)]
     pub(super) fn fn_sel(&mut self, tr: TraitId, me: Ty, args: Ty) -> Pick {
@@ -657,14 +646,8 @@ impl Fx<'_> {
         let rt = self.sh(self.ret);
         match self.cls(rt) {
             Cls::Agg if self.regs(rt) => {
-                let room = self.coro.room;
-                let d = if room.p != NOREF && e.v() == M(room.p, 0) {
-                    room
-                } else {
-                    let d = self.memlocal(rt);
-                    self.put(d, e);
-                    d
-                };
+                let d = self.memlocal(rt);
+                self.put(d, e);
                 self.exit_to(0);
                 self.u(d.p);
                 let p = self.b.sret;
@@ -915,10 +898,7 @@ impl Fx<'_> {
                 x.inner.set(g.add_list(&real[x.st.peek() as usize..]));
                 x.at.set(g.states.extend(&c.at));
             }
-            x.lends.set(c.lends == Lends::Kept);
-            if let Lends::Keeps(closure) = c.lends {
-                x.lent.set(Some(closure));
-            }
+            x.lends.set(c.lends);
             x.caps.set(caps0);
             x.params.set(params);
             x.ret.set(ret);

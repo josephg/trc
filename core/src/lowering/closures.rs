@@ -90,11 +90,7 @@ impl Asked<'_, '_> {
                 real,
                 tok: tok(n),
                 at: vec![],
-                lends: if closure.whole.is_some_and(|whole| whole.lends) {
-                    clo::Lends::Kept
-                } else {
-                    clo::Lends::No
-                },
+                lends: closure.whole.is_some_and(|whole| whole.lends),
                 body: Body::default(),
                 why: [(NONE, 0); 2],
                 once: false,

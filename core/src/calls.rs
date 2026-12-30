@@ -373,18 +373,10 @@ impl G {
     pub fn lends(&self, t: Ty) -> bool {
         mods(t) == 0
             && match self.tys[t] {
-                Tk::Closure(c, _) => self.clos[c].is_lending(),
+                Tk::Closure(c, _) => self.clos[c].lends.peek(),
                 Tk::App(..) => self.is_box(t) && self.lends(self.boxed(t)),
                 _ => false,
             }
-    }
-    /// The closure that future `t` may have to keep, and where: behind the address where it was when it was called.
-    pub fn room(&self, t: Ty) -> Option<(Ty, u32)> {
-        let (c, Tk::Closure(_, a)) = (self.coro(t)?.0, self.tys[t]) else {
-            unreachable!()
-        };
-        let t = self.intern(Tk::Closure(self.clos[c].lent.get()?, a));
-        Some((t, up(self.pw as u64, self.layout(t).lg) as u32))
     }
     /// The type of the first parameter of `f`, which has one, `self` for example. A fn whose signature cannot be read
     /// has

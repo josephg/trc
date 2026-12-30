@@ -784,7 +784,7 @@ impl G {
         let direct = mods(t) == 0
             && matches!(self.itself(t), Some(Tk::Closure(c, _))
                 if { let c = &self.clos[c]; c.caps.peek().len() != 0
-                    && (!once || !c.is_lending() && (c.kind.peek() == CloKind::FnOnce || !self.needs_drop(t))) });
+                    && (!once || !c.lends.peek() && (c.kind.peek() == CloKind::FnOnce || !self.needs_drop(t))) });
         if direct {
             return self.code_of(t, depth);
         }

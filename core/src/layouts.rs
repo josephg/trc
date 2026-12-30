@@ -1125,14 +1125,6 @@ impl G {
                     }
                     (size, align) = (r.size.max(size), r.lg.max(align));
                 }
-                if let Some((t, o)) = self.room(ty) {
-                    let r = self.layout(t);
-                    let al = r.lg.max(self.pk & 3);
-                    size = up(size, al);
-                    of.push(size as u32);
-                    size += o as u64 + r.size as u64;
-                    align = align.max(al);
-                }
                 self.keep_offsets(ty, &of);
                 self.lay_ok(ty, up(size, align), align)
             }

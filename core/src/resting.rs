@@ -55,7 +55,7 @@ impl Fx<'_> {
                     bhd: Behind::No,
                 implying: false, nest: 0, said: false, never: NONE, ghost: false, gener: false, used: false,
                 stop: 0, behind: 0, whole: false, unsure: false, prom: false, repeats: false, over: false,
-                    is_coro: false,
+
                 mutp: 0, lent_star: 0, half_or: 0, halfo: false, plain: false,
             }
             empty {
@@ -75,7 +75,7 @@ impl Fx<'_> {
                 refcasts nulls puts_off deferred jl wides wat wnext fast dr bdr unw pk d cinit argin cargs rdst found_types
                 rems movev fatv made_for has cread unsz trial thunk openp relaxes mrlx opent own owna wh spec missed projs
                 projp bare known stands chain implied sized rlx rlx_read rlx_impl own_rlx szd lf risk loose ufld within
-                coro aout given_item unheld last_text whalf asked assigned_value
+                aout given_item unheld last_text whalf asked assigned_value
                 // Of the declaration that a lenient go checks, which may begin anew for each part.
                 parts
             }
