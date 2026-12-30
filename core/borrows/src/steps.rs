@@ -57,6 +57,10 @@ pub enum Step {
     Jump(LabelId),
     /// Does not go on.
     Stop,
+    /// The steps of this instruction come next.
+    Runs(InstId),
+    /// Something about a type with its lifetimes. Only with `Tells::All`.
+    Type(Tell),
 }
 
 /// Calls that do not come back: those of the type `!`, and once it matters, these.
@@ -88,6 +92,7 @@ pub fn each(endless: Endless, code: &Code, f: &FnCode, mut step: impl FnMut(Step
             tell_step(code, &taken, tell, &mut |s| step(s, spot_of(s, tok)))
         }
         let inst = &f.insts[i as usize];
+        step(Step::Runs(InstId::new(i as usize)), Spot::Token(tok));
         inst_steps(code, f, inst, &taken, &mut |s| {
             let spot = match inst.op {
                 Op::Closure => Spot::Text(code.fns[inst.a as usize].begins),
@@ -160,13 +165,13 @@ fn tell_step(code: &Code, taken: &[(PlaceId, How)], tell: &Tell, step: &mut impl
             do_(code, how, id)
         }
         // It may be gone.
-        Tell::Mention(_) => return,
-        Tell::Typed(..)
+        Tell::Mention(_)
+        | Tell::Typed(..)
         | Tell::Valued(..)
         | Tell::ValuedAt(..)
         | Tell::Stated(_)
         | Tell::Result(_)
-        | Tell::Named(..) => return,
+        | Tell::Named(..) => Step::Type(*tell),
     })
 }
 fn do_(code: &Code, how: How, id: PlaceId) -> Step {

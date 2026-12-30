@@ -285,9 +285,9 @@ impl<'w> Terms<'w> {
             is_free.then(|| terms.global.erased())
         })
     }
-    /// Renumbers the lifetimes that the binder right around these terms binds, in the order in which they turn up. How
-    /// many there are.
-    pub fn in_order(&mut self, all: &mut [Term]) -> u16 {
+    /// Renumbers the lifetimes that the binder right around these terms binds, in the order in which they turn up.
+    /// Gives the number that each one had.
+    pub fn in_order(&mut self, all: &mut [Term]) -> Vec<u16> {
         let mut order: Vec<u16> = vec![];
         for term in all {
             *term = self.map(*term, &mut |terms, t, depth| {
@@ -303,7 +303,7 @@ impl<'w> Terms<'w> {
                 Some(terms.global.make(Kind::Bound(depth, place as u16), &[]))
             });
         }
-        order.len() as u16
+        order
     }
     /// The same term within so many more binders, none of which binds a lifetime of it.
     pub fn inwards(&mut self, term: Term, by: u16) -> Term {

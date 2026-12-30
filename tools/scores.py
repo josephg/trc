@@ -21,7 +21,7 @@ def in_sample(crate):
 
 def tell(compiler, measure, right, total):
     path = os.environ.get("Q_SCORES")
-    if not path or compiler == "rustc" or os.environ.get("DERUST_BORROWCK"):
+    if not path or compiler == "rustc" or os.environ.get("DERUST_BORROWCK", "no") != "no":
         return
     with open(compiler, "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()

@@ -808,6 +808,12 @@ impl<W: Door> Check<'_, '_, W> {
             let ty = self.sol.ty.item(args, i);
             let ty = self.sol.ty.closed(ty);
             let ty = self.sol.ty.with_hidden(ty, hidden);
+            // A bound with a `for<..>` was opened with lifetimes of this body.
+            let ty = if ty.is_local() {
+                self.sol.ty.a.terms.erase(ty)
+            } else {
+                ty
+            };
             self.s.out.tys.push(ty);
         }
         Tys { at: TysAt::List(at), len: args.len }

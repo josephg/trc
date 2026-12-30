@@ -295,7 +295,13 @@ impl<I: Items> Asker<'_, I> {
                 if !function.is_callable {
                     return None;
                 }
-                self.instantiate(function.signature, &children)
+                let signature = self.instantiate(function.signature, &children);
+                // The parameters of a fn count no lifetimes: what its text names is left out here, each on its own.
+                if self.relates_lifetimes() {
+                    self.with_lifetime_variables(signature)
+                } else {
+                    signature
+                }
             }
             Kind::FnPointer(..) => me,
             Kind::Closure(_) => self.shallow(closure_parts(&children).signature),

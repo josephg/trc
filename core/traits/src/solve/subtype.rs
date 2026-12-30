@@ -119,7 +119,7 @@ impl<'w, I: Items> Asker<'w, I> {
         let (of_a, of_b) = (self.children_of(a), self.children_of(b));
         let variances = self.variances_of(kind);
         let len = of_a.len();
-        len == of_b.len()
+        (len == of_b.len() || matches!(kind, Kind::Opaque(_)))
             && of_a.iter().zip(of_b.iter()).enumerate().all(|(i, (&x, &y))| {
                 let inner = Variance::of_child(kind, i, len, variances);
                 // The parts of a `dyn` type vary by what their own `for<..>` binds.

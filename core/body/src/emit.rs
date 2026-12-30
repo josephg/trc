@@ -680,7 +680,13 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.tell_spot(place, val.first);
         self.note_use(pl, place, How::Value(val.ty));
         match self.sol.is_copy(val.ty) {
-            Tri::Yes => Operand::copy(place),
+            Tri::Yes => {
+                // It is read now, though the instruction that uses it may come behind others.
+                if self.tells_here() && self.s.out.projs[pl.from as usize..][..pl.len as usize].contains(&Proj::Deref) {
+                    self.tell_taken(place)
+                }
+                Operand::copy(place)
+            }
             is => {
                 self.s.f.moving = true;
                 if let Some(path) = self.path_of(pl) {
@@ -809,7 +815,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
     /// The calls on the way to a place were `deref` and `index`; now they are `deref_mut` and `index_mut`.
     pub fn for_writing(&mut self, mut over: Option<OverId>) {
         while let Some(id) = over {
-            let Over { f, borrow, call, callee, temp, index, before, fact, borrowed, mutable } = self.s.overs[id.index()];
+            let Over { f, borrow, call, callee, temp, index, before, fact, borrowed, mutable } =
+                self.s.overs[id.index()];
             if mutable {
                 return;
             }

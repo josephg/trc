@@ -4,6 +4,7 @@ use super::*;
 use crate::lex::Token as _;
 use crate::side::{Context, DefinedIn};
 use derust_traits::items::CoroutineKind;
+use std::sync::OnceLock;
 
 impl G {
     /// What today's definition `x` is for a body.
@@ -115,6 +116,10 @@ impl G {
             numbers::BodyRow::Fn(f) => self.answers().bodies.get(id.0, || self.enter(f)),
             numbers::BodyRow::Constant(row) => self.answers().constants.get(row),
         }
+    }
+    /// Is it one of the crate that is compiled, and not one of another crate that is read once more?
+    pub fn is_own_body(&self, id: bi::BodyId) -> bool {
+        self.crate_of(self.entered(id).scope.module) == self.root.peek()
     }
     /// The number of the body that is only an expression, the value of a constant or the like.
     pub fn enter_constant(&self, of: Constant) -> bi::BodyId {
@@ -235,6 +240,7 @@ impl G {
                 closures: vec![],
             },
             scope,
+            said: OnceLock::new(),
         };
         numbers::of_constant(self.answers().constants.add(|n| row(numbers::of_constant(n).0)))
     }
@@ -292,6 +298,7 @@ impl G {
         let term = |ty: Ty| self.numbered(self.term(ty), kinds);
         let lists = declared::Reader::new(self).params_in(fun.module, fun.of_trait(), [fun.igt, fun.gt]);
         let mut names = declared::read_or_fail(lists).0;
+        names.extend(self.lifetimes_in(f));
         let made = self.made_body(f);
         for (name, is) in made.iter().flat_map(|made| &made.names) {
             let sym = self.syms.find(name).or_else(|| self.new_name(name)).expect("it is a name");
@@ -306,7 +313,15 @@ impl G {
         };
         if let Some(me) = me {
             let (sym, me) = (tokens::name(s::SELFTY), term(me));
-            names.push((Space::Types, sym, BodyDef::Type(same(me))));
+            // With its lifetimes, for who asks how a type is written.
+            let said = if fun.of_trait().is_none() {
+                self.all_said(f)
+            } else {
+                None
+            };
+            let written = said.and_then(|said| Some(self.types_renumbered(said.me?, said.kinds, kinds)));
+            let is = written.map(|written| self.as_written(written)).filter(|is| is.erased == me);
+            names.push((Space::Types, sym, BodyDef::Type(is.unwrap_or(same(me)))));
             names.push((Space::Values, sym, BodyDef::SelfCtor(me)));
         }
         let own_impl = fun.home.as_impl().map(|i| &self.timpls[i]);
@@ -372,7 +387,27 @@ impl G {
         Entered {
             body,
             scope: Scope { module: fun.module, blocks, names, own, of_impl, env: Some(env), impls: vec![] },
+            said: OnceLock::new(),
         }
+    }
+    fn said_in_body(&self, f: FnId, own: &[ParamKind]) -> Option<SaidOfBody> {
+        let t = self.answers();
+        let said = self.all_said(f)?;
+        let as_own = |term: Term| self.types_renumbered(term, said.kinds, own);
+        let clauses: Vec<Term> = said.clauses.iter().map(|clause| as_own(*clause)).collect();
+        let mut known = self.schemes(&clauses);
+        self.sized_params(own, self.relaxed_params(f), &mut known);
+        let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(known)));
+        Some(SaidOfBody {
+            kinds: said.kinds.to_vec(),
+            clauses,
+            me: said.me.map(as_own),
+            of: said.of.map(as_own),
+            pointer: as_own(said.pointer),
+            late: said.late.to_vec(),
+            gives: said.gives.map(as_own),
+            env,
+        })
     }
     fn constructor_row(&self, a: AdtId, v: Option<VariantId>) -> bi::Func {
         let own = Door::adt(self, ids::AdtId(a.bits()));
@@ -448,6 +483,19 @@ pub struct Around {
 pub struct Entered {
     body: bi::Body,
     scope: Scope,
+    /// What the text of a fn says, for a borrow checker: hardly any other asks.
+    said: OnceLock<Option<SaidOfBody>>,
+}
+/// The signature of a fn and what it demands with all lifetimes, and types by the numbers that they have in the body.
+struct SaidOfBody {
+    kinds: Vec<ParamKind>,
+    clauses: Vec<Term>,
+    me: Option<Term>,
+    of: Option<Term>,
+    pointer: Term,
+    late: Vec<Option<Symbol>>,
+    gives: Option<Term>,
+    env: ids::EnvId,
 }
 /// Where names are looked up in a body, or in a block of it.
 pub struct Scope {
@@ -1097,6 +1145,54 @@ impl Door for G {
             declared::read_or_fail(declared::Reader::new(self).default_of(item, param)).map(|ty| self.as_written(ty))
         })
     }
+    fn said(&self, id: ids::FnId) -> Option<bi::Said<'_>> {
+        match self.fn_row(id) {
+            FnRow::Fn(f) => self.all_said(f),
+            FnRow::Constructor(..) => None,
+        }
+    }
+    fn captured_by(&self, id: ids::OpaqueId) -> usize {
+        G::captured_by(self, id)
+    }
+    fn said_of_body(&self, id: bi::BodyId) -> Option<bi::Said<'_>> {
+        match numbers::body_row(id) {
+            numbers::BodyRow::Fn(f) => {
+                let entered = self.entered(id);
+                let said = entered
+                    .said
+                    .get_or_init(|| self.said_in_body(f, &entered.body.generics.kinds))
+                    .as_ref()?;
+                let SaidOfBody { kinds, clauses, me, of, pointer, late, gives, env } = said;
+                let (me, of, pointer, gives, env) = (*me, *of, *pointer, *gives, Some(*env));
+                Some(bi::Said { kinds, clauses, me, of, pointer, late, gives, env })
+            }
+            numbers::BodyRow::Constant(_) => None,
+        }
+    }
+    fn may_dangle(&self, id: ids::ImplId) -> Vec<u32> {
+        let ImplRow::OfTrait(i) = numbers::impl_row(id) else {
+            return vec![];
+        };
+        let im = &self.timpls[i];
+        let Some(name) = self.syms.find("may_dangle") else {
+            return vec![];
+        };
+        let tok = crate::lex::tok(crate::lex::k::IDENT, name);
+        let params: Vec<u32> = crate::implementers::starts_of_params(self, im.tok)
+            .into_iter()
+            .zip(0..)
+            .filter(|(at, _)| self.tok(*at) == crate::lex::k::HASH && self.tok(*at + 2) == tok)
+            .map(|(_, n)| n)
+            .collect();
+        let terms = derust_traits::items::Items::terms(self);
+        let head = derust_traits::items::Items::impl_(self, id).head.written;
+        let me = terms.children(terms.children(head)[0]);
+        let is_one = |arg: &Term| match terms.kind(*arg) {
+            Kind::Param(n) | Kind::Named(n) => params.contains(&n),
+            _ => false,
+        };
+        (0..).zip(me).filter(|(_, arg)| is_one(arg)).map(|(n, _)| n).collect()
+    }
     fn auto_trait_order(&self, id: ids::TraitId) -> u128 {
         id.0 as u128
     }
@@ -1118,12 +1214,18 @@ impl Door for G {
         let mark = self.lang_trait(La::STRUCTEQ);
         mark.is_none_or(|tr| {
             let args = (0..self.adts[a].np).map(Ty::param).collect::<Vec<_>>();
-            let ty = if args.is_empty() { self.adts[a].ty } else { self.intern_app(a, &args) };
+            let ty = if args.is_empty() {
+                self.adts[a].ty
+            } else {
+                self.intern_app(a, &args)
+            };
             !self.is_refused(&self.within_type(a), tr, ty)
         })
     }
     fn lacks_features_of(&self, body: bi::BodyId, id: ids::FnId) -> bool {
-        let FnRow::Fn(callee) = self.fn_row(id) else { return false };
+        let FnRow::Fn(callee) = self.fn_row(id) else {
+            return false;
+        };
         let caller = match body_row(body) {
             BodyRow::Fn(f) => Some(f),
             BodyRow::Constant(_) => None,
