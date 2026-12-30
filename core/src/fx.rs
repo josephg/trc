@@ -2,13 +2,7 @@
 //! and gives the closures and constants in it their rows. lowering.rs leads through that, settled.rs answers what the
 //! writer asks of types.
 use crate::verify::Step;
-use crate::{
-    glob::*,
-    ir::*,
-    lex::*,
-    mac::*,
-    places::pn,
-};
+use crate::{glob::*, ir::*, lex::*, mac::*, places::pn};
 #[path = "asmx.rs"]
 mod asmx;
 pub use asmx::Entries;
@@ -25,10 +19,6 @@ pub mod lowering;
 #[path = "reading.rs"]
 mod reading;
 pub use reading::BodyForm;
-#[path = "methods.rs"]
-mod methods;
-#[path = "paths.rs"]
-mod paths;
 #[path = "alike.rs"]
 pub mod alike;
 #[path = "arguments.rs"]
@@ -37,12 +27,16 @@ pub mod arguments;
 mod clo;
 #[path = "fmtc.rs"]
 pub mod fmtc;
+#[path = "methods.rs"]
+mod methods;
 #[path = "names.rs"]
 mod names;
 #[path = "object.rs"]
 pub mod object;
 #[path = "operands.rs"]
 pub mod operands;
+#[path = "paths.rs"]
+mod paths;
 #[path = "question_mark.rs"]
 pub mod question_mark;
 #[path = "say.rs"]
@@ -156,8 +150,6 @@ pub struct Room {
     one_way: Option<wide::Checks>,
     /// The body is read again because of an error in it, see recover.rs.
     pub telling: bool,
-    /// More errors in it than the first.
-    pub others: Vec<CompileError>,
     pub lnt: Option<Box<crate::lint::Facts>>,
 }
 pub fn prec(t: u32) -> u8 {
@@ -261,7 +253,6 @@ impl<'g> Fx<'g> {
                 theirs: (None, false, false),
                 one_way: None,
                 telling: false,
-                others: vec![],
                 lnt: None,
             },
         }
@@ -282,7 +273,6 @@ impl<'g> Fx<'g> {
         room.pclos.clear();
         room.iconsts.clear();
         room.hidt.clear();
-        room.others.clear();
         (room.opqs, room.cmut, room.has) = (false, false, Holds::NOTHING);
         room.bdr = g.mayd.peek();
         room.unw = room.bdr && g.unwinds;

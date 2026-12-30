@@ -18,7 +18,11 @@ impl Fx<'_> {
         if self.g.feat(Feature::ConstTraitImpl) {
             return vec![];
         }
-        let mut wrong = self.not_dropped(code, params, &place);
+        let mut wrong = if self.g.feature("const_precise_live_drops") {
+            vec![]
+        } else {
+            self.not_dropped(code, params, &place)
+        };
         let bodies = code.fns.iter().filter(|f| f.closure.is_none());
         let calls = bodies.flat_map(|f| f.insts.iter().zip(&f.at));
         wrong.extend(calls.filter_map(|(inst, at)| self.not_const_here(code, inst, place(*at))));
@@ -59,6 +63,10 @@ impl Fx<'_> {
                 lc::Callee::Fn { id, .. } => {
                     let FnRow::Fn(f) = self.g.fn_row(id) else { return None };
                     let fun = &self.g.fns[f];
+                    // An intrinsic is what the compiler makes of it.
+                    if self.g.intrm.peek().is_some_and(|m| m == fun.module) {
+                        return None;
+                    }
                     let name = self.g.name(fun.name);
                     if fun.konst && fun.home.is_own() {
                         let is_new = f < self.g.base.fns && self.is_new_as_const(f);

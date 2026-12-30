@@ -43,6 +43,54 @@ impl Judge<'_> {
         let is_header = |q: &u32| !matches!(tok(*q).kind(), k::LC | k::SEMI | k::EOF);
         (at..).take_while(is_header).any(|q| tok(q) == kw(s::FOR) && tok(q + 1) == k::LT)
     }
+    /// `?Sized` is said of the item's own parameters, which are those from `outer` on.
+    fn relaxed_formed(&mut self, header: &declared::Header, outer: usize, at: u32) {
+        let w = &self.g.answers().terms;
+        let is_own = |ty: &Term| matches!(w.kind(*ty), Kind::Param(n) if n as usize >= outer);
+        if self.g.feature("more_maybe_bounds") || header.relaxed.iter().all(is_own) {
+            return;
+        }
+        self.tell(CompileError::new(at, "this relaxed bound is not permitted here"));
+    }
+    /// The parameters of a fn without a body are names and no patterns.
+    fn params_named(&mut self, fun: &Func) {
+        let g = self.g;
+        if fun.has_body() {
+            return;
+        }
+        for pattern in g.param_patterns(fun.sig).unwrap_or_default() {
+            let is_mut = g.tok(pattern.start) == kw(s::MUT);
+            let is_name = pattern.len() == 1 + usize::from(is_mut);
+            if is_name && is_mut {
+                let msg = "patterns aren't allowed in functions without bodies";
+                crate::fx::denied::found(g, pattern.start, crate::lint::l::patterns_in_fns_without_body, msg);
+            } else if !is_name && g.tok(pattern.end - 1) != kw(s::SELF) {
+                let msg = "patterns aren't allowed in functions without bodies";
+                self.tell(CompileError::new(pattern.start, msg).with_code(642));
+            }
+        }
+    }
+    /// `extern "rust-call" fn f(self, all: (A, B))`
+    fn takes_tuple(&mut self, fun: &Func, pointer: Term) {
+        let g = self.g;
+        let w = &g.answers().terms;
+        let Kind::FnPointer(header, _) = w.kind(pointer) else { return };
+        if header.abi != w.text("rust-call") {
+            return;
+        }
+        let mut parts = self.parts_of_pointer(pointer);
+        parts.pop();
+        let msg = "functions with the \"rust-call\" ABI must take a single non-self tuple argument";
+        let (Some(last), true) = (parts.last(), parts.len() == 1 + usize::from(fun.has_self)) else {
+            return self.tell(CompileError::new(fun.sig - 1, msg));
+        };
+        if let Some(tuple) = g.lang_trait(La::TUPLE) {
+            let goal = w.make(Kind::Trait(ids::TraitId(tuple.bits())), &[*last]);
+            if self.fails(goal).is_some() {
+                self.tell(CompileError::new(fun.sig - 1, msg).with_code(277));
+            }
+        }
+    }
     /// The type at `at` must have a size.
     fn demand_sized(&mut self, ty: Term, at: u32) {
         let goal = self.g.is_sized(ty);
@@ -57,6 +105,7 @@ impl Judge<'_> {
             g.sized_params(&header.kinds, g.relaxed_type(a), &mut said);
             judge.assume(&header.kinds, said);
             judge.clauses_formed(&header.clauses, x.tok);
+            judge.relaxed_formed(header, 0, x.tok);
             let last = fields.len().wrapping_sub(1);
             for (i, (ty, row)) in fields.iter().zip(g.fields.slice(x.f0, x.nf as usize)).enumerate() {
                 let ty = g.as_written(*ty).erased;
@@ -91,6 +140,14 @@ impl Judge<'_> {
             let own: Vec<Term> =
                 read.header.clauses.iter().filter(|clause| !around.contains(clause)).copied().collect();
             judge.clauses_formed(&own, fun.sig - 1);
+            let outer = match (fun.of_trait(), fun.imp.get()) {
+                (Some(tr), _) => g.header_of_trait(tr).kinds.len(),
+                (None, Some(id)) => g.header_of_impl(id).kinds.len(),
+                (None, None) => 0,
+            };
+            judge.relaxed_formed(&read.header, outer, fun.sig - 1);
+            judge.params_named(fun);
+            judge.takes_tuple(fun, read.pointer);
             for (i, ty) in judge.parts_of_pointer(read.pointer).into_iter().enumerate() {
                 // An `impl Trait` in a trait is looked at where an impl gives it.
                 if judge.has_unnamed(ty) {
@@ -135,6 +192,7 @@ impl Judge<'_> {
             said.push(g.as_written(header.of.expect("a trait has one").1));
             judge.assume(&header.kinds, said);
             judge.clauses_formed(&header.clauses, x.tok);
+            judge.relaxed_formed(header, 1, x.tok);
         });
         for it in x.t0.run(x.nt).filter(|it| g.atys[*it].name != s::IMPL) {
             self.look(g.atys[it].tok, |judge| judge.item_formed(tr, it));
@@ -244,6 +302,87 @@ impl Judge<'_> {
             }
         });
     }
+    /// What an alias stands for is not looked at, as with rustc, but for objects, and that it uses its parameters.
+    pub fn alias_formed(&mut self, a: AliasId) {
+        let g = self.g;
+        let x = &g.aliases[a];
+        self.look(x.tok, |judge| {
+            // What is wrong with its text is told where that is read; a constant in it may be one that nobody needs.
+            let Ok(Ok((header, ty, _))) = guard(|| Reader::new(g).of_alias(a)) else { return };
+            judge.objects_told(ty, x.tok);
+            let w = &g.answers().terms;
+            let mut used = vec![];
+            judge.asker.terms.visit(ty, &mut |part| {
+                if let Kind::Param(n) | Kind::Named(n) = w.kind(part) {
+                    used.push(n)
+                }
+                true
+            });
+            // A constant may be named in an expression, which only its value is left of.
+            let is_unused = |(n, kind): &(u32, &ParamKind)| **kind == ParamKind::Type && !used.contains(n);
+            if let Some((n, _)) = (0..).zip(&header.kinds).find(is_unused) {
+                let list = (x.gt | x.lt) & !GC;
+                let name = g.listed_params(false, &[x.gt]).get(params::number_in_rows(&header.kinds, n) as usize).map(|p| p.0);
+                let name = name.map_or(String::new(), |name| g.name(name).to_string());
+                judge.tell(CompileError::new(list + 1, format!("type parameter `{name}` is never used")).with_code(91));
+            }
+        });
+    }
+    /// What constant parameters are if they are left out must be worked out, whoever leaves them out.
+    fn const_defaults_formed(&mut self, of: Defaults, kinds: &[ParamKind], at: u32) {
+        for (n, _) in (0..).zip(kinds).filter(|(_, kind)| **kind == ParamKind::Const) {
+            self.look(at, |judge| {
+                declared::read_or_fail(Reader::new(judge.g).default_of(of, n));
+            })
+        }
+    }
+    /// The types of the constant parameters in this list, as the marks of its place say that there are some.
+    fn const_params_formed(&mut self, module: ModId, of_trait: Option<TraitId>, lists: [u32; 2]) {
+        let g = self.g;
+        let own = if lists[1] != 0 { lists[1] } else { lists[0] };
+        if own & GC == 0 {
+            return;
+        }
+        let at = own & !GC;
+        self.look(at, |judge| {
+            let w = &g.answers().terms;
+            let has_types = ["adt_const_params", "unsized_const_params", "min_adt_const_params"].iter().any(|f| g.feature(f));
+            for param in &g.generics_at(module, of_trait, lists).consts {
+                let ty = param.ty;
+                let mut has_params = false;
+                judge.asker.terms.visit(ty, &mut |part| {
+                    has_params |= matches!(w.kind(part), Kind::Param(_));
+                    !has_params
+                });
+                let what = match w.kind(ty) {
+                    _ if has_params && !g.feature("generic_const_parameter_types") => {
+                        let msg = "the type of const parameters must not depend on other generic parameters";
+                        judge.tell(CompileError::new(at, msg).with_code(770));
+                        continue;
+                    }
+                    Kind::Primitive(Primitive::F16 | Primitive::F32 | Primitive::F64 | Primitive::F128) if has_types => {
+                        let msg = format!("`{}` can't be used as a const parameter type", judge.name_of(ty));
+                        judge.tell(CompileError::new(at, msg).with_code(741));
+                        continue;
+                    }
+                    Kind::Primitive(
+                        Primitive::Str | Primitive::Never | Primitive::F16 | Primitive::F32 | Primitive::F64 | Primitive::F128,
+                    ) => format!("`{}` is", judge.name_of(ty)),
+                    Kind::Primitive(_) | Kind::Error => continue,
+                    Kind::FnPointer(..) => "using function pointers as const generic parameters is".into(),
+                    Kind::Pointer(_) => "using raw pointers as const generic parameters is".into(),
+                    _ if has_types => continue,
+                    _ => format!("`{}` is", judge.name_of(ty)),
+                };
+                let msg = if what.starts_with('`') {
+                    format!("{what} forbidden as the type of a const generic parameter")
+                } else {
+                    format!("{what} forbidden")
+                };
+                judge.tell(CompileError::new(at, msg));
+            }
+        });
+    }
     /// The type of a constant or static.
     pub fn const_formed(&mut self, c: ConstId) {
         let g = self.g;
@@ -281,6 +420,30 @@ impl G {
             let x = &self.consts[c];
             if x.tok != 0 && !x.is_promoted() && self.tok(x.tok) == k::COLON {
                 judge.const_formed(c)
+            }
+        }
+        for a in (self.base.aliases.row()..self.aliases.len()).map(AliasId::new) {
+            judge.alias_formed(a)
+        }
+        // Constants among the parameters of all that has some.
+        for a in self.own_adts() {
+            let x = &self.adts[a];
+            judge.const_params_formed(x.module, None, [x.gt, 0]);
+            if x.gt & GC != 0 {
+                judge.const_defaults_formed(Defaults::Adt(ids::AdtId(a.bits())), &self.kinds_of_type(a), x.gt & !GC);
+            }
+        }
+        for im in self.impls.all() {
+            judge.const_params_formed(im.module, None, [im.gt, 0])
+        }
+        for tr in (self.base.traits.max(NBT).row()..self.traits.len()).map(TraitId::new) {
+            let x = &self.traits[tr];
+            judge.const_params_formed(x.module, None, [x.gt, 0])
+        }
+        for f in (self.base.fns.max(NBF).row()..self.fns.len()).map(FnId::new) {
+            let x = &self.fns[f];
+            if x.gt & GC != 0 && self.has_text(f) {
+                judge.const_params_formed(x.module, x.of_trait(), [x.igt, x.gt])
             }
         }
         judge.wrong

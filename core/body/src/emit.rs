@@ -227,6 +227,8 @@ pub struct Breakable {
     pub merge: Option<Merge>,
     pub what: Leaves,
     pub broken: bool,
+    /// Of a `while`, as long as its condition is read.
+    pub in_condition: bool,
     /// Of a `for`: where it goes when there is no next one, and how much was scheduled there.
     pub way_out: Option<(LabelId, Level)>,
 }

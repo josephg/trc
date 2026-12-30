@@ -149,6 +149,10 @@ pub trait Door: Items {
     fn may_call_drop(&self, _: BodyId) -> bool {
         false
     }
+    /// Is `==` derived for this type?
+    fn is_structural(&self, _: AdtId) -> bool {
+        true
+    }
     /// Does the body lack features of the processor that this fn asks for? Then a call needs `unsafe`.
     fn lacks_features_of(&self, _: BodyId, _: FnId) -> bool {
         true
@@ -470,6 +474,10 @@ impl<'w, W: Door> Noted<'w, W> {
         self.note(Question::Qualities(id));
         self.door.qualities(id)
     }
+    /// The type that this is depends on it, so that is noted already.
+    pub fn needs_of_assoc(&self, id: AssocId) -> &'w [Scheme] {
+        self.door.assoc(id).map_or(&[], |assoc| &assoc.clauses)
+    }
     pub fn constant_term(&mut self, id: ConstId) -> Option<Ty> {
         self.note(Question::Const(id));
         self.door.constant_term(id)
@@ -569,6 +577,12 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn may_call_drop(&self, body: BodyId) -> bool {
         self.door.may_call_drop(body)
+    }
+    pub fn has_named_feature(&self, of: ScopeId, name: &str) -> bool {
+        self.door.symbol(name).is_some_and(|name| self.door.has_feature(of, name))
+    }
+    pub fn is_structural(&self, id: AdtId) -> bool {
+        self.door.is_structural(id)
     }
     pub fn lacks_features_of(&self, body: BodyId, id: FnId) -> bool {
         self.door.lacks_features_of(body, id)

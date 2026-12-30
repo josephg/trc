@@ -93,7 +93,8 @@ macro_rules! wrongs {
             pub fn code(self) -> Option<u16> {
                 match self {
                     Wrong::Syntax | Wrong::BindingMode => None,
-                    $(Wrong::$name => Some($code),)*
+                    // 0: rustc has none.
+                    $(Wrong::$name => Some($code).filter(|code| *code != 0),)*
                 }
             }
             /// In plain words, without the names and types that it is about.
@@ -135,6 +136,10 @@ wrongs! {
     ReturnOutsideFn 572 "return statement outside of function body",
     ReturnWithoutValue 69 "`return;` in a function whose return type is not `()`",
     AssignToNoPlace 70 "invalid left-hand side of assignment",
+    ArgsNotAllowed 109 "generic arguments are not allowed here",
+    ConstraintNotAllowed 229 "associated item constraints are not allowed here",
+    SeveralTraitsInObject 225 "only auto traits can be used as additional traits in a trait object",
+    NoTraitInObject 224 "at least one trait is required for an object type",
     GenericArgCount 107 "wrong number of generic arguments",
     FnAsPattern 164 "expected tuple struct or tuple variant, found another item",
     NoSuchAssocType 220 "associated type not found",
@@ -193,6 +198,17 @@ wrongs! {
     MethodOfOpenNumber 689 "cannot call a method on an ambiguous numeric type",
     /// A constant names a variable of the body around it.
     VariableInConstant 435 "attempt to use a non-constant value in a constant",
+    NotStructural 0 "constant of non-structural type in a pattern",
+    PointerInPattern 0 "function pointers and raw pointers not derived from integers in patterns behave unpredictably and should not be relied upon",
+    RestOfUnion 0 "`..` cannot be used in union patterns",
+    NegativeBound 0 "negative bounds are not supported",
+    ArgsBehindConstraint 0 "generic arguments must come before the first constraint",
+    CapturesTwice 0 "duplicate `use<...>` precise capturing syntax",
+    CapturedNameTwice 0 "cannot capture parameter twice",
+    BreakInCondition 590 "`break` or `continue` with no label in the condition of a `while` loop",
+    TemporaryRaw 745 "cannot take address of a temporary",
+    RangeWithoutEnd 30 "lower bound for range pattern must be less than or equal to upper bound",
+    EmptyRange 579 "lower bound for range pattern must be less than upper bound",
     UnlabeledInBlock 695 "unlabeled `break` or `continue` inside of a labeled block",
     ContinueOfBlock 696 "`continue` pointing to a labeled block",
     TupleForNamed 769 "a tuple variant or struct is written as one with names, or the other way round",

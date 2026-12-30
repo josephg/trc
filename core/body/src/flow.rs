@@ -39,6 +39,8 @@ pub struct Match {
     variant: Option<Operand>,
     next: Option<LabelId>,
     pats: Vec<PatId>,
+    /// All of them, with whether a guard follows.
+    arms: Vec<(PatId, bool)>,
     all_diverge: bool,
     outer: bool,
     tok: u32,
@@ -325,7 +327,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.note_use(pl, place, How::Read);
             self.s
                 .exhaust
-                .push(Exhaust { pats: Vec::new(), ty, is_there, tok, wrong: Wrong::NotAllArms });
+                .push(Exhaust { pats: Vec::new(), arms: Vec::new(), ty, is_there, tok, wrong: Wrong::NotAllArms });
             self.emit_unreachable();
             self.s.f.live = false;
             self.s.f.diverges = true;
@@ -349,6 +351,7 @@ impl<W: Door> Check<'_, '_, W> {
             variant: None,
             next: None,
             pats: Vec::new(),
+            arms: Vec::new(),
             all_diverge: true,
             outer,
             tok,
@@ -368,6 +371,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let next = self.label();
         m.next = Some(next);
+        m.arms.push((pat, guarded));
         if !guarded {
             m.pats.push(pat)
         }
@@ -501,6 +505,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.s.exhaust.push(Exhaust {
             pats: m.pats,
+            arms: m.arms,
             ty: m.ty,
             is_there: m.is_there,
             tok: m.tok,
@@ -520,6 +525,7 @@ impl<W: Door> Check<'_, '_, W> {
             next,
             merge,
             what: if next.is_some() { Leaves::Loop } else { Leaves::Block },
+            in_condition: false,
             broken: false,
             way_out: None,
         });
@@ -654,9 +660,12 @@ impl<W: Door> Check<'_, '_, W> {
         }
         if name.is_none()
             && let Some(n) = found
-            && self.s.f.breaks[n..].iter().any(|b| b.what == Leaves::Block)
         {
-            self.error(Wrong::UnlabeledInBlock, at)
+            if self.s.f.breaks[n].in_condition {
+                self.error(Wrong::BreakInCondition, at)
+            } else if self.s.f.breaks[n..].iter().any(|b| b.what == Leaves::Block) {
+                self.error(Wrong::UnlabeledInBlock, at)
+            }
         }
         found
     }

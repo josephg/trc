@@ -101,6 +101,8 @@ impl G {
                         let row = &self.adts[a];
                         tail = self.subst(self.fields[row.f0.nth(row.nf - 1)].ty, self.list(args));
                     }
+                    // With `T: Thin` it is one word.
+                    Some(Tk::Param(_) | Tk::Proj(..)) if self.feature("ptr_metadata") => return Size::Unsure,
                     Some(Tk::Param(_) | Tk::Proj(..)) => return Size::PointerTo(tail),
                     _ => return Size::Bytes(2 * word),
                 }

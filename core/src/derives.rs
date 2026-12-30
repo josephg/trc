@@ -321,6 +321,14 @@ pub fn copy_fields(g: &G) {
         if d == 0 {
             continue;
         }
+        // A union can only be cloned as a whole.
+        if a.repr & attr::UNION != 0 && d == 1 << CLONE.bits() {
+            let me = if a.np == 0 { a.ty } else { g.intern_app(id, &params(a.np)) };
+            if g.is_refused(&g.within_type(id), COPY, me) {
+                tell(g.unmet(crate::fail::Written::at(a.tok - 1), COPY, me));
+            }
+            continue;
+        }
         let fs = g.fields.slice(a.f0, a.nf as usize);
         if fs.iter().all(|f| easy(f.ty, d)) {
             continue;
@@ -329,12 +337,7 @@ pub fn copy_fields(g: &G) {
             if a.derive >> tr.bits() & 1 == 0 {
                 continue;
             }
-            // One can only be cloned as a whole.
             if tr == CLONE && a.repr & attr::UNION != 0 {
-                let me = if a.np == 0 { a.ty } else { g.intern_app(id, &params(a.np)) };
-                if d >> COPY.bits() & 1 == 0 && g.is_refused(&g.within_type(id), COPY, me) {
-                    tell(g.unmet(crate::fail::Written::at(a.tok - 1), COPY, me));
-                }
                 continue;
             }
             let within = g.within_derive(id, tr);

@@ -200,12 +200,13 @@ pub fn refuse_at(g: &G, at: Option<(u32, u32)>, q: u32) {
 impl G {
     /// Tells of a fn of a library that `code` names though it needs a feature which the crate lacks. `place` leads from
     /// what the code has to the text.
+    /// The same for what is deprecated, which is a lint.
     pub fn unstable_callee(&self, code: &derust_body::code::Code, place: impl Fn(u32) -> u32) {
         use derust_body::code::{Callee, Op};
         // Which of the callees, if any: hardly a body has one.
         let is_unstable = |callee: &Callee| match callee {
             Callee::Fn { id, .. } => match self.fn_row(*id) {
-                crate::door::FnRow::Fn(f) if older(self, f.def()) => self.needs_feature(f),
+                crate::door::FnRow::Fn(f) => older(self, f.def()) && self.needs_feature(f) || self.is_deprecated(f),
                 _ => false,
             },
             _ => false,
@@ -223,7 +224,14 @@ impl G {
             let is_path = |q: &u32| matches!(self.tok(*q).kind(), k::IDENT | k::PATH | k::KW | k::LT | k::GT);
             let named = (at..).take_while(is_path).find(|q| self.tok(*q) == name);
             if let Some(at) = named.filter(|_| is_unstable(callee)) {
-                stable(self, f.def(), at);
+                if older(self, f.def()) {
+                    stable(self, f.def(), at)
+                }
+                if let Some(note) = crate::fx::advice::old_note(self, f.def(), at) {
+                    let kind = crate::wording::kind_of_fn(&self.fns[f]);
+                    let msg = format!("use of deprecated {kind} `{}`{note}", self.trimmed_path(f.def()));
+                    self.lint.note(self, at, crate::lint::l::deprecated, msg)
+                }
             }
         }
     }

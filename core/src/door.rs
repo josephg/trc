@@ -41,10 +41,16 @@ mod formed;
 mod heads;
 #[path = "door/judge.rs"]
 pub mod judge;
+#[path = "door/known_panics.rs"]
+mod known_panics;
+#[path = "door/lifetimes_fit.rs"]
+mod lifetimes_fit;
 #[path = "door/must_use.rs"]
 mod must_use;
 #[path = "door/numbers.rs"]
 mod numbers;
+#[path = "door/objects.rs"]
+mod objects;
 #[path = "door/opaque.rs"]
 mod opaque;
 #[path = "door/packed.rs"]
@@ -61,6 +67,8 @@ mod said;
 mod search;
 #[path = "door/solver.rs"]
 mod solver;
+#[path = "door/std_calls.rs"]
+pub mod std_calls;
 #[path = "door/survey.rs"]
 pub mod survey;
 #[path = "door/table.rs"]
@@ -101,6 +109,10 @@ pub struct Answers {
     has_private_types: std::sync::OnceLock<bool>,
     /// Fns of libraries that need a feature.
     marked: Table<bool>,
+    deprecated: Table<bool>,
+    /// Fns of the library that rustc knows something about.
+    std_fns: Table<Option<std_calls::Known>>,
+    asked_of_objects: Table<Vec<ids::AssocId>>,
     /// Fns, types and traits whose values should be used.
     must_use: Found<Def, bool>,
     by_type: Found<Ty, Term>,
@@ -238,6 +250,9 @@ impl Answers {
             said: said::Said::new(),
             has_private_types: Default::default(),
             marked: Table::new(),
+            deprecated: Table::new(),
+            std_fns: Table::new(),
+            asked_of_objects: Table::new(),
             must_use: Found::new(),
             by_type: Found::new(),
             numbers: Found::new(),
