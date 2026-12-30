@@ -1806,7 +1806,6 @@ split | BAD tests/run_bugs/fn_of_own_type.rs
 split | BAD tests/run_bugs/for_output.rs
 split | BAD tests/run_bugs/layout_waits_for_opaque.rs
 split | BAD tests/run_bugs/method_for_any_lifetime.rs
-split | BAD tests/run_bugs/opaque_open.rs
 split | BAD tests/run_bugs/opaque_without_size_circle.rs
 split | BAD tests/run_bugs/opaque_without_size_inside.rs
 split | BAD tests/run_bugs/pointer_with_type_not_known_yet.rs
