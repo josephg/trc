@@ -554,6 +554,10 @@ impl<'w, W: Door> Solver<'w, W> {
                 What::Func(func, args) => func.sized.iter().any(|n| is(self.ty.item(args, *n))),
             })
     }
+    /// An open type stands where only one with a size can: a parameter of a closure.
+    pub fn has_size(&mut self, open: Ty) {
+        self.s.sized.push(open)
+    }
     /// Asks what is owed, in the order in which it came up.
     fn ask_owed(&mut self) {
         let mut owed = std::mem::take(&mut self.owed);
