@@ -1,6 +1,8 @@
 //! `#[target_feature]`, `-C target-feature` and `-C target-cpu`: which there are, and who may call whom. The code that
 //! we make uses what `isa` has.
 use crate::{glob::*, lex::*, target::Arch};
+use rustc_hash::FxHashMap;
+use std::sync::OnceLock;
 
 /// A letter for the processor, the name, `-` or the feature of the language that it needs, and those that come with it.
 static TABLE: &str = include_str!("target_features.txt");
@@ -47,10 +49,18 @@ fn letter(a: Arch) -> &'static str {
 }
 /// What `name` needs and what comes with it.
 fn find(a: Arch, name: &str) -> Option<(&'static str, &'static str)> {
-    TABLE.lines().find_map(|l| {
-        let l = l.strip_prefix(letter(a))?.strip_prefix(name)?.strip_prefix(' ')?;
-        Some(l.split_once(' ').unwrap_or((l, "")))
-    })
+    // By the letter and the name. It is asked for at each call of a fn that has some, which are many in libraries.
+    static ROWS: OnceLock<FxHashMap<(&str, &str), (&str, &str)>> = OnceLock::new();
+    let rows = ROWS.get_or_init(|| {
+        let row = |l: &'static str| {
+            let (letter, l) = l.split_at_checked(2)?;
+            let (name, l) = l.split_once(' ')?;
+            Some(((letter, name), l.split_once(' ').unwrap_or((l, ""))))
+        };
+        // The first of a name counts.
+        TABLE.lines().rev().filter_map(row).collect()
+    });
+    rows.get(&(letter(a), name)).copied()
 }
 /// Adds `name` and all that come with it.
 fn add(a: Arch, name: &str, l: &mut Vec<String>) {
