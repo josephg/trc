@@ -5,6 +5,7 @@
     tools/check.py --landing             only the steps that a branch must pass to land
     tools/check.py --pgo                 with the profile-guided build of tools/pgo.sh
     tools/check.py --only wasm           only the steps with this in their name, or one of several: a,b
+    tools/check.py --all-output          prints all that the steps say, for tools/known_faults.py
     tools/check.py --hashes FILE         writes the hashes of all outputs there, to compare them with another machine's
     tools/check.py --counts              prints how many tests there are, as COUNTS below has them
     tools/check.py --list                prints the steps and their commands
@@ -31,6 +32,7 @@ import sys
 import tempfile
 import time
 
+import known_faults
 import together
 import rustversion  # rustc of the version that we follow
 
@@ -417,7 +419,7 @@ def crashes(file):
     with open(file, errors="replace") as f:
         text = f.read()
     os.remove(file)
-    return f"FAILED: the compiler has crashed {text.count('CRASH ')} times, which it may have hidden\n{text[:3000]}\n"
+    return f"FAILED: the compiler has crashed {text.count('CRASH ')} times, which it may have hidden\n{text}\n"
 
 
 def run_step(setup, step):
@@ -430,8 +432,13 @@ def run_step(setup, step):
     if crashed:
         done = subprocess.CompletedProcess(done.args, 1, crashed + done.stdout)
     seconds = time.time() - started
-    print(f"{name}: {'FAILED' if done.returncode else 'NOT RUN' if ran_nothing(done.stdout) else 'ok'}, {seconds:.0f} s\n{shorter(done)}", end="", flush=True)
-    return name, done.returncode == 0, seconds, done.stdout
+    passed, said = done.returncode == 0, ""
+    if not passed:
+        passed, said = known_faults.verdict(name, done.stdout, setup.known)
+    state = "NOT RUN" if ran_nothing(done.stdout) else "ok" if done.returncode == 0 else "KNOWN" if passed else "FAILED"
+    shown = done.stdout if setup.all_output else shorter(done)
+    print(f"{name}: {state}, {seconds:.0f} s\n" + "".join(f"    {x}\n" for x in (said + shown).splitlines()), end="", flush=True)
+    return name, passed, seconds, done.stdout, state
 
 
 def ran_nothing(output):
@@ -451,7 +458,7 @@ def shorter(done):
         lines = [x for x in lines[:-3] if WORTH_SAYING.search(x)][:20] + lines[-3:]
     elif len(lines) > 60:
         lines = lines[:40] + ["..."] + lines[-20:]  # a traceback says at its end what is wrong
-    return "".join(f"    {x}\n" for x in lines)
+    return "".join(f"{x}\n" for x in lines)
 
 
 def run_steps(setup, steps):
@@ -461,7 +468,7 @@ def run_steps(setup, steps):
 
 def write_hashes(results, path):
     """In an order that is the same on every machine."""
-    lines = [x for _, _, _, output in results for x in output.splitlines() if x.startswith("hash ")]
+    lines = [x for _, _, _, output, _ in results for x in output.splitlines() if x.startswith("hash ")]
     with open(path, "w") as f:
         f.write("".join(x + "\n" for x in sorted(lines)))
 
@@ -474,12 +481,15 @@ def report_not_run(outputs):
 
 
 def report(results, started):
-    report_not_run([(name, output) for name, _, _, output in results])
+    report_not_run([(name, output) for name, _, _, output, _ in results])
     slowest = sorted(results, key=lambda r: -r[2])
-    print("seconds:", ", ".join(f"{name} {seconds:.0f}" for name, _, seconds, _ in slowest))
-    failed = [name for name, passed, _, _ in results if not passed]
-    idle = [name for name, passed, _, output in results if passed and ran_nothing(output)]
-    print(f"{len(results) - len(failed) - len(idle)} of {len(results)} steps passed, {len(idle)} did not run, {time.time() - started:.0f} s in all")
+    print("seconds:", ", ".join(f"{name} {seconds:.0f}" for name, _, seconds, _, _ in slowest))
+    failed = [name for name, passed, _, _, _ in results if not passed]
+    known = [name for name, _, _, _, state in results if state == "KNOWN"]
+    if known:
+        print(f"{len(known)} steps fail, but only as tests/known_faults.txt says: {' '.join(known)}")
+    idle = [name for name, passed, _, output, _ in results if passed and ran_nothing(output)]
+    print(f"{len(results) - len(failed) - len(idle) - len(known)} of {len(results)} steps passed, {len(known)} fail as listed, {len(failed)} fail otherwise, {len(idle)} did not run, {time.time() - started:.0f} s in all")
     for name in failed:
         print(f"FAILED: {name}; alone: tools/check.py --only {name}")
     return not failed
@@ -507,6 +517,7 @@ def check(args, folder):
         for name, command, _ in steps_of(setup, tests, args):
             print(f"{name}: {' '.join(command.split())[:200]}")
         sys.exit()
+    setup.all_output, setup.known = args.all_output, known_faults.known()
     if not setup.build() or not setup.prepare():
         return False
     steps = steps_of(setup, tests, args)
@@ -525,6 +536,7 @@ def main():
     parser.add_argument("--hashes")
     parser.add_argument("--counts", action="store_true")
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--all-output", action="store_true", help="all that the steps say, for tools/known_faults.py")
     parser.add_argument("--faults", action="store_true", help="only look whether every directory of tests is in a list")
     args = parser.parse_args()
     os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
