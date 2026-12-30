@@ -244,8 +244,11 @@ impl G {
     /// The type of the value of an `async` fn, or of the items of a `gen` fn, by its result as the body
     /// sees it: `impl Future<Output = T>`.
     fn value_of_async(&self, ret: Term) -> Term {
-        let Kind::Opaque(id) = self.answers().terms.kind(ret) else {
-            unreachable!("its result is opaque");
+        let id = match self.answers().terms.kind(ret) {
+            Kind::Opaque(id) => id,
+            // Something is wrong in its declaration, which is told there.
+            Kind::Error => return ret,
+            other => unreachable!("its result is opaque, not {other:?}"),
         };
         let future = &self.atys[ATyId::at(id.0)];
         let bounds = self.bounds.slice(future.b0, future.nb as usize);
