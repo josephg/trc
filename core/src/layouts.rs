@@ -457,61 +457,6 @@ impl G {
         size(self, t, &mut HashMap::default());
         fail(0, format!("unsupported: `{}`, a type of 2 GiB or more", self.tyname(t)))
     }
-    #[cold]
-    pub fn unlike(&self, tok: u32, a: Ty, b: Ty) -> ! {
-        CompileError::new(tok, "cannot transmute between types of different sizes, or dependently-sized types")
-            .note(format!("source type: `{}` ({})", self.tyname(a), self.size_told(a)))
-            .note(format!("target type: `{}` ({})", self.tyname(b), self.size_told(b)))
-            .raise()
-    }
-    /// What rustc says of the size of `ty` where it matters.
-    fn size_told(&self, ty: Ty) -> String {
-        if is_ptr(ty) {
-            let tail = self.tail_end(self.deref(ty).1);
-            if self.is_open(tail) {
-                return format!("pointer to `{}`", self.tyname(tail));
-            }
-        } else if self.is_open(ty) {
-            return "this type does not have a fixed size".into();
-        } else if self.no_size(ty) {
-            return format!("the size for values of type `{}` cannot be known", self.tyname(ty));
-        }
-        match guard(|| self.layout(ty).size) {
-            Ok(size) if !self.hasj(ty) => format!("{} bits", size as u64 * 8),
-            _ => match self.open_part(ty) {
-                Some(part) => format!("size can vary because of {}", self.tyname(part)),
-                None => "this type does not have a fixed size".into(),
-            },
-        }
-    }
-    fn is_open(&self, ty: Ty) -> bool {
-        !is_ptr(ty) && matches!(self.itself(ty), Some(Tk::Param(_) | Tk::Proj(..)))
-    }
-    /// The type that `ty` ends in, through structs.
-    fn tail_end(&self, mut ty: Ty) -> Ty {
-        while !is_ptr(ty) && matches!(self.itself(ty), Some(Tk::App(..) | Tk::Struct(_))) {
-            match self.tail_type(ty) {
-                t::UNIT => break,
-                end => ty = end,
-            }
-        }
-        ty
-    }
-    /// The first parameter or projection that a value of type `ty` has within.
-    fn open_part(&self, ty: Ty) -> Option<Ty> {
-        if self.is_open(ty) {
-            return Some(ty);
-        }
-        if is_ptr(ty) || !self.hasj(ty) {
-            return None;
-        }
-        match self.tys[ty] {
-            Tk::Array(of, _) => self.open_part(of),
-            Tk::Tuple(..) => self.tuple_of(ty).iter().find_map(|x| self.open_part(*x)),
-            Tk::App(..) => self.parts(ty, |_| true).iter().find_map(|x| self.open_part(x.2)),
-            _ => None,
-        }
-    }
     /// What is in a union is never dropped or looked at.
     pub fn is_union(&self, t: Ty) -> bool {
         self.adt(t).is_some_and(|a| a.repr & attr::UNION != 0)
@@ -527,37 +472,6 @@ impl G {
     #[inline]
     pub fn packed_to(&self, t: Ty) -> u8 {
         self.adt(t).map_or(u8::MAX, |a| self.field_align(u8::MAX, a.repr))
-    }
-    /// log2 of the alignment of type `t`, if that is the same whatever its parameters are.
-    #[cold]
-    pub fn needs_lg(&self, t: Ty, depth: u32) -> Option<u32> {
-        if t.is_local() || depth > 30 {
-            return None;
-        }
-        if mods(t) != 0 {
-            return Some(self.pw.ilog2());
-        }
-        if !self.hasp(t) {
-            return Some(self.layout(t).lg as u32);
-        }
-        match self.tys[t] {
-            Tk::Array(e, _) => self.needs_lg(e, depth + 1),
-            Tk::Tuple(a) => self
-                .list(a)
-                .iter()
-                .try_fold(0, |l, part| Some(l.max(self.needs_lg(*part, depth + 1)?))),
-            Tk::App(a, ..) if self.is_lang(a, La::PHANTOM) => Some(0),
-            Tk::App(a, ..) if self.adts[a].repr & crate::attr::UNION == 0 && !self.adts[a].is_enum() => {
-                let r = self.adts[a].repr;
-                if r & (crate::attr::ALIGNED | crate::attr::PACKED) != 0 {
-                    return None;
-                }
-                self.all_fields(t)
-                    .iter()
-                    .try_fold(0, |l, x| Some(l.max(self.needs_lg(x.2, depth + 1)?)))
-            }
-            _ => None,
-        }
     }
     /// The layouts of these types are not known while bodies are read, as they are made of `impl Trait` of aliases.
     #[cold]
@@ -1267,19 +1181,6 @@ impl G {
             && self.adts[a].np == 0
             && vs().all(|v| v.nfields == 0)
             && (vs().len() > 1 || self.adts[a].repr & attr::C != 0 || self.adts[a].repr >> 8 != 0)
-    }
-    /// What a constructor of `a` needs, if constants are evaluated before all fields and discriminants are known.
-    #[cold]
-    pub fn early(&self, a: AdtId) {
-        crate::fields::need(self, a);
-        let x = self.adts[a];
-        if x.np != 0 {
-            if x.is_enum() {
-                self.discs(a);
-            }
-        } else if !self.is_cenum(x.ty) {
-            self.layout(x.ty);
-        }
     }
     /// Makes sure that all discriminants of an enum are known.
     pub fn discs(&self, a: AdtId) {

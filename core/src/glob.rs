@@ -512,10 +512,6 @@ pub const ODD: u8 = 4;
 /// In `G::patsym`: a name of our core that leads to types that need drop.
 pub const DROPS: u8 = 128;
 impl Func {
-    /// How many parameters it has behind the first `skip`. One whose signature is wrong has none, not even a `self`.
-    pub fn params_behind(&self, skip: u32) -> u32 {
-        self.params.len().saturating_sub(skip)
-    }
     /// Is it in no impl for a type, but free or in a trait?
     pub fn has_no_type(&self) -> bool {
         self.self_ty == Ty::NONE
@@ -914,8 +910,6 @@ impl Holds {
     pub const CELL: Holds = Holds(1);
     /// Something that needs drop.
     pub const DROP: Holds = Holds(2);
-    /// What is not known yet may hold both.
-    pub const ANYTHING: Holds = Holds(3);
     pub fn bits(self) -> u8 {
         self.0
     }
@@ -1134,7 +1128,7 @@ pub struct G {
     pub rt: bool,
 
     /// The second go over a crate with an error in a declaration.
-    pub lenient: crate::lenient::Lenient,
+    pub explaining: crate::explaining::Explaining,
 
     // ---- The text: tokens, symbols, macros.
     /// Not that of any other `G` of this process, unlike the address of `toks`: for what a thread keeps from one call

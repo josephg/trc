@@ -135,15 +135,6 @@ impl G {
             _ => self.name(name),
         }
     }
-    /// May a back end have instructions for calls of the intrinsic `f`, see `SIMDC`? All others are fns as any.
-    #[cold]
-    #[inline(never)]
-    pub fn in_vectors(&self, f: &Func) -> bool {
-        self.llvm_name(f).is_some() || {
-            let n = self.name(f.name);
-            n.starts_with("simd_") || n == "asm_"
-        }
-    }
     /// LLVM's name of a fn that `llvm` found.
     pub fn llvm_name(&self, f: &Func) -> Option<&str> {
         match f.code.get() {

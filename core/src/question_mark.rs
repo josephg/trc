@@ -3,7 +3,7 @@
 //! `try_conversion_context` (MIT or Apache-2.0). Only for errors.
 use super::*;
 use crate::around::{fn_around, own_adts};
-use crate::fail::{unless_wrong, Applicability, Edit, Labelled, Remark, Unmet};
+use crate::fail::{unless_wrong, Labelled, Remark, Unmet};
 use crate::lex::odd;
 use crate::marks::Extent;
 
@@ -94,113 +94,5 @@ impl Around<'_> {
             Around::Nothing => return None,
         };
         (g.tok(arrow) == k::ARROW).then_some(arrow + 1)
-    }
-    /// All that is before its body.
-    fn head(&self, g: &G, label: &str) -> Option<Labelled> {
-        let (tok, extent) = match *self {
-            Around::Fn(f) if f.asyn => (f.body(), Extent::Group),
-            Around::Fn(f) => (crate::attr::head_of(g, f.sig - 1), Extent::Head),
-            Around::Closure(start) => (start, Extent::Closure),
-            Around::Nothing => return None,
-        };
-        Some(Labelled { tok, extent, label: label.into() })
-    }
-}
-
-/// `f` returns nothing, but could: with that type, and a value at the end.
-fn with_result(g: &G, f: &Func) -> Remark {
-    let behind = g.behind_tree(f.sig);
-    let mut way = vec![Edit::behind(behind - 1, " -> Result<(), Box<dyn std::error::Error>>")];
-    let end = f.body() + g.tok(f.body()).payload();
-    let has_value = end != f.body() + 1 && g.tok(end - 1) != k::SEMI;
-    if !has_value {
-        way.push(Edit::before(end, format!("    Ok(())\n{}", super::exh::uncovered::indentation(g, end))));
-    }
-    Remark {
-        level: "help",
-        text: "consider adding return type".into(),
-        ways: vec![way],
-        applicability: Applicability::MaybeIncorrect,
-        ..Remark::default()
-    }
-}
-
-/// A `?` that cannot leave what it is in.
-pub(super) struct Wrong<'a> {
-    /// The type of what is before it, and that of what it should leave with a value.
-    pub value: Ty,
-    pub result: Ty,
-    /// Which of the types of core these are.
-    pub kind_of_value: Option<&'a str>,
-    pub kind_of_result: Option<&'a str>,
-    /// "a function"
-    pub context: &'a str,
-}
-
-impl Fx<'_> {
-    /// The types that `ty` is given.
-    fn arguments_of(&self, ty: Ty) -> Vec<Ty> {
-        let ty = self.sh(ty);
-        if mods(ty) != 0 || self.is_var(ty) {
-            return vec![];
-        }
-        match self.lk(ty) {
-            Lt::App(_, first) => (0..first.len()).map(|i| self.telem(first, i)).collect(),
-            _ => vec![],
-        }
-    }
-    /// `e`, that a `?` cannot leave what it is in, with its reasons.
-    #[cold]
-    pub(super) fn with_labels(
-        &self,
-        e: CompileError,
-        Wrong { value, result, kind_of_value, kind_of_result, context }: Wrong,
-    ) -> CompileError {
-        let (g, tk) = (self.g, e.tok);
-        let own = self.tn(result);
-        let args = self.arguments_of(value);
-        // What goes on with nothing in it.
-        let left = match (kind_of_value, &args[..]) {
-            (Some("Result"), [_, error]) => format!("Result<!, {}>", self.tn(*error)),
-            (Some("Option"), _) => "Option<!>".into(),
-            (Some("ControlFlow"), [value, ..]) => format!("ControlFlow<{}, !>", self.tn(*value)),
-            _ => self.tn(value),
-        };
-        let label = match (kind_of_result, kind_of_value) {
-            (Some("Result"), Some("Option")) => {
-                format!("use `.ok_or(...)?` to provide an error compatible with `{own}`")
-            }
-            (Some("Option"), Some("Result")) => {
-                format!("use `.ok()?` if you want to discard the `{left}` error information")
-            }
-            (Some(_), _) => format!("this `?` produces `{left}`, which is incompatible with `{own}`"),
-            _ => format!("cannot use the `?` operator in {context} that returns `{own}`"),
-        };
-        let mut e = e.label(label);
-        let of_head = match kind_of_result {
-            Some("Option") => "this function returns an `Option`",
-            Some("Result") => "this function returns a `Result`",
-            Some(_) => "this function returns a `ControlFlow`",
-            None => "this function should return `Result` or `Option` to accept `?`",
-        };
-        // What begins an `async` block or a `try` block is not marked.
-        let is_block = context.ends_with(" block");
-        let around = unless_wrong(|| Around::of(g, tk)).unwrap_or(Around::Nothing);
-        if let Some(head) = around.head(g, of_head).filter(|_| !is_block) {
-            e = e.beside(head.tok, head.extent, head.label);
-        }
-        if (kind_of_result, kind_of_value) == (Some("ControlFlow"), Some("ControlFlow")) {
-            let text = "unlike `Result`, there's no `From`-conversion performed for `ControlFlow`";
-            e = e.remark(Remark { level: "note", text: text.into(), ..Remark::default() });
-        }
-        // What an impl of a trait returns is not for it to say.
-        if let Around::Fn(f) = around {
-            let is_free = f.of_trait().is_none() && f.home.as_impl().is_none();
-            let has_none = g.tok(g.behind_tree(f.sig)) != k::ARROW;
-            if is_free && has_none && !f.asyn && !is_block && kind_of_value == Some("Result") {
-                e = e.remark(with_result(g, f));
-            }
-        }
-        e
     }
 }

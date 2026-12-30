@@ -150,7 +150,6 @@ impl<'g> Fx<'g> {
             self.safe = true;
             self.func1(f);
         }
-        self.settle_fat((), |s| s.func1(f));
         self.safe = false;
     }
     /// The library is made without checks for overflow, as that which comes with rustc, whatever the program is made

@@ -97,8 +97,6 @@ impl Mode {
     pub const WHOLE: Mode = Mode(1);
     /// For a `FILL`: the value is the address of one.
     pub const FROM_ADDRESS: Mode = Mode(1);
-    /// For a `DROP` before `elab`.
-    pub const OF_CALLEE: Mode = Mode(DF_ONCE);
     pub const UNALIGNED: Mode = Mode(DF_PACK);
     /// As `core/lower` has it.
     #[inline(always)]
@@ -169,14 +167,6 @@ impl Left {
             Left::IfFlag(b)
         } else {
             Left::All
-        }
-    }
-    /// How `x` and `b` say it.
-    fn bits(self) -> (u16, u32) {
-        match self {
-            Left::All => (0, crate::glob::NONE),
-            Left::IfFlag(flag) => (DF_FLAG, flag),
-            Left::Parts(at) => (DF_OPEN, at),
         }
     }
 }
@@ -277,12 +267,6 @@ impl Inst {
         debug_assert!(self.op() == op::FILL);
         self.x == Mode::FROM_ADDRESS
     }
-    /// This `DROP` drops this instead.
-    pub fn set_left(&mut self, left: Left) {
-        let kept = self.drop_bits() & !(DF_FLAG | DF_OPEN);
-        let (x, b) = left.bits();
-        (self.x, self.b) = (Mode(kept | x), b);
-    }
     /// The same `DROP`, but whatever was called: it is known that it has to be dropped.
     pub fn without_callee(&self) -> Mode {
         Mode(self.drop_bits() & !DF_ONCE)
@@ -368,11 +352,6 @@ impl Inst {
             _ => None,
         }
     }
-    /// The branch behind it takes its value.
-    pub fn for_branch(mut self) -> Inst {
-        self.set_goes(Goes::Branch);
-        self
-    }
     /// It lives in local `l` from now on.
     pub fn cross(&mut self, i: u32, l: u32, far: &mut Vec<(u32, u32)>) {
         self.set_goes(Goes::Local(l));
@@ -404,7 +383,7 @@ pub fn writer_before<'a>(before: &'a [Inst], extra: &[u32], place: Ref) -> Optio
 }
 
 pub const MEM: u8 = 1; // must live in memory (aggregate or address taken)
-pub const HELD: u8 = 4; // was read, then used after a store or call
+                       // was read, then used after a store or call
 pub const PAIR: u8 = 2; // the following local must be adjacent in memory
 pub const NAMED: u8 = 16; // in a constant: has a name, so it is gone when the constant has its value
                           // in a constant: a temporary that nothing extends. It is gone then too if it has a cell in it
@@ -498,21 +477,6 @@ pub struct Far {
     /// What was due last, the lowest first, with the number of its drop.
     pub last: Vec<(crate::fx::drops::Sch, u32)>,
 }
-impl Far {
-    #[cold]
-    fn cut(&mut self, n: u32) {
-        while self.jumps.last().is_some_and(|j| j.0 >= n) {
-            self.jumps.pop();
-        }
-        while self.drops.last().is_some_and(|d| d.2 >= n) {
-            self.drops.pop();
-        }
-        self.last.clear();
-        if self.jumps.is_empty() {
-            *self = Default::default();
-        }
-    }
-}
 /// A way out of a body or a loop: its drops are the instructions from `start` to `end`, where it jumps or returns.
 #[derive(Clone, Copy)]
 pub struct Out {
@@ -573,25 +537,12 @@ pub struct Node {
     pub up: u32,
 }
 impl Node {
-    /// It drops this.
-    pub fn set_left(&mut self, left: Left) {
-        let (x, b) = left.bits();
-        (self.x, self.b) = (x as u32, b);
-    }
-    /// A drop of what was called, see `Inst::is_of_callee`.
-    pub fn of_callee(ty: Ty, p: Ref) -> Node {
-        Node { ty, p, off: 0, x: DF_ONCE as u32, b: crate::glob::NONE, up: 0 }
-    }
     pub fn is_of_callee(&self) -> bool {
         self.x == DF_ONCE as u32
     }
     /// `x` without what says that.
     pub fn other_bits(&self) -> u32 {
         self.x & !(DF_ONCE as u32 | N_AT)
-    }
-    /// The same drop as an instruction, of the value at `p`.
-    pub fn as_drop(&self, p: Ref) -> Inst {
-        Inst { x: Mode(self.x as u16 & 255), ..Inst::new(op::DROP, self.ty, p, self.b) }
     }
     /// What is dropped of the value, if this is a drop.
     pub fn left(&self) -> Left {
@@ -722,140 +673,6 @@ pub struct Ir<'a> {
     pub cost: u32,
     pub picks: u32,
 }
-/// A list of a stored body: its own, or one in the file of an image, which is there for good.
-type List<T> = std::borrow::Cow<'static, [T]>;
-/// A finished body, which stays. The buffers in which it was built stay with the body pass,
-/// already grown, for the next one. Its instances read it with their own `ltres` and `params`, as an `Ir`.
-#[derive(Clone)]
-pub struct Stored {
-    insts: List<Inst>,
-    extra: List<u32>,
-    locals: List<Local>,
-    labels: List<Lab>,
-    loops: List<LoopRange>,
-    bigs: List<i64>,
-    params: List<u32>,
-    ltres: List<Ty>,
-    bigcross: List<(u32, u32)>,
-    gcalls: List<(CallableBits, u32, u32)>,
-    paths: List<Path>,
-    hops: List<(u32, u32)>,
-    at: List<At>,
-    due: List<(u32, u32)>,
-    nodes: List<Node>,
-    open: List<Ty>,
-    /// Most have none.
-    notes: Option<Box<Notes>>,
-    sret: u32,
-    ret: Ty,
-    ncalls: u32,
-    max_args: u32,
-    ndrops: u32,
-    unsorted: bool,
-    deadb: bool,
-    cabi: bool,
-    win: bool,
-    track: bool,
-    stop: u8,
-    def: u32,
-    lib: u8,
-    late: bool,
-    stops: bool,
-    info: u32,
-    frame: u32,
-    cost: u32,
-    picks: u32,
-}
-impl Stored {
-    /// As code generation reads it.
-    pub fn ir(&self) -> Ir<'_> {
-        Ir {
-            insts: &self.insts,
-            extra: &self.extra,
-            locals: &self.locals,
-            labels: &self.labels,
-            loops: &self.loops,
-            bigs: &self.bigs,
-            params: &self.params,
-            ltres: &self.ltres,
-            bigcross: &self.bigcross,
-            gcalls: &self.gcalls,
-            paths: &self.paths,
-            hops: &self.hops,
-            at: &self.at,
-            due: &self.due,
-            nodes: &self.nodes,
-            open: &self.open,
-            gargs: &[],
-            notes: self.notes.as_deref().unwrap_or(&NO_NOTES),
-            sret: self.sret,
-            ret: self.ret,
-            ncalls: self.ncalls,
-            max_args: self.max_args,
-            ndrops: self.ndrops,
-            unsorted: self.unsorted,
-            deadb: self.deadb,
-            cabi: self.cabi,
-            win: self.win,
-            track: self.track,
-            stop: self.stop,
-            def: self.def,
-            lib: self.lib,
-            late: self.late,
-            stops: self.stops,
-            info: self.info,
-            frame: self.frame,
-            cost: self.cost,
-            picks: self.picks,
-        }
-    }
-}
-impl Body {
-    /// A copy of what is finished here.
-    pub fn stored(&self) -> Stored {
-        fn own<T: Copy>(l: &[T]) -> List<T> {
-            l.to_vec().into()
-        }
-        Stored {
-            insts: own(&self.insts),
-            extra: own(&self.extra),
-            locals: own(&self.locals),
-            labels: own(&self.labels),
-            loops: own(&self.loops),
-            bigs: own(&self.bigs),
-            params: own(&self.params),
-            ltres: own(&self.ltres),
-            bigcross: own(&self.bigcross),
-            gcalls: own(&self.gcalls),
-            paths: own(&self.paths),
-            hops: own(&self.hops),
-            at: own(&self.at),
-            due: own(&self.due),
-            nodes: own(&self.nodes),
-            open: own(&self.open.borrow()),
-            notes: (!self.notes.lines.is_empty()).then(|| Box::new(self.notes.clone())),
-            sret: self.sret,
-            ret: self.ret,
-            ncalls: self.ncalls,
-            max_args: self.max_args,
-            ndrops: self.ndrops,
-            unsorted: self.unsorted,
-            deadb: self.deadb,
-            cabi: self.cabi,
-            win: self.win,
-            track: self.track,
-            stop: self.stop,
-            def: self.def,
-            lib: self.lib,
-            late: self.late,
-            stops: self.stops,
-            info: self.info,
-            frame: self.frame,
-            cost: self.cost,
-            picks: self.picks,
-        }
-    }
-}
 pub type Kept = Ir<'static>;
 impl Ir<'_> {
     /// What is about left of `cost` where all parameters that decide something are constants, as the orders of
@@ -918,39 +735,6 @@ impl Body {
     pub fn nochk(&self, g: &crate::glob::G) -> bool {
         use crate::pre::*;
         self.lib & NOCHK != 0 || g.opt.has(crate::opt::WRAP) && self.lib & CHECKED == 0
-    }
-    /// Drops what comes from `n` on. Locals made there stay in the list, and start behind those that are made from now
-    /// on; loops stay as empty ones, for the locals that name them.
-    pub fn cut(&mut self, n: u32) {
-        self.insts.truncate(n as usize);
-        while self.at.last().is_some_and(|a| a.i >= n) {
-            self.at.pop();
-        }
-        while self.due.last().is_some_and(|d| d.0 >= n) {
-            self.due.pop();
-        }
-        while self.outs.last().is_some_and(|o| o.end >= n) {
-            self.outs.pop();
-        }
-        if !self.far.jumps.is_empty() {
-            self.far.cut(n);
-        }
-        while self.notes.lines.last().is_some_and(|l| l.i >= n) {
-            self.notes.lines.pop();
-        }
-        while self.arrs.last().is_some_and(|x| x.b > n) {
-            self.arrs.pop();
-        }
-        if self.locals.last().is_some_and(|l| l.start > n) {
-            self.unsorted = true;
-        }
-        for l in self.loops.iter_mut().rev() {
-            if l.start >= n && l.start != 0 {
-                *l = LoopRange { start: 0, end: 0, calls: 0 };
-            } else if l.start != 0 {
-                break;
-            }
-        }
     }
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new
     /// `ltres`, one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
@@ -1789,19 +1573,6 @@ pub fn unfolded(o: Op, a: i64, b: i64, k: u8, ty: &str) -> String {
     let is_negated = o == op::NEG || o == op::SUB && signed && a == 0 && b < 0;
     failure(o, b == 0, is_negated, (value(a), value(b)), b)
 }
-/// The same for operands of 128 bits.
-#[cold]
-pub fn unfolded128(o: Op, a: u128, b: u128, signed: bool) -> String {
-    let value = |v: u128| match (signed, v) {
-        (true, v) if v as i128 == i128::MAX => "`i128::MAX`".into(),
-        (true, v) if v as i128 == i128::MIN => "`i128::MIN`".into(),
-        (true, v) => format!("`{}_i128`", v as i128),
-        (false, u128::MAX) => "`u128::MAX`".into(),
-        (false, v) => format!("`{v}_u128`"),
-    };
-    let is_negated = o == op::SUB && signed && a == 0 && (b as i128) < 0;
-    failure(o, b == 0, is_negated, (value(a), value(b)), b as i64)
-}
 /// Why operation `o` of `x` and `y` fails. `by_zero`: `y` is 0. `shift`: how far is shifted, if it is.
 #[cold]
 fn failure(o: Op, by_zero: bool, is_negated: bool, (x, y): (String, String), shift: i64) -> String {
@@ -1892,27 +1663,14 @@ mod tests {
             late: true,
             ..Body::default()
         };
-        b.open.get_mut().push(Ty::at(9));
         b.hops.push((1, 2));
         b
     }
     #[test]
-    fn a_stored_body_is_what_was_built() {
-        let mut b = a_body();
-        let stored = b.stored();
-        // The buffers go on to the next body.
-        b.clear();
-        let k = stored.ir();
-        assert_eq!(
-            (k.bigs, k.params, k.open, k.hops),
-            (&[1 << 40, 7][..], &[3, 4][..], &[Ty::at(9)][..], &[(1, 2)][..])
-        );
-        assert_eq!((k.sret, k.stop, k.late, k.insts.len(), k.notes.lines.len()), (5, 2, true, 0, 0));
-    }
-    #[test]
     fn it_lies_in_an_image_as_it_is() {
         let (mut out, mut told) = (vec![], vec![]);
-        let at = a_body().stored().ir().pack(&mut out, &mut told, 0) as usize;
+        let (body, open) = (a_body(), [Ty::at(9)]);
+        let at = Ir { open: &open, ..body.ir() }.pack(&mut out, &mut told, 0) as usize;
         let k = Ir::unpack(&out.leak()[at..], None);
         assert_eq!(
             (k.bigs, k.params, k.open, k.hops),
@@ -1935,6 +1693,7 @@ const _: () = {
         (left::OF_CALLEE, DF_ONCE),
         (left::IF_FLAG, DF_FLAG),
         (left::PARTS, DF_OPEN),
+        (left::UNALIGNED, DF_PACK),
     ];
     let bytes = [
         (local::MEMORY, MEM),
@@ -1953,6 +1712,7 @@ const _: () = {
         (param::HIGH, PM_HI << 30),
         (param::BY_INSTANCE, PM_PTR << 30),
         (OtherNode::FROM, N_FROM),
+        (OtherNode::REST, N_REST),
         (OtherNode::TO, N_TO),
         (told::OPERATOR, pn::OP),
         (told::ADD, pn::ADD),

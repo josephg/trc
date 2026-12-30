@@ -1102,7 +1102,10 @@ impl<W: Door> Check<'_, '_, W> {
                 return Val { ty: of, is: Is::Place(pl), ..val };
             }
             let fact = self.fact_adjust(val.fact, crate::facts::Adjust::Ref);
-            self.end_label();
+            // Where the index left nothing behind, as a variable does, the borrow stands in its place already.
+            if self.position() != at {
+                self.end_label();
+            }
             let from = self.position();
             let Is::Place(pl) = val.is else {
                 unreachable!("`index` made it one")

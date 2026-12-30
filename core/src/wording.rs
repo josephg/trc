@@ -321,27 +321,6 @@ pub fn private(g: &G, m: ModId, sym: u32, x: Def, tok: u32) -> CompileError {
     CompileError::new(tok, format!("{}{import} `{}` is private", kind_of_def(g, x), g.name(sym))).with_code(603)
 }
 
-/// Where token `at` is, for "cannot call non-const function `f` in constants".
-#[cold]
-pub fn const_context(g: &G, at: u32, in_fn: bool) -> &'static str {
-    let around = g.own_consts().map(|i| &g.consts[i]).filter(|c| {
-        let mut end = c.tok;
-        while !matches!(g.tok(end).kind(), k::SEMI | k::EOF) {
-            end += if matches!(g.tok(end).kind(), k::LP | k::LB | k::LC) {
-                g.tok(end).payload()
-            } else {
-                0
-            } + 1;
-        }
-        c.tok != 0 && (c.tok..end).contains(&at)
-    });
-    match around.max_by_key(|c| c.tok) {
-        Some(c) if c.kind.is_static() => "statics",
-        None if in_fn => "constant functions",
-        _ => "constants",
-    }
-}
-
 /// The error of an item, `kind` and `name`, with `given` arguments: "struct takes 1 generic argument but 2 generic
 /// arguments were supplied". `takes`: how many it needs, and how many it may have. `what`: generic or lifetime.
 #[cold]

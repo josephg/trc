@@ -33,6 +33,7 @@ cd "$root"
 git merge --quiet --ff-only "$merge"
 git push origin main
 echo "landed: $(git log -1 --format='%h %s')"
+python3 tools/scoreboard.py "$merge" || echo "land.sh: it has landed, but the scoreboard is not measured: tools/scoreboard.py $merge"
 }
 
 land "$@"; exit

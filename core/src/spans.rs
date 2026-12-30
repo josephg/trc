@@ -326,18 +326,6 @@ pub fn path_start(g: &G, mut q: u32) -> u32 {
     }
 }
 
-/// The closure that ends before the cursor `p`, behind a `}`, may be the last expression of a block that ends there.
-#[cold]
-pub fn closure_end(g: &G, p: u32) -> u32 {
-    let head = head_words(g, open_of(g, p - 1));
-    let own_body = matches!(head.first(), Some(&k::OR | &k::OROR)) || head.contains(&k::ARROW);
-    if own_body {
-        p
-    } else {
-        p - 1
-    }
-}
-
 /// Is `q` a name in a `use`?
 pub fn in_use(g: &G, mut q: u32) -> bool {
     loop {
@@ -448,20 +436,6 @@ pub fn left_operand(g: &G, sign: u32) -> u32 {
 pub fn sign_before(g: &G, last: u32) -> Option<u32> {
     let start = operand_start(g, last + 1);
     matches!(g.tok(start).kind(), k::BANG | k::MINUS).then_some(start + 1)
-}
-
-/// The value that the block at `q` ends with, and so on within that. `q` if there is no block, or it has no value.
-#[cold]
-pub fn innermost_tail(g: &G, q: u32) -> u32 {
-    let open = q + (g.tok(q) == kw(s::UNSAFE)) as u32;
-    if g.tok(open).kind() != k::LC {
-        return q;
-    }
-    let close = open + g.tok(open).payload();
-    if matches!(g.tok(close - 1).kind(), k::SEMI | k::LC) {
-        return q;
-    }
-    innermost_tail(g, crate::attr::expr_start(g, close, false))
 }
 
 /// The start of the binary operation, or the index, that has token `q` in its right operand or right behind that.
@@ -1207,23 +1181,6 @@ pub fn item_around(g: &G, mut q: u32) -> Option<u32> {
     None
 }
 
-/// The pattern of the `let` without a type whose value has token `q`.
-#[cold]
-pub fn untyped_let(g: &G, q: u32) -> Option<u32> {
-    let mut p = if g.tok(q).kind() == k::SEMI { q - 1 } else { q };
-    let mut assigned = false;
-    loop {
-        match g.tok(p).kind() {
-            k::SEMI | k::LC | k::EOF => return None,
-            k::RP | k::RB | k::RC | k::NTC => p = open_of(g, p),
-            k::EQ => assigned = true,
-            k::COLON if assigned => return None,
-            k::KW if g.tok(p) == kw(s::LET) => return assigned.then_some(p + 1),
-            _ => {}
-        }
-        p = p.checked_sub(1)?;
-    }
-}
 /// Is `q` between the `impl` and the `{` of an impl?
 #[cold]
 pub fn in_head_of_impl(g: &G, q: u32) -> bool {

@@ -31,17 +31,6 @@ impl Crowds {
             names: OnceLock::new(),
         }
     }
-    /// The next crate begins with what this one had sorted.
-    pub fn go_on(&mut self, old: &Crowds, _: usize) {
-        self.old_items = match (old.items.get(), old.names.get()) {
-            (Some(l), Some(n)) => Some((l.clone(), n.clone(), l.seen.0, l.seen.1)),
-            _ => old.old_items.clone(),
-        };
-        self.old_impls = match old.impls.get() {
-            Some(l) => Some((l.clone(), l.seen.1)),
-            None => old.old_impls.clone(),
-        };
-    }
 }
 /// Sorted lists, each at least twice as long as the next: adding to them costs little, and there are few.
 #[derive(Clone)]
@@ -73,30 +62,6 @@ fn between<K: Ord + Copy>(l: &Layers<K>, a: K, b: K) -> impl Iterator<Item = &(K
         .flat_map(move |l| l[l.partition_point(|x| x.0 < a)..].iter().take_while(move |x| x.0 < b))
 }
 
-/// Items of traits that have one name, each with its trait: those from `next` on in the list of `G::tsym`, or `some`.
-pub struct Named {
-    next: u32,
-    some: Option<Vec<(TraitId, Def)>>,
-    /// Without those that `inner_last` has put last.
-    outer: bool,
-}
-impl Named {
-    #[inline]
-    pub fn next(&mut self, g: &G) -> Option<(TraitId, Def)> {
-        if let Some(l) = &mut self.some {
-            return l.pop();
-        }
-        if self.next == 0 {
-            return None;
-        }
-        let it = &g.titems[self.next as usize - 1];
-        if self.outer && it.n == 0 {
-            return None;
-        }
-        self.next = g.next_item(self.next);
-        Some((it.tr, it.def))
-    }
-}
 /// Impls of one trait for one kind of type, as `Named`.
 pub struct Impls {
     next: Option<TImplId>,
@@ -188,141 +153,6 @@ impl G {
     pub fn in_traits(&self, name: u32) -> bool {
         let i = self.first_item(name);
         i != 0 && self.titems[i as usize - 1].n != 0
-    }
-    /// Do many traits have an item `name`?
-    #[inline]
-    pub fn crowded(&self, name: u32) -> bool {
-        let i = self.first_item(name);
-        i != 0 && self.titems[i as usize - 1].n > self.crowds.limits.0
-    }
-    /// All items of traits that are called `name`.
-    #[inline]
-    pub fn named(&self, name: u32) -> Named {
-        Named { next: self.first_item(name), some: None, outer: false }
-    }
-    /// Those that a program can name.
-    #[inline]
-    pub fn named_outside(&self, name: u32) -> Named {
-        Named { outer: true, ..self.named(name) }
-    }
-    /// Those of them that a type of kind `h` may have by an impl, or by one of the bounds `env`, each once. Of
-    /// associated types some may be missing.
-    pub fn named_for<'a>(&self, name: u32, h: u32, env: impl Iterator<Item = &'a Bound>) -> Named {
-        let all = self.crowds.items.get_or_init(|| self.sort_items());
-        let mut l: Vec<_> = [h, ANY]
-            .iter()
-            .flat_map(|h| between(all, (name, *h), (name, *h + 1)))
-            .map(|x| {
-                let it = self.titems[x.1 as usize];
-                (it.tr, it.def)
-            })
-            .collect();
-        l.extend(
-            env.filter(|b| b.tr.is_trait())
-                .map(|b| b.tr.expect_trait())
-                .map(|tr| (tr, self.names.get(Owner::of_trait(tr), name).val))
-                .filter(|x| x.1.is_some()),
-        );
-        l.sort_unstable();
-        l.dedup();
-        Named { next: 0, some: Some(l), outer: false }
-    }
-    fn sort_items(&self) -> Layers<(u32, u32)> {
-        let seen = (self.titems.len(), self.timpls.len());
-        let name_of = |it: &TItem| match dk(it.def) {
-            d::FN => self.fns[FnId::of(it.def)].name,
-            d::CONST => self.consts[ConstId::of(it.def)].name,
-            _ => self.atys[ATyId::of(it.def)].name,
-        };
-        if let Some((old, names, n, impls)) = &self.crowds.old_items {
-            let new = self.titems.slice(*n, seen.0 - *n);
-            if new.iter().all(|it| !self.crowded(name_of(it)) || names.contains(&name_of(it))) {
-                let mut out = vec![];
-                // The items of a trait lie together, but what counts is that they are few.
-                for (i, it) in new.iter().enumerate() {
-                    let t = &self.traits[it.tr];
-                    if (it.tr < NBT || t.auto || t.lang.is_some()) && names.contains(&name_of(it)) {
-                        out.push(((name_of(it), ANY), (*n + i) as u32));
-                    }
-                }
-                let mut own: std::collections::HashMap<TraitId, Vec<(u32, u32)>> = Default::default();
-                for (i, it) in new.iter().enumerate().filter(|x| names.contains(&name_of(x.1))) {
-                    own.entry(it.tr).or_default().push((name_of(it), (*n + i) as u32));
-                }
-                let first_new = new.iter().map(|it| it.tr).min();
-                for im in self
-                    .timpls
-                    .slice(TImplId::new(*impls), seen.1 - *impls)
-                    .iter()
-                    .filter(|im| !im.shown)
-                {
-                    let kind = self.crowd_key(self.trargs(im.tr, &im.args)[0]);
-                    if first_new.is_none_or(|first| im.tr < first) {
-                        // A trait from below: what it has is found under its names.
-                        let t = &self.traits[im.tr];
-                        let fns = (t.f0.run(t.nf)).map(|f| self.fns[f].name);
-                        for name in fns.chain(t.c0.run(t.nc).map(|c| self.consts[c].name)) {
-                            if !names.contains(&name) {
-                                continue;
-                            }
-                            let mut i = self.tsym.row(name as usize).get();
-                            while i != 0 {
-                                let it = self.titems[i as usize - 1];
-                                if it.tr == im.tr {
-                                    out.push(((name, kind), i - 1));
-                                }
-                                i = self.item_links.row((i - 1) as usize).get();
-                            }
-                        }
-                    }
-                    for (name, i) in own.get(&im.tr).into_iter().flatten() {
-                        out.push(((*name, kind), *i));
-                    }
-                }
-                out.sort_unstable();
-                out.dedup();
-                let _ = self.crowds.names.set(names.clone());
-                return old.clone().add(out, seen);
-            }
-        }
-        // Per trait its items with such names.
-        let mut own = vec![];
-        let mut out = vec![];
-        let mut names = HashSet::new();
-        for (i, it) in self.all(&self.titems).map(|i| (i, &self.titems[i])) {
-            let name = match dk(it.def) {
-                d::FN => self.fns[FnId::of(it.def)].name,
-                d::CONST => self.consts[ConstId::of(it.def)].name,
-                _ => self.atys[ATyId::of(it.def)].name,
-            };
-            // The first one of a list leads to the others.
-            if !self.crowded(name) || self.tsym.row(name as usize).get() != i as u32 + 1 {
-                continue;
-            }
-            names.insert(name);
-            let mut i = i as u32 + 1;
-            while i != 0 {
-                let it = self.titems[i as usize - 1];
-                own.push((it.tr, (name, i - 1)));
-                // What the compiler knows may hold without an impl.
-                let t = &self.traits[it.tr];
-                if it.tr < NBT || t.auto || t.lang.is_some() {
-                    out.push(((name, ANY), i - 1));
-                }
-                i = self.item_links.row((i - 1) as usize).get();
-            }
-        }
-        own.sort_unstable();
-        for im in self.all(&self.timpls).map(|i| &self.timpls[i]).filter(|im| !im.shown) {
-            let from = own.partition_point(|x| x.0 < im.tr);
-            for (_, (name, i)) in own[from..].iter().take_while(|x| x.0 == im.tr) {
-                out.push(((*name, self.crowd_key(self.trargs(im.tr, &im.args)[0])), *i));
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-        let _ = self.crowds.names.set(names);
-        Layers::new(out, seen)
     }
     /// Puts impl `id` in the list of those of trait `tr` for the kind of type `head` (with `HEAD`). In serial code.
     /// Under the same name as a type is how many there are.

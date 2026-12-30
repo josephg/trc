@@ -145,17 +145,13 @@ impl W<'_> {
     }
     fn declare(&mut self, sym: u32, q: u32) {
         if sym == s::UNDERSCORE {
-            wrong(self.g, q, RESERVED);
+            wrong(q, RESERVED);
         }
         if sym == s::STATIC {
-            wrong(self.g, q, format!("invalid lifetime parameter name: `'{}`", self.g.name(sym)));
+            wrong(q, format!("invalid lifetime parameter name: `'{}`", self.g.name(sym)));
         }
         if self.names.contains(&sym) {
-            wrong(
-                self.g,
-                q,
-                format!("lifetime name `'{}` shadows a lifetime name that is already in scope", self.g.name(sym)),
-            );
+            wrong(q, format!("lifetime name `'{}` shadows a lifetime name that is already in scope", self.g.name(sym)));
         }
         self.names.push(sym);
     }
@@ -275,7 +271,7 @@ impl W<'_> {
         if let Some(c) = self.takes(q) {
             if c != n {
                 let of = self.meant(q).map_or("item", |x| crate::wording::kind_of_def(self.g, x));
-                self.g.fault(wrong_count(q, of, "", "lifetime", (c, c), n));
+                wrong_count(q, of, "", "lifetime", (c, c), n).raise();
             }
         }
     }
@@ -284,12 +280,12 @@ impl W<'_> {
             M::Any => {}
             M::Head => {
                 if path != 0 {
-                    wrong(self.g, q, "implicit elided lifetime not allowed here");
+                    wrong(q, "implicit elided lifetime not allowed here");
                 }
             }
-            M::Bound => wrong(self.g, q, unnamed(self.g, q)),
+            M::Bound => wrong(q, unnamed(self.g, q)),
             M::Fail => self.left.extend((0..path.max(1)).map(|_| q)),
-            M::Count if path != 0 && self.asyn => wrong(self.g, q, "implicit elided lifetime not allowed here"),
+            M::Count if path != 0 && self.asyn => wrong(q, "implicit elided lifetime not allowed here"),
             M::Count => {
                 for _ in 0..path.max(1) {
                     self.fresh += 1;
@@ -405,7 +401,7 @@ impl W<'_> {
         let left = std::mem::replace(&mut self.left, around);
         if let Some(first) = left.first() {
             let many = if left.len() > 1 { "s" } else { "" };
-            wrong(self.g, *first, format!("{MISSING}{many}"));
+            wrong(*first, format!("{MISSING}{many}"));
         }
     }
     /// `(..) -> T` of a type, with the cursor at `(`. Returns its end.
@@ -462,7 +458,7 @@ impl W<'_> {
                 Some(at) if self.t(at) == kw(s::DYN) => "`dyn` type",
                 _ => "outer `impl Trait`",
             };
-            wrong(self.g, q, &format!("`impl Trait` cannot capture higher-ranked lifetime from {outer}"));
+            wrong(q, &format!("`impl Trait` cannot capture higher-ranked lifetime from {outer}"));
         }
     }
     /// The lifetime at `q` in a `use<..>` has to be a parameter, or with `'_` the only one that it can be.
@@ -470,9 +466,7 @@ impl W<'_> {
     fn captured(&mut self, q: u32, m: M) {
         match self.t(q).payload() {
             s::UNDERSCORE => self.left(q, m, 0),
-            s::STATIC => {
-                wrong(self.g, q, "expected lifetime parameter in `use<...>` precise captures list, found `'static`")
-            }
+            s::STATIC => wrong(q, "expected lifetime parameter in `use<...>` precise captures list, found `'static`"),
             n if !self.lax && !self.names.contains(&n) => undeclared(self.g, q),
             _ => {}
         }
@@ -558,7 +552,7 @@ impl W<'_> {
                                         && self.t(i + 1) == k::LT
                                         && self.t(i + 2) != k::GT =>
                                 {
-                                    wrong(g, i, "nested quantification of lifetimes")
+                                    wrong(i, "nested quantification of lifetimes")
                                 }
                                 _ => {}
                             }
@@ -731,7 +725,7 @@ impl W<'_> {
             dk(x) == d::TYPE && lifes != 0 && l.len() > 1
         };
         if unclear {
-            wrong(self.g, q, "cannot deduce the lifetime bound for this trait object type from context");
+            wrong(q, "cannot deduce the lifetime bound for this trait object type from context");
         }
     }
     /// May the header of trait `tr`, or of one above it, have a lifetime as a bound?
@@ -1105,7 +1099,6 @@ impl W<'_> {
                 for q in q..self.semi(q) {
                     if let Some(p) = l.iter().find(|p| self.t(**p) == self.t(q)) {
                         wrong(
-                            g,
                             *p,
                             format!(
                                 "the lifetime parameter `'{}` is not constrained by the impl trait, self type, or \
@@ -1176,11 +1169,7 @@ impl W<'_> {
                     .collect();
                 let bare: Vec<u32> = all.iter().map(|t| if t.kind() == k::LIFE { k::LIFE } else { *t }).collect();
                 if let Some(x) = seen.iter().find(|x| x.2 == bare && x.1 != all) {
-                    wrong(
-                        self.g,
-                        x.0,
-                        "type annotations needed: another bound differs from this one only in its lifetimes",
-                    );
+                    wrong(x.0, "type annotations needed: another bound differs from this one only in its lifetimes");
                 }
                 seen.push((a, all, bare));
             }
@@ -1266,12 +1255,12 @@ impl W<'_> {
 }
 #[cold]
 fn undeclared(g: &G, q: u32) {
-    wrong(g, q, format!("use of undeclared lifetime name `'{}`", g.name(g.tok(q).payload())))
+    wrong(q, format!("use of undeclared lifetime name `'{}`", g.name(g.tok(q).payload())))
 }
 /// An error at `q` that says nothing about the lifetimes behind it.
 #[cold]
-fn wrong(g: &G, q: u32, msg: impl Into<String>) {
-    g.fault(CompileError::new(q, msg.into()))
+fn wrong(q: u32, msg: impl Into<String>) {
+    CompileError::new(q, msg.into()).raise()
 }
 
 /// The names of all types, aliases and traits that have lifetimes; `own`: of this crate alone. In a project only those
@@ -1370,7 +1359,6 @@ pub fn same_early(g: &G, tf: &Func, f: &Func) {
 fn different_early(g: &G, tf: &Func, f: &Func) {
     if early_differs(g, tf, f) {
         wrong(
-            g,
             f.sig - 1,
             format!("lifetime parameters or bounds on method `{}` do not match the trait declaration", g.name(f.name)),
         );

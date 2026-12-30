@@ -72,7 +72,8 @@ pub struct Wanted<'a> {
     pub code: &'a Code,
     /// The parameters of its item.
     pub params: &'a [ParamKind],
-    pub ret: Term,
+    /// What the body itself gives.
+    pub ret: Option<Term>,
     /// Of the body itself; closures are always called as Rust does.
     pub convention: Convention,
     pub unwinds: bool,
@@ -148,16 +149,16 @@ impl<S: Shape> Lowerer<S> {
         }
         Ok(Lowered { bodies: &mut self.bodies[..count], resting: &self.resting })
     }
-    fn function(
-        &mut self,
-        target: &mut impl Target<Shape = S>,
-        wanted: Wanted,
+    fn pass<'a, T: Target<Shape = S>>(
+        &'a mut self,
+        target: &'a mut T,
+        wanted: Wanted<'a>,
         n: usize,
         careful: bool,
-    ) -> Res<Changed> {
+    ) -> Pass<'a, T> {
         let known = self.known.get_or_insert_with(|| target.known());
         let fun = &wanted.code.fns[n];
-        let mut pass = Pass {
+        Pass {
             w: Writer::new(&mut self.bodies[n], &mut self.room, known.unit, known.floats, wanted.unwinds),
             code: wanted.code,
             fun,
@@ -187,8 +188,48 @@ impl<S: Shape> Lowerer<S> {
             t: target,
             s: &mut self.s,
             k: known,
+        }
+    }
+    /// Has `write` write a body that has no code to go by.
+    pub(crate) fn alone<T: Target<Shape = S>>(
+        &mut self,
+        target: &mut T,
+        unwinds: bool,
+        write: impl FnOnce(&mut Pass<T>) -> Res<()>,
+    ) -> Res<&mut Body<S>> {
+        let code = Code { fns: vec![FnCode::default()], ..Code::default() };
+        self.s.rows.begin(&[]);
+        if self.bodies.is_empty() {
+            self.bodies.push(Body::default());
+        }
+        if self.resting.is_empty() {
+            self.resting.resize_with(1, Default::default);
+        }
+        let wanted = Wanted {
+            code: &code,
+            params: &[],
+            ret: None,
+            convention: Convention::Rust,
+            unwinds,
+            checks_pointers: false,
+            names_constants: false,
+            keeps_dead_branches: false,
+            is_initializer: false,
+            notes_lines: false,
         };
-        let ret = fun.signature.last().copied().unwrap_or(wanted.ret);
+        write(&mut self.pass(target, wanted, 0, false))?;
+        Ok(&mut self.bodies[0])
+    }
+    fn function(
+        &mut self,
+        target: &mut impl Target<Shape = S>,
+        wanted: Wanted,
+        n: usize,
+        careful: bool,
+    ) -> Res<Changed> {
+        let fun = &wanted.code.fns[n];
+        let mut pass = self.pass(target, wanted, n, careful);
+        let ret = fun.signature.last().copied().or(wanted.ret).ok_or(Refused::NotAType)?;
         pass.run(ret, if n == 0 { wanted.is_initializer } else { fun.is_constant })?;
         let changed = pass.changed;
         self.resting[n].1 = self.s.states.flags.len() as u32;
@@ -847,6 +888,14 @@ impl<'a, T: Target> Pass<'a, T> {
         self.gives(way, id);
         Ok(())
     }
+    /// A word of a pointer as one of a number of 128 bits.
+    fn as_long(&mut self, word: Ref) -> Ref {
+        if self.k.pointer_bits == 64 || self.w.known(word).is_some() {
+            word
+        } else {
+            self.w.one(Out::CAST, self.k.ints[3], word, self.k.usize_.0)
+        }
+    }
     /// An operator on two scalars, or on what has no content.
     pub fn operate(&mut self, op: Out, left: Value, right: Value) -> Res<Way> {
         let id = left.row()?;
@@ -861,6 +910,7 @@ impl<'a, T: Target> Pass<'a, T> {
         }
         // By address, then by what comes with it.
         if let (Way::Two(at, tail), Way::Two(other, other_tail)) = (left.way, right.way) {
+            let [tail, at, other_tail, other] = [tail, at, other_tail, other].map(|r| self.as_long(r));
             return Ok(Way::One(self.compare(op, (tail, at), (other_tail, other), false)));
         }
         let (left, right) = (self.one(left)?, self.one(right)?);
@@ -1028,6 +1078,16 @@ impl<'a, T: Target> Pass<'a, T> {
         let (room, before) = room.map_or_else(|| self.room(to), Ok)?;
         self.w.store(self.k.usize_, room, before + offset, at);
         self.w.store(self.k.usize_, room, before + offset + self.k.word_size(), more);
+        if let Way::Memory(at, offset) = value.way {
+            // The allocator goes along.
+            let from = Place { spot: Spot::At(at, offset), row: from };
+            let (old, new) = (self.field(from, 0, 1)?, Place { spot: Spot::At(room, before), row: to });
+            let new = self.field(new, 0, 1)?;
+            if self.s.rows.row(old.row).class != Class::Unit {
+                let allocator = self.read(old);
+                self.write(new, allocator)?;
+            }
+        }
         Ok(Way::Memory(room, before))
     }
     /// A struct of which one field loses its size. The others go over as they are.

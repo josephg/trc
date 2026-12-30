@@ -131,8 +131,7 @@ fn of_constant(asked: Asked) -> KInstId {
         cycle(g, c);
     }
     let Some(body) = g.kbodies.row(c).get() else {
-        // One of a trait whose impl lacks it, which has been told: this only follows from that.
-        fail(k.tok, format!("no value for a constant of `{}`", crate::lenient::WRONG));
+        fail(k.tok, "no value for a constant");
     };
     let mut own = Own::default();
     let ir = body.instance(g, args, &mut own);

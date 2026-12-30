@@ -19,6 +19,7 @@ No text of a crate is kept in the repository. Crates that the registry, $CARGO_H
 import collections, glob, json, os, re, resource, shutil, subprocess, sys, tempfile, tomllib
 from concurrent.futures import ThreadPoolExecutor
 import rustversion  # rustc of the version that we follow
+import scores
 os.environ.pop('RUSTC_BOOTSTRAP', None) # build scripts look at it
 os.environ.setdefault('DERUST_STRICT', '1')  # a crash that is caught is a crash
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
@@ -151,6 +152,8 @@ def compare_warnings(cc, crates, tmp, jobs, verbose):
 TREES = os.path.join(ROOT, 'tests/realtrees.txt')
 # rustc does not build these on our Linux machine either: the first needs libclang, the other macOS.
 ONLY_ON_MAC = {'clang-sys', 'system-configuration'}
+# Nor these two of the other list, as they are for macOS alone.
+ALONE_ON_MAC = {'mach2', 'opener'}
 WRAP = '''#!/bin/bash
 case " $* " in *" -vV "*) exec rustc "$@";; esac
 exec "$DERUST" $REAL "$@"
@@ -205,6 +208,7 @@ def trees(cc, tmp, jobs, verbose, new, update, names, most):
     for x, ok in good.items():
         if ok != (old[x] == 'ok'): print(('better: ' if ok else 'WORSE: ') + x[0])
     if absent: print('NOT RUN: cargo cannot have them here: ' + ', '.join(f'{x} ({why})' for x, why in absent))
+    if not names and most == 6 and REAL == ['--std', 'real'] and sys.platform == 'linux': scores.tell(cc, 'trees', sum(good.values()), sum(x[0] not in ONLY_ON_MAC for x in old))
     seen = {x for x in seen if not x.startswith('zz-root ')}
     print(f'trees of real crates: {sum(good.values())} of {len(good)} build; {len(seen) - len(bad)} of the {len(seen)} crates that cargo came to')
     if update: open(TREES, 'w').write('# Real crates that need others, as cargo builds them, and whether it does with derust: see tools/realcrates.py --trees.\n' + ''.join(f'{n} {v} {("ok" if good[n, v] else "no") if (n, v) in good else s}\n' for (n, v), s in sorted(old.items())))
@@ -310,6 +314,7 @@ def main():
         lints = wrong_lints(cc, ['-'.join(x) for x in l if x in res and res[x] is None], tmp, jobs)
     finally: shutil.rmtree(tmp)
     ok = sum(e is None for e in res.values())
+    if not names and REAL == ['--std', 'real'] and sys.platform == 'linux': scores.tell(cc, 'crates', ok, sum(x[0] not in ALONE_ON_MAC for x in old))
     kinds = collections.Counter(re.sub(r'`[^`]*`', '`_`', e[0]) for e in res.values() if e)
     if verbose:
         for x, e in res.items():

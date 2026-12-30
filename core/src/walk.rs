@@ -126,7 +126,7 @@ pub fn walk_again(g: &G, p: u32, args: WalkArgs, makers: Vec<u32>) -> Vec<Chunk>
         if args.begins == Begins::Crate {
             g.mac.top.store(p, Relaxed);
         }
-        let (start, attributes) = g.with_attributes(p, || inner(g, p));
+        let (start, attributes) = inner(g, p);
         c.p = start;
         if attributes.cut_out() {
             let end = ModuleRef::START;

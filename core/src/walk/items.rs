@@ -37,38 +37,9 @@ impl Collect<'_> {
         while self.p < end {
             if self.t() == k::RC {
                 self.end_module();
-            } else if self.g.lenient.on {
-                self.item_alone();
             } else {
                 self.item();
             }
-        }
-    }
-    /// The same in a lenient go: a wrong attribute is taken away and the item is read again, any other error is that of
-    /// the item, which is left out.
-    #[cold]
-    #[inline(never)]
-    fn item_alone(&mut self) {
-        let (g, at, module) = (self.g, self.p, self.m);
-        let (pieces, before, chunk) = (self.done.len(), self.found.lengths(), self.chunk_lengths());
-        while let Err(e) = guard(|| self.item()) {
-            // What stands before a macro call is no longer at hand then.
-            if self.done.len() != pieces || self.chunk_lengths().ended != chunk.ended {
-                e.raise();
-            }
-            (self.p, self.m) = (at, module);
-            self.cut_chunk_to(chunk);
-            self.bodies.clear();
-            self.found.cut_to(before);
-            let attribute = g.attribute_around(at, e.tok);
-            g.keep(e);
-            if let Some((from, to)) = attribute {
-                g.put_away(from, to);
-                continue;
-            }
-            g.lose_item(at);
-            self.p = g.skip_item(at);
-            return;
         }
     }
     fn item(&mut self) {

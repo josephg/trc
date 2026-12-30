@@ -171,9 +171,6 @@ impl Written {
     pub fn token(self) -> Option<u32> {
         self.0.map(|tok| tok.get())
     }
-    pub fn or(self, other: Written) -> Written {
-        Written(self.0.or(other.0))
-    }
     /// The same for `CompileError::tok`.
     pub fn raised_at(self) -> u32 {
         self.token().unwrap_or_default()

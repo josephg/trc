@@ -1488,29 +1488,6 @@ impl Fx<'_> {
         })?;
         Some((ty, l.pop()?))
     }
-    /// The lifetimes of the type at `q` in this body: each that is left out has a number of its own, one that is named,
-    /// which the fn around declares, has none. The cursor stays.
-    pub(super) fn known_at(&mut self, q: u32) -> Option<Pat> {
-        let was = (self.p, self.marking, self.module, self.half, self.halfo);
-        let slots = std::mem::take(&mut self.slo);
-        let trees = std::mem::take(&mut self.trees);
-        // A constant in the type, as in `[u8; f(1)]`, is read as code: not into the body, which is done.
-        let body = std::mem::take(&mut self.b);
-        self.marking = false;
-        let im = self.cur.and_then(|f| self.g.fns[f].imp.get());
-        let laid = guard(|| {
-            let (ty, tree) = self.tree_at(q).ok_or("a type in a body not read")?;
-            self.start_record(&[], im);
-            let mut w = Laying::new(im, self.self_ty);
-            w.unsaid = UNKNOWN;
-            let mut p = Pat::default();
-            self.lay(ty, &tree, &Scope::of(vec![]), UNKNOWN, &mut w, &mut p).map(|()| p)
-        });
-        let laid = self.heard(laid);
-        (self.p, self.marking, self.module, self.half, self.halfo) = was;
-        (self.slo, self.trees, self.b) = (slots, trees, body);
-        laid.and_then(Result::ok)
-    }
 }
 fn names_of(lifes: &[Region]) -> Vec<(u32, u32)> {
     let named = lifes.iter().filter_map(|r| match r.life {

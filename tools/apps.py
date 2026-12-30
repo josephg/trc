@@ -60,6 +60,7 @@ APPS = os.path.abspath(os.environ.get("APPS", f"{ROOT}/target/apps"))
 os.environ.update(CARGO_HOME=f"{APPS}/cargo", DERUST_CACHE=f"{APPS}/std")
 import cratetests  # reads both
 import oneprocess
+import scores
 
 LIST = os.environ.get("APPS_LIST", f"{ROOT}/tests/apps.txt")  # another one: a set that whoever works on the compiler has not seen
 TABLE = f"{ROOT}/tests/apps-results.tsv"
@@ -946,11 +947,17 @@ def run(args):
         make_images(compiler)
     if args.engine:
         oneprocess.make_images(args.engine, f"{APPS}/work/engine-images")
+    if args.sample:
+        args.names = scores.APPS
     apps = [app for app in read_list() if not args.names or app.name in args.names]
     wanted = [app for app in apps if args.again or not is_done(app, args)]
     print(f"{len(wanted)} of {len(apps)} to do", flush=True)
     told = compare_all(wanted, args)
     problems = [f"{name}: {problem}" for name, problem in told.items() if problem]
+    if args.sample and not (args.O or args.unchecked):
+        # One that could not be compared, or that is out with rustc here, is not right.
+        results = [read_result(app, args) for app in apps if not told.get(app.name)]
+        scores.tell(args.compiler, "apps", sum(bool(x) and x["verdict"] == "ok" and not is_old(x, args) for x in results), len(scores.APPS))
     show_results(args)
     if len(told) < len(wanted):
         print(f"\n{len(wanted) - len(told)} are still to do: call this again")
@@ -1187,6 +1194,7 @@ def parse():
     running.add_argument("names", nargs="*")
     running.add_argument("-j", type=int, default=3)
     running.add_argument("--again", action="store_true")
+    running.add_argument("--sample", action="store_true", help="those that the scoreboard counts, tools/scores.py")
     running.add_argument("--seconds", type=float, default=float("inf"))
     for name in ("compiler", "line", "key"):
         single.add_argument(name)

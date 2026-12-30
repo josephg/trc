@@ -11,6 +11,7 @@ mod calls;
 mod constants;
 mod flow;
 mod foreign;
+mod glue;
 mod intrinsics;
 pub mod ir;
 mod lower;
@@ -26,12 +27,13 @@ mod target;
 mod wide;
 mod write;
 
+pub use glue::Glue;
 pub use ir::Body;
 pub use lower::{Lowered, Lowerer, Wanted};
 pub use rows::{Class, Form, Passing, Row, Tail, Tells, Variant};
 pub use soft::Soft;
 pub use states::number_kind;
 pub use target::{
-    Assembly, CallBy, Callee, Check, Constants, Convention, Field, ForeignAbi, FormatArg, Input, Intrinsic, Known,
-    Ordering, Overflow, Refused, Routine, Setting, Sum, Tags, Target, Unary,
+    Assembly, CallBy, Callee, Check, Constants, Convention, Ends, Field, ForeignAbi, FormatArg, Input, Intrinsic,
+    Known, LastField, Ordering, Overflow, Refused, Routine, Setting, Sum, Tags, Target, Unary, Unsized,
 };

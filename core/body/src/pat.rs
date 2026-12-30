@@ -545,6 +545,8 @@ impl<W: Door> Check<'_, '_, W> {
                         self.next();
                         self.next();
                         (field, self.read_pattern())
+                    } else if self.peek() == Kind::Ident && self.names_ctor(self.tok()) {
+                        (self.tok(), self.pat_path())
                     } else {
                         let sub = self.pat_bind();
                         let Pat::Bind { tok, .. } = self.s.pats[sub].pat else {

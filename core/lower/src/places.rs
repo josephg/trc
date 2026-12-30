@@ -17,13 +17,6 @@ pub(crate) enum Spot {
     /// Without a size: an address, and a length or table.
     Long(Ref, Ref),
 }
-/// Can a reference lead to a place?
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Lies {
-    Aligned,
-    /// Not always, as it is a part of a struct with `repr(packed)`.
-    InPacked,
-}
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Place {
     pub spot: Spot,
@@ -120,18 +113,13 @@ impl<T: Target> Pass<'_, T> {
         self.place_for(id, Access::Named)
     }
     pub fn place_for(&mut self, id: PlaceId, access: Access) -> Res<Place> {
-        Ok(self.place_lying(id, access)?.0)
-    }
-    /// The same, and how it lies there.
-    pub(crate) fn place_lying(&mut self, id: PlaceId, access: Access) -> Res<(Place, Lies)> {
-        let mut lies = Lies::Aligned;
         let named = self.code.places[id.index()];
         let n = named.local.index();
         // Most places are a variable that has begun.
         if named.len == 0
             && let Home { spot: Some(spot), row: Some(row), .. } = self.s.homes[n]
         {
-            return Ok((Place { spot, row }, lies));
+            return Ok(Place { spot, row });
         }
         let mut done = 0;
         let mut place = if self.is_own(n) {
@@ -147,11 +135,6 @@ impl<T: Target> Pass<'_, T> {
         let mut lent_by = None;
         for (n, step) in steps.iter().enumerate() {
             let is_raw = self.checks_pointers && *step == Proj::Deref && self.t.is_raw(self.s.rows.row(place.row).ty);
-            match step {
-                Proj::Deref => lies = Lies::Aligned,
-                Proj::Field { .. } if self.s.rows.row(place.row).packed => lies = Lies::InPacked,
-                Proj::Field { .. } | Proj::Index(_) | Proj::At { .. } | Proj::Sub { .. } => {}
-            }
             place = self.go(place, *step)?;
             if is_raw && let Spot::At(pointer, 0) = place.spot {
                 if steps[n + 1..].contains(&Proj::Deref) {
@@ -166,7 +149,7 @@ impl<T: Target> Pass<'_, T> {
         if let Some(pointer) = lent_by {
             self.check_pointer(pointer, place, Access::Lent)
         }
-        Ok((place, lies))
+        Ok(place)
     }
     /// What this closure drops at its end is found at its beginning: chains share the address wherever they are used.
     pub fn find_captures(&mut self) -> Res<()> {
@@ -249,12 +232,22 @@ impl<T: Target> Pass<'_, T> {
         }
     }
     /// `at`, up to a multiple of `align`.
-    fn round_up(&mut self, at: Ref, align: Ref) -> Ref {
+    pub fn round_up(&mut self, at: Ref, align: Ref) -> Ref {
         let one = self.w.number(1);
         let less = self.minus(align, one);
         let above = self.w.two(Out::WADD, self.k.usize_, at, less);
         let mask = self.w.one(Out::NOT, self.k.usize_, less, 0);
         self.w.two(Out::AND, self.k.usize_, above, mask)
+    }
+    /// The smaller of two alignments: of `a | b` the lowest bit.
+    fn at_most(&mut self, align: Ref, limit: Option<u32>) -> Ref {
+        let Some(limit) = limit else { return align };
+        let limit = self.w.number(limit.into());
+        let zero = self.w.number(0);
+        let usize_ = self.k.usize_;
+        let both = self.w.two(Out::OR, usize_, align, limit);
+        let less = self.w.two(Out::WSUB, usize_, zero, both);
+        self.w.two(Out::AND, usize_, both, less)
     }
     /// What a pointer or box leads to.
     fn behind(&mut self, place: Place) -> Res<Place> {
@@ -282,10 +275,6 @@ impl<T: Target> Pass<'_, T> {
         let of = *self.s.rows.row(place.row);
         let part = self.s.rows.field(self.t, place.row, variant, n)?;
         let row = *self.s.rows.row(part.row);
-        // Where such a field begins hangs on how much the struct is packed.
-        if of.packed && row.tail != Tail::Sized {
-            return no(Refused::Packed);
-        }
         let spot = match place.spot {
             Spot::Long(at, length) if row.tail != Tail::Sized => {
                 let at = if of.laid {
@@ -299,10 +288,12 @@ impl<T: Target> Pass<'_, T> {
                     (_, Form::Unsized) if self.t.is_object(row.ty) => {
                         // It stands behind the drop and the size.
                         let align = self.w.load(self.k.usize_, length, 2 * self.k.word_size());
+                        let align = self.at_most(align, of.packed);
                         self.round_up(at, align)
                     }
                     _ => {
                         let align = self.measured(part.row, Way::Two(at, length), false)?;
+                        let align = self.at_most(align, of.packed);
                         self.round_up(at, align)
                     }
                 };

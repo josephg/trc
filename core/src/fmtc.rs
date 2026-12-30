@@ -534,31 +534,4 @@ impl Fx<'_> {
             0
         }
     }
-    /// The call of an intrinsic that we do not have: that is an error only for a program that comes there.
-    #[cold]
-    pub(super) fn no_body(&mut self, fun: &Func, ret: Ty, base: usize) -> E {
-        let text = format!("unsupported: intrinsic `{}`", self.g.llvm_name(fun).unwrap_or(self.g.name(fun.name)));
-        // As if from the image also where such a fn is compiled anew, as with `-C opt=-all`.
-        let made = crate::inside() || self.cur.is_some_and(|f| self.g.fns[f].np == 0);
-        if !made || !self.g.in_core(self.module) {
-            self.err(text);
-        }
-        self.args.truncate(base);
-        if !self.dead {
-            let a = self.g.obj(Obj {
-                unset: vec![],
-                bytes: text.into_bytes(),
-                relocs: vec![],
-                align: 1,
-                cst: false,
-                own: None,
-                var: false,
-                val: false,
-            });
-            self.raw(op::TRAP, Mode::NONE, t::UNIT, a, 0);
-            self.tell(pn::TEXT);
-            self.dead = true;
-        }
-        E::new(ret, self.poison(ret))
-    }
 }

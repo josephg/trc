@@ -343,19 +343,4 @@ impl G {
             }
         });
     }
-    /// May fn `to`, a safe one with features, be called from `from` without `unsafe`? If that has all of them itself;
-    /// what the target has does not count. On wasm always.
-    #[cold]
-    #[inline(never)]
-    pub fn has_features(&self, to: FnId, from: Option<FnId>) -> bool {
-        if self.target.arch == Arch::Wasm32 {
-            return true;
-        }
-        let (mut l, mut have) = (vec![], vec![]);
-        self.features_of(&self.fns[to], &mut l);
-        if let Some(from) = from {
-            self.features_of(&self.fns[from], &mut have);
-        }
-        l.iter().all(|x| have.contains(x))
-    }
 }

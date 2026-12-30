@@ -864,6 +864,6 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
         // rustc shows the whole head, with `pub`.
         let is_word = g.tok(q - 1).kind() == k::KW;
         let q = if is_word { crate::attr::head_of(g, q) } else { q };
-        g.fault(CompileError::new(q, format!("the name `{}` is defined multiple times", g.name(sym))));
+        CompileError::new(q, format!("the name `{}` is defined multiple times", g.name(sym))).raise();
     }
 }

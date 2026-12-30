@@ -61,22 +61,17 @@ pub fn all(g: &G) {
         if g.consts[c].state.get() == ValueIs::Evaluating {
             continue;
         }
-        let read = g.reading(|| {
-            unless_of_std(g, || {
-                if g.consts[c].np != 0 {
-                    build(g, c);
-                } else if g.consts[c].self_ty == Ty::NONE {
-                    eval(g, c);
-                } else {
-                    eval_of_impl(g, c);
-                }
-            })
+        unless_of_std(g, || {
+            if g.consts[c].np != 0 {
+                build(g, c);
+            } else if g.consts[c].self_ty == Ty::NONE {
+                eval(g, c);
+            } else {
+                eval_of_impl(g, c);
+            }
         });
-        if read.is_none() {
-            g.lose_const(c);
-        }
     }
-    g.alone(|| settle(g));
+    settle(g);
 }
 /// Evaluates const `c` of an impl. If it fails when it runs, only what uses it fails too.
 fn eval_of_impl(g: &G, c: ConstId) {

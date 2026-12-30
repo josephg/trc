@@ -16,7 +16,6 @@ use crate::{
     glob::*,
     image, inside,
     instances::instances,
-    lenient,
     link::{self, FnPlace},
     lint, load, memory, mention, opt, opts, par, project, realstd,
     report::{report, tell, told, Errors},
@@ -78,7 +77,7 @@ impl Plan {
         // With several threads, numbers and places come by chance. Programs do not show it, but images do; and those
         // that anybody may make again must fit what stands on them. For the images of the library the tables are to be
         // small and in order, too, as every program reads them.
-        let in_order = job.lenient || job.trusted() || making || o.repro && o.lib;
+        let in_order = job.trusted() || making || o.repro && o.lib;
         Plan { making, in_order, threads, free }
     }
 }
@@ -128,9 +127,6 @@ impl Build<'_> {
     fn run<C: Gen + 'static>(mut self, len: usize, at: image::Free) -> Result<(), Stop> {
         let (g, job, o) = (self.g, self.job, self.job.o);
         let size = self.declarations(len, at)?;
-        if job.lenient {
-            return bodies_leniently::<C>(g, o, &size, self.threads);
-        }
         if job.only_lib {
             return for_others::<C>(g, job);
         }
@@ -178,9 +174,6 @@ impl Build<'_> {
         }
         r.map_err(|e| stopped(g, e))?;
         let size = Size::of(g);
-        if job.lenient {
-            g.find_broken_blocks();
-        }
         self.clock.mark("collect");
 
         let r = guard(|| signatures(g, o.lib));
@@ -345,9 +338,6 @@ fn begin_again(g: &G, o: &opts::Opts, errs: &Errors) -> Result<(), Stop> {
     if !errs.none() && superfluous(g, o, &errs.list()) || errs.none() && !o.lib && changed_by_unnamed(g, o) {
         return Err(Stop::More);
     }
-    if !errs.none() && lenient::worthwhile_for_syntax(g, &errs.list()) {
-        return Err(Stop::Lenient);
-    }
     Ok(())
 }
 
@@ -508,32 +498,14 @@ fn tell_with(g: &G, errs: &Errors, warnings: &[CompileError]) -> Result<(), Stop
     r
 }
 
-/// `e` ends the reading of the declarations. A lenient go is the last one; before it this error is not told yet.
+/// `e` ends the reading of the declarations.
 #[cold]
 fn stopped(g: &G, e: CompileError) -> Stop {
     if shared::is_full(g.win.no, 0) {
         return Stop::Room;
     }
-    if lenient::worthwhile(g, &e) {
-        return Stop::Lenient;
-    }
-    if !g.lenient.on {
-        report(g, &e);
-        return Stop::Failed;
-    }
-    g.keep(e);
-    let _ = Errors::default().tell(g);
+    report(g, &e);
     Stop::Failed
-}
-
-/// The end of a lenient go: the errors in bodies are told with those in declarations, and nothing is written.
-#[cold]
-fn bodies_leniently<C: Gen + 'static>(g: &G, o: &opts::Opts, size: &Size, threads: usize) -> Result<(), Stop> {
-    g.mend_blocks();
-    let errs = Errors::default();
-    Bodies::<C>::compile(g, o, size, threads, false, &errs).check_main(o);
-    let _ = errs.tell(g);
-    Err(Stop::Failed)
 }
 
 /// How much the crate has to read, with all its files.

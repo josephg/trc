@@ -5,7 +5,7 @@
 
 use crate::ir::{self, left, Node, Op as Out, Path, Ref, NONE};
 use crate::lower::{moved, state_of, Pass, Res};
-use crate::places::{Lies, Spot, Way};
+use crate::places::{Spot, Way};
 use crate::pointers::Access;
 use crate::rows::{Form, RowId};
 use crate::target::{no, Refused, Target};
@@ -325,24 +325,46 @@ impl<T: Target> Pass<'_, T> {
         let Some((x, b)) = self.left_of(id, state, parts)? else {
             return Ok(());
         };
-        let (place, lies) = self.place_lying(id, Access::Value)?;
+        let place = self.place_for(id, Access::Value)?;
         let row = *self.s.rows.row(place.row);
         if !row.drops {
             return Ok(());
         }
         self.due_now()?;
         match place.spot {
-            // `drop` takes a reference, and none may lead there.
-            Spot::At(at, offset) if lies == Lies::InPacked => {
-                let aligned = self.w.new_memory(row.ty);
-                self.w.copy(row.ty, aligned, 0, at, offset);
-                self.w.drop_at(row.ty, aligned, 0, x, b)
+            Spot::At(at, offset) => {
+                let packed = if self.is_in_packed(id)? { left::UNALIGNED } else { 0 };
+                self.w.drop_at(row.ty, at, offset, x | packed, b)
             }
-            Spot::At(at, offset) => self.w.drop_at(row.ty, at, offset, x, b),
             Spot::Nothing => {}
             _ => return no(Refused::NotInMemory),
         }
         self.is_moved(id)
+    }
+    /// Is it part of something packed, so that it may lie at an address that is not aligned?
+    fn is_in_packed(&mut self, id: PlaceId) -> Res<bool> {
+        let place = self.code.places[id.index()];
+        // The common case, without a look at any type.
+        if !self.way_of(place).iter().any(|step| matches!(step, Proj::Field { .. })) {
+            return Ok(false);
+        }
+        let mut row = self.row_of(self.code.locals[place.local.index()].ty)?;
+        let mut packed = false;
+        for at in place.from..place.from + place.len {
+            row = match self.code.projs[at as usize] {
+                Proj::Field { variant, field } => {
+                    packed |= self.s.rows.row(row).packed.is_some();
+                    self.s.rows.field(self.t, row, variant, field)?.row
+                }
+                Proj::Deref => {
+                    packed = false;
+                    self.s.rows.inner(self.t, row)?
+                }
+                Proj::Index(_) | Proj::At { .. } => self.s.rows.inner(self.t, row)?,
+                Proj::Sub { .. } => row,
+            };
+        }
+        Ok(packed)
     }
     /// `Op::Drop`. If the value makes room for the next one, that gets there also if the drop panics.
     pub fn drop_place(&mut self, x: Inst) -> Res<()> {

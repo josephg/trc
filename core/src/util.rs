@@ -325,34 +325,10 @@ pub struct Buckets {
     before: Vec<(u32, u32)>,
 }
 impl Buckets {
-    #[inline]
-    fn mixed(key: (u32, u32)) -> u32 {
-        key.0.wrapping_mul(0x9e37_79b1) ^ key.1.wrapping_mul(0x85eb_ca6b)
-    }
     /// The number of buckets is a power of two, at least 256.
     #[inline]
     fn bucket(&self, mixed: u32) -> usize {
         (mixed >> (32 - self.last.len().trailing_zeros())) as usize
-    }
-    /// The next entry of the list has this key.
-    pub fn push(&mut self, key: (u32, u32)) {
-        if self.before.len() >= 4 * self.last.len() {
-            self.grow();
-        }
-        let mixed = Self::mixed(key);
-        let of = self.bucket(mixed);
-        self.before.push((mixed, self.last[of]));
-        self.last[of] = self.before.len() as u32;
-    }
-    #[cold]
-    fn grow(&mut self) {
-        let n = (8 * self.last.len()).max(256);
-        self.last.clear();
-        self.last.resize(n, 0);
-        for i in 0..self.before.len() {
-            let of = self.bucket(self.before[i].0);
-            self.before[i].1 = std::mem::replace(&mut self.last[of], i as u32 + 1);
-        }
     }
     pub fn truncate(&mut self, n: usize) {
         while self.before.len() > n {
@@ -360,22 +336,6 @@ impl Buckets {
             let of = self.bucket(mixed);
             self.last[of] = before;
         }
-    }
-    /// The last entry that may have this key and for which `is_it` holds.
-    #[inline]
-    pub fn find(&self, key: (u32, u32), is_it: impl Fn(usize) -> bool) -> Option<usize> {
-        if self.last.is_empty() {
-            return None;
-        }
-        let mut next = self.last[self.bucket(Self::mixed(key))];
-        while next != 0 {
-            let i = next as usize - 1;
-            if is_it(i) {
-                return Some(i);
-            }
-            next = self.before[i].1;
-        }
-        None
     }
 }
 

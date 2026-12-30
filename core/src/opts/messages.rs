@@ -61,15 +61,6 @@ pub fn without_lint(msg: &str) -> (&str, Option<&str>) {
         None => (msg, None),
     }
 }
-/// All that is written if this is the only error.
-#[cold]
-pub fn only_error(code: Option<&str>, msg: &str, at: &str, parts: &[Part]) -> String {
-    let last: String = codes::summary_of_one(code)
-        .iter()
-        .map(|(level, text)| last_line(level, text))
-        .collect();
-    rendered("error", code, msg, at, parts) + &last
-}
 /// Are the crates of `--extern` that nothing names told by `unused`, and not as a lint: `--json=unused-externs`?
 pub static EXTERNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Cargo says itself which dependencies are not needed: it puts together what it hears of all crates of a package.
