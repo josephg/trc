@@ -203,7 +203,7 @@ impl Symbols {
 pub fn lex(text: &str, base: u32, symbols: &mut Symbols, out: &mut Vec<Tok>) -> Result<(), (u32, String)> {
     let bytes = text.as_bytes();
     let empty = symbols.intern("");
-    let word = |b: u8| b == b'_' || b.is_ascii_alphanumeric();
+    let word = |b: u8| b == b'_' || b.is_ascii_alphanumeric() || !b.is_ascii();
     let mut i = 0;
     while i < bytes.len() {
         let start = i;

@@ -174,6 +174,9 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn wanted(&mut self, want: Want) -> Option<Ty> {
         let Want::Is(ty) = want else { return None };
         let ty = self.settle_if_open(ty);
+        // The end of a closure is wanted to be what was returned before.
+        let returned = self.s.f.ret_merge.as_ref().filter(|_| self.s.f.ret == Some(ty)).and_then(|m| m.now);
+        let ty = returned.map_or(ty, |ty| self.settle_if_open(ty));
         (!self.sol.ty.is_open(ty)).then_some(ty)
     }
     pub fn any_wanted(&mut self, want: Want) -> Option<Ty> {
