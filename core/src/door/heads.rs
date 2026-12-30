@@ -17,6 +17,7 @@ enum Part {
     OfItem(ATyId),
     Params(TraitId),
     Fields(AdtId),
+    Alias(AliasId),
 }
 struct Entered;
 impl Drop for Entered {
@@ -59,6 +60,19 @@ impl Heads {
 pub(super) fn while_reading_fields<T>(a: AdtId, read: impl FnOnce() -> T) -> Option<T> {
     let _entered = enter(Part::Fields(a))?;
     Some(read())
+}
+
+/// Reads what an alias stands for. If it is an alias of itself, that is an error here and no wait without end.
+pub(super) fn while_reading_alias<T>(g: &G, a: AliasId, read: impl FnOnce() -> T) -> T {
+    let Some(_entered) = enter(Part::Alias(a)) else {
+        let x = &g.aliases[a];
+        let name = g.path_of(x.module);
+        let line = g.place(x.tok).0;
+        CompileError::new(x.tok, format!("cycle detected when expanding a type alias in `{name}`, line {line}"))
+            .with_code(391)
+            .raise()
+    };
+    read()
 }
 
 impl G {

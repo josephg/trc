@@ -396,15 +396,22 @@ impl si::Items for G {
                     self.iitems[at as usize]
                 };
                 let is_final = !im.dfl || self.iitems[(at + tr.nf + tr.nc + tr.nt) as usize] != ImplItem::DEFAULT;
-                let value = if own.is_some() {
-                    let written = im.written.get().filter(|_| !im.shown);
-                    let written = written.and_then(|id| self.value_in_impl(id, self.atys[it].name));
-                    written.or_else(|| {
-                        // Of a copy for what is behind an opaque type, or what stands for `impl Trait` in a fn.
-                        let own_lifetimes = self.own_life_count(it);
-                        let value = self.numbered(self.term(own.ty()), &kinds);
-                        Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
-                    })
+                // By the text, as this may be asked before the rows of the items are there.
+                let told = im.written.get().filter(|_| !im.shown).and_then(|id| {
+                    if self.atys[it].name == s::IMPL {
+                        self.value_of_unnamed(i, id, it)
+                    } else {
+                        self.value_in_impl(id, self.atys[it].name)
+                    }
+                });
+                let is_own = told.is_some() || own.is_some();
+                let value = if told.is_some() {
+                    told
+                } else if own.is_some() {
+                    // Of a copy for what is behind an opaque type.
+                    let own_lifetimes = self.own_life_count(it);
+                    let value = self.numbered(self.term(own.ty()), &kinds);
+                    Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
                 } else {
                     let inherited = wider.iter().find_map(|w| {
                         let w = &self.timpls[TImplId::at(w.0)];
@@ -414,9 +421,9 @@ impl si::Items for G {
                     if inherited.is_some() {
                         continue;
                     }
-                    self.default_of_assoc(it)
+                    self.default_of_assoc(it).or_else(|| self.default_of_unnamed(it))
                 };
-                l.push((ids::AssocId(it.bits()), si::AssocValue { value, is_final, is_own: own.is_some() }));
+                l.push((ids::AssocId(it.bits()), si::AssocValue { value, is_final, is_own }));
             }
             let of = ids::TraitId(im.tr.bits());
             si::Impl {

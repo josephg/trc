@@ -655,7 +655,7 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = &mut self.sol.ty;
         let mut close = |of: &mut Ty| {
             if of.is_local() {
-                *of = ty.resolve(*of)
+                *of = ty.closed(*of)
             }
             *of = ty.with_hidden(*of, hidden)
         };
@@ -777,7 +777,7 @@ impl<W: Door> Check<'_, '_, W> {
                     (TyKind::Adt(adt, _), _) if self.sol.adt(adt).is_union => Within::Union,
                     _ => Within::Plain,
                 };
-                let ty = self.sol.ty.resolve(of);
+                let ty = self.sol.ty.closed(of);
                 self.s.out.steps.push(Step { from, of: ty });
                 if step + 1 < place.len {
                     of = self.proj_ty(of, proj)
@@ -799,7 +799,7 @@ impl<W: Door> Check<'_, '_, W> {
         let at = self.s.out.tys.len() as u32;
         for i in 0..args.len {
             let ty = self.sol.ty.item(args, i);
-            let ty = self.sol.ty.resolve(ty);
+            let ty = self.sol.ty.closed(ty);
             let ty = self.sol.ty.with_hidden(ty, hidden);
             self.s.out.tys.push(ty);
         }

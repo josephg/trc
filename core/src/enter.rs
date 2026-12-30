@@ -564,6 +564,7 @@ impl Placed<'_> {
                     b0: BoundId::default(),
                     nb: 0,
                     vis: Told::new(ModId::TOP),
+                    imp: Maybe::NONE,
                     tls,
                 },
             );
@@ -639,6 +640,9 @@ impl Placed<'_> {
         for (i, x) in p.impls.iter().enumerate() {
             let module = self.module(x.module);
             for y in &p.assoc[x.items as usize..(x.items + x.n) as usize] {
+                if dk(y.item) == d::CONST {
+                    g.consts.at(ConstId::of(b.item(y.item))).imp = Some(g.base.impls.nth(b.impls + i as u32)).into();
+                }
                 if dk(y.item) == d::FN {
                     g.fns.at(FnId::of(b.item(y.item))).imp = Some(g.base.impls.nth(b.impls + i as u32)).into();
                 }

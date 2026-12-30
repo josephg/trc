@@ -1733,7 +1733,12 @@ impl<W: Door> Check<'_, '_, W> {
             let inst = self.emit_cast(to, inst);
             return self.value(to, inst);
         }
-        if !self.sol.ty.has_open(from) && !self.sol.ty.has_open(to) && !self.is_scalar(from) {
+        // `&vec as &[_]` may need calls of `deref`, which are written here.
+        let is_told = match (self.sol.ty.kind(from), self.sol.ty.kind(to)) {
+            (TyKind::Ref { .. }, TyKind::Ref { to, .. }) => !self.sol.ty.is_open(to),
+            _ => !self.sol.ty.has_open(to),
+        };
+        if !self.sol.ty.has_open(from) && is_told && !self.is_scalar(from) {
             if let Some((val, _)) = self.coerce_to(val, to, false) {
                 return Val { ty: to, ..val };
             }
