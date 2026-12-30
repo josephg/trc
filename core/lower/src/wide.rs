@@ -468,6 +468,9 @@ impl<T: Target> Pass<'_, T> {
         kind: Option<u32>,
     ) -> Res<Way> {
         let wide = self.k.wide;
+        // Beside wide numbers they take only how far to shift, and floats.
+        let is_shift = matches!(routine, Routine::ShiftLeft | Routine::ShiftRight | Routine::ShiftRightSigned);
+        let scalar = if is_shift { self.k.ints[3] } else { self.k.floats[1] };
         for arg in args {
             let r = match *arg {
                 Way::Two(low, high) => {
@@ -476,7 +479,7 @@ impl<T: Target> Pass<'_, T> {
                     self.w.store(self.k.ints[3], at, 8, high);
                     at
                 }
-                Way::One(r) => r,
+                Way::One(r) => self.typed(r, scalar),
                 _ => return no(Refused::DoesNotFit),
             };
             self.s.args.push((r, crate::ir::Ty::NONE));

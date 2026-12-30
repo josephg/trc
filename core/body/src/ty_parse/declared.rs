@@ -248,7 +248,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                 let Some(Def::ConstParam(number)) = self.ask(Space::Values, name) else {
                     return Err(Wrong::NoSuchName.into());
                 };
-                found.push(ConstParam { number, ty });
+                found.push(ConstParam { number, ty: self.sol.ty.a.terms.erase(ty) });
                 if self.eat(Kind::Eq) {
                     self.at = self.end_of_constant(Unnamed::Argument)
                 }

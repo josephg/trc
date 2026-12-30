@@ -85,6 +85,15 @@ pub fn roots(g: &G, help: Option<usize>) -> Vec<FnId> {
         Some(i) if i >= HELP.len() => &[],
         Some(i) => &HELP[i..=i],
     };
+    // Those that multiply call `__trap` themselves, by its name.
+    if matches!(help, Some(1 | 2)) {
+        let mut both = roots(g, Some(0));
+        both.extend(named(g, l));
+        return both;
+    }
+    named(g, l)
+}
+fn named(g: &G, l: &[&str]) -> Vec<FnId> {
     if l.is_empty() {
         return vec![];
     }

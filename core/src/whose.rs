@@ -1,5 +1,5 @@
 //! Which crate a token belongs to, and what holds in there: its edition and its limits.
-use crate::{glob::*, lex::*, load::X0, mac::*};
+use crate::{glob::*, load::X0, mac::*};
 use std::sync::atomic::Ordering::*;
 
 impl G {
@@ -18,42 +18,6 @@ impl G {
             return "2021";
         }
         y
-    }
-    /// The edition by which the path at `q` is read as a type. rustc takes the one of the first token, which for a
-    /// `$x:path` is the `$x` of the macro: `Option<&$x>` in a macro of 2018 may be given a trait without a `dyn`.
-    #[cold]
-    pub fn edition_of_type(&self, q: u32) -> &str {
-        match self.path_variable(q) {
-            Some(rules) => self.edition_of(rules),
-            None => self.edition_of(q),
-        }
-    }
-    /// The rules of the macro that put its variable of kind `path` at `q`.
-    fn path_variable(&self, q: u32) -> Option<u32> {
-        if q < X0 || self.ctx(q).is_some() {
-            return None;
-        }
-        let head = self.head_of(q)?;
-        let open = self.body_of(head).open;
-        if open == 0 || q <= head.0 + 2 {
-            return None;
-        }
-        // The variable is where the rule goes on behind the token in front; a bracket is not found by itself.
-        let mut dollar = self.in_body(q - 1, head)? + 1;
-        while opens(self.tok(dollar)) {
-            dollar += 1;
-        }
-        if self.tok(dollar) != odd::DOLLAR {
-            return None;
-        }
-        let name = self.tok(dollar + 1);
-        let is_path = |p: u32| {
-            self.tok(p) == odd::DOLLAR
-                && self.tok(p + 1) == name
-                && self.tok(p + 2) == k::COLON
-                && self.name(self.tok(p + 3).payload()) == "path"
-        };
-        (open..dollar).any(is_path).then_some(open)
     }
     /// Is token `q` of this crate, not of a library?
     pub fn own(&self, q: u32) -> bool {

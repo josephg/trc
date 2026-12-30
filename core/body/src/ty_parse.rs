@@ -171,6 +171,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 .a
                 .instantiate(Scheme { erased: ty.written, written: ty.written }, args);
         }
+        let has_bound = |arg: &Ty| matches!(self.sol.ty.a.terms.kind(*arg), TermKind::Bound(..));
+        if ty.written != ty.erased && args.iter().any(has_bound) {
+            // `for<'b> fn() -> Alias<'b>`: the erased form does not say where the lifetime goes.
+            let written = Scheme { erased: ty.written, written: ty.written };
+            let given = self.sol.ty.a.instantiate(written, args);
+            let given = self.sol.ty.a.terms.erase(given);
+            return self.sol.normal(given);
+        }
         let args = self.sol.ty.make_list(args);
         self.sol.inst(ty.erased, args)
     }

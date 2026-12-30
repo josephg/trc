@@ -581,7 +581,7 @@ impl<'g> Reader<'g> {
             .filter(|(_, kind)| **kind != ParamKind::Lifetime)
             .map(|(n, _)| w.make(Kind::Param(n), &[]))
             .collect();
-        let mut names_type_of_self = false;
+        let names_type_of_self;
         let has_self = {
             let mut toks = self.reader.tape().toks[params_at + 1..params_end].iter();
             let kinds = toks.by_ref().map(|tok| tok.kind);

@@ -18,6 +18,19 @@ pub struct PClo {
     pub why: [(u32, u8); 2], // why it is not `Fn`, and not `FnMut`: the first use, and how
     pub once: bool,          // it was made where only `FnOnce` is asked for: so it is no more, whatever its body does
 }
+impl PClo {
+    /// Fills in its row. The kind comes last: with it all else counts as known.
+    pub(super) fn tell(&self, g: &G) {
+        let x = &g.clos[self.id];
+        let caps = g.add_list(&self.caps);
+        x.lends.set(self.lends);
+        x.caps.set(caps);
+        x.params.set(self.params);
+        x.ret.set(self.ret);
+        x.real.set(if self.real == self.caps { caps } else { g.add_list(&self.real) });
+        x.kind.set(self.kind);
+    }
+}
 impl Fx<'_> {
     /// Publishes the closures of the fn, now that all types are known.
     #[inline(never)]
@@ -49,18 +62,14 @@ impl Fx<'_> {
             {
                 fail(c.tok, "closure/coroutine type that references itself");
             }
-            let caps0 = g.add_list(&c.caps);
             let x = &g.clos[c.id];
             if c.kind.is_block() {
                 x.inner.set(g.add_list(&c.real[x.st.peek() as usize..]));
                 x.at.set(g.states.extend(&c.at));
             }
-            x.lends.set(c.lends);
-            x.caps.set(caps0);
-            x.params.set(c.params);
-            x.ret.set(c.ret);
-            x.real.set(if c.real == c.caps { caps0 } else { g.add_list(&c.real) });
-            x.kind.set(c.kind);
+            if x.kind.peek() == CloKind::Unread || c.kind.is_block() {
+                c.tell(g)
+            }
         }
         if let Some(cur) = self
             .cur

@@ -141,68 +141,6 @@ impl G {
             _ => None,
         }
     }
-    /// `v`, or the smallest area of a struct or enum in `t`.
-    fn area(&self, t: Ty, mut v: ModId) -> ModId {
-        while let Some(a) = self.hidden(t, v) {
-            v = a.vis;
-        }
-        v
-    }
-    /// A struct or enum of this crate in the (global) type `t` that is not `pub`.
-    fn not_pub(&self, t: Ty) -> Option<&Adt> {
-        if t == Ty::NONE || t.is_local() || t.base().is_prim() {
-            return None;
-        }
-        let list = |a: List| self.list(a).iter().find_map(|t| self.not_pub(*t));
-        let adt = |a: AdtId| Some(&self.adts[a]).filter(|x| a >= self.base.adts && x.vis != ModId::TOP);
-        match self.kind(t) {
-            Tk::Struct(a) | Tk::Enum(a) => adt(a),
-            Tk::App(a, s) => adt(a).or_else(|| list(s)),
-            Tk::Tuple(s) => list(s),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.not_pub(e),
-            _ => None,
-        }
-    }
-    /// A trait of this crate that is not public and of which `t` names an associated type.
-    #[cold]
-    fn private_proj(&self, t: Ty) -> Option<&Trait> {
-        if t == Ty::NONE || t.is_local() || !self.hasj(t) {
-            return None;
-        }
-        let list = |a: List| self.list(a).iter().find_map(|t| self.private_proj(*t));
-        match self.kind(t) {
-            Tk::Proj(i, e) => {
-                let own = self.atys[i].of.peek().as_trait().filter(|tr| *tr >= self.base.traits);
-                let private = own.map(|tr| &self.traits[tr]);
-                let private = private.filter(|t| self.names.get(t.module, t.name).tvis != ModId::TOP);
-                if private.is_some() {
-                    private
-                } else {
-                    self.private_proj(e)
-                }
-            }
-            Tk::App(_, s) | Tk::Tuple(s) => list(s),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.private_proj(e),
-            _ => None,
-        }
-    }
-    /// `v`, or the smallest area of a trait that an object in `t` is of.
-    #[cold]
-    fn dyn_area(&self, t: Ty, v: ModId) -> ModId {
-        if t == Ty::NONE || t.is_local() || t.base().is_prim() {
-            return v;
-        }
-        let list = |a: List| self.list(a).iter().fold(v, |v, t| self.dyn_area(*t, v));
-        match self.kind(t) {
-            Tk::App(_, s) | Tk::Tuple(s) => list(s),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.dyn_area(e, v),
-            Tk::Dyn(..) => self.dyn_bounds(t.base()).iter().filter(|b| b.tr.is_trait()).fold(v, |v, b| {
-                let t = &self.traits[b.tr.expect_trait()];
-                self.narrower(v, self.names.get(t.module, t.name).tvis)
-            }),
-            _ => v,
-        }
-    }
     /// Looks `sym` up in module `m`. `ns` 0 = types, 1 = values. Explicit names, then globs.
     #[inline]
     pub fn lookup(&self, m: ModId, sym: u32, ns: usize) -> Def {

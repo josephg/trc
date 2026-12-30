@@ -97,6 +97,22 @@ mod __derust_m {
     fn labs(n: i32) -> i32 {
         abs(n)
     }
+    // A struct with two numbers comes back at an address, which goes first.
+    fn div(to: *mut i32, a: i32, b: i32) {
+        unsafe {
+            *to = a / b;
+            *to.add(1) = a % b;
+        }
+    }
+    fn ldiv(to: *mut i32, a: i32, b: i32) {
+        div(to, a, b)
+    }
+    fn lldiv(to: *mut i64, a: i64, b: i64) {
+        unsafe {
+            *to = a / b;
+            *to.add(1) = a % b;
+        }
+    }
     fn llabs(n: i64) -> i64 {
         if n < 0 {
             0i64.wrapping_sub(n)

@@ -108,6 +108,13 @@ impl Asked<'_, '_> {
                 once: false,
             });
         }
+        for closure in &self.fx.pclos {
+            // What the types around one are made of is asked while the body is written: `<Map<I, F> as Iterator>::Item`.
+            // What a coroutine keeps is not known by now.
+            if !closure.kind.is_block() {
+                closure.tell(g)
+            }
+        }
         Ok(())
     }
     /// What the coroutines of `code` keep, now that this is known: `flags` more bytes each.

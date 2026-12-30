@@ -324,10 +324,6 @@ impl Asks {
     pub fn as_item(self) -> Option<ATyId> {
         (self.0 & Self::OPERATOR == Self::ITEM).then_some(ATyId(self.0 & !Self::ITEM))
     }
-    #[inline(always)]
-    pub fn as_operator(self) -> Option<Op> {
-        (self.0 >= Self::OPERATOR).then(|| OpByte::from_bits(self.0 - Self::OPERATOR).get())
-    }
     /// The same as `as_trait` and `as_item` where it is known to be one.
     #[inline]
     #[track_caller]
