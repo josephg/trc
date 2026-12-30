@@ -3,9 +3,10 @@
 
     tools/simdtab_x86.py > core/src/sse.txt
 
-Needs clang. A line is a name, its operands and result, then for each variant its types, the level of features that it needs, and the bytes, where `ii` is a number.
+Needs clang. A line is a name, its operands and result, then for each variant its types, the level of features that it needs, and the bytes, where `ii` is a number and `jj` the second one; `i1`, `i2` and `i3` are the higher bytes of a long one.
+`r0` changes the byte before it: the first number, here that of a tile, is in it from its bit 3 on. `m0` is the same from bit 0 on. `r1`, `m1`, `r2`, `m2`: the second and the third number.
 Operands: v the next of xmm0, xmm1, .. (or ymm); x the next of rax, r11, rcx; i a number of 8 bits; j the same below 8; k a vector whose lanes all are that number; u one whose lanes are all the same, as v but only the first; 1, 2, 4, 8 that number; _ nothing.
-Result: v what is in xmm0; x in rax; t a pair in rax and r11; - none. After `y` the upper halves of registers have been used.
+Result: v what is in xmm0; x in rax; t a pair in rax and r11; k a struct of a number in rax and vectors in xmm0, xmm1, ..; - none. After `y` the upper halves of registers have been used.
 Levels: 0 SSE2, 1 SSSE3, 2 SSE4.1, 3 SSE4.2, 4 AVX, 5 AVX2, 6 AVX with FMA. A name of LLVM's needs none: who calls it has the feature.
 """
 import re, os, subprocess, tempfile, collections
@@ -209,25 +210,60 @@ for a in 'dq':
             if w: r, i = ('ymm' if not (a == 'q' and not big) else 'xmm'), ('ymm' if a == 'q' or not big else 'xmm')
             for s in '1248': llvm(f'avx2.gather.{a}.{e}{w}', f'vxvv{s}>v', f'!v{o.format(a)} {r}0, [rax + {i}1*{s}], {r}2', 2 if w else 1)
 
-# What it all is in bytes: once with one number and once with another, to see where it goes.
+# Hashes, dot products and keys of newer processors.
+llvm('vsha512msg1', 'vv>v', '!vsha512msg1 ymm0, xmm1', 2); llvm('vsha512msg2', 'vv>v', '!vsha512msg2 ymm0, ymm1', 2); llvm('vsha512rnds2', 'vvv>v', '!vsha512rnds2 ymm0, ymm1, xmm2', 2)
+llvm('vsm3msg1 vsm3msg2', 'vvv>v', lambda n: f'!{n} xmm0, xmm1, xmm2'); llvm('vsm3rnds2', 'vvvi>v', '!vsm3rnds2 xmm0, xmm1, xmm2, II')
+for n in ('vsm4key4', 'vsm4rnds4'): llvm(n + '128', 'vv>v', f'!{n} xmm0, xmm0, xmm1'); llvm(n + '256', 'vv>v', f'!{n} ymm0, ymm0, ymm1', 2)
+for n in 'bssd bssds bsud bsuds buud buuds wsud wsuds wusd wusds wuud wuuds'.split(): llvm(f'avx2.vpdp{n}.128', 'vvv>v', f'!vpdp{n} xmm0, xmm1, xmm2'); llvm(f'avx2.vpdp{n}.256', 'vvv>v', f'!vpdp{n} ymm0, ymm1, ymm2', 2)
+llvm('sse4a.extrq sse4a.insertq', 'vv>v', lambda n: f'!{op(n)} xmm0, xmm1'); llvm('sse4a.extrqi', 'vii>v', '!extrq xmm0, II, JJ'); llvm('sse4a.insertqi', 'vvii>v', '!insertq xmm0, xmm1, II, JJ')
+llvm('tbm.bextri.u32', 'xi>x', '!bextr eax, eax, LONG'); llvm('tbm.bextri.u64', 'xi>x', '!bextr rax, rax, LONG')
+llvm('loadiwkey', 'vvvx>-', '!loadiwkey xmm1, xmm2')
+# The last three are 0.
+llvm('encodekey128', 'xv>k', '!encodekey128 eax, eax; !movaps xmm3, xmm4'); llvm('encodekey256', 'xvv>k', '!encodekey256 eax, eax')
+for n in ('aesenc128kl', 'aesdec128kl', 'aesenc256kl', 'aesdec256kl'):
+    llvm(n, 'vx>k', f'!{n} xmm0, [rax]; !sete al' + END); llvm(n.replace('c1', 'cwide1').replace('c2', 'cwide2'), 'xvvvvvvvv>k', f'!{n.replace("c1", "cwide1").replace("c2", "cwide2")} [rax]; !sete al' + END)
+llvm('movrsqi', 'x>x', '!movrs al, byte ptr [rax]'); llvm('movrshi', 'x>x', '!movrs ax, word ptr [rax]'); llvm('movrssi', 'x>x', '!movrs eax, dword ptr [rax]'); llvm('movrsdi', 'x>x', '!movrs rax, qword ptr [rax]'); llvm('prefetchrs', 'x>-', '!prefetchrst2 [rax]')
+# Tiles: which ones is in the instruction.
+llvm('tileloadd64 tileloaddt164 tileloaddrs64 tileloaddrst164', 'ixx>-', lambda n: f'!{n[:-2]} tmmT0, [rax + r11*1]'); llvm('tilestored64', 'ixx>-', '!tilestored [rax + r11*1], tmmT0'); llvm('ldtilecfg sttilecfg', 'x>-', lambda n: f'!{n} [rax]'); llvm('tilerelease', '>-', '!tilerelease'); llvm('tilezero', 'i>-', '!tilezero tmmT0')
+llvm('tdpbf16ps tdpbuud tdpbusd tdpbsud tdpbssd tdpfp16ps tcmmimfp16ps tcmmrlfp16ps tdpbf8ps tdpbhf8ps tdphbf8ps tdphf8ps', 'iii>-', lambda n: f'!{n} tmmT0, tmmT1, tmmT2')
+for n in 'tilemovrow tcvtrowd2ps tcvtrowps2phh tcvtrowps2phl tcvtrowps2bf16h tcvtrowps2bf16l'.split(): llvm(n, 'ix>v', f'!{n} zmm0, tmmT0, eax', 2); llvm(n + 'i', 'ii>v', f'!{n} zmm0, tmmT0, JJ', 2)
+
+# What it all is in bytes: with some numbers, and once more for each with another, to see where it goes.
 flat = [(k, i, asm.lstrip('y')) for k, vs in rows.items() for i, (_, _, asm) in enumerate(vs)]
-def build(n):
+# Each with two values. Three tiles have to differ.
+HOLES = {'II': (1, 6), 'JJ': (1, 6), 'LONG': (0x01010101, 0x06060606), 'T0': (0, 1), 'T1': (2, 3), 'T2': (4, 5)}
+def build(other=None):
+    def fill(a):
+        for h, values in HOLES.items(): a = a.replace(h, str(values[h == other]))
+        return a
     with tempfile.TemporaryDirectory() as d:
-        open(f'{d}/a.s', 'w').write('.intel_syntax noprefix\n' + ''.join(f'.globl m{i}\nm{i}:\n' + a.replace('; ', '\n').replace('II', str(n)) + '\n' for i, (_, _, a) in enumerate(flat)))
-        r = subprocess.run(['clang', '-c', '-target', 'x86_64-unknown-linux-gnu', '-march=sapphirerapids', '-mfma', '-mxsaves', '-mxsavec', '-mrtm', '-mrdseed', f'{d}/a.s', '-o', f'{d}/a.o'], capture_output=True, text=True)
+        open(f'{d}/a.s', 'w').write('.intel_syntax noprefix\n' + ''.join(f'.globl m{i}\nm{i}:\n' + fill(a.replace('; ', '\n')) + '\n' for i, (_, _, a) in enumerate(flat)))
+        r = subprocess.run(['clang', '-c', '-target', 'x86_64-unknown-linux-gnu', '-march=sapphirerapids', '-mfma', '-mxsaves', '-mxsavec', '-mrtm', '-mrdseed', '-msse4a', '-mtbm', '-mkl', '-mwidekl', '-msha512', '-msm3', '-msm4', '-mavxvnniint8', '-mavxvnniint16', '-mmovrs', '-mamx-tile', '-mamx-int8', '-mamx-bf16', '-mamx-fp16', '-mamx-complex', '-mamx-fp8', '-mamx-movrs', '-mamx-avx512', f'{d}/a.s', '-o', f'{d}/a.o'], capture_output=True, text=True)
         if r.returncode: raise SystemExit(r.stderr[:4000])
         h = subprocess.check_output(['objdump', '-s', '-j', '.text', f'{d}/a.o'], text=True); t = subprocess.check_output(['objdump', '-t', f'{d}/a.o'], text=True)
     b = ''.join(re.match(r' [0-9a-f]+ ((?:[0-9a-f]+ ){1,4})', l)[1].replace(' ', '') for l in h.splitlines() if re.match(r' [0-9a-f]+ [0-9a-f]', l))
     at = {int(m[2]): int(m[1], 16) for m in re.finditer(r'^([0-9a-f]+) .* m(\d+)$', t, re.M)}
     p = [at[i] for i in range(len(flat))] + [len(b) // 2]
     return [b[2 * p[i]:2 * p[i + 1]] for i in range(len(flat))]
-one_, two_ = build(1), build(6)
+plain = build(); changed = {h: build(h) for h in HOLES}
+def holes(i, j):
+    """The byte at `j` of the instructions `i`, or which number it is, or what changes it."""
+    was = plain[i][j:j + 2]; base = int(was, 16); o = ''
+    for h in HOLES:
+        now = changed[h][i][j:j + 2]
+        assert len(changed[h][i]) == len(plain[i]), flat[i]
+        if now == was: continue
+        if h in ('II', 'JJ'): return h.lower()
+        if h == 'LONG': return 'L_'
+        shift = {8: 3, 1: 0}[int(now, 16) ^ int(was, 16)]; base ^= HOLES[h][0] << shift; o += ('r' if shift else 'm') + h[1]
+    return f'{base:02x}{o}'
 print('made by tools/simdtab_x86.py; do not edit')
 i = 0
 for (name, kinds), vs in rows.items():
     o = []
     for types, level, asm in vs:
-        x = ''.join('ii' if one_[i][j:j + 2] != two_[i][j:j + 2] else one_[i][j:j + 2] for j in range(0, len(one_[i]), 2))
-        assert x.count('ii') == asm.count('II') and len(one_[i]) == len(two_[i]), (name, asm, x)
+        x = [holes(i, j) for j in range(0, len(plain[i]), 2)]
+        for h in HOLES: assert (h in asm) == any(x_.startswith('L_') if h == 'LONG' else x_ == h.lower() or h[1] in x_[2:].replace('r', '').replace('m', '') for x_ in x), (name, asm, x)
+        x = ''.join(x).replace('L_' * 4, 'iii1i2i3')
         o.append(f'{types} {level}{"y" if asm.startswith("y") else ""} {x}'); i += 1
     print(name, kinds, ' '.join(o))

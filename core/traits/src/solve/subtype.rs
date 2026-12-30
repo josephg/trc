@@ -57,7 +57,8 @@ impl<'w, I: Items> Asker<'w, I> {
         let (levels, placeholders) = (self.for_lifetimes.levels.len(), self.for_lifetimes.placeholders);
         let fits = self.relate_in(sub, sup, Variance::Covariant, &mut relating);
         let is_general = self.are_general(&relating.outlives);
-        self.for_lifetimes.levels.truncate(levels);
+        // What a variable was bound to may name them: they stand for something outside from now on.
+        self.for_lifetimes.levels[levels..].fill(0);
         self.for_lifetimes.placeholders = placeholders;
         fits.then_some(Compared { open: relating.goals, is_general })
     }

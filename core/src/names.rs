@@ -16,20 +16,16 @@ impl G {
                 if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t.bits(), 0]) {
                     o
                 } else {
-                    self.new_obj(Obj {
-                        unset: vec![],
-                        bytes: b,
-                        relocs: vec![],
-                        align: 1,
-                        cst: false,
-                        own: None,
-                        var: false,
-                        val: false,
-                    })
+                    self.new_obj(Obj::text(b))
                 }
             }),
             n,
         )
+    }
+    /// One with this text, which is in no source.
+    pub fn text_obj(&self, text: String) -> u32 {
+        self.objs.has_room();
+        self.new_obj(Obj::text(text.into_bytes()))
     }
     /// `life`: where the lifetimes are that a fn pointer or `dyn` around it binds. Those show.
     fn long(&self, t: Ty, life: &Life) -> String {

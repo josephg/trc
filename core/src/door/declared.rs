@@ -187,10 +187,21 @@ impl<'g> Reader<'g> {
     }
     /// See `G::bound_above`.
     pub(super) fn bound_above(&mut self, tr: TraitId, n: usize) -> Result<Vec<Term>, Unread> {
+        // The other bounds count only for a path like `T::Name` in this one. They may name what stands above `tr`:
+        // `trait A: B where Self::Name: C`.
+        match self.bound_above_with(tr, n, vec![]) {
+            Err((Problem::Wrong(derust_body::problem::Wrong::NoSuchAssocType), _)) => {
+                let g = self.g;
+                let others = g.bounds_around_items(tr, || Reader::new(g).params_of_trait(tr));
+                self.bound_above_with(tr, n, others)
+            }
+            read => read,
+        }
+    }
+    fn bound_above_with(&mut self, tr: TraitId, n: usize, others: Vec<Term>) -> Result<Vec<Term>, Unread> {
         let mut header = self.head_of_trait(tr)?;
-        let g = self.g;
-        header.clauses = g.bounds_around_items(tr, || Reader::new(g).params_of_trait(tr));
-        let scope = self.scope(&header, g.traits[tr].module, vec![]);
+        header.clauses = others;
+        let scope = self.scope(&header, self.g.traits[tr].module, vec![]);
         let [supers, _, where_] = self.begin_trait(tr)?;
         let me = header.me.expect("a trait has one");
         self.read((&header, scope), 0, |p| p.bound_above(me, supers, where_, n))
@@ -423,6 +434,24 @@ impl<'g> Reader<'g> {
                 p.header_of_trait(at)
                     .map(|(me, (of, goal), count)| ([me, goal], Some(of), count))
             }
+        };
+        // `impl From<[u8; Self::N]> for A`: a length there is a body of its own, which has to know what `Self` is.
+        let names_self = |tok: &Tok| tok.kind == derust_body::token::Kind::SelfType;
+        let scope = if im.for_tok != 0 && self.reader.tape().toks[at..me_at].iter().any(names_self) {
+            let w = &g.answers().terms;
+            match self.read((&header, scope), me_at, |p| p.header_type()) {
+                Ok((me, count)) => {
+                    let me = Terms::new(w).open(me, &vec![w.erased(); count as usize]);
+                    header.me = Some(me);
+                    let inside = self.scope(&header, im.module, vec![]);
+                    header.me = None;
+                    inside
+                }
+                // It is told with the header.
+                Err(_) => scope,
+            }
+        } else {
+            scope
         };
         let from = if im.for_tok == 0 { at } else { me_at };
         let (list_at, where_at) = (list, g.where_of_header(im.ty_tok));

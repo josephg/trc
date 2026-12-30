@@ -335,7 +335,11 @@ impl G {
                     CloKind::AsyncGen => CoroutineKind::AsyncGen,
                     _ => CoroutineKind::Async,
                 };
-                let given = if self.has_text(f) { self.given_by_fn(f, kinds) } else { None };
+                let given = if self.has_text(f) {
+                    self.given_by_fn(f, kinds)
+                } else {
+                    None
+                };
                 let given = given.map(|given| self.result_in_body(given, fun, &opaques));
                 (kind, same(given.unwrap_or_else(|| self.numbered(self.value_of_async(ret), kinds))))
             }),
@@ -731,7 +735,11 @@ impl Door for G {
         let a = AdtId::at(id.0);
         // Not within the row: a length in a field may be computed by a body that names this very type.
         let is_written = self.adts[a].is_written() && self.adts[a].state == FieldsAre::Read;
-        let written = if is_written { self.fields_of_type(a).map(|read| &read.1) } else { None };
+        let written = if is_written {
+            self.fields_of_type(a).map(|read| &read.1)
+        } else {
+            None
+        };
         self.row_of_type(a, &t.body_adts, &t.unfinished.1, |x| {
             let own = a >= self.base.adts;
             let mut generics = self.generics_at(x.module, None, [x.gt, 0]);
@@ -982,8 +990,10 @@ impl Door for G {
         }
         let read = || {
             let (header, ty, _) = declared::read_or_fail(declared::Reader::new(self).of_alias(AliasId::at(id.0)));
-            let consts =
-                bi::const_params(&self.answers().terms, &header.clauses.iter().map(|c| self.as_written(*c)).collect::<Vec<_>>());
+            let consts = bi::const_params(
+                &self.answers().terms,
+                &header.clauses.iter().map(|c| self.as_written(*c)).collect::<Vec<_>>(),
+            );
             let generics = bi::Generics { kinds: header.kinds.into(), outer: 0, unnamed: 0, consts };
             bi::Alias { ty: self.as_written(ty), generics }
         };
@@ -998,7 +1008,11 @@ impl Door for G {
         self.generics_of_item(ATyId::at(id.0), outer)
     }
     fn trait_with(&self, id: ids::AssocId) -> Option<ids::TraitId> {
-        self.atys[ATyId::at(id.0)].of.peek().as_trait().map(|tr| ids::TraitId(tr.bits()))
+        self.atys[ATyId::at(id.0)]
+            .of
+            .peek()
+            .as_trait()
+            .map(|tr| ids::TraitId(tr.bits()))
     }
     fn is_auto_trait(&self, id: ids::TraitId) -> bool {
         self.traits[TraitId::at(id.0)].auto && !self.traits[TraitId::at(id.0)].is(La::FNPTR)
@@ -1140,7 +1154,12 @@ impl Door for G {
     fn reaches(&self, from: bi::ScopeId, module: ModuleId) -> bool {
         let scope = self.scope(from);
         let vis = ModId::at(module.0);
-        self.sees(vis, scope.module) || scope.blocks.iter().any(|block| self.sees(vis, *block))
+        // What the compiler adds to core gives values of types whose fields only their own module sees.
+        let is_added = || {
+            let of = &self.modules[scope.module];
+            of.parent == self.core.peek().first && self.name(of.name) == "intrinsics_" && self.in_core(vis)
+        };
+        self.sees(vis, scope.module) || is_added() || scope.blocks.iter().any(|block| self.sees(vis, *block))
     }
     fn krate(&self) -> ids::CrateId {
         ids::CrateId(1)

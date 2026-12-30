@@ -91,7 +91,8 @@ impl<I: Items> Asker<'_, I> {
     }
     /// Two terms of one kind, neither of them a variable.
     fn unify_known(&mut self, a: Term, b: Term) -> bool {
-        const MAY_VARY: Flags = Flags::VAR.or(Flags::PLACEHOLDER).or(Flags::ERROR);
+        // A variable may have been bound to a type with a lifetime of the try that did so.
+        const MAY_VARY: Flags = Flags::VAR.or(Flags::PLACEHOLDER).or(Flags::ERROR).or(Flags::LIFETIME_VAR);
         let len = self.terms.children(a).len();
         if len != self.terms.children(b).len() {
             return false;

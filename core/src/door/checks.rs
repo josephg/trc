@@ -53,6 +53,16 @@ impl G {
             term
         }
     }
+    /// A fn pointer or object of today's types with these in the place of its parameters, by way of the terms, which know where
+    /// each lifetime stands.
+    pub fn pointer_for(&self, ty: Ty, args: &[Ty]) -> Ty {
+        let term = self.term(ty);
+        let mut asker = Asker::new(self, Rules::Old, Mode::Check);
+        let term = asker.instantiate(same(term), &self.terms_of(args));
+        let settled = self.settled_by(term, Envs::EMPTY);
+        let made = types::Types::new(self, &[]).of(settled, &mut |ty| ty);
+        made.unwrap_or_else(|_| unreachable!("a pointer made of a row is one"))
+    }
     /// The same for one of today's types, in a body with these parameters.
     pub fn settled_in(&self, ty: Ty, kinds: &[ParamKind], env: ids::EnvId) -> Ty {
         let settled = self.settled_by(self.numbered(self.term(ty), kinds), env);

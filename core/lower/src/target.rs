@@ -98,6 +98,10 @@ pub struct Known {
     /// Of a tuple of two objects: how far into the table of the first the address of that of the second stands, or 0 if
     /// it is the same.
     pub asks_step: u32,
+    /// Of a tuple of two types, the second the first without its size: the length of the array that is a slice there,
+    /// or
+    /// -1 if it is an object.
+    pub asks_length: u32,
     /// An unsigned number as large as an address, and how many bits that has.
     pub word: Ty,
     pub pointer_bits: u32,

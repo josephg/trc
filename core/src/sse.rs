@@ -69,6 +69,20 @@ fn rows<'a>(
 const SP: u32 = 4;
 const CX: u32 = 1;
 
+/// The numbers that a call gives as constants, in their order: two shifts, or up to three tiles.
+#[derive(Clone, Copy, Default)]
+struct Numbers {
+    list: [i64; 3],
+    known: usize,
+}
+impl Numbers {
+    fn push(&mut self, n: i64) -> Option<()> {
+        *self.list.get_mut(self.known)? = n;
+        self.known += 1;
+        Some(())
+    }
+}
+
 /// The code of a line of a table that is one instruction of AVX, taken apart, so that it can have other registers than
 /// the first ones.
 struct Avx {
@@ -103,6 +117,10 @@ impl Avx {
             [0xc4, map, how, op, end] if map & 0xe0 == 0xe0 => (map & 31, how, op, end),
             _ => return None,
         };
+        // `vsha512msg1` and `vsha512msg2` write to what they read first, and have no third register.
+        if map & 31 == 2 && matches!(op, 0xcc | 0xcd) {
+            return None;
+        }
         let (n, m) = ((!how >> 3 & 15) as usize, (end & 7) as usize);
         let fits = if two {
             // Each of them once; what is there only once may be something that the instruction does not read.
@@ -356,7 +374,7 @@ impl Cg<X64> {
                 if llvm.is_none() && !enough(level, need) {
                     return None;
                 }
-                let mut num = None;
+                let mut num = Numbers::default();
                 let k = kinds.split_once('>').unwrap().0;
                 if k.len() != n {
                     return None;
@@ -369,11 +387,10 @@ impl Cg<X64> {
                         }
                         b'k' => {
                             let l = g.layout(g.vector(ps[j])?.0).size;
-                            num =
-                                Some(lanes(g, b, args[j].0, i, l as usize).filter(|v| (0..l as i64 * 8).contains(v))?);
+                            num.push(lanes(g, b, args[j].0, i, l as usize).filter(|v| (0..l as i64 * 8).contains(v))?)?;
                         }
-                        b'i' => num = Some(constant(g, b, args[j].0)?),
-                        b'j' => num = Some(constant(g, b, args[j].0).filter(|v| (0..8).contains(v))?),
+                        b'i' => num.push(constant(g, b, args[j].0)?)?,
+                        b'j' => num.push(constant(g, b, args[j].0).filter(|v| (0..8).contains(v))?)?,
                         c => {
                             constant(g, b, args[j].0).filter(|v| *v == (c - b'0') as i64)?;
                         }
@@ -420,7 +437,9 @@ impl Cg<X64> {
         };
         let (kinds, to) = kinds.split_once('>').unwrap();
         // A number where a vector should come out, or the other way around.
-        if to == "x" && number(ret) == 0 || to == "v" && number(ret) == 0 && sret == NOREF || to == "t" && sret == NOREF
+        if to == "x" && number(ret) == 0
+            || to == "v" && number(ret) == 0 && sret == NOREF
+            || matches!(to, "t" | "k") && sret == NOREF
         {
             return false;
         }
@@ -459,7 +478,7 @@ impl Cg<X64> {
                 }
             }
             if once {
-                self.bytes_of(code, num);
+                self.bytes_of(code, &num);
             }
             let (r, o) = self.base(b, sret, CX);
             let z = g.layout(ret).size / parts;
@@ -468,7 +487,7 @@ impl Cg<X64> {
                     for (v, a) in at.iter().enumerate() {
                         self.vmem(false, a.2, v as u32, a.0, a.1 + (a.3 * j) as i32);
                     }
-                    self.bytes_of(code, num);
+                    self.bytes_of(code, &num);
                 }
                 self.vmem(true, z, 0, r, o + (z * j) as i32);
             }
@@ -557,10 +576,10 @@ impl Cg<X64> {
             there = home(self, sret, ret).filter(|_| to == "v");
             self.avx(x, there.unwrap_or(0), at);
             if x.num {
-                self.e(num.unwrap_or(0) as u8 as u64, 1);
+                self.e(num.list[0] as u8 as u64, 1);
             }
         } else {
-            self.bytes_of(code, num);
+            self.bytes_of(code, &num);
         }
         match to {
             "-" | "x" => {}
@@ -570,6 +589,18 @@ impl Cg<X64> {
                 for (i, s) in [Self::A, Self::B].into_iter().enumerate() {
                     let t = g.tuple_of(ret)[i];
                     self.mem(true, g.layout(t).kind, s, r, o + g.field_off(ret, i as u32) as i32);
+                }
+                self.vec_sync(false, self.vec_set(sret));
+            }
+            "k" => {
+                let (r, o) = self.base(b, sret, CX);
+                let made = g.adt(ret).expect("LLVM's names with such a result give a struct of core_arch");
+                for (i, f) in made.f0.run(made.nf).enumerate() {
+                    let (at, l) = (o + g.field_off(ret, f.bits()) as i32, g.layout(g.fields[f].ty));
+                    match i.checked_sub(1) {
+                        None => self.mem(true, l.kind, Self::A, r, at),
+                        Some(v) => self.vmem(true, l.size, v as u32, r, at),
+                    }
                 }
                 self.vec_sync(false, self.vec_set(sret));
             }
@@ -595,14 +626,14 @@ impl Cg<X64> {
     }
     /// Of the instructions in `code`, from the start on, those of SSE in the form of AVX. Returns what is left: from
     /// the first one on that is something else.
-    fn old_forms<'a>(&mut self, mut code: &'a str, num: Option<i64>) -> &'a str {
+    fn old_forms<'a>(&mut self, mut code: &'a str, num: &Numbers) -> &'a str {
         while let Some((old, rest)) = OldForm::first(code) {
             if !self.as_vex(old.opcode, old.operands) {
                 break;
             }
             match old.number {
                 Number::None => {}
-                Number::Given => self.e(num.unwrap_or(0) as u8 as u64, 1),
+                Number::Given => self.e(num.list[0] as u8 as u64, 1),
                 Number::Is(n) => self.e(n as u64, 1),
             }
             code = rest;
@@ -623,15 +654,26 @@ impl Cg<X64> {
             self.e(0xc4 | map << 8 | how << 16 | (x.op as u64) << 24 | end << 32, 5);
         }
     }
-    fn bytes_of(&mut self, code: &str, num: Option<i64>) {
+    fn bytes_of(&mut self, code: &str, num: &Numbers) {
         let code = if self.vex { self.old_forms(code, num) } else { code };
-        for c in code.as_bytes().chunks(2) {
-            let c = if c == b"ii" {
-                num.unwrap_or(0) as u8
-            } else {
-                u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap()
+        let mut chunks = code.as_bytes().chunks(2).peekable();
+        while let Some(chunk) = chunks.next() {
+            let mut byte = match chunk {
+                b"ii" => num.list[0] as u8,
+                b"jj" => num.list[1] as u8,
+                [b'i', n @ b'1'..=b'3'] => (num.list[0] >> (8 * (n - b'0'))) as u8,
+                _ => {
+                    let digits = std::str::from_utf8(chunk).expect("a table is text");
+                    u8::from_str_radix(digits, 16).expect("a table has bytes")
+                }
             };
-            self.e(c as u64, 1);
+            // Numbers of tiles are three bits of it, turned around where all of them are 1.
+            while let Some([which @ (b'r' | b'm'), n]) = chunks.peek() {
+                let tile = num.list[(n - b'0') as usize] as u8 & 7;
+                byte ^= if *which == b'r' { tile << 3 } else { tile };
+                chunks.next();
+            }
+            self.e(byte as u64, 1);
         }
     }
     /// Moves `size` bytes, a power of two up to 64, between `v` and memory.

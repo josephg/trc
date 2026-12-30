@@ -140,17 +140,7 @@ impl<'w, W: Items> Infer<'w, W> {
     /// A type of a body that is done. A lifetime that a `for` gave it while it was compared is as good as any.
     pub fn closed(&mut self, ty: Ty) -> Ty {
         let ty = self.a.resolve(ty);
-        let of_trial = Flags::LIFETIME_VAR.or(Flags::PLACEHOLDER);
-        if !self.a.terms.has(ty, of_trial) {
-            return ty;
-        }
-        let erased = self.a.terms.global.erased();
-        self.a.terms.map(ty, &mut |terms, part, _| {
-            if !terms.has(part, of_trial) {
-                return Some(part);
-            }
-            matches!(terms.kind(part), TermKind::LifetimeVar(_) | TermKind::Placeholder(_)).then_some(erased)
-        })
+        self.a.without_trial(ty)
     }
     /// With these types in the place of the opaque ones that they are behind.
     pub fn with_hidden(&mut self, ty: Ty, hidden: &[(Ty, Ty)]) -> Ty {
@@ -388,8 +378,9 @@ impl<'w, W: Items> Infer<'w, W> {
         if a == b {
             return true;
         }
-        // Two types that are known, and not the same, are not made so by a trial.
-        let is_known = |ty| !self.a.terms.has(ty, Flags::VAR.or(Flags::ERROR));
+        // Two types that are known, and not the same, are not made so by a trial. One that a variable was bound to may
+        // have a lifetime of the try that did so.
+        let is_known = |ty| !self.a.terms.has(ty, Flags::VAR.or(Flags::ERROR).or(Flags::LIFETIME_VAR));
         if is_known(a) && is_known(b) && self.a.hidden.is_empty() {
             return false;
         }
