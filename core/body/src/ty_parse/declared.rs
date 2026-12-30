@@ -659,6 +659,10 @@ impl<W: Door> TyParser<'_, '_, W> {
     pub fn header_type(&mut self) -> Res<(Ty, u16)> {
         self.binders.push(Binder { elides: Elides::New, ..Binder::new(Vec::new()) });
         let ty = self.ty()?;
+        // `T::Name`, for which no bound is known yet.
+        if self.peek() == Kind::PathSep {
+            return Err(Wrong::NoSuchAssocType.into());
+        }
         Ok((ty, self.binders[0].names.len() as u16))
     }
     /// The type of an impl of a trait, which is next, and the goal that the impl proves; the trait stands at `at`. The
