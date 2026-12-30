@@ -180,6 +180,8 @@ pub mod left {
     pub const IF_FLAG: u16 = 2;
     /// `extra[b..]` says it for each path.
     pub const PARTS: u16 = 4;
+    /// It may be at an address that is not aligned.
+    pub const UNALIGNED: u16 = 8;
     pub const DEAD: u32 = u32::MAX;
     pub const LIVE: u32 = u32::MAX - 1;
 }

@@ -91,7 +91,8 @@ pub struct Row {
     pub passing: Passing,
     /// Offsets are known.
     pub laid: bool,
-    pub packed: bool,
+    /// What the alignment of its fields is at most, with `repr(packed)`.
+    pub packed: Option<u32>,
     /// It may have to be dropped.
     pub drops: bool,
     /// Elements of an array, variants of an enum, parts of a tuple, fields of a struct.

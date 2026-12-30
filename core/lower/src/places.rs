@@ -239,6 +239,16 @@ impl<T: Target> Pass<'_, T> {
         let mask = self.w.one(Out::NOT, self.k.usize_, less, 0);
         self.w.two(Out::AND, self.k.usize_, above, mask)
     }
+    /// The smaller of two alignments: of `a | b` the lowest bit.
+    fn at_most(&mut self, align: Ref, limit: Option<u32>) -> Ref {
+        let Some(limit) = limit else { return align };
+        let limit = self.w.number(limit.into());
+        let zero = self.w.number(0);
+        let usize_ = self.k.usize_;
+        let both = self.w.two(Out::OR, usize_, align, limit);
+        let less = self.w.two(Out::WSUB, usize_, zero, both);
+        self.w.two(Out::AND, usize_, both, less)
+    }
     /// What a pointer or box leads to.
     fn behind(&mut self, place: Place) -> Res<Place> {
         let row = self.s.rows.inner(self.t, place.row)?;
@@ -265,10 +275,6 @@ impl<T: Target> Pass<'_, T> {
         let of = *self.s.rows.row(place.row);
         let part = self.s.rows.field(self.t, place.row, variant, n)?;
         let row = *self.s.rows.row(part.row);
-        // Where such a field begins hangs on how much the struct is packed.
-        if of.packed && row.tail != Tail::Sized {
-            return no(Refused::Packed);
-        }
         let spot = match place.spot {
             Spot::Long(at, length) if row.tail != Tail::Sized => {
                 let at = if of.laid {
@@ -282,10 +288,12 @@ impl<T: Target> Pass<'_, T> {
                     (_, Form::Unsized) if self.t.is_object(row.ty) => {
                         // It stands behind the drop and the size.
                         let align = self.w.load(self.k.usize_, length, 2 * self.k.word_size());
+                        let align = self.at_most(align, of.packed);
                         self.round_up(at, align)
                     }
                     _ => {
                         let align = self.measured(part.row, Way::Two(at, length), false)?;
+                        let align = self.at_most(align, of.packed);
                         self.round_up(at, align)
                     }
                 };

@@ -22,8 +22,6 @@ pub enum Refused {
     Object,
     /// A cast that is none between numbers, thin pointers and arrays.
     Cast,
-    /// A struct with `repr(packed)`.
-    Packed,
     /// A parameter or local whose type has no size.
     Unsized,
     /// An intrinsic for which core has no body.

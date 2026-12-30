@@ -165,7 +165,7 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Assign { op: None, lhs, rhs, .. } if self.is_pattern(lhs) => self.take_apart(id, lhs, rhs),
             Node::Assign { op, sign, lhs, rhs } => self.walk_assign(id, op, sign, lhs, rhs),
             Node::Cast { of, to, sign } => self.walk_cast(id, of, to, sign, cx),
-            Node::Question(of) => self.walk_question(id, of),
+            Node::Question(of) => self.walk_question(id, of, cx),
             Node::Index { of, index } => self.walk_index(id, of, index, cx),
             Node::Field { of, name } => self.walk_field(id, of, name, cx),
             Node::Method { receiver, name, args } => self.walk_method(id, receiver, name, args, cx, own),
@@ -510,10 +510,16 @@ impl<W: Door> Check<'_, '_, W> {
         self.tell_value(&val, written);
         self.node_done(id, val)
     }
-    fn walk_question(&mut self, id: NodeId, of: NodeId) -> Val {
+    fn walk_question(&mut self, id: NodeId, of: NodeId, cx: Cx) -> Val {
         let val = self.walk(of, Cx::NONE);
         self.go(id);
-        let val = self.question(val);
+        let is_place = !matches!(val.is, Is::Op(_));
+        let mut val = self.question(val);
+        // It is a value, moved out of what was asked. That shows if this is a variable, and if the value lives longer
+        // than the statement.
+        if (is_place || cx.hold.or(cx.extend).is_some()) && matches!(val.is, Is::Place(_)) {
+            val.is = Is::Op(self.use_val(val));
+        }
         // rustc has two expressions here: the `match`, and what comes out of it.
         self.node_done(id, val);
         self.node_done(id, val)
@@ -930,16 +936,55 @@ impl<W: Door> Check<'_, '_, W> {
                 let val = self.of_any(val);
                 self.cond_let(cond, pat, val);
             } else {
-                self.open_scope();
-                self.own_scope = Some(id);
-                let val = self.walk(id, Cx::want(Want::Is(self.sol.ty.plain.bool)));
-                self.cond_bool(cond, val);
+                self.walk_cond(cond, id, true);
             }
             if i > 0 {
                 self.go(id);
                 self.cond_fact(self.first(self.s.nodes.nth(conds, 0)));
             }
         }
+    }
+    /// Goes on if the condition is as `wanted`, else to where `cond` fails. `!`, `&&` and `||` are no values here but
+    /// ways, so that in `if !(a && { x = 3; true }) { return } x` it is known that `x` has a value. rustc:
+    /// `then_else_break`.
+    fn walk_cond(&mut self, cond: &mut Cond, id: NodeId, wanted: bool) {
+        let mut inner = id;
+        while let Node::Group(of) = self.node(inner) {
+            inner = of
+        }
+        let is_way = |this: &Self, mut of: NodeId| loop {
+            match this.node(of) {
+                Node::Group(inner) | Node::Not(inner) => of = inner,
+                node => return matches!(node, Node::Logic { .. }),
+            }
+        };
+        match self.node(inner) {
+            Node::Not(of) if is_way(self, of) => self.walk_cond(cond, of, !wanted),
+            Node::Logic { and, lhs, rhs } if and == wanted => {
+                self.walk_cond(cond, lhs, wanted);
+                let diverges = self.s.f.diverges;
+                self.walk_cond(cond, rhs, wanted);
+                self.s.f.diverges = diverges
+            }
+            Node::Logic { lhs, rhs, .. } => {
+                // The left side alone may decide that it is as wanted.
+                let mut left = cond.part();
+                self.walk_cond(&mut left, lhs, !wanted);
+                let diverges = self.s.f.diverges;
+                self.walk_cond(cond, rhs, wanted);
+                self.s.f.diverges = diverges;
+                self.part_fails_here(left)
+            }
+            _ => {
+                self.open_scope();
+                self.own_scope = Some(id);
+                let val = self.walk(id, Cx::want(Want::Is(self.sol.ty.plain.bool)));
+                return self.cond_bool(cond, val, wanted);
+            }
+        }
+        self.go(id);
+        let val = self.value(self.sol.ty.plain.bool, Operand::NOTHING);
+        self.node_done(id, val);
     }
     fn walk_if(&mut self, id: NodeId, branches: NodeList, cx: Cx) -> Val {
         let first = self.first(id);

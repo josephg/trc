@@ -518,7 +518,7 @@ impl<W: Door> Solver<'_, W> {
                 at + 1 + usize::from(reference.is_some())
             };
             while gathered < last && (gathered < way.steps.len() || self.step_on(way)?) {
-                self.inherent(way.steps[gathered].ty, name, candidates);
+                self.inherent(way.steps[gathered].ty, name, scope, candidates);
                 gathered += 1;
             }
             let skips = self.skips_into_iter(ty, way.edition);
@@ -598,7 +598,7 @@ impl<W: Door> Solver<'_, W> {
         }
     }
 
-    fn inherent(&mut self, ty: Ty, name: Symbol, out: &mut Vec<Candidate>) {
+    fn inherent(&mut self, ty: Ty, name: Symbol, scope: ScopeId, out: &mut Vec<Candidate>) {
         if let Some(head) = Head::of(&self.ty.a.terms, ty) {
             for &member in self.door.inherent(head, name) {
                 let Member::Fn(id) = member else { continue };
@@ -615,14 +615,26 @@ impl<W: Door> Solver<'_, W> {
                 }
             }
             TyKind::Param(_) | TyKind::Assoc(..) | TyKind::Opaque(..) => {
+                // Only a parameter has the methods of its bounds as its own. Of `T::Item` a trait has to be in scope;
+                // the bound says which arguments that has.
+                let is_own = matches!(self.ty.raw(ty), TyKind::Param(_));
                 for (of, goal) in self.bounds_on(ty) {
+                    if !is_own && !self.door.traits_with(scope, name).contains(&of) {
+                        continue;
+                    }
                     let Some(id) = self.fn_named(of, name) else { continue };
                     let args = self.ty.kids(goal);
                     if !out
                         .iter()
                         .any(|c| c.id == id && matches!(c.of, Source::Known(known) if known == args))
                     {
-                        self.candidate(id, Source::Known(args), true, out)
+                        let before = out.len();
+                        self.candidate(id, Source::Known(args), is_own, out);
+                        if !is_own {
+                            // Before those of all traits in scope, which know less.
+                            let new = out.len() - before;
+                            out.rotate_right(new)
+                        }
                     }
                 }
             }
