@@ -43,11 +43,11 @@ pub struct Walk<'a, 'w, W: Door> {
     pub stored: FxHashMap<InstId, LocalId>,
     /// The values of blocks, which are taken before they are used.
     pub taken: FxHashMap<PlaceId, (Term, VarId)>,
-    /// What was written about a value, a callee, the name of a function.
-    pub valued: Vec<(Operand, Term)>,
+    /// What was written about a value, a callee, the name of a function; values by the bits of their operand.
+    pub valued: FxHashMap<u32, Vec<Term>>,
     pub valued_places: Vec<(Place, Term)>,
-    pub named: Vec<(CalleeId, PathPart, Term)>,
-    pub named_values: Vec<(Operand, PathPart, Term)>,
+    pub named: FxHashMap<CalleeId, Vec<(PathPart, Term)>>,
+    pub named_values: FxHashMap<u32, Vec<(PathPart, Term)>>,
 
     graph: Graph,
     scopes: Scopes,
@@ -111,11 +111,11 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
             vars: FxHashMap::default(),
             results: FxHashMap::default(),
             taken: FxHashMap::default(),
-            valued: vec![],
+            valued: FxHashMap::default(),
             valued_places: vec![],
             stored: FxHashMap::default(),
-            named: vec![],
-            named_values: vec![],
+            named: FxHashMap::default(),
+            named_values: FxHashMap::default(),
             graph: Graph::new(f.labels.len()),
             scopes: Scopes::new(f.labels.len()),
             alive: Alive::default(),
@@ -653,7 +653,7 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
             }
             Tell::Valued(op, ty) => {
                 let ty = self.written_type(ty);
-                self.valued.push((op, ty))
+                self.valued.entry(op.bits()).or_default().push(ty)
             }
             Tell::ValuedAt(place, ty) => {
                 let ty = self.written_type(ty);
@@ -663,8 +663,10 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
                 self.point(Spot::Token(0));
                 self.is_used(place.local)
             }
-            Tell::Named(PathTo::Callee(id), part, ty) => self.named.push((id, part, ty)),
-            Tell::Named(PathTo::Value(op), part, ty) => self.named_values.push((op, part, ty)),
+            Tell::Named(PathTo::Callee(id), part, ty) => self.named.entry(id).or_default().push((part, ty)),
+            Tell::Named(PathTo::Value(op), part, ty) => {
+                self.named_values.entry(op.bits()).or_default().push((part, ty))
+            }
             _ => {}
         }
     }
@@ -712,7 +714,17 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
             self.r.log.mention(var.0, self.at.0, false)
         }
     }
+    /// What a constant leaves behind lasts for ever, and so does the value of a call there: rustc makes that a constant
+    /// of its own. If it must not, as it has something to drop, that is an error of another kind.
+    // TODO not behind an `if`: there rustc says E0716.
+    fn lasts(&self, local: LocalId) -> bool {
+        let is_constant = self.row.owner == Owner::Const && self.id.index() == 0;
+        is_constant && (self.is_over || self.code.locals[local.index()].name.is_none())
+    }
     fn event(&mut self, access: Access, place: Place, spot: Spot, own: Option<usize>) {
+        if access == Access::Dropped && self.lasts(place.local) {
+            return;
+        }
         let at = self.at;
         let lens = self.lengths(place);
         self.events.push(Event { access, place, lens, at, spot, own })
@@ -790,8 +802,7 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
         }
     }
     fn ends(&mut self, local: LocalId, spot: Spot) {
-        // What a constant leaves behind lasts for ever.
-        if self.is_over && self.row.owner == Owner::Const && self.id.index() == 0 {
+        if self.lasts(local) {
             return;
         }
         self.event(Access::Ended, Place { local, from: 0, len: 0 }, spot, None);
@@ -806,6 +817,23 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
             self.event(Access::Ended, Place { local, from: 0, len: 0 }, spot, None)
         }
         self.graph.end_way(way)
+    }
+    /// Notes whether there would be something to drop if nobody called it again, but for what it was given.
+    pub fn rests(&mut self, rest: &Rest) {
+        let ty = self.closure_type(self.id);
+        let Kind::Coroutine(id) = self.r.asker.terms.kind(ty) else {
+            return;
+        };
+        let drops = &self.f.drops;
+        let mut chain =
+            std::iter::successors(rest.drops, |id| drops[id.0 as usize].next).map(|id| drops[id.0 as usize]);
+        let is_own = |node: DropNode| {
+            let local = self.code.places[node.place.index()].local;
+            node.state != DropState::Empty && self.code.locals[local.index()].owner == self.id
+        };
+        if chain.any(is_own) && !self.r.resting.contains(&id) {
+            self.r.resting.push(id)
+        }
     }
     /// What was moved into a coroutine, or into a closure that is called once, ends with it.
     fn captures_end(&mut self, spot: Spot) {

@@ -119,6 +119,7 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
                 self.leaves = Some(Leaves { chain: chain_of(b), count: usize::MAX });
             }
             Op::Yield => {
+                self.rests(&self.f.rests[b as usize]);
                 let from = self.operand(Operand::of_bits(a));
                 if let Some(to) = self.yields {
                     self.r.flows(from, to, now, Why::Returned)
@@ -187,12 +188,7 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
     }
     /// The type that was written for it, if one was: `value as T`.
     pub fn typed(&mut self, op: Operand, ty: Term) -> Term {
-        let wanted: Vec<_> = self
-            .valued
-            .iter()
-            .filter(|(known, _)| *known == op)
-            .map(|(_, ty)| *ty)
-            .collect();
+        let wanted = self.valued.get(&op.bits()).cloned().unwrap_or_default();
         self.typed_so(ty, &wanted)
     }
     /// The same of what lies in a place.
@@ -232,8 +228,8 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
             return;
         };
         let args = self.r.asker.terms.children(ty).to_vec();
-        let named: Vec<_> = self.named_values.iter().filter(|(of, ..)| *of == op).copied().collect();
-        for (_, part, wanted) in named {
+        let named = self.named_values.get(&op.bits()).cloned().unwrap_or_default();
+        for (part, wanted) in named {
             self.name_argument(&args, part, wanted)
         }
     }
@@ -307,7 +303,8 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
             .iter()
             .zip(&*way)
             .any(|(proj, from)| *proj == Proj::Deref && is_free(from));
-        let is_empty = |ty| self.is_empty_array(ty);
+        // `&[x; 0]` lasts for ever, whatever `x` is.
+        let is_empty = |ty| self.r.is_empty_array(ty);
         if !is_watched || self.captured_shared(place) || is_empty(self.code.locals[place.local.index()].ty) {
             return;
         }
@@ -323,11 +320,6 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
         let lens = self.lengths(place);
         self.loans
             .push(Loan { place, way, lens, how, region, at, active: None, spot, by_closure })
-    }
-    /// `&[x; 0]` lasts for ever, whatever `x` is.
-    fn is_empty_array(&self, ty: Term) -> bool {
-        let terms = self.door.terms();
-        terms.kind(ty) == Kind::Array && derust_body::types::length_of(terms, terms.children(ty)[1]) == Some(0)
     }
     /// A loan of what a reference leads to lasts at most as long as that. rustc: `add_reborrow_constraint`.
     fn reached_through(&mut self, place: Place, way: &[Within], lifetime: Term, at: Point) {
@@ -423,8 +415,8 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
         let wanted = match self.code.callees[callee.index()] {
             Callee::Fn { id: of, args, .. } => {
                 let args: Vec<_> = self.code.types(args).iter().map(|ty| self.r.renew(*ty)).collect();
-                let named: Vec<_> = self.named.iter().filter(|(of, ..)| *of == callee).copied().collect();
-                for (_, part, wanted) in named {
+                let named = self.named.get(&callee).cloned().unwrap_or_default();
+                for (part, wanted) in named {
                     self.name_argument(&args, part, wanted)
                 }
                 self.signature(of, &args, now)

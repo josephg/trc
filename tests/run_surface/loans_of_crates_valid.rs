@@ -24,3 +24,11 @@ fn main() {
     s.skip();
     println!("{} {:?}", s.at, s.found)
 }
+// rayon-core: what a scoped thread borrows lives longer than the scope, which has a lifetime of each call.
+fn scoped<W: Fn(u8) + Sync>(wrapper: W) {
+    std::thread::scope(|scope| {
+        let mut start = |n: u8| { std::thread::Builder::new().spawn_scoped(scope, || wrapper(1)).unwrap(); };
+        start(1);
+        start(2)
+    })
+}

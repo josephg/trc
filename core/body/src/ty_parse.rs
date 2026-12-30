@@ -602,9 +602,21 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     #[allow(clippy::type_complexity)]
     pub fn qualified(&mut self) -> Res<(Ty, Option<(TraitId, Vec<Ty>)>)> {
         self.open_angle();
-        let ty = self.ty()?;
+        // An object here has its lifetime by the trait, not by what is around the path.
+        let (start, met) = (self.at, self.is_written);
+        let mut ty = self.ty_near(None)?;
         let of = if self.eat(Kind::As) {
-            let (of, args, _) = self.trait_ref(Some(ty))?;
+            let (of, mut args, _) = self.trait_ref(Some(ty))?;
+            if self.is_written.is_some()
+                && let Some(ObjectLifetime::Param(n)) = self.sol.door.object_lifetime(Defaults::Trait(of), 0)
+                && let Some(near) = args.get(n as usize).copied()
+            {
+                // `<dyn A as B<'a>>` where `trait B<'a>: 'a`: that is known only now.
+                let (end, all) = (std::mem::replace(&mut self.at, start), std::mem::replace(&mut self.is_written, met));
+                ty = self.ty_near(Some(near))?;
+                args[0] = ty;
+                (self.at, self.is_written) = (end, all)
+            }
             Some((of, args))
         } else {
             None
