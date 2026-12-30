@@ -276,12 +276,7 @@ impl<'g> Fx<'g> {
             if g.aliases[a].state.peek() == AliasIs::Read {
                 continue;
             }
-            let read = |fx: &mut Self| {
-                fx.reset();
-                (fx.missed, fx.bad) = (1, t::UNIT);
-                (fx.p, fx.module) = (g.aliases[a].tok, g.aliases[a].module);
-                fx.alias_ty(a)
-            };
+            let read = |fx: &mut Self| fx.read_first(a);
             if g.lenient.on {
                 if self.reading(read).is_none() {
                     g.lose_alias(a);
@@ -307,6 +302,13 @@ impl<'g> Fx<'g> {
             g.aliases[a].state.set(AliasIs::NotWellFormed);
         }
         (self.missed, self.bad) = (0, t::UNIT);
+    }
+    /// Alias `a`, which nobody has read yet.
+    pub fn read_first(&mut self, a: AliasId) -> Ty {
+        self.reset();
+        (self.missed, self.bad) = (1, t::UNIT);
+        (self.p, self.module) = (self.g.aliases[a].tok, self.g.aliases[a].module);
+        self.alias_ty(a)
     }
     /// A type of which there can be values.
     #[inline]
