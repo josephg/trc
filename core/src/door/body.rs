@@ -643,10 +643,8 @@ impl Door for G {
             let kinds = &generics.kinds;
             let mut needs = vec![];
             if let Some(tr) = of_trait {
-                let me = t
-                    .terms
-                    .make(Kind::Trait(ids::TraitId(tr.bits())), &self.declared_args(self.trait_kinds(tr)));
-                needs.push(same(me));
+                let (_, me) = self.header_of_trait(tr).of.expect("it has its own goal");
+                needs.push(self.as_written(me));
             }
             if self.has_text(f) {
                 needs.extend(self.demands_of_fn(f, kinds))
