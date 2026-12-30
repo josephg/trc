@@ -210,6 +210,13 @@ fn whole_trait(g: &G, tr: TraitId) -> String {
     format!("{}{}", g.name(of.name), crate::wording::listed(&names))
 }
 
+/// Where each parameter of the impl begins that has this token in its header, with its attributes.
+pub fn starts_of_params(g: &G, tok: u32) -> Vec<u32> {
+    match (tok.saturating_sub(MOST)..=tok).rev().find(|q| g.tok(*q) == kw(s::IMPL)) {
+        Some(head) if g.tok(head + 1) == k::LT => crate::spans::list(g, head + 2, g.skip_angles(head + 1) - 1),
+        _ => vec![],
+    }
+}
 /// The names of the type and constant parameters of the `impl` at `head`.
 fn params_of_impl(g: &G, head: u32) -> Vec<String> {
     if g.tok(head + 1) != k::LT {

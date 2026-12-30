@@ -13,17 +13,21 @@
 
 mod first;
 mod gone;
+mod loans;
 mod may;
 pub mod needless;
 mod steps;
 mod types;
 pub mod words;
 
-use derust_body::code::{ClosureId, ClosureKind, Code, InstId, Place};
+pub use loans::Lent;
+pub use solve::Rules;
+
+use derust_body::code::{ClosureId, ClosureKind, Code, InstId, Op, Place};
 use derust_body::door::Door;
 use derust_body::items::BodyId;
 use derust_body::types::Ty;
-use derust_traits::term::{Global, Primitive};
+use derust_traits::term::{Flags, Global, Primitive};
 use steps::{Endless, Spot};
 use types::Types;
 
@@ -62,6 +66,42 @@ pub enum What {
     MovedOut(Held),
     Assigned(Fixed),
     LentMut(Fixed),
+
+    // Loans: for these, `Fault::moved` has where it was lent.
+    /// Its value is copied.
+    UsedLent,
+    LentTwice {
+        now: Lent,
+        before: Lent,
+    },
+    MovedLent,
+    AssignedLent,
+    DroppedLent,
+    /// Something that a value has, which its own `Drop` may still use.
+    ContentLent,
+    TemporaryLent,
+    Returned {
+        is_temporary: bool,
+    },
+    /// By a closure that lives longer than the function.
+    ClosureOutlives,
+
+    /// Something must live as long as something else, and nobody has said that it does.
+    TooShort,
+    /// The same of a lifetime that the types of the parameters leave out, but should name.
+    Nameless,
+    /// What is only lent for a call gets out of the function.
+    Escapes {
+        closure: bool,
+    },
+    /// A closure that can be called again gives back a loan of what it holds.
+    LeavesFnMut,
+    /// It has to hold for each lifetime, but does not.
+    NotGeneral,
+    /// The same as `TooShort` of a type parameter.
+    TypeTooShort {
+        is_static: bool,
+    },
 }
 /// What is done with a value that is gone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -101,9 +141,9 @@ pub enum Fixed {
 }
 
 impl What {
-    /// rustc's number for it.
-    pub fn code(self) -> u16 {
-        match self {
+    /// rustc's number for it, if it has one.
+    pub fn code(self) -> Option<u16> {
+        Some(match self {
             What::NotSet { .. } | What::PartOfNotSet { .. } => 381,
             What::Moved { .. } => 382,
             What::SetTwice { .. } => 384,
@@ -112,14 +152,33 @@ impl What {
             What::MovedOut(_) => 507,
             What::Assigned(_) => 594,
             What::LentMut(_) => 596,
-        }
+            What::UsedLent => 503,
+            What::LentTwice { now: Lent::Mut, before: Lent::Mut } => 499,
+            What::LentTwice { now: Lent::Unique, before: Lent::Unique } => 524,
+            What::LentTwice { now: Lent::Unique, .. } => 500,
+            What::LentTwice { before: Lent::Unique, .. } => 501,
+            What::LentTwice { .. } => 502,
+            What::MovedLent => 505,
+            What::AssignedLent => 506,
+            What::DroppedLent => 597,
+            What::ContentLent => 713,
+            What::TemporaryLent => 716,
+            What::Returned { .. } => 515,
+            What::ClosureOutlives => 373,
+            What::TooShort | What::LeavesFnMut => return None,
+            What::NotGeneral => 308,
+            What::Nameless => 621,
+            What::Escapes { .. } => 521,
+            What::TypeTooShort { is_static: true } => 310,
+            What::TypeTooShort { is_static: false } => 309,
+        })
     }
 }
 
 /// All that is wrong, in the order of the text.
 pub fn check(door: &impl Door, body: BodyId, code: &Code) -> Vec<Fault> {
     let toks = std::cell::OnceCell::new();
-    check_at(door, code, |n| {
+    check_at(door, Some(body), code, Rules::Nll, |n| {
         let toks = toks.get_or_init(|| {
             let mut toks = vec![];
             door.tokens(&door.body(body).toks, &mut toks);
@@ -129,14 +188,26 @@ pub fn check(door: &impl Door, body: BodyId, code: &Code) -> Vec<Fault> {
     })
 }
 /// The same for a body whose text is not the door's own, as its macros have been expanded. `place`: where the token of
-/// this number stands.
-pub fn check_at(door: &impl Door, code: &Code, place: impl Fn(u32) -> u32) -> Vec<Fault> {
+/// this number stands. `rules`: `Nll` is what rustc has today.
+pub fn check_at(
+    door: &impl Door,
+    body: Option<BodyId>,
+    code: &Code,
+    rules: Rules,
+    place: impl Fn(u32) -> u32,
+) -> Vec<Fault> {
     let mut faults = found(door.terms(), &[], code);
     if !faults.is_empty() {
         let endless = Types::new(door).endless_calls(code);
         if !endless.is_empty() {
             faults = found(door.terms(), &endless, code)
         }
+    }
+    if let Some(body) = body
+        && may_lend(door.terms(), code)
+    {
+        let endless = Endless { never: door.terms().primitive(Primitive::Never), calls: &[] };
+        faults.extend(loans::check(door, body, code, endless, rules))
     }
     if faults.is_empty() {
         return vec![];
@@ -155,6 +226,18 @@ pub fn check_at(door: &impl Door, code: &Code, place: impl Fn(u32) -> u32) -> Ve
     let mut faults: Vec<Fault> = faults.into_iter().map(told).collect();
     faults.sort_by_key(|fault| fault.at);
     faults
+}
+
+/// Whether anything is lent, or a type has a lifetime or a parameter with which something could be wrong.
+fn may_lend(terms: &Global, code: &Code) -> bool {
+    let matters = |ty: &Ty| terms.has(*ty, Flags::LIFETIME.or(Flags::PARAM));
+    code.locals.iter().any(|local| matters(&local.ty))
+        || code.tys.iter().any(matters)
+        || code
+            .fns
+            .iter()
+            .flat_map(|f| &f.insts)
+            .any(|inst| matches!(inst.op, Op::Borrow | Op::Closure) || matters(&inst.ty))
 }
 
 fn found(terms: &Global, calls: &[(ClosureId, InstId)], code: &Code) -> Vec<Found> {

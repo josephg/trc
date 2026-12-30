@@ -2,12 +2,14 @@
 name = "derust-borrows"
 version = "0.1.0"
 edition = "2024"
-description = "Whether each value of a body is there where it is used, and may be changed where it is changed"
+description = "Whether each value of a body is there where it is used, may be changed where it is changed, and is not lent then"
 publish = false
 
 [dependencies]
 derust-body = { path = "../body" }
 derust-traits = { path = "../traits" }
+rustc-hash = "2"
+solve = { path = "../../solve" }
 
 [lints.rust]
 unsafe_code = "forbid"

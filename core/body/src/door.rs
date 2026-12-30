@@ -5,7 +5,7 @@ use crate::problem::Missing;
 use crate::token::{Literal, LiteralRead, Symbol, Text, Tok};
 use crate::types::{AssocId, ClosureItem, Ty};
 use derust_traits::env::{Env, Envs};
-use derust_traits::ids::{CoroutineId, Crates, Item};
+use derust_traits::ids::{CoroutineId, Crates, Item, OpaqueId};
 use derust_traits::items::{Coroutine, FnItem, Items, Scheme};
 use derust_traits::term::{Global, Kind as TermKind};
 use rustc_hash::FxHashSet;
@@ -136,6 +136,24 @@ pub trait Door: Items {
             _ => return,
         };
         out.extend(bounds.iter().chain(inner))
+    }
+
+    /// The signature of a fn with its lifetimes, for a borrow checker. `None`: it has no text, or this door can't say.
+    fn said(&self, _: FnId) -> Option<Said<'_>> {
+        None
+    }
+    /// How many lifetimes an opaque type captures. In what `said` gives they stand behind its types, and its bounds
+    /// have them as `Named` behind these.
+    fn captured_by(&self, _: OpaqueId) -> usize {
+        0
+    }
+    /// The same of the fn that has this body, whose types have the numbers that they have in it.
+    fn said_of_body(&self, _: BodyId) -> Option<Said<'_>> {
+        None
+    }
+    /// Of an impl of `Drop`: the arguments of its type that may be gone by then, `#[may_dangle]`.
+    fn may_dangle(&self, _: ImplId) -> Vec<u32> {
+        vec![]
     }
 
     fn inherent_impl(&self, id: ImplId) -> &Inherent;

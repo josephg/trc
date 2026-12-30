@@ -116,8 +116,10 @@ impl<I: Items> Asker<'_, I> {
     }
 
     pub(crate) fn unify_children(&mut self, a: Term, b: Term) -> bool {
-        let len = self.terms.children(a).len();
-        len == self.terms.children(b).len()
+        let lens = [a, b].map(|of| self.terms.children(of).len());
+        let len = lens[0].min(lens[1]);
+        // The lifetimes that an opaque type captures stand behind its types, and only where somebody asks for them.
+        (lens[0] == lens[1] || matches!(self.terms.kind(a), Kind::Opaque(_)))
             && (0..len).all(|i| {
                 let (x, y) = (self.terms.child(a, i), self.terms.child(b, i));
                 self.unify(x, y)

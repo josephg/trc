@@ -104,7 +104,7 @@ fn borrows(world: &World, only: &str) {
                 checked += u32::from(found.is_some());
                 for fault in found.into_iter().flatten() {
                     faults += 1;
-                    println!("FAULT {}: E{:04} {fault:?}", world.name_of(body), fault.what.code())
+                    println!("FAULT {}: E{:04} {fault:?}", world.name_of(body), fault.what.code().unwrap_or(0))
                 }
             }
             Err(_) => {

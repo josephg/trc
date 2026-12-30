@@ -11,6 +11,7 @@ pub use files::NOT_MADE;
 pub use messages::*;
 
 use crate::target::{self, Target};
+use derust_borrows::Rules;
 use files::Files;
 use kinds::Kinds;
 use others::Externs;
@@ -162,6 +163,7 @@ pub fn parse(args: &[String]) -> Opts {
         || std::env::var("RUSTC_BOOTSTRAP")
             .is_ok_and(|v| v == "1" || words.last(Name::CrateName).is_some_and(|n| v.split(',').any(|x| x == n)));
     crate::UNSTABLE.store(unstable, Relaxed);
+    crate::fx::lowering::set_loans(loans(&words));
     if words.all(Name::Unstable).any(|x| x == "tiny-const-eval-limit") {
         crate::ceval::LIMIT.store(crate::ceval::TINY, Relaxed);
     }
@@ -181,7 +183,6 @@ pub fn parse(args: &[String]) -> Opts {
     if words.has(Name::MakeStd) {
         ask::make_library(&words, target);
     }
-    no_borrow_checker(&words);
     let features = features(&words, target);
     if let [first, second, ..] = words.free[..] {
         bad(format!("several files given: `{first}` and `{second}`"));
@@ -312,12 +313,23 @@ fn check_library(words: &Words) {
         Some(v) => bad(format!("`--std {v}`: only `real`")),
     }
 }
-/// DERUST_BORROWCK says it where the call does not. Who asks for a check must not think that there was one.
-fn no_borrow_checker(words: &Words) {
+/// Whether loans and lifetimes are looked at, and by which rules: `-C borrowck=no` for tests that are about something
+/// else. DERUST_BORROWCK says it where the call does not, as with cargo.
+fn loans(words: &Words) -> Option<Rules> {
+    // The library is right, as rustc has built it.
+    if words.alone() {
+        return None;
+    }
     let asked = words.codegen("borrowck").map(|x| x.to_string());
     let asked = asked.or_else(|| std::env::var("DERUST_BORROWCK").ok()).unwrap_or_default();
-    if !matches!(&*asked, "" | "no" | "off") {
-        bad(format!("`-C borrowck={asked}`: derust has no borrow checker for now"));
+    let is_polonius = words.all(Name::Unstable).any(|x| x == "polonius" || x == "polonius=next");
+    match &*asked {
+        "no" | "off" => None,
+        "polonius" => Some(Rules::Polonius),
+        "nll" => Some(Rules::Nll),
+        "" | "yes" | "on" if is_polonius => Some(Rules::Polonius),
+        "" | "yes" | "on" => Some(Rules::Nll),
+        other => bad(format!("`-C borrowck={other}`: yes, no, nll or polonius")),
     }
 }
 /// What the processor can do that the program is for.
@@ -396,6 +408,8 @@ pub enum CoreTells {
     Counts,
     /// What the borrow checker finds in each body: `-Z core=check`, see `door::survey`.
     Faults,
+    /// The same for the bodies of the library: `-Z core=library`.
+    FaultsOfLibrary,
     /// What the declarations of the crate say: `-Z core=declared`, see `door::declared`.
     Declared,
 }
@@ -403,9 +417,10 @@ fn core_way(words: &Words) -> CoreTells {
     match words.unstable("core") {
         None => CoreTells::Nothing,
         Some("check") => CoreTells::Faults,
+        Some("library") => CoreTells::FaultsOfLibrary,
         Some("declared") => CoreTells::Declared,
         Some("tell") => CoreTells::Counts,
-        Some(v) => bad(format!("`-Z core={v}`: check, declared or tell")),
+        Some(v) => bad(format!("`-Z core={v}`: check, declared, library or tell")),
     }
 }
 fn body_order(words: &Words) -> crate::bodies::Order {

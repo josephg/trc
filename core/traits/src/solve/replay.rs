@@ -70,6 +70,9 @@ impl<I: Items> Asker<'_, I> {
             // The same lifetime at two places is related even if nothing else speaks of it.
             relations.push(Relation::equal(end, end));
         }
+        // What is left out may be any lifetime each time: it leads from none to another.
+        let erased = self.terms.global.erased();
+        relations.retain(|relation| !relation.sides.contains(&erased));
         rules_from(&relations, |t| {
             let mut sides = places.get(&t).cloned().unwrap_or_default();
             sides.extend(Side::of(&self.terms, t));
@@ -89,6 +92,28 @@ impl<I: Items> Asker<'_, I> {
         self.while_replaying(|a| {
             a.work_on(vec![Pending::new(goal, env)]);
         })
+    }
+    /// A term with its associated types replaced, and the relations that this leads to.
+    pub fn normal_with_lifetimes(&mut self, term: Term, env: EnvId) -> (Term, Vec<Relation>) {
+        let mut is = term;
+        let relations = self.while_replaying(|a| {
+            let mut out = vec![];
+            is = a.normalize(term, &Pending::new(term, env), &mut out);
+            a.work_on(out);
+            is = a.resolve(is);
+        });
+        (is, relations)
+    }
+    /// A declared term as it is written, with these arguments.
+    pub fn written_with(&mut self, scheme: Scheme, arguments: &[Term]) -> Term {
+        let lifetimes = std::mem::replace(&mut self.lifetimes, Lifetimes::Replayed);
+        let term = self.instantiate(scheme, arguments);
+        self.lifetimes = lifetimes;
+        term
+    }
+    /// The term with a new variable for each lifetime that it leaves out.
+    pub fn with_new_lifetimes(&mut self, term: Term) -> Term {
+        self.with_lifetime_variables(term)
     }
     /// What "a type outlives a lifetime" says of the lifetimes and parameters in the type.
     pub fn parts_that_outlive(&mut self, term: Term) -> Vec<Term> {

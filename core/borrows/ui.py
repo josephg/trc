@@ -23,6 +23,14 @@ import upstream  # noqa: E402
 # Of features that nobody can use yet: types that are lent on as `&mut` is, and bounds that say `String: Copy`.
 KNOWN = {"reborrow/custom_mut", "trivial-bounds/trivial-bounds-inconsistent-copy"}
 CODES = {"E0381", "E0382", "E0384", "E0507", "E0508", "E0509", "E0594", "E0596"}
+CODES |= {"E0499", "E0500", "E0501", "E0502", "E0503", "E0505", "E0506", "E0524", "E0597", "E0713", "E0716", "E0515", "E0373"}
+CODES |= {"E0309", "E0310", "E0521", "E0621", "E0626", "E0712"}
+# Errors without a number.
+WITHOUT = {"lifetime may not live long enough": "short", "captured variable cannot escape `FnMut` closure body": "fnmut"}
+
+
+def code_of(number, words):
+    return number or next((short for text, short in WITHOUT.items() if text in words), None)
 
 
 def told_by_rustc(test):
@@ -30,15 +38,16 @@ def told_by_rustc(test):
     ours, others, words = set(), set(), set()
     name = re.escape(os.path.basename(test.path))
     for block in re.split(r"\n(?=(?:error|warning|note|help)\b)", upstream.stderr_text(test)):
-        code = re.match(r"error(?:\[(E\d+)\])?", block)
+        code = re.match(r"error(?:\[(E\d+)\])?: ([^\n]*)", block)
         if not code or re.match("error: aborting", block):
             continue
         place = re.search(r"--> [^\n]*" + name + r":(\d+):", block)
-        if code[1] in CODES:
-            ours.add((code[1], int(place[1]) if place else 0))
-            words.add((code[1], int(place[1]) if place else 0, block.split("\n")[0].split(": ", 1)[1]))
+        number = code_of(code[1], code[2])
+        if number in CODES or number in WITHOUT.values():
+            ours.add((number, int(place[1]) if place else 0))
+            words.add((number, int(place[1]) if place else 0, block.split("\n")[0].split(": ", 1)[1]))
         else:
-            others.add(code[1] or block.split("\n")[0][7:60])
+            others.add(number or block.split("\n")[0][7:60])
     return ours, others, words
 
 
@@ -60,15 +69,31 @@ def one(path_and_name):
             if bad:
                 continue
             arguments += more
-        upstream.compile_(test, path, [*arguments, "--emit=metadata", "-Zcore=check"])
+        try:
+            upstream.compile_(test, path, [*arguments, "--emit=metadata"])
+        except FileNotFoundError:
+            # A test that takes away the folder which it runs in.
+            continue
         said = getattr(test, "said", "")
-        told = {(code, int(line), text) for line, code, text in re.findall(r"^core borrow: line (\d+): (E\d+) (.*)$", said, re.M)}
+        name = re.escape(os.path.basename(test.path))
+        told, unlike = set(), set()
+        for block in re.split(r"\n(?=(?:error|warning|note|help)\b)", "\n" + said):
+            code = re.match(r"error(?:\[(E\d+)\])?: ([^\n]*)", block)
+            if not code or code[2].startswith("aborting"):
+                continue
+            place = re.search(r"--> [^\n]*" + name + r":(\d+):", block)
+            number = code_of(code[1], code[2])
+            if number in CODES or number in WITHOUT.values():
+                told.add((number, int(place[1]) if place else 0, code[2]))
+            else:
+                unlike.add(f"{number or ''} {code[2][:80]}")
         found = {x[:2] for x in told}
-        lacks = re.findall(r"^core (?:lacks: \d+|wrong:|crash:) ([^\n]*)", said, re.M)
+        # Only of a test in which nothing else is wrong all bodies are looked at.
+        lacks = sorted(unlike) + re.findall(r"[^\n]*panicked[^\n]*\n[^\n]*", said)
         wanted, others, words = told_by_rustc(test)
         both = {x[:2] for x in words} & found
         other_words = [(sorted(x[2] for x in words if x[:2] == at), sorted(x[2] for x in told if x[:2] == at)) for at in both]
-        done.append((test.name, wanted, found, sorted(others), lacks, "core bodies" in said, [x for x in other_words if x[0] != x[1]]))
+        done.append((test.name, wanted, found, sorted(others), lacks, True, [x for x in other_words if x[0] != x[1]]))
     return done
 
 

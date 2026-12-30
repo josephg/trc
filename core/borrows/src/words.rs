@@ -1,7 +1,7 @@
 //! The first line of what rustc says about a fault. rustc: `conflict_errors.rs`, `move_errors.rs`,
 //! `mutability_errors.rs` and `describe_place` in `rustc_borrowck`.
 use crate::types::Types;
-use crate::{Fault, Fixed, Held, Use, What};
+use crate::{Fault, Fixed, Held, Lent, Use, What};
 use derust_body::code::*;
 use derust_body::door::Door;
 use derust_body::items::{ConstId, Shape};
@@ -43,6 +43,9 @@ impl<W: Door> Speaker<'_, W> {
     }
     fn fault(&mut self, fault: &Fault) -> String {
         let Fault { what, place, by_pattern, .. } = *fault;
+        if let Some(words) = of_lifetimes(what) {
+            return words;
+        }
         let name = self.name(place);
         let named = |name: &Option<String>| name.as_ref().map_or(String::new(), |name| format!(": `{name}`"));
         let or_value = |name: &Option<String>| name.as_ref().map_or("value".to_string(), |name| format!("`{name}`"));
@@ -70,6 +73,49 @@ impl<W: Door> Speaker<'_, W> {
             What::MovedOut(held) => self.moved_out(place, held, by_pattern),
             What::Assigned(fixed) => self.fixed("assign to", "", ", which", place, fixed),
             What::LentMut(fixed) => self.fixed("borrow", " as mutable", ", as it", place, fixed),
+            What::UsedLent => format!("cannot use {} because it was mutably borrowed", or_value(&name)),
+            What::LentTwice { now, before } => {
+                let name = or_value(&name);
+                let kind = |how| if how == Lent::Shared { "immutable" } else { "mutable" };
+                match (now, before) {
+                    (Lent::Mut, Lent::Mut) => format!("cannot borrow {name} as mutable more than once at a time"),
+                    (Lent::Unique, Lent::Unique) => {
+                        format!("two closures require unique access to {name} at the same time")
+                    }
+                    (Lent::Unique, _) => {
+                        format!("closure requires unique access to {name} but it is already borrowed")
+                    }
+                    (now, Lent::Unique) => {
+                        let now = kind(now);
+                        format!("cannot borrow {name} as {now} because previous closure requires unique access")
+                    }
+                    (now, before) => {
+                        let (now, before) = (kind(now), kind(before));
+                        format!("cannot borrow {name} as {now} because it is also borrowed as {before}")
+                    }
+                }
+            }
+            What::MovedLent => format!("cannot move out of {} because it is borrowed", or_value(&name)),
+            What::AssignedLent => format!("cannot assign to {} because it is borrowed", or_value(&name)),
+            What::ContentLent => "borrow may still be in use when destructor runs".to_string(),
+            What::DroppedLent => match &name {
+                Some(name) => format!("`{name}` does not live long enough"),
+                None => "borrowed value does not live long enough".to_string(),
+            },
+            What::TemporaryLent => "temporary value dropped while borrowed".to_string(),
+            What::Returned { is_temporary: true } => "cannot return value referencing temporary value".to_string(),
+            What::Returned { is_temporary: false } => {
+                format!("cannot return reference to local variable {}", or_value(&root))
+            }
+            What::ClosureOutlives => {
+                format!("closure may outlive the current function, but it borrows {}", or_value(&root))
+            }
+            What::TooShort
+            | What::Nameless
+            | What::Escapes { .. }
+            | What::LeavesFnMut
+            | What::NotGeneral
+            | What::TypeTooShort { .. } => unreachable!("these name no place"),
         }
     }
     fn moved_out(&mut self, place: Place, held: Held, by_pattern: bool) -> String {
@@ -320,4 +366,19 @@ impl<W: Door> Speaker<'_, W> {
         }
         Some(all)
     }
+}
+
+/// What is wrong with lifetimes alone. The names of these are not told yet.
+fn of_lifetimes(what: What) -> Option<String> {
+    Some(match what {
+        What::TooShort => "lifetime may not live long enough".to_string(),
+        What::Nameless => "explicit lifetime required in the type of a parameter".to_string(),
+        What::Escapes { closure } => {
+            format!("borrowed data escapes outside of {}", if closure { "closure" } else { "function" })
+        }
+        What::LeavesFnMut => "captured variable cannot escape `FnMut` closure body".to_string(),
+        What::NotGeneral => "mismatched types".to_string(),
+        What::TypeTooShort { .. } => "a type parameter may not live long enough".to_string(),
+        _ => return None,
+    })
 }

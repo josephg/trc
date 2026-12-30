@@ -273,6 +273,8 @@ pub struct Asker<'w, I> {
     pub settings: Settings,
     /// What the crate that asks sees; `None`: all.
     pub sees: Option<&'w Crates>,
+    /// Where an associated or opaque type must outlive a lifetime, that is told of the type, and not of what it names.
+    pub keeps_aliases: bool,
     /// Opaque types and coroutines that the body defines.
     pub own: Vec<Own>,
     /// Opaque types to which the body gives the hidden one, as calls of its own function name them, each with the
@@ -327,6 +329,7 @@ impl<'w, I: Items> Asker<'w, I> {
             mode,
             settings: Settings { limit: 4 * items.recursion_limit(), ..Settings::default() },
             sees: None,
+            keeps_aliases: false,
             own: vec![],
             hidden: vec![],
             here: None,

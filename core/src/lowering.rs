@@ -7,6 +7,7 @@ use derust_body::code as lc;
 use derust_body::door::Door;
 use derust_body::problem::Missing;
 use derust_body::token::{Literal, Symbol};
+use derust_borrows::Rules;
 use derust_lower::ir as li;
 use derust_lower::{
     CallBy as By, Callee, Check, Class, Constants, Convention, Ends, Field, ForeignAbi, Form, FormatArg, Glue,
@@ -16,6 +17,7 @@ use derust_lower::{
 use derust_traits::items::{CoroutineKind, ParamKind};
 use derust_traits::{ids, term::Term};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 #[path = "lowering/assembly.rs"]
 mod assembly;
@@ -76,7 +78,7 @@ pub enum NotTaken {
     /// It has errors.
     Wrong(Vec<lc::Error>),
     /// What the borrow checker says, each with its token.
-    Borrows(Vec<(u32, u16, String)>),
+    Borrows(Vec<(u32, Option<u16>, String)>),
 }
 impl NotTaken {
     /// The construct that can't be compiled yet, in words.
@@ -107,6 +109,14 @@ impl NotTaken {
             other => of(format!("{other:?}")),
         }
     }
+}
+/// Whether the borrow checker looks at loans and lifetimes, and whether a loan counts only on the ways on which it was
+/// made, the rule that rustc has on nightly. See `opts::loans`.
+static LOANS: AtomicBool = AtomicBool::new(true);
+static POLONIUS: AtomicBool = AtomicBool::new(false);
+pub fn set_loans(rules: Option<Rules>) {
+    LOANS.store(rules.is_some(), Relaxed);
+    POLONIUS.store(rules == Some(Rules::Polonius), Relaxed);
 }
 /// Unstable features whose rules are only in today's reader. std has them on for a few of its bodies, and all the
 /// others must be read.
@@ -210,7 +220,7 @@ impl<'g> Fx<'g> {
                 .map(|error| said(error.at, error.wrong.words(), error.wrong.code()))
                 .collect(),
             NotTaken::NotConst(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
-            NotTaken::Borrows(faults) => faults.iter().map(|(at, code, words)| said(*at, words, Some(*code))).collect(),
+            NotTaken::Borrows(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
             _ => {
                 let at = if let NotTaken::Lacks(_, at) = why { at } else { at };
                 vec![CompileError::not_yet(at, &why.words())]
@@ -361,7 +371,7 @@ impl<'g> Fx<'g> {
         self.core.take().unwrap_or_else(|| {
             let mut reader = derust_body::Worker::new(g);
             reader.note_nothing();
-            reader.tell(derust_body::told::Tells::Scopes);
+            reader.tell(derust_body::told::Tells::All);
             Box::new(Core {
                 reader,
                 lowerer: Lowerer::default(),
@@ -401,7 +411,14 @@ impl<'g> Fx<'g> {
         core.code = core.reader.take_code(std::mem::take(&mut core.code));
         let row = Door::body(g, body);
         let params = &*row.generics.kinds;
-        let faults = derust_borrows::check_at(g, &core.code, |n| core.reader.place(n));
+        let rules = if POLONIUS.load(Relaxed) {
+            Rules::Polonius
+        } else {
+            Rules::Nll
+        };
+        // A body of another crate was looked at when that was compiled.
+        let of_loans = (LOANS.load(Relaxed) && g.is_own_body(body)).then_some(body);
+        let faults = derust_borrows::check_at(g, of_loans, &core.code, rules, |n| core.reader.place(n));
         if !faults.is_empty() {
             let words =
                 |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g, params }, &core.code, fault);

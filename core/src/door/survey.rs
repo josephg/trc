@@ -35,7 +35,7 @@ enum Read {
 
 /// Once the bodies of a crate are read; `is_valid`: without an error. A line for each reason, with the number of
 /// bodies, and one for each body that is called wrong, which is a mistake here or there.
-pub fn report(g: &G) -> String {
+pub fn report(g: &G, of_library: bool) -> String {
     let mut out = String::new();
     if !g.has_door() {
         return "core: this crate has no core of ours\n".into();
@@ -44,8 +44,13 @@ pub fn report(g: &G) -> String {
     let (mut taken, mut lacking) = (0, BTreeMap::<String, u32>::new());
     let mut worker = Worker::new(g);
     worker.note_nothing();
-    worker.tell(Tells::Scopes);
-    for f in g.own_fns() {
+    worker.tell(Tells::All);
+    let all = if of_library {
+        (0..g.base.fns.row()).map(FnId::new)
+    } else {
+        (g.base.fns.row()..g.fns.len()).map(FnId::new)
+    };
+    for f in all {
         let fun = &g.fns[f];
         if !fun.has_body() || fun.derived() {
             continue;
@@ -66,10 +71,10 @@ pub fn report(g: &G) -> String {
         let read = guard(|| match worker.check_text(body, &mut g.text_unexpanded(f, body)).verdict {
             Verdict::Code(code) => {
                 for fault in derust_borrows::check(g, body, code) {
-                    let (line, code_) = (g.place(fault.at).0, fault.what.code());
+                    let (line, code_) = (g.place(fault.at).0, fault.what.code().unwrap_or(0));
                     let params = &Door::body(g, body).generics.kinds;
                     let words = derust_borrows::words::words(g, &Called { g, params }, code, &fault);
-                    _ = writeln!(borrows, "core borrow: line {line}: E{code_:04} {words}");
+                    _ = writeln!(borrows, "core borrow: line {line}: E{code_:04} {words}, fn {}", G::name(g, fun.name));
                 }
                 Read::Taken
             }
@@ -91,7 +96,7 @@ pub fn report(g: &G) -> String {
                 }
                 worker = Worker::new(g);
                 worker.note_nothing();
-                worker.tell(Tells::Scopes);
+                worker.tell(Tells::All);
             }
         }
     }

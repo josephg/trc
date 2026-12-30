@@ -60,7 +60,11 @@ impl<I: Items> Asker<'_, I> {
                 return Some(t);
             }
             match terms.kind(t) {
-                Kind::Param(i) | Kind::Named(i) => arguments.get(i as usize).map(|&given| terms.inwards(given, depth)),
+                Kind::Param(i) | Kind::Named(i) if (i as usize) < arguments.len() => {
+                    Some(terms.inwards(arguments[i as usize], depth))
+                }
+                // One that an opaque type captures, which nobody has asked for.
+                Kind::Named(_) => Some(terms.global.erased()),
                 _ => None,
             }
         })

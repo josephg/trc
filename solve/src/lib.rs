@@ -1,5 +1,5 @@
 //! The solver of a borrow checker: a compiler writes a log of each body (`log`), and this tells which loans are in the
-//! way. derust has no borrow checker for now, so nobody uses it but its tests and docs/research/polonius-lab.
+//! way. `core/borrows` writes the log for derust.
 //!
 //! For each loan that something conflicts with later it asks, and stops at the first "no":
 //!

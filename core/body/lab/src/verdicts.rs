@@ -47,7 +47,7 @@ pub fn compare(mut world: World, text: &str) -> bool {
             Verdict::Code(code) => {
                 let mut all: Vec<_> = checked.unstable.iter().map(|(_, at)| (line_of(*at), 658)).collect();
                 for fault in derust_borrows::check(&world, *body, code) {
-                    all.push((line_of(fault.at), fault.what.code()))
+                    all.push((line_of(fault.at), fault.what.code().unwrap_or(0)))
                 }
                 all.sort();
                 all.dedup();

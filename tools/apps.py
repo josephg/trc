@@ -58,6 +58,7 @@ import traceback
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APPS = os.path.abspath(os.environ.get("APPS", f"{ROOT}/target/apps"))
 os.environ.update(CARGO_HOME=f"{APPS}/cargo", DERUST_CACHE=f"{APPS}/std")
+os.environ.setdefault("DERUST_BORROWCK", "no")  # tests/borrowck.py has the tests of the borrow checker
 import cratetests  # reads both
 import oneprocess
 import scores
