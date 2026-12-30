@@ -238,7 +238,7 @@ impl G {
         numbers::of_constant(self.answers().constants.add(|n| row(numbers::of_constant(n).0)))
     }
     /// The opaque types in the result of a fn, whose body says what is behind them.
-    fn own_opaques(&self, fun: &Func) -> Vec<ATyId> {
+    pub(super) fn own_opaques(&self, fun: &Func) -> Vec<ATyId> {
         let all = std::iter::successors(fun.opaques.get(), |it| self.atys[*it].before());
         let is_own = |it: ATyId| match self.atys[it].stands.get() {
             Stands::Result => Some(it),
@@ -250,8 +250,7 @@ impl G {
     }
     /// The result of a fn as its body sees it. In a trait an `impl Trait` there is an associated type, which an impl
     /// may give another value; for the body that stands in the trait it is an opaque type.
-    fn result_in_body(&self, fun: &Func, own: &[ATyId]) -> Term {
-        let ret = self.term(fun.ret);
+    pub(super) fn result_in_body(&self, ret: Term, fun: &Func, own: &[ATyId]) -> Term {
         if own.is_empty() || fun.of_trait().is_none() {
             return ret;
         }
@@ -308,7 +307,7 @@ impl G {
         let mut said = row.needs.clone();
         self.sized_params(&row.generics.kinds, self.relaxed_params(f), &mut said);
         let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)));
-        let types = self.list(fun.params).iter().map(|ty| same(term(*ty)));
+        let types = row.params.iter().map(|ty| same(*ty));
         // The patterns of a made body come with its text.
         let patterns = match &made {
             Some(made) => vec![0..0; made.params.len()],
@@ -322,21 +321,23 @@ impl G {
         let open = fun.body();
         let end = if made.is_some() { open } else { self.behind_tree(open) };
         let opaques = self.own_opaques(fun);
-        let ret = self.result_in_body(fun, &opaques);
+        let ret = self.result_in_body(row.ret, fun, &opaques);
         let body = bi::Body {
             owner: bi::Owner::Fn,
             is_unsafe: fun.unsaf,
             scope: bi::ScopeId(f.bits()),
             toks: open..end,
             params,
-            ret: same(self.numbered(ret, kinds)),
+            ret: same(ret),
             coroutine: fun.asyn.then(|| {
                 let kind = match self.flow_of(fun) {
                     CloKind::Gen => CoroutineKind::Gen,
                     CloKind::AsyncGen => CoroutineKind::AsyncGen,
                     _ => CoroutineKind::Async,
                 };
-                (kind, same(self.numbered(self.value_of_async(ret), kinds)))
+                let given = if self.has_text(f) { self.given_by_fn(f, kinds) } else { None };
+                let given = given.map(|given| self.result_in_body(given, fun, &opaques));
+                (kind, same(given.unwrap_or_else(|| self.numbered(self.value_of_async(ret), kinds))))
             }),
             env,
             outlives: vec![],
@@ -652,7 +653,13 @@ impl Door for G {
                 self.clauses(self.bounds.slice(x.b0, x.nb as usize), kinds, &mut needs)
             }
             let term = |ty: Ty| self.numbered(self.term(ty), kinds);
-            let params: Vec<Term> = self.list(x.params).iter().map(|ty| term(*ty)).collect();
+            let (params, ret) = if self.has_text(f) {
+                let mut types = self.types_of_fn(f, kinds);
+                let ret = types.pop().expect("the result comes last");
+                (types, ret)
+            } else {
+                (self.list(x.params).iter().map(|ty| term(*ty)).collect(), term(x.ret))
+            };
             let own = if of_trait.is_some() {
                 Some(t::PARAM0)
             } else {
@@ -677,7 +684,6 @@ impl Door for G {
                 Home::Own => bi::Container::None,
             };
             let attribute = |name| (f < self.base.fns).then(|| crate::stability::fn_attr(self, f, name)).flatten();
-            let ret = term(x.ret);
             bi::Func {
                 name: tokens::name(x.name),
                 sized: self.sized_numbers(kinds, self.relaxed_params(f)),
@@ -709,6 +715,9 @@ impl Door for G {
     fn adt(&self, id: ids::AdtId) -> &bi::Adt {
         let t = self.answers();
         let a = AdtId::at(id.0);
+        // Not within the row: a length in a field may be computed by a body that names this very type.
+        let is_written = self.adts[a].is_written() && self.adts[a].state == FieldsAre::Read;
+        let written = if is_written { self.fields_of_type(a).map(|read| &read.1) } else { None };
         self.row_of_type(a, &t.body_adts, &t.unfinished.1, |x| {
             let own = a >= self.base.adts;
             let mut generics = self.generics_at(x.module, None, [x.gt, 0]);
@@ -727,6 +736,7 @@ impl Door for G {
                 Form::Unit => bi::Shape::Unit,
             };
             let fields = |first: FieldId, n: u32, is_enum: bool, is_tuple: bool| -> Vec<bi::Field> {
+                let before = first.row() - x.f0.row();
                 let l = self.fields.slice(first, n as usize).iter();
                 l.enumerate()
                     .map(|(n, f)| bi::Field {
@@ -736,7 +746,10 @@ impl Door for G {
                         } else {
                             tokens::name(f.name)
                         },
-                        ty: same(self.numbered(self.term(f.ty), &kinds)),
+                        ty: match written {
+                            Some(types) => self.as_written(types[before + n]),
+                            None => same(self.numbered(self.term(f.ty), &kinds)),
+                        },
                         within: within(f.vis.module()).filter(|_| !is_enum),
                     })
                     .collect()
@@ -977,6 +990,12 @@ impl Door for G {
             return ids::AssocId(self.traits[once].t0.nth(1).bits());
         }
         ids::AssocId(OUTPUT.bits())
+    }
+    fn own_assoc_named(&self, of: ids::TraitId, name: Symbol) -> Option<ids::AssocId> {
+        let name = tokens::old(name)?;
+        let x = &self.traits[TraitId::at(of.0)];
+        let found = x.t0.run(x.nt).find(|it| self.atys[*it].name == name);
+        found.map(|it| ids::AssocId(it.bits()))
     }
     fn assoc_named(&self, of: ids::TraitId, name: Symbol) -> Option<(ids::AssocId, Term)> {
         self.item_named(of, name)

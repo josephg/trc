@@ -239,6 +239,16 @@ impl<W: Door> Solver<'_, W> {
             self.relate(inner, to)
         }
     }
+    /// Two types of fn pointers of which one still names `<T as A<'a>>::B` with a lifetime of its own `for`, though that
+    /// may be told by now.
+    pub fn are_same_pointers(&mut self, a: Ty, b: Ty) -> bool {
+        let (a, b) = (self.ty.resolve(a), self.ty.resolve(b));
+        let (TyKind::FnPtr(x), TyKind::FnPtr(y)) = (self.ty.kind(a), self.ty.kind(b)) else {
+            return false;
+        };
+        let all = self.ty.list(x).to_vec();
+        self.fits_sig(&all, y, Coercion::FnPointer).is_some()
+    }
     fn fits_sig(&mut self, all: &[Ty], sig: Tys, last: Coercion) -> Option<Adj> {
         // Lifetimes that the pointer's own `for` binds equal any.
         let erased = vec![self.ty.plain.erased; 64];
@@ -247,12 +257,16 @@ impl<W: Door> Solver<'_, W> {
             .list(sig)
             .to_vec()
             .into_iter()
-            .map(|ty| self.ty.a.terms.open(ty, &erased))
+            .map(|ty| {
+                let open = self.ty.a.terms.open(ty, &erased);
+                self.normal(open)
+            })
             .collect();
         self.trying_to(|sol| {
             let fits = sig.len() == all.len()
                 && sig.iter().zip(all).all(|(a, b)| {
                     let b = sol.ty.a.terms.open(*b, &erased);
+                    let b = sol.normal(b);
                     sol.ty.unify(*a, b)
                 });
             fits.then_some(Adj { last: Some(last), ..Adj::default() })

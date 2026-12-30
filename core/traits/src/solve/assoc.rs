@@ -131,8 +131,15 @@ impl<I: Items> Asker<'_, I> {
                 _ => None,
             }
         });
+        let before = out.len();
         let new = self.replace(inside, p, out);
         let new = self.resolve(new);
+        // Not told yet. A variable could not name the lifetimes of the binder, so it stays as it is, as with rustc:
+        // `opt_normalize_projection_term` gives nothing.
+        if self.is_type_var(new) && self.rules == Rules::Old {
+            out.truncate(before);
+            return term;
+        }
         if !self.terms.has(new, Flags::PLACEHOLDER) {
             return new;
         }

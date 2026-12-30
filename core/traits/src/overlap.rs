@@ -227,7 +227,7 @@ impl<I: Items> Asker<'_, I> {
         if arguments.iter().any(|&t| self.first_own(t, Owner::LaterCrate).is_some()) {
             return false;
         }
-        if self.items.crate_of(Item::Trait(id)) == here || self.items.trait_(id).is_some_and(|t| t.is_fundamental) {
+        if self.items.crate_of(Item::Trait(id)) == here || self.items.trait_(id).is_some_and(|t| t.is_fundamental || t.is_implicit) {
             return true;
         }
         arguments.iter().find_map(|&t| self.first_own(t, Owner::Crate(here))) == Some(First::Own)

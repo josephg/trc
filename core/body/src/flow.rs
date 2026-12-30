@@ -936,7 +936,8 @@ impl<W: Door> Check<'_, '_, W> {
                                 continue;
                             }
                             let args = ts.child(alias, 1);
-                            if names_itself(args) {
+                            // `F: Fn(&A) -> G` says nothing of the parameters of a closure `G`.
+                            if names_itself(args) || names_itself(value) {
                                 continue;
                             }
                             if found.params.is_none() {
@@ -1061,7 +1062,9 @@ impl<W: Door> Check<'_, '_, W> {
         let mut all: Vec<Ty> = Vec::new();
         for (i, ty) in tys.iter().enumerate() {
             let wanted = params.as_ref().map(|tys| tys[i]);
+            // `<T as A<'a>>::B` may be told once the lifetime is any.
             let open = wanted.map(|ty| self.sol.ty.a.terms.open(ty, &erased));
+            let open = open.map(|ty| self.sol.normal(ty));
             let (with, without) = match (ty, wanted.zip(open)) {
                 (Some(ty), Some((wanted, open))) => {
                     if !self.sol.ty.try_unify(*ty, open) {
@@ -1093,6 +1096,7 @@ impl<W: Door> Check<'_, '_, W> {
                 // What is written may tell the bound its type, before the body is read. A mismatch is found with that.
                 if let Some(expected) = expected {
                     let open = self.sol.ty.a.terms.open(expected, &erased);
+                    let open = self.sol.normal(open);
                     // `|x: &str| -> &str` for a bound that binds the lifetime: the result has just that.
                     let is_it = self.sol.ty.try_unify(ret, open);
                     (if is_it { expected } else { ret }, ret)
@@ -1100,7 +1104,10 @@ impl<W: Door> Check<'_, '_, W> {
                     (ret, ret)
                 }
             }
-            (None, Some(ret)) => (ret, self.sol.ty.a.terms.open(ret, &erased)),
+            (None, Some(ret)) => {
+                let open = self.sol.ty.a.terms.open(ret, &erased);
+                (ret, self.sol.normal(open))
+            }
             _ => (own_ret, own_ret),
         };
         self.sol.ty.unify(own_ret, ret);

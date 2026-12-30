@@ -794,6 +794,19 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     self.at += 2
                 }
                 let ty = self.declared_self(ty);
+                // `Self::Name` in an impl of a trait is first of all what that trait has: `impl A<B<T>> for T where T: A<T>`.
+                if first.kind == Kind::SelfType
+                    && self.peek() == Kind::PathSep
+                    && self.peek_at(1) == Kind::Ident
+                    && let Some((of, goal)) = self.sol.own_trait
+                    && self.sol.ty.a.terms.child(goal, 0) == ty
+                    && let Some(assoc) = self.sol.door.own_assoc_named(of, self.tape.toks[self.at + 1].sym)
+                {
+                    self.at += 2;
+                    let args = self.sol.ty.kids(goal);
+                    let is = self.assoc_with(assoc, args)?;
+                    return self.assoc_after(is);
+                }
                 self.assoc_after(ty)
             }
             Some(Def::Adt(adt)) => {
@@ -827,6 +840,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         // `T::name(..)` and `T::NAME` are no types: the path goes on for whoever asked.
         let name = self.tape.toks[self.at + 1].sym;
         let Some((assoc, args)) = self.assoc_named(ty, name) else {
+            // In a declaration nobody does. The bound that tells it may stand further behind.
+            if self.in_declaration {
+                return Err(Wrong::NoSuchAssocType.into());
+            }
             return Ok(ty);
         };
         self.at += 2;
@@ -853,7 +870,6 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 return Some((assoc, self.sol.ty.kids(goal)));
             }
         }
-        // `Self::Name` in an impl: the trait is known by the scope.
         let trait_ref = self.sol.own_trait?;
         let (assoc, pattern) = self.sol.door.assoc_named(trait_ref.0, name)?;
         if self.sol.ty.a.terms.child(trait_ref.1, 0) != ty {
