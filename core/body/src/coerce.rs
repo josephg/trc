@@ -239,8 +239,8 @@ impl<W: Door> Solver<'_, W> {
             self.relate(inner, to)
         }
     }
-    /// Two types of fn pointers of which one still names `<T as A<'a>>::B` with a lifetime of its own `for`, though that
-    /// may be told by now.
+    /// Two types of fn pointers of which one still names `<T as A<'a>>::B` with a lifetime of its own `for`, though
+    /// that may be told by now.
     pub fn are_same_pointers(&mut self, a: Ty, b: Ty) -> bool {
         let (a, b) = (self.ty.resolve(a), self.ty.resolve(b));
         let (TyKind::FnPtr(x), TyKind::FnPtr(y)) = (self.ty.kind(a), self.ty.kind(b)) else {
@@ -325,6 +325,7 @@ impl<W: Door> Solver<'_, W> {
                 (TyKind::Var(_), TyKind::Slice(_)) if self.ty.is_open(*x) => false,
                 (TyKind::Var(_), TyKind::Dyn(..)) if self.ty.is_open(*x) => self.must_have_size(*x),
                 (_, TyKind::Slice(_) | TyKind::Dyn(..)) => true,
+                (TyKind::Param(p), TyKind::Param(q)) => p != q,
                 (TyKind::Adt(p, x), TyKind::Adt(q, y)) => p == q && self.unsizes_some(x, y),
                 (TyKind::Ref { to: x, .. }, TyKind::Ref { to: y, .. }) => {
                     matches!((self.ty.kind(x), self.ty.kind(y)), (_, TyKind::Slice(_) | TyKind::Dyn(..)))
@@ -384,7 +385,7 @@ impl<W: Door> Solver<'_, W> {
                 true
             }
             // Only a bound can say so.
-            (TyKind::Param(_), TyKind::Param(_)) if x != y => {
+            (TyKind::Param(_), TyKind::Param(_) | TyKind::Slice(_)) if x != y => {
                 let args = self.ty.make_list(&[x, y]);
                 self.holds(self.lang.unsize, args) == Tri::Yes
             }

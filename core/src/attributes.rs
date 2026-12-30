@@ -84,6 +84,8 @@ pub enum Attribute {
     Path(u32),
     Inline(Inline),
     TrackCaller,
+    /// `#[rustc_comptime]`: a fn that only constants may call.
+    Comptime,
     TargetFeature,
     /// `#[rustc_intrinsic]`
     Intrinsic,

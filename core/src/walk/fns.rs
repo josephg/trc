@@ -23,6 +23,7 @@ pub(super) struct FnHead {
 pub(super) fn marks_of(attributes: &Attributes) -> FnMarks {
     let mut marks = FnMarks::default();
     marks.add_if(attributes.has(Attribute::TrackCaller), FnMark::TrackCaller);
+    marks.add_if(attributes.has(Attribute::Comptime), FnMark::Const);
     marks.add_if(attributes.has(Attribute::TargetFeature), FnMark::TargetFeature);
     marks
 }

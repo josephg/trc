@@ -274,6 +274,7 @@ impl Target for Asked<'_, '_> {
             asks_size: crate::builtin::intr::SIZE as u32,
             asks_align: crate::builtin::intr::ALIGN as u32,
             asks_step: crate::builtin::intr::UPCAST as u32,
+            asks_length: crate::builtin::intr::ULEN as u32,
             word: out(if self.fx.g.pw == 8 { t::U64 } else { t::U32 }),
             pointer_bits: self.fx.g.pw * 8,
             is_wasm: self.fx.g.target.arch == crate::target::Arch::Wasm32,

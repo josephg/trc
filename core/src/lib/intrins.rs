@@ -14,7 +14,9 @@ pub mod intrinsics_ {
             AtomicOrdering::{self, SeqCst},
         },
         marker::{DiscriminantKind, Tuple},
-        mem::type_info::{DynTrait, DynTraitPredicate, Trait, Type, TypeKind},
+        mem::type_info::{
+            Abi, Const, DynTrait, DynTraitPredicate, FnPtr, Generic, GenericType, Lifetime, Trait, Type, TypeKind,
+        },
         mem::{ManuallyDrop as MD, MaybeUninit as MU},
         panic::Location,
         ptr::{self, Pointee},
@@ -514,17 +516,41 @@ pub mod intrinsics_ {
         crate::any::TypeId { data: [type_name::<T>() as *const str as *const (); 16 / size_of::<*const ()>()] }
     }
 
-    // What constants ask about the type that an id names, see reflect.rs. 0: the size, or -1. 1: which `TypeKind`. 2:
-    // how many traits a `dyn` type names; of the `i`-th the id, and whether it is an auto trait. `ceval` answers
-    // instead of these bodies.
-    const fn type_about(id: *const (), what: isize) -> isize {
+    // What constants ask about the type that an id names: reflect.rs says what the numbers are. `ceval` answers instead
+    // of these bodies.
+    const fn type_about(id: *const (), what: usize, i: usize, j: usize) -> isize {
         -1
     }
-    const fn type_part(id: *const (), i: usize) -> *const () {
+    /// A type, or null.
+    const fn type_part(id: *const (), what: usize, i: usize, j: usize) -> *const () {
         ptr::null()
     }
-    const fn type_auto(id: *const (), i: usize) -> bool {
-        false
+    const fn type_text(id: *const (), what: usize, i: usize, j: usize) -> *const u8 {
+        ptr::null()
+    }
+    const fn type_text_len(id: *const (), what: usize, i: usize, j: usize) -> usize {
+        0
+    }
+    const fn id_of(name: *const ()) -> TypeId {
+        TypeId { data: [name; 16 / size_of::<*const ()>()] }
+    }
+    const fn some_id(name: *const ()) -> Option<TypeId> {
+        if name.is_null() {
+            None
+        } else {
+            Some(id_of(name))
+        }
+    }
+    const fn text_of(id: TypeId, what: usize, i: usize) -> &'static str {
+        let (at, len) = (type_text(id.data[0], what, i, 0), type_text_len(id.data[0], what, i, 0));
+        unsafe { crate::str::from_utf8_unchecked(crate::slice::from_raw_parts(at, len)) }
+    }
+    /// Room for so many in a constant, and then the list of them.
+    const fn room<T>(n: usize) -> *mut T {
+        unsafe { crate::intrinsics::const_allocate(n * size_of::<T>(), align_of::<T>()) as *mut T }
+    }
+    const fn full<T>(at: *mut T, n: usize) -> &'static [T] {
+        unsafe { crate::slice::from_raw_parts(crate::intrinsics::const_make_global(at as *mut u8) as *const T, n) }
     }
     /// Null if the type does not implement the trait whatever its lifetimes are.
     const fn type_vtable(id: *const (), of: *const ()) -> *const () {
@@ -532,7 +558,7 @@ pub mod intrinsics_ {
     }
     #[rustc_intrinsic]
     pub const fn type_id_size_of(id: TypeId) -> Option<usize> {
-        let n = type_about(id.data[0], 0);
+        let n = type_about(id.data[0], 0, 0, 0);
         if n < 0 {
             None
         } else {
@@ -552,7 +578,7 @@ pub mod intrinsics_ {
     pub const fn type_id_type_of(id: TypeId) -> Type {
         let id = id.data[0];
         Type {
-            kind: match type_about(id, 1) {
+            kind: match type_about(id, 1, 0, 0) {
                 0 => TypeKind::Tuple,
                 1 => TypeKind::Array,
                 2 => TypeKind::Slice,
@@ -568,37 +594,126 @@ pub mod intrinsics_ {
                 13 => TypeKind::Pointer,
                 14 => TypeKind::FnPtr,
                 3 => {
-                    let n = type_about(id, 2) as usize;
-                    let p = unsafe {
-                        crate::intrinsics::const_allocate(
-                            n * size_of::<DynTraitPredicate>(),
-                            align_of::<DynTraitPredicate>(),
-                        )
-                    } as *mut DynTraitPredicate;
+                    let n = type_about(id, 2, 0, 0) as usize;
+                    let p = room::<DynTraitPredicate>(n);
                     let mut i = 0;
                     while i < n {
-                        unsafe {
-                            p.add(i).write(DynTraitPredicate {
-                                trait_ty: Trait {
-                                    ty: TypeId { data: [type_part(id, i); 16 / size_of::<*const ()>()] },
-                                    is_auto: type_auto(id, i),
-                                },
-                            });
-                        }
+                        let trait_ty =
+                            Trait { ty: id_of(type_part(id, 0, i, 0)), is_auto: type_about(id, 3, i, 0) != 0 };
+                        unsafe { p.add(i).write(DynTraitPredicate { trait_ty }) };
                         i += 1;
                     }
-                    TypeKind::DynTrait(DynTrait {
-                        predicates: unsafe {
-                            crate::slice::from_raw_parts(
-                                crate::intrinsics::const_make_global(p as *mut u8) as *const DynTraitPredicate,
-                                n,
-                            )
-                        },
-                    })
+                    TypeKind::DynTrait(DynTrait { predicates: full(p, n) })
                 }
                 _ => TypeKind::Other,
             },
         }
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_is_signed(id: TypeId) -> bool {
+        type_about(id.data[0], 4, 0, 0) != 0
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_array_len(id: TypeId) -> usize {
+        type_about(id.data[0], 5, 0, 0) as usize
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_variants(id: TypeId) -> usize {
+        type_about(id.data[0], 6, 0, 0) as usize
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_non_exhaustive(id: TypeId) -> bool {
+        type_about(id.data[0], 7, 0, 0) != 0
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_variant_non_exhaustive(id: TypeId, variant: usize) -> bool {
+        type_about(id.data[0], 8, variant, 0) != 0
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_points_mutably(id: TypeId) -> bool {
+        type_about(id.data[0], 9, 0, 0) != 0
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_fields(id: TypeId, variant: usize) -> usize {
+        type_about(id.data[0], 10, variant, 0) as usize
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_element_ty(id: TypeId) -> Option<TypeId> {
+        some_id(type_part(id.data[0], 1, 0, 0))
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_points_to(id: TypeId) -> Option<TypeId> {
+        some_id(type_part(id.data[0], 2, 0, 0))
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_variant_name(id: TypeId, variant: usize) -> &'static str {
+        text_of(id, 0, variant)
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_generics(id: TypeId) -> &'static [Generic] {
+        let id = id.data[0];
+        let n = type_about(id, 11, 0, 0) as usize;
+        let p = room::<Generic>(n);
+        let mut i = 0;
+        while i < n {
+            let one = match type_about(id, 12, i, 0) {
+                0 => Generic::Lifetime(Lifetime {}),
+                1 => Generic::Type(GenericType { ty: id_of(type_part(id, 3, i, 0)) }),
+                _ => Generic::Const(Const { ty: id_of(type_part(id, 3, i, 0)) }),
+            };
+            unsafe { p.add(i).write(one) };
+            i += 1;
+        }
+        full(p, n)
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_function_ptr(id: TypeId) -> Option<FnPtr> {
+        let whole = id;
+        let id = id.data[0];
+        let output = type_part(id, 5, 0, 0);
+        if output.is_null() {
+            return None;
+        }
+        let n = type_about(id, 15, 0, 0) as usize;
+        let p = room::<TypeId>(n);
+        let mut i = 0;
+        while i < n {
+            unsafe { p.add(i).write(id_of(type_part(id, 4, i, 0))) };
+            i += 1;
+        }
+        Some(FnPtr {
+            is_unsafe: type_about(id, 13, 0, 0) != 0,
+            abi: match type_about(id, 14, 0, 0) {
+                0 => Abi::ExternRust,
+                1 => Abi::ExternC,
+                _ => Abi::Named(text_of(whole, 2, 0)),
+            },
+            inputs: full(p, n),
+            output: id_of(output),
+            variadic: type_about(id, 16, 0, 0) != 0,
+            is_splatted: false,
+            splatted_index: 0,
+        })
+    }
+    #[rustc_intrinsic]
+    pub const fn type_id_field_representing_type(id: TypeId, variant: usize, field: usize) -> TypeId {
+        id_of(type_part(id.data[0], 6, variant, field))
+    }
+    #[rustc_intrinsic]
+    pub const fn field_representing_type_actual_type_id(id: TypeId) -> TypeId {
+        id_of(type_part(id.data[0], 7, 0, 0))
+    }
+    #[rustc_intrinsic]
+    pub const fn field_representing_type_name(id: TypeId) -> &'static str {
+        text_of(id, 1, 0)
+    }
+    #[rustc_intrinsic]
+    pub const fn field_representing_type_offset(id: TypeId) -> usize {
+        type_about(id.data[0], 17, 0, 0) as usize
+    }
+    #[rustc_intrinsic]
+    pub const fn field_offset<F: crate::field::Field>() -> usize {
+        field_representing_type_offset(type_id::<F>())
     }
     #[rustc_intrinsic]
     pub const fn discriminant_value<T>(v: &T) -> <T as DiscriminantKind>::Discriminant {

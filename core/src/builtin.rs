@@ -73,7 +73,7 @@ ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error"
 UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context"
 UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWSAID "unwind_said"
 UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" COROUTINE "coroutine" COSTATE "coroutine_state"
-FUSED "fused_iterator" AITER "async_iterator" VALIST "va_list" }
+FUSED "fused_iterator" AITER "async_iterator" VALIST "va_list" FIELD_TYPE "field_representing_type" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, TraitId); 6] = [
     (La::TCOPY, COPY),
