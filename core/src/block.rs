@@ -8,15 +8,6 @@ impl<'g> Fx<'g> {
             self.scope[s as usize] = o;
         }
     }
-    /// Where the local that is at `r` got its name, or else `or`.
-    #[cold]
-    pub(super) fn named_at(&self, r: Ref, or: u32) -> u32 {
-        if matches!(rk(r), LOC | ADDR) {
-            self.named.iter().rev().find(|n| n.0 as usize == ri(r)).map_or(or, |n| n.1)
-        } else {
-            or
-        }
-    }
 
     // ---- blocks and statements
     /// Is the cursor in a fragment of a macro that begins a statement?

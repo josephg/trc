@@ -10,10 +10,6 @@ impl<'g> Fx<'g> {
         let t = self.sh(t);
         is_float(t) || t.is_local() && mods(t) == 0 && matches!(self.lt.at(t.local_number() as usize), Lt::FloatVar)
     }
-    /// What an earlier reading of the body has found this type to be.
-    pub(super) fn found_type(&self, at: LateAt) -> Option<Ty> {
-        self.found_types.iter().find(|x| x.0 == at).map(|x| x.1)
-    }
     #[cold]
     /// Does a value of type `t` end in a parameter or associated type that may have no size here?
     pub(super) fn lacks_size(&mut self, t: Ty) -> bool {

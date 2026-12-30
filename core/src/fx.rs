@@ -357,25 +357,6 @@ struct LoopCx {
     never: bool,
     cond: bool, // at the condition of a `while`
 }
-struct Merge {
-    // where the arms so far go
-    out: u32,
-    // whether earlier arms may still be converted
-    back: bool,
-    // all arms are fn items or closures
-    code: bool,
-    ty: Ty,
-    want: Ty,
-    hint: Ty,
-    dst: Dst,
-    slot: u32,
-    any: bool,
-    mem: bool,
-    never: bool, // an arm of type `!`
-
-    /// Its place, see `Fx::widen`; `None`: that is not for this one.
-    at: Option<u32>,
-}
 
 /// `Fx::tagc`: a place with an enum, a local with what tells its variant, whether that is the discriminant, and the
 /// type: another enum may begin there too.
@@ -1674,7 +1655,6 @@ impl<'g> Fx<'g> {
     // ------------------------------------------------------------ expressions
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
-        self.far_ends();
         self.b.ltres.clear();
         for i in 0..self.lt.len() {
             let ty = self.norm(Ty::local(i as u32), true);
@@ -1686,11 +1666,6 @@ impl<'g> Fx<'g> {
         if !self.b.gcalls.is_empty() {
             self.settle_calls();
         }
-        if self.dr {
-            self.elab();
-            self.share_ends();
-        }
-        self.verify(Step::Drops);
         if !self.pclos.is_empty() {
             self.finish_closures();
         }

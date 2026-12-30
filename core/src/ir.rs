@@ -169,14 +169,6 @@ impl Left {
             Left::All
         }
     }
-    /// How `x` and `b` say it.
-    fn bits(self) -> (u16, u32) {
-        match self {
-            Left::All => (0, crate::glob::NONE),
-            Left::IfFlag(flag) => (DF_FLAG, flag),
-            Left::Parts(at) => (DF_OPEN, at),
-        }
-    }
 }
 /// The paths of which something is left, parents first, each with `ST_*` or its flag.
 pub fn parts_left(extra: &[u32], at: u32) -> Vec<(u32, u32)> {
@@ -274,12 +266,6 @@ impl Inst {
     pub fn is_from_address(&self) -> bool {
         debug_assert!(self.op() == op::FILL);
         self.x == Mode::FROM_ADDRESS
-    }
-    /// This `DROP` drops this instead.
-    pub fn set_left(&mut self, left: Left) {
-        let kept = self.drop_bits() & !(DF_FLAG | DF_OPEN);
-        let (x, b) = left.bits();
-        (self.x, self.b) = (Mode(kept | x), b);
     }
     /// The same `DROP`, but whatever was called: it is known that it has to be dropped.
     pub fn without_callee(&self) -> Mode {
@@ -551,11 +537,6 @@ pub struct Node {
     pub up: u32,
 }
 impl Node {
-    /// It drops this.
-    pub fn set_left(&mut self, left: Left) {
-        let (x, b) = left.bits();
-        (self.x, self.b) = (x as u32, b);
-    }
     pub fn is_of_callee(&self) -> bool {
         self.x == DF_ONCE as u32
     }
@@ -692,7 +673,6 @@ pub struct Ir<'a> {
     pub cost: u32,
     pub picks: u32,
 }
-impl Body {}
 pub type Kept = Ir<'static>;
 impl Ir<'_> {
     /// What is about left of `cost` where all parameters that decide something are constants, as the orders of

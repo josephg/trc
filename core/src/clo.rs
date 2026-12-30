@@ -477,57 +477,6 @@ impl Fx<'_> {
         let t = self.sh(t);
         !t.is_local() && self.own_closure(t).is_some_and(|c| c.once)
     }
-    /// `return` in a closure: how the value travels depends on its type, which may have become known only now, or not
-    /// yet.
-    #[inline(never)]
-    pub(super) fn clo_ret(&mut self, e: E) {
-        let rt = self.sh(self.ret);
-        match self.cls(rt) {
-            Cls::Agg if self.regs(rt) => {
-                let d = self.memlocal(rt);
-                self.put(d, e);
-                self.exit_to(0);
-                self.u(d.p);
-                let p = self.b.sret;
-                self.u(p);
-                self.raw(op::RETG, Mode::NONE, rt, d.p, p);
-            }
-            Cls::Agg => {
-                let d = Dst { p: self.b.sret, off: 0 };
-                self.put(d, e);
-                if self.far() && self.to_far(Inst::new(op::RET, t::UNIT, NOREF, NOREF)) {
-                    self.ghost = false;
-                    return;
-                }
-                self.exit_to(0);
-                self.raw(op::RET, Mode::NONE, t::UNIT, NOREF, NOREF);
-            }
-            _ => {
-                let e = self.rv(e);
-                let (a, b) = match e.v() {
-                    S(a) => (a, NOREF),
-                    F(a, b) => (a, b),
-                    _ => (NOREF, NOREF),
-                };
-                self.exit_to(0);
-                if a != NOREF {
-                    self.u(a);
-                }
-                if b != NOREF {
-                    self.u(b);
-                }
-                self.raw(op::RET, Mode::NONE, t::UNIT, a, b);
-            }
-        }
-        (self.dead, self.ghost) = (true, false);
-    }
-    /// Instruction `r` gives the address of a field whose place depends on the object that it is.
-    #[cold]
-    pub(super) fn note_end(&mut self, r: Ref) {
-        if self.incl && rk(r) == TMP {
-            self.notes.ends.push(ri(r) as u32);
-        }
-    }
 
     // ------------------------------------------------------------ captures
 

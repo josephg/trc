@@ -736,21 +736,6 @@ impl Fx<'_> {
             note(&mut self.b.notes.lines, i as usize, s, 0);
         }
     }
-    /// Entry `i` of the values that are due is dropped now: that belongs to the end of its scope, as with rustc.
-    #[cold]
-    #[inline(never)]
-    pub fn drop_line(&mut self, i: usize) {
-        let q = match self.ends.iter().rev().find(|x| x.0 as usize <= i).or(self.ends.first()) {
-            Some(&(m, s0, close)) if i < s0 as usize || i < m as usize => close,
-            _ => match self.p.checked_sub(1) {
-                Some(q) => q,
-                // A body that nobody wrote has no lines.
-                None => return,
-            },
-        };
-        let at = self.pos();
-        self.line(q, at);
-    }
 }
 impl G {
     /// An expression that a macro begins with something it was given, as in `$t::new()`, is where the macro has that,
