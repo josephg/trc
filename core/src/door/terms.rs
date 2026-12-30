@@ -83,9 +83,6 @@ impl G {
             _ => None,
         })
     }
-    pub(super) fn identity(&self, n: u32) -> Vec<Term> {
-        (0..n).map(|i| self.answers().terms.make(Kind::Param(i), &[])).collect()
-    }
 }
 
 /// Goes through a type in the order in which today's marks count the places for a lifetime (`G::opened`), and makes its

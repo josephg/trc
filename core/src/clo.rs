@@ -20,7 +20,6 @@ pub struct PClo {
     pub why: [(u32, u8); 2], // why it is not `Fn`, and not `FnMut`: the first use, and how
     pub once: bool,          // it was made where only `FnOnce` is asked for: so it is no more, whatever its body does
 }
-pub(super) const MOVE_: u8 = 2;
 /// Notes taken while the body of a closure is compiled.
 #[derive(Default)]
 pub struct Notes {
@@ -160,9 +159,6 @@ impl Fx<'_> {
             return None;
         };
         self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| &self.pclos[i])
-    }
-    pub(super) fn clo_of(&self, t: Ty) -> &PClo {
-        self.own_closure(t).expect("a closure of this body")
     }
 
     // ------------------------------------------------------------ fn values

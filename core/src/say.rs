@@ -2,54 +2,6 @@
 //! here by a few known ways.
 use super::*;
 
-/// Is it no part of a path without arguments?
-pub(super) fn not_path(t: u32) -> bool {
-    t != k::PATH && !matches!(t.kind(), k::IDENT | k::KW)
-}
-impl Fx<'_> {
-    /// `yes` if the program may use the feature, which we do not have, else that it is experimental.
-    pub(super) fn gate(&self, feature: &str, what: &str) -> ! {
-        if self.g.feature(feature) {
-            self.err(format!("unsupported: the feature `{feature}`"))
-        }
-        self.err(what)
-    }
-    /// The path `a..b` as rustc says it, with the arguments that are written there.
-    pub(super) fn path_text(&self, a: u32, b: u32) -> String {
-        if (a..b).any(|q| not_path(self.g.tok(q))) {
-            return crate::requires::as_written(self.g, a, b)
-                .replace(" ::", "::")
-                .replace("::<", "<");
-        }
-        (a..b)
-            .map(|q| {
-                if self.g.tok(q) == k::PATH {
-                    "::"
-                } else {
-                    self.g.name(self.g.tok(q).payload())
-                }
-            })
-            .collect()
-    }
-    /// No type begins at the cursor.
-    #[cold]
-    pub(super) fn no_type(&self) -> ! {
-        let t = self.t().kind();
-        if self.p > 0
-            && self.g.tok(self.p - 1) == k::EQ
-            && matches!(t, k::INT | k::INTBIG | k::CHAR | k::BYTE | k::STR | k::MINUS | k::LC)
-        {
-            fail(self.p.saturating_sub(2), "associated const equality is incomplete");
-        }
-        if t == k::HASH {
-            self.gate("where_clause_attrs", "attributes in `where` clause are unstable");
-        }
-        if self.t() == k::DOT2 && self.peek(1) == half::DOT {
-            self.err("C-variadic type `...` may not be nested inside another type");
-        }
-        self.err("expected type")
-    }
-}
 
 /// What to say of the token at `q`, with which nothing begins: `else_` unless a macro made it.
 #[cold]

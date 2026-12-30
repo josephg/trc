@@ -4,31 +4,13 @@
 //! are checked, so bodies in which one occurs are kept, like generic ones, and compiled after that.
 use super::*;
 
-/// The name of a parameter that has none.
-pub const NONAME: u32 = u32::MAX;
-/// `Fx::impls`: where `impl Trait` may stand.
-pub const ARG: u8 = 1;
-pub const RET: u8 = 2;
-/// In the result of a fn of a trait.
-pub const TRET: u8 = 3;
-/// In `Fx::impls`: there was one.
-pub const MET: u8 = 16;
-/// In `Fx::impls`: within another one.
-const NEST: u8 = 4;
-/// In `Fx::impls`: this one has `use<..>`.
-const USES: u8 = 32;
 /// See `Fx::uncover`.
 /// It is not known yet what an opaque type is.
 pub const LATER: &str = "cannot resolve opaque type";
 /// A body has told what its opaque types are, but has to be read again when that is known of the fns that it calls:
 /// `G::put_off`.
 pub const AGAIN: &str = "unsupported: fns whose results are opaque types without a size that call each other";
-const OWN: &str = "unsupported: the value of an opaque type where the fn that defines it knows what it is";
-/// In `Fx::impls`: this one has `?Sized`.
-const UNSIZED: u8 = 8;
 
-/// In `Fx::impls`, with `RET`: in what an alias or an associated type of an impl stands for. `Fx::al` tells which.
-pub const ALI: u8 = 64;
 /// Tells what the associated types are in impl `im` that stand for `impl Trait` in results of the trait's fns, once
 /// all signatures are known.
 pub fn given_by_fns(g: &G, id: TImplId) {

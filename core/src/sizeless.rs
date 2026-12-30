@@ -280,15 +280,6 @@ fn behind_attributes(g: &G, mut start: u32) -> u32 {
     start
 }
 
-/// The last field of struct `adt` of this program, as what a type without a size is needed for.
-#[cold]
-pub fn last_field(g: &G, adt: &Adt) -> Option<Labelled> {
-    if !g.own(adt.tok) || adt.is_enum() {
-        return None;
-    }
-    let last = written_fields(g, adt).pop()?;
-    Some(Labelled { label: "required by this field".into(), ..last })
-}
 
 /// What rustc says below an error with the first line `msg` whose mark begins at `place`. `is_said`: it says itself
 /// for what the trait `Sized` is not implemented.

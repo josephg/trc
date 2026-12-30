@@ -439,7 +439,7 @@ impl<'g> Rows<'g> {
             Kind::Assoc(id) => Some(ATyId::at(id.0)),
             _ => None,
         };
-        let mut enter = |term: Term, bounds: Vec<Bound>| {
+        let enter = |term: Term, bounds: Vec<Bound>| {
             let Some(it) = row_of(term) else { return };
             let x = g.atys.at(it);
             let asks_size = |bound: &Bound| bound.tr.as_trait().is_some_and(|tr| g.traits[tr].is(La::TSIZED));

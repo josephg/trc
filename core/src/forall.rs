@@ -4,8 +4,6 @@
 //! here. rustc calls that the leak check.
 use super::*;
 
-/// How deep bounds of impls are followed.
-const DEEP: u32 = 4;
 
 
 /// Does the list of an argument end at `t`?
@@ -14,18 +12,6 @@ fn ends(t: u32) -> bool {
 }
 
 impl G {
-    /// Is the bound at `q` one of the fn that is called at `call`, or of something else than a fn? What such a bound
-    /// leads to is asked for later, and then not for all lifetimes.
-    fn asked_by(&self, mut q: u32, call: Written) -> bool {
-        while !matches!(self.tok(q).kind(), k::SEMI | k::LC | k::RC | k::EOF) && self.tok(q) != kw(s::FN) {
-            q -= 1;
-        }
-        self.tok(q) != kw(s::FN)
-            || call.token().is_some_and(|tk| {
-                (crate::lint::begins(self, tk)..=tk)
-                    .any(|i| self.tok(i).payload() == self.tok(q + 1).payload() && self.tok(i).kind() == k::IDENT)
-            })
-    }
     /// Has impl `im`, which fits `args`, a bound with `for<..>` that no impl proves for all lifetimes?
     #[cold]
     pub fn leaks(&self, im: &TImpl, args: Ty, depth: u32) -> bool {

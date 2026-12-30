@@ -2,19 +2,6 @@
 use super::*;
 
 impl<'g> Fx<'g> {
-    /// The same for a parameter with its type, in a list that ends at `end`.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn param_attrs(&mut self, end: u32) {
-        let (q, r) = crate::collect::attrs(self.g, self.p);
-        if matches!(self.g.tok(q).kind(), k::RP | k::COMMA) {
-            fail(q, "expected something after this attribute");
-        }
-        if self.g.own(self.p) {
-            crate::attr::of_param(self.g, self.p);
-        }
-        self.p = if !r.cut_out() { q } else { self.g.skip_field(q, end) };
-    }
 
     // ---- calls
     /// An error if the program gets to this fn: there is a vector in what goes to or from C for which it does not have

@@ -421,34 +421,6 @@ fn restricted(g: &G, tok: u32, unmet: &Unmet) -> Option<Remark> {
     restricting(g, tok, &name, &bound, of)
 }
 
-/// A bound for the type parameter `name` with the trait of an operator, of whose operands both are of this type.
-pub fn restricted_operand(g: &G, tok: u32, tr: TraitId, name: &str) -> Option<Remark> {
-    let gives_same = !matches!(g.name(g.traits[tr].name), "PartialEq" | "PartialOrd")
-        && !g.name(g.traits[tr].name).ends_with("Assign");
-    let args = if gives_same {
-        vec![format!("Output = {name}")]
-    } else {
-        vec![]
-    };
-    restricted(
-        g,
-        tok,
-        &Unmet {
-            tr,
-            of: g.name(g.traits[tr].name).into(),
-            me: None,
-            name: name.into(),
-            args,
-            asked: tr,
-            is_formatted: false,
-            within: None,
-            borrowed: None,
-            chain: vec![],
-            told: None,
-            argument: None,
-        },
-    )
-}
 
 /// `T: 'static`
 fn outliving(g: &G, tok: u32, name: &str) -> Option<Remark> {

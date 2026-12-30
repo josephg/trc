@@ -4,12 +4,6 @@
 //! body are known.
 use super::{pat::Pn, *};
 
-#[path = "ranges.rs"]
-mod ranges;
-#[path = "uncovered.rs"]
-pub mod uncovered;
-#[path = "witnesses.rs"]
-mod witnesses;
 
 /// Patterns to check: the nodes of each row follow each other. `ty`: of the scrutinee; `valid`: it is known to hold a
 /// value, so that variants of empty types cannot be there.

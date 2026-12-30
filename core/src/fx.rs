@@ -1,7 +1,6 @@
 //! The fused body pass: parse + name lookup + inference + type check + IR generation in one forward
 //! walk over the tokens. There is no AST; the few constructs whose evaluation order differs from
 //! source order rewind the token cursor instead.
-use crate::other_type::OtherType;
 use crate::verify::Step;
 use crate::{
     glob::*,
@@ -9,7 +8,7 @@ use crate::{
     lex::*,
     mac::*,
     places::pn,
-    util::{same, Few},
+    util::same,
 };
 #[path = "asmx.rs"]
 mod asmx;
@@ -33,8 +32,6 @@ pub use reading::BodyForm;
 mod methods;
 #[path = "paths.rs"]
 mod paths;
-#[path = "scope.rs"]
-mod scope;
 #[path = "alike.rs"]
 pub mod alike;
 #[path = "annotations.rs"]
@@ -47,8 +44,6 @@ mod clo;
 pub mod drops;
 #[path = "fmtc.rs"]
 pub mod fmtc;
-#[path = "fxmac.rs"]
-mod fxmac;
 #[path = "names.rs"]
 mod names;
 #[path = "object.rs"]
@@ -57,22 +52,19 @@ pub mod object;
 pub mod operands;
 #[path = "question_mark.rs"]
 pub mod question_mark;
-use operands::{ASSIGNS, SIGNS};
 #[path = "resting.rs"]
 mod resting;
 #[path = "say.rs"]
 pub mod say;
 #[path = "settled.rs"]
 mod settled;
-#[path = "shapes.rs"]
-mod shapes;
 #[path = "sizes.rs"]
 pub mod sizes;
 #[path = "soft.rs"]
 pub mod soft;
 #[path = "wide.rs"]
 pub mod wide;
-use wide::{is_odd, is_wide};
+use wide::is_wide;
 #[path = "advice.rs"]
 pub mod advice;
 #[path = "cgen.rs"]
@@ -89,32 +81,20 @@ pub mod fallen;
 mod forall;
 #[path = "gat.rs"]
 pub mod gat;
-#[path = "habits.rs"]
-mod habits;
 #[path = "iconst.rs"]
 mod iconst;
 #[path = "intrin.rs"]
 pub mod intrin;
 #[path = "lifetimes.rs"]
 pub mod lifetimes;
-#[path = "nearby.rs"]
-mod nearby;
 #[path = "opaque.rs"]
 pub mod opaque;
 #[path = "pat.rs"]
 mod pat;
-#[path = "promotable.rs"]
-mod promotable;
-#[path = "skel.rs"]
-mod skel;
 #[path = "slots.rs"]
 pub mod slots;
-#[path = "tails.rs"]
-mod tails;
 #[path = "ubchk.rs"]
 mod ubchk;
-#[path = "unchangeable.rs"]
-mod unchangeable;
 #[path = "unlike.rs"]
 mod unlike;
 
@@ -175,31 +155,6 @@ struct Elems {
     /// How many, and `OWN` if they are in `ltl`.
     n: u32,
 }
-impl Elems {
-    const OWN: u32 = 1 << 31;
-    const NONE: Elems = Elems { start: 0, n: 0 };
-    #[inline(always)]
-    fn own(start: u32, n: u32) -> Elems {
-        Elems { start, n: n | Self::OWN }
-    }
-    #[inline(always)]
-    fn len(self) -> u32 {
-        self.n & !Self::OWN
-    }
-    #[inline(always)]
-    fn is_empty(self) -> bool {
-        self.len() == 0
-    }
-    /// Where they begin in `ltl`, if they are there.
-    #[inline(always)]
-    fn as_own(self) -> Option<u32> {
-        (self.n >= Self::OWN).then_some(self.start)
-    }
-    #[inline(always)]
-    fn of(l: List) -> Elems {
-        Elems { start: l.start(), n: l.len() }
-    }
-}
 #[derive(Clone, Copy, PartialEq)]
 /// `Ptr`: what is below more pointers than fit into a `Ty`.
 enum Lt {
@@ -218,47 +173,12 @@ enum Lt {
     Opq(ATyId, Ty),
     Dyn(u32, Ty, Ty),
 }
-/// Where `Fx::note_links` began.
-struct LinkNote {
-    noted: usize,
-    types: usize,
-    /// How much there was for lints, see `Fx::sures` and `Facts::risks`.
-    sures: usize,
-    risks: usize,
-    /// All local types, only with DERUST_STRICT.
-    copy: Vec<Lt>,
-}
 /// The local types. `sh` may need a new one, `Lt::Ptr`, with nothing but a `&self`: hence the cell.
 #[derive(Default)]
 struct Lts(std::cell::RefCell<Vec<Lt>>);
 impl Lts {
-    #[inline(always)]
-    fn at(&self, i: usize) -> Lt {
-        self.0.borrow()[i]
-    }
-    fn get(&self, i: usize) -> Option<Lt> {
-        self.0.borrow().get(i).copied()
-    }
-    #[inline]
-    fn set(&self, i: usize, to: Lt) {
-        self.0.borrow_mut()[i] = to;
-    }
-    /// Returns it as a type.
-    #[inline]
-    fn push(&self, x: Lt) -> Ty {
-        let mut all = self.0.borrow_mut();
-        all.push(x);
-        Ty::local(all.len() as u32 - 1)
-    }
     fn len(&self) -> usize {
         self.0.borrow().len()
-    }
-    fn iter(&self) -> impl Iterator<Item = Lt> + '_ {
-        (0..self.len()).map(|i| self.at(i))
-    }
-    /// For what goes over all of them.
-    fn all(&mut self) -> &mut Vec<Lt> {
-        self.0.get_mut()
     }
 }
 /// A bound not decided yet. `watch`: the inference variable to wait for. `tried`: `Fx::openness` of its arguments when
@@ -270,15 +190,6 @@ struct Ob {
     watch: u32,
     tk: Written,
     tried: u64,
-}
-/// Outcome of `select`: nothing, where-clause `env[i]`, impl with its arguments at `ltl[gv..]`, or not known yet.
-#[derive(Clone, Copy)]
-enum Pick {
-    No,
-    Builtin,
-    Env(usize),
-    Impl(TImplId, u32),
-    Maybe,
 }
 /// Where to go on after the expansion of a macro that is a statement. `last`: what it leaves is the value of the block.
 /// `semi`: a `;` followed.
@@ -843,10 +754,6 @@ pub struct Room {
 }
 
 const NCB: u32 = 11;
-/// Of any item.
-const NEWITEM: u32 = NONE - 2;
-/// Impl headers `select` may accept for one question.
-const FUEL: u32 = 20000;
 /// Which type it is that comes late, by a token.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum LateAt {
@@ -870,11 +777,6 @@ pub(crate) struct LateType {
     /// Of a `LateAt::Cast`: what is cast.
     from: Option<Ty>,
 }
-/// Of associated types of more associated types than this no bounds are known. With `trait Native { type Ty: Num; }`
-/// and `trait Num { type Native: Native; }` those of each name two more, without end.
-const DEEP: u32 = 8;
-/// See `spell`.
-const PARAMS: u32 = 1 << 31;
 pub fn prec(t: u32) -> u8 {
     PREC[t as usize]
 }
@@ -1286,21 +1188,6 @@ impl<'g> Fx<'g> {
             },
         }
     }
-    fn intern(&self, k: Tk) -> Ty {
-        let (a, b) = match k {
-            Tk::Array(e, n) => (e, n.bits()),
-            Tk::Slice(e) => (e, Len::END),
-            _ => return self.g.intern(k),
-        };
-        let c = &self.tycache
-            [(crate::util::mix(a.bits() as u64 | (b as u64) << 32, 0x9E37_79B9_7F4A_7C15) >> 7 & 255) as usize];
-        if c.get().0 == k {
-            return c.get().1;
-        }
-        let t = self.g.intern(k);
-        c.set((k, t));
-        t
-    }
     fn intern_tuple(&self, l: &[Ty]) -> Ty {
         let mut h = l.len() as u64;
         for x in l {
@@ -1313,21 +1200,6 @@ impl<'g> Fx<'g> {
             }
         }
         let t = self.g.intern_tuple(l);
-        c.set((self.g.tys[t], t));
-        t
-    }
-    fn intern_app(&self, d: AdtId, l: &[Ty]) -> Ty {
-        let mut h = d.bits() as u64;
-        for x in l {
-            h = crate::util::mix(h ^ x.bits() as u64 ^ 0x5bd1, 0x9E37_79B9_7F4A_7C15);
-        }
-        let c = &self.tycache[512 + (h & 255) as usize];
-        if let Tk::App(e, a) = c.get().0 {
-            if e == d && same(self.g.list(a), l) {
-                return c.get().1;
-            }
-        }
-        let t = self.g.intern_app(d, l);
         c.set((self.g.tys[t], t));
         t
     }
@@ -1519,24 +1391,6 @@ impl<'g> Fx<'g> {
     fn peek(&self, n: u32) -> u32 {
         self.g.tok(self.p + n)
     }
-    #[inline]
-    fn eat(&mut self, t: u32) -> bool {
-        let r = self.t() == t;
-        self.p += r as u32;
-        r
-    }
-    /// The `-` of a number, also behind a `<`.
-    fn eat_minus(&mut self) -> bool {
-        let r = self.t().kind() == k::MINUS;
-        self.p += r as u32;
-        r
-    }
-    #[inline]
-    fn want(&mut self, t: u32, what: &str) {
-        if !self.eat(t) {
-            self.err(format!("expected {what}"));
-        }
-    }
     #[cold]
     fn err(&self, m: impl Into<String>) -> ! {
         let m = m.into();
@@ -1556,22 +1410,6 @@ impl<'g> Fx<'g> {
             );
         }
         fail(self.p, m)
-    }
-    /// Where body `f` was being read, else its name.
-    #[cold]
-    fn no_ident(&self) -> ! {
-        if self.p > 0 && self.g.tok(self.p - 1) == k::PATH && self.t() == kw(s::CRATE) {
-            self.err("global paths cannot start with `crate`");
-        }
-        self.err("expected identifier")
-    }
-    fn ident(&mut self) -> u32 {
-        let t = self.t();
-        if t.kind() != k::IDENT {
-            self.no_ident();
-        }
-        self.p += 1;
-        t.payload()
     }
     // ------------------------------------------------------------ expressions
     /// Resolves inference results for codegen.

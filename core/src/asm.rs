@@ -767,10 +767,6 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
     let entries = entries.collect();
     Ok(Assembled { code: out, refers: rel, align, entries })
 }
-/// A jump to `distance` bytes behind the start of the fn that is operand 0.
-pub fn far_entry(distance: u32) -> String {
-    format!("jmp {}+{distance}", mark(0))
-}
 /// For now the distance to a name of which only the linker knows where it is: too far for a short jump.
 const FAR: i64 = 1 << 20;
 /// Returns what the place of the code has to be a multiple of for it.

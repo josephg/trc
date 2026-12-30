@@ -1210,48 +1210,6 @@ impl W<'_> {
         names.extend((q + 2..e).map(|q| self.t(q)).filter(|t| t.kind() == k::LIFE));
         e
     }
-    /// How many of the lifetimes of `f` are known before its arguments are, and how many it has.
-    fn early(&self, f: &Func) -> (usize, usize) {
-        let g = self.g;
-        let life = |q: u32| self.t(q).kind() == k::LIFE;
-        let (a, pe) = (self.back(f.sig), f.sig + self.t(f.sig).payload());
-        let end = if f.has_body() { f.body() } else { self.semi(pe) };
-        let wh = match g.find_where(pe) {
-            0 => end,
-            x => x.min(end),
-        };
-        let mut own = vec![];
-        if a != f.sig {
-            self.heads(a, |p, _| {
-                if life(p) {
-                    own.push(p);
-                }
-            });
-        }
-        let has = |a: u32, b: u32, n: u32| (a..b).any(|q| self.t(q) == n);
-        // Known only from the arguments: those that bounds do not name and that are in parameters, or nowhere.
-        let mut bound = vec![];
-        let mut q = f.sig + 1;
-        // `impl Trait<'a>` is a parameter with a bound.
-        while q < pe {
-            if self.t(q) == kw(s::IMPL) {
-                let e = self.ext(q + 1, pe, true);
-                bound.extend((q..e).map(|q| self.t(q)).filter(|t| t.kind() == k::LIFE));
-                q = e;
-            } else {
-                q += 1;
-            }
-        }
-        let late = |p: u32| {
-            let n = self.t(p);
-            self.t(p + 1) != k::COLON
-                && !bound.contains(&n)
-                && !(a..f.sig).any(|q| q != p && self.t(q) == n)
-                && !has(wh, end, n)
-                && (has(f.sig, pe, n) || !f.asyn && !has(pe, wh, n))
-        };
-        (own.iter().filter(|p| !late(**p)).count(), own.len())
-    }
 }
 #[cold]
 fn undeclared(g: &G, q: u32) {
@@ -1305,82 +1263,6 @@ fn long(g: &G) -> Vec<u64> {
         }
     }
     long
-}
-/// Does type or alias `x` take the lifetimes in the list at `i` of a body, of which there are some?
-#[cold]
-pub fn of_type(g: &G, x: Def, i: u32) {
-    let lt = match dk(x) {
-        d::TYPE => match g.adt(x.ty()) {
-            Some(a) => a.lt,
-            _ => return,
-        },
-        d::ALIAS => g.aliases[AliasId::of(x)].lt,
-        _ => return,
-    };
-    let w = W {
-        g,
-        module: ModId::TOP,
-        me: 0,
-        names: vec![],
-        cand: vec![],
-        fresh: 0,
-        lax: true,
-        long: &[],
-        ranks: vec![],
-        all: false,
-        asyn: false,
-        left: vec![],
-    };
-    let count = |q: u32| {
-        let mut n = 0;
-        if q != 0 {
-            w.heads(q, |p, _| n += (w.t(p).kind() == k::LIFE) as u32);
-        }
-        n
-    };
-    let (c, n) = (count(lt), count(i));
-    if c != n {
-        wrong_count(i, crate::wording::kind_of_def(g, x), "", "lifetime", (c, c), n).raise();
-    }
-}
-/// Has fn `f` of an impl as many lifetimes that are known early as `tf` of the trait? One is if a bound names it, or a
-/// result without a parameter.
-pub fn same_early(g: &G, tf: &Func, f: &Func) {
-    let lists = |f: &Func| {
-        let q = f.gt & !GC;
-        matches!(g.tok(f.sig - 1), k::GT | k::SHR) && (q == 0 || g.tok(q + 1).kind() == k::LIFE)
-    };
-    if !lists(tf) && !lists(f) || f.derived() || g.tok(tf.sig).kind() != k::LP {
-        return;
-    }
-    different_early(g, tf, f)
-}
-#[cold]
-fn different_early(g: &G, tf: &Func, f: &Func) {
-    if early_differs(g, tf, f) {
-        wrong(
-            f.sig - 1,
-            format!("lifetime parameters or bounds on method `{}` do not match the trait declaration", g.name(f.name)),
-        );
-    }
-}
-#[cold]
-pub fn early_differs(g: &G, tf: &Func, f: &Func) -> bool {
-    let w = W {
-        g,
-        module: ModId::TOP,
-        me: 0,
-        names: vec![],
-        cand: vec![],
-        fresh: 0,
-        lax: true,
-        long: &[],
-        ranks: vec![],
-        all: false,
-        asyn: false,
-        left: vec![],
-    };
-    w.early(tf).0 != w.early(f).0
 }
 /// Checks the headers in which there is something to check, `G::lifeq`.
 pub fn check(g: &G) {

@@ -337,22 +337,6 @@ pub fn quads(o: Op, a: u128, b: u128) -> bool {
     }
 }
 
-impl Fx<'_> {
-    /// The name `f16` or `f128` before here as a type.
-    #[cold]
-    pub(super) fn odd_float(&self, m: ModId, sym: u32) -> Def {
-        let r = self.g.first(m, sym, 0);
-        if r == crate::glob::prim(sym) {
-            let p = if self.g.tok(self.p).payload() == sym {
-                self.p
-            } else {
-                self.p - 1
-            };
-            self.g.needs(p, if sym == s::F16 { Feature::F16 } else { Feature::F128 });
-        }
-        r
-    }
-}
 #[test]
 fn numbers() {
     for s in [

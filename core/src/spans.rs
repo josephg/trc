@@ -397,24 +397,6 @@ pub fn operand_start(g: &G, end: u32) -> u32 {
     }
 }
 
-/// The `[` of the index that `q` is in, or that it begins or ends.
-#[cold]
-pub fn bracket_around(g: &G, mut q: u32) -> Option<u32> {
-    if g.tok(q + 1).kind() == k::LB && ends_operand(g.tok(q)) {
-        return Some(q + 1);
-    }
-    for _ in 0..256 {
-        match g.tok(q).kind() {
-            k::LB => return Some(q),
-            k::RB => return Some(open_of(g, q)),
-            k::RP | k::RC | k::NTC => q = open_of(g, q),
-            k::SEMI | k::LC | k::EOF => return None,
-            _ => {}
-        }
-        q -= 1;
-    }
-    None
-}
 
 /// Where the left operand of the operator at `sign` begins.
 #[cold]
@@ -431,12 +413,6 @@ pub fn left_operand(g: &G, sign: u32) -> u32 {
     }
 }
 
-/// The operand of a `-` or `!` that ends at `last`: `a.b()` of `!a.b()`.
-#[cold]
-pub fn sign_before(g: &G, last: u32) -> Option<u32> {
-    let start = operand_start(g, last + 1);
-    matches!(g.tok(start).kind(), k::BANG | k::MINUS).then_some(start + 1)
-}
 
 /// The start of the binary operation, or the index, that has token `q` in its right operand or right behind that.
 /// Where the operation begins whose last token is at `last`.
@@ -906,19 +882,6 @@ pub fn sig_type(g: &G, sig: u32, i: u32) -> u32 {
     }
 }
 
-/// Is the place that begins with the name at `q` assigned to?
-#[cold]
-pub fn assigned(g: &G, q: u32) -> bool {
-    let mut p = q + 1;
-    loop {
-        match g.tok(p).kind() {
-            k::DOT => p += 2,
-            k::LB => p += g.tok(p).payload() + 1,
-            k::EQ | k::MULEQ..=k::OREQ => return true,
-            _ => return false,
-        }
-    }
-}
 
 /// Is `at` the value of an arm, but the first, of a `match` whose type nothing asks for?
 #[cold]
@@ -1008,48 +971,7 @@ fn is_untyped(g: &G, start: u32, end: u32) -> bool {
     }
 }
 
-/// The token of a bound with trait `name` in the head of the fn with its parameters at `sig`, if possible for `param`.
-#[cold]
-pub fn own_bound(g: &G, sig: u32, name: u32, param: &str) -> Option<u32> {
-    let end = (sig..).find(|q| matches!(g.tok(*q).kind(), k::LC | k::SEMI | k::EOF))?;
-    let start = generics_of(g, sig);
-    let bounds: Vec<u32> = (start..end)
-        .filter(|q| g.tok(*q).kind() == k::IDENT && g.tok(*q).payload() == name)
-        .map(|q| path_start(g, q))
-        .filter(|q| matches!(g.tok(*q - 1), k::COLON | k::PLUS))
-        .collect();
-    let of_param = |q: &u32| {
-        let mut p = *q - 1;
-        while p > start && g.tok(p) != k::COLON {
-            p -= 1;
-        }
-        g.tok_text(g.tok(p - 1)) == param
-    };
-    bounds.iter().copied().find(of_param).or(bounds.first().copied())
-}
 
-/// Generic argument `index`, lifetimes not counted, of the first list of arguments in the path or type at `q`.
-#[cold]
-pub fn generic_argument(g: &G, mut q: u32, index: usize) -> Option<u32> {
-    if g.tok(q) == k::LT {
-        // `<A as Trait<..>>::B`
-        q = end_of_type(g, q + 1);
-        if g.tok(q) != kw(s::AS) {
-            return None;
-        }
-    }
-    // Whatever is there now: the first token of a type that is wrong is no longer the name.
-    q += 1;
-    while matches!(g.tok(q).kind(), k::IDENT | k::KW) || g.tok(q) == k::PATH {
-        q += 1;
-    }
-    if g.tok(q) != k::LT {
-        return None;
-    }
-    let given = list(g, q + 1, g.skip_angles(q) - 1);
-    let mut given = given.into_iter().filter(|q| g.tok(*q).kind() != k::LIFE);
-    given.nth(index)
-}
 
 /// The token behind the type at `q`. If that is wrong itself its first token is no longer there, but the others are.
 #[cold]
@@ -1102,65 +1024,8 @@ pub fn path_with_types(g: &G, mut q: u32) -> u32 {
     q
 }
 
-/// Where the type is written that the `impl` at `head` is for.
-#[cold]
-pub fn type_of_impl(g: &G, head: u32) -> u32 {
-    let of_trait = trait_of_impl(g, head);
-    let mut q = of_trait.unwrap_or(head + 1);
-    if of_trait.is_some() {
-        while g.tok(q) != kw(s::FOR) {
-            q = if g.tok(q) == k::LT {
-                g.skip_angles(q)
-            } else {
-                g.behind_tree(q)
-            };
-        }
-        q + 1
-    } else if g.tok(q) == k::LT {
-        g.skip_angles(q)
-    } else {
-        q
-    }
-}
 
-/// Where the trait of the `impl` at `head` is written.
-#[cold]
-pub fn trait_of_impl(g: &G, head: u32) -> Option<u32> {
-    let mut q = head + 1;
-    if g.tok(q) == k::LT {
-        q = g.skip_angles(q);
-    }
-    let start = q;
-    while !matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::WHERE) {
-        if g.tok(q) == kw(s::FOR) && q != start {
-            return Some(start);
-        }
-        q = if g.tok(q) == k::LT {
-            g.skip_angles(q)
-        } else {
-            g.behind_tree(q)
-        };
-    }
-    None
-}
 
-/// Where the type at `start` is: "paths" or "the type of variable bindings", or what else that is read as one.
-#[cold]
-pub fn kind_of_place(g: &G, start: u32) -> &'static str {
-    let words = head_words(g, start);
-    match words.first() {
-        Some(&k::LT | &k::COMMA) => "paths",
-        Some(&k::COLON) if words.contains(&kw(s::LET)) => "the type of variable bindings",
-        Some(&k::COLON) if words.contains(&kw(s::CONST)) => "const types",
-        Some(&k::COLON) if words.contains(&kw(s::STATIC)) => "static types",
-        Some(&k::COLON) => "field types",
-        Some(&k::EQ) if words.contains(&kw(s::TYPE)) => "type aliases",
-        Some(word) if *word == kw(s::AS) => "cast expression types",
-        Some(word) if *word == kw(s::FOR) => "impl headers",
-        Some(word) if *word == kw(s::WHERE) => "bounds",
-        _ => "paths",
-    }
-}
 
 /// The word of the item whose braces are around `q`: `impl`, `trait`, `mod`, ..
 #[cold]
@@ -1181,14 +1046,3 @@ pub fn item_around(g: &G, mut q: u32) -> Option<u32> {
     None
 }
 
-/// Is `q` between the `impl` and the `{` of an impl?
-#[cold]
-pub fn in_head_of_impl(g: &G, q: u32) -> bool {
-    let begins = |q: u32| matches!(g.tok(q).kind(), k::LC | k::RC | k::SEMI);
-    let Some(q) = (1..q).rev().find(|q| begins(*q) || g.tok(*q) == kw(s::IMPL)) else {
-        return false;
-    };
-    // `fn f(a: impl T<Self>)` is another one.
-    let of_type = matches!(g.tok(q - 1).kind(), k::COLON | k::LP | k::COMMA | k::LT | k::ARROW | k::EQ | k::AND);
-    g.tok(q) == kw(s::IMPL) && !of_type
-}

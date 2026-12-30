@@ -1,7 +1,6 @@
 //! Names of types in messages, also of those that are not known whole, and what rustc says beside an error of two types
 //! that are not the same. Only for errors.
 use super::*;
-use crate::marks::Extent;
 
 const ARRAY_SIZES: &str = "expected an array with a size of";
 
@@ -19,23 +18,7 @@ fn expected_found(want: &str, is: &str) -> String {
     format!("expected {want}, found {different}{is}")
 }
 
-/// Kind and name of a type that was wanted, and of what is there instead.
-fn both_types(want: (&str, &str), is: (&str, &str)) -> String {
-    let (first, second) = (format!("expected {}", want.0), format!("found {}", is.0));
-    let width = first.len().max(second.len());
-    format!("{first:>width$} `{}`\n{second:>width$} `{}`", want.1, is.1)
-}
 
-/// A type as far as two of them are compared.
-enum Shape {
-    Ref(u32, Ty),
-    Adt(AdtId, Vec<Ty>),
-    Tuple(Vec<Ty>),
-    /// An array or slice.
-    List(Ty),
-    Prim,
-    Other,
-}
 
 impl G {
     /// The type of fn `f` with the arguments that have these names: `fn(u8) -> T {path::<T>}`.
@@ -66,98 +49,6 @@ impl G {
             None => "fn item",
             Some(d::VARIANT) => "enum constructor",
             _ => "struct constructor",
-        }
-    }
-    /// The opaque types, closures and `async` blocks in type `ty`, each with the token that it begins at.
-    fn unnamed_types(&self, ty: Ty, found: &mut Vec<(u32, &'static str, Extent)>) {
-        if ty == Ty::NONE {
-            return;
-        }
-        if is_ptr(ty) {
-            return self.unnamed_types(self.deref(ty).1, found);
-        }
-        if ty.is_local() {
-            return;
-        }
-        let mut add = |tok: u32, kind, extent| {
-            if self.own(tok) && !found.iter().any(|x| x.0 == tok) {
-                found.push((tok, kind, extent));
-            }
-        };
-        match self.tys[ty] {
-            Tk::Proj(item, _) if self.opaque(item) => {
-                let tok = self.atys[item].tok;
-                // An `async fn` has none in its text.
-                if self.tok(tok) == kw(s::IMPL) {
-                    add(tok, "opaque type", Extent::Type);
-                }
-            }
-            Tk::Closure(c, _) => {
-                let of = &self.clos[c];
-                match of.kind.peek() {
-                    CloKind::Unread => add(of.tok, "closure", Extent::Closure),
-                    CloKind::Async if !of.asy => add(of.tok, "`async` block", Extent::Scrutinee),
-                    _ => {}
-                }
-            }
-            Tk::App(_, first) | Tk::Tuple(first) => {
-                for of in self.list(first) {
-                    self.unnamed_types(*of, found);
-                }
-            }
-            Tk::Array(of, _) | Tk::Slice(of) => self.unnamed_types(of, found),
-            _ => {}
-        }
-    }
-    /// Is it the type of what an `async fn` gives?
-    fn is_future(&self, ty: Ty) -> bool {
-        !is_ptr(ty) && !ty.is_local() && ty != Ty::NONE && {
-            let Some(Tk::Proj(item, _)) = self.itself(ty) else {
-                return false;
-            };
-            self.opaque(item) && self.kind_of_type(ty) == "future"
-        }
-    }
-    /// The shape of a type that is no pointer.
-    fn outline(&self, ty: Ty) -> Shape {
-        if ty == Ty::NONE {
-            return Shape::Other;
-        }
-        let types = |first: List| self.list(first).to_vec();
-        match self.tys[ty] {
-            Tk::Prim if ty == t::UNIT => Shape::Tuple(vec![]),
-            Tk::Prim => Shape::Prim,
-            Tk::Tuple(first) => Shape::Tuple(types(first)),
-            Tk::Struct(adt) | Tk::Enum(adt) => Shape::Adt(adt, vec![]),
-            Tk::App(adt, first) => Shape::Adt(adt, types(first)),
-            Tk::Array(of, _) | Tk::Slice(of) => Shape::List(of),
-            _ => Shape::Other,
-        }
-    }
-    fn prefix(&self, ty: Ty) -> &'static str {
-        if ty == Ty::NONE {
-            return "type";
-        }
-        match self.tys[ty] {
-            Tk::Prim if ty == t::UNIT => "unit type",
-            Tk::Tuple(..) => "tuple",
-            Tk::Array(..) => "array",
-            Tk::Slice(..) => "slice",
-            Tk::Struct(adt) | Tk::Enum(adt) | Tk::App(adt, ..) => crate::wording::adt_kind(&self.adts[adt]),
-            Tk::Param(_) => "type parameter",
-            Tk::Proj(item, _) if self.opaque(item) => "opaque type",
-            Tk::Proj(..) => "associated type",
-            Tk::FnDef(f, _) => self.kind_of_item(f),
-            Tk::FnPtr(..) => "fn pointer",
-            Tk::Dyn(..) => "trait object",
-            Tk::Closure(c, _) => match self.clos[c].kind.peek() {
-                CloKind::Async => "`async` block",
-                CloKind::Gen => "`gen` block",
-                CloKind::AsyncGen => "`async gen` block",
-                CloKind::Coroutine | CloKind::StaticCoroutine => "coroutine",
-                _ => "closure",
-            },
-            _ => "type",
         }
     }
     /// How rustc calls a type where it says what kind of type it is, and not each detail.

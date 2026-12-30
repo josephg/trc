@@ -59,33 +59,6 @@ struct Chain {
     l: Vec<(Node, u32)>,
     n: usize,
 }
-impl Chain {
-    fn top(&self) -> u32 {
-        if self.n == 0 {
-            NONE
-        } else {
-            self.l[self.n - 1].1
-        }
-    }
-    /// The first `base` stay, `ns` are those above. The number of the highest.
-    fn set(&mut self, nodes: &mut Vec<Node>, base: usize, ns: &[Node]) -> u32 {
-        let same = self.l[base..]
-            .iter()
-            .zip(ns)
-            .take_while(|(a, b)| Node { up: 0, ..a.0 } == **b)
-            .count();
-        if same < ns.len() {
-            self.l.truncate(base + same);
-        }
-        for n in &ns[same..] {
-            let up = self.l.last().map_or(NONE, |x| x.1);
-            nodes.push(Node { up, ..*n });
-            self.l.push((*n, nodes.len() as u32 - 1));
-        }
-        self.n = base + ns.len();
-        self.top()
-    }
-}
 /// A binding by value of a pattern not known to match yet: moves path `src` to `p`. `sel`: only if each of these locals
 /// has the value given, innermost first.
 #[derive(Clone)]
@@ -194,10 +167,6 @@ pub struct Drops {
 // may never come to be
 
 impl Fx<'_> {
-    #[inline]
-    pub(super) fn due(&self) -> usize {
-        self.d.sch.len()
-    }
     #[inline(never)]
     pub(super) fn reset_drops(&mut self) {
         let y24 = self.dr && self.g.since2024();
@@ -245,14 +214,6 @@ impl Fx<'_> {
     // ------------------------------------------------------------ paths
 
     // ------------------------------------------------------------ what is due
-    fn due_at(&mut self, i: u32, top: u32) {
-        if top != NONE
-            || self.b.due.last().is_some_and(|d| d.1 != NONE)
-            || !self.b.paths.is_empty() && !self.b.due.is_empty()
-        {
-            self.b.due.push((i, top));
-        }
-    }
 
     // ------------------------------------------------------------ let
 

@@ -1,6 +1,6 @@
 //! E0271: an associated type is another one than a bound says. What was known where that was found goes with the error:
 //! which associated type it is, what it should be, and where the impl says what it is.
-use crate::fail::{unless_wrong, Applicability, CompileError, Edit, Labelled, Remark};
+use crate::fail::{unless_wrong, CompileError, Labelled, Remark};
 use crate::glob::*;
 use crate::lex::{k, kw, s, Token};
 use crate::marks::Extent;
@@ -77,51 +77,4 @@ fn given_by_impl(g: &G, item: ATyId, args: Ty) -> Option<u32> {
     None
 }
 
-/// An associated type, by its name, that should be the same as another type.
-pub struct Constrained<'a> {
-    pub item: ATyId,
-    /// Of which type parameter it is.
-    pub param: &'a str,
-    pub name: &'a str,
-    pub to: &'a str,
-}
 
-impl Constrained<'_> {
-    /// The change to the bound of the parameter in the head of the fn around `at`, or of the impl around that.
-    #[cold]
-    pub fn help(&self, g: &G, at: u32) -> Option<Remark> {
-        let fn_name = crate::around::name_of(g, crate::around::fn_around(g, at)?)?;
-        let named = |text: &str| crate::wording::with_names(g, text, at);
-        let param = g.syms.find(&named(self.param))?;
-        let symbol = g.traits[g.trait_of(self.item)].name;
-        let bounds_at = |head: u32| {
-            let mut bounds = crate::requires::bounds_of(g, head, symbol);
-            bounds.retain(|bound| crate::requires::bounded_name(g, *bound) == Some(param));
-            bounds
-        };
-        let mut bounds = bounds_at(fn_name);
-        if bounds.is_empty() {
-            let open = crate::around::opener(g, fn_name);
-            let count = crate::spans::head_words(g, open).iter().position(|word| *word == kw(s::IMPL))?;
-            bounds = bounds_at(open - 1 - count as u32);
-        }
-        let [bound] = bounds[..] else {
-            return None;
-        };
-        let last = g.skip_ty(bound) - 1;
-        let (of, to) = (named(self.name), named(self.to));
-        let item = format!("{} = {to}", g.name(g.atys[self.item].name));
-        let edit = if g.tok(last) == k::GT {
-            Edit::before(last, format!(", {item}"))
-        } else {
-            Edit::behind(last, format!("<{item}>"))
-        };
-        Some(Remark {
-            level: "help",
-            text: format!("consider constraining the associated type `{of}` to `{to}`"),
-            ways: vec![vec![edit]],
-            applicability: Applicability::MaybeIncorrect,
-            ..Remark::default()
-        })
-    }
-}

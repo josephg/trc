@@ -181,7 +181,6 @@ mod whose;
 #[rustfmt::skip] // generated
 mod routines;
 mod project;
-mod simdcheck;
 mod similar;
 mod similar_macros;
 mod sizeless;

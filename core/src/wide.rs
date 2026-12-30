@@ -10,11 +10,6 @@ use crate::routines::*;
 pub const fn is_wide(t: Ty) -> bool {
     matches!(t, t::I128 | t::U128 | t::F128)
 }
-/// These, or `f16`: a variable that turns out to stand for one starts the fn again.
-#[inline(always)]
-pub const fn is_odd(t: Ty) -> bool {
-    matches!(t, t::I128 | t::U128 | t::F128 | t::F16)
-}
 /// Folds an operation; `None` if it would panic. `sg`: signed.
 pub fn fold128(o: Op, a: u128, b: u128, sg: bool) -> Option<u128> {
     let (x, y) = (a as i128, b as i128);
@@ -162,39 +157,6 @@ impl Fx<'_> {
     /// variables, and so has one that knows from an earlier one what casts and operators are about.
     fn pass(&self) -> u32 {
         (self.found_types.len() as u32) << 1 | self.strict as u32
-    }
-    /// Starts again, and variable `i` is a `b` from the beginning.
-    fn again_with(&mut self, i: u32, b: Ty) {
-        let s = self.pass();
-        self.wides.retain(|w| w.0 != s || w.1 < i);
-        self.wides.push((s, i, b));
-        self.wides.sort_unstable();
-        self.rewide = true;
-        self.err("type annotations needed: this is known only later on");
-    }
-    /// The first variable of `t` if that was taken for an object.
-    #[cold]
-    pub(super) fn for_object(&self, mut t: Ty) -> Option<u32> {
-        while t.is_local() && mods(t) == 0 {
-            let i = t.local_number();
-            if let Some(x) = self.dyns.iter().find(|x| x.0 == i) {
-                return Some(x.1);
-            }
-            let Lt::Link(next) = self.lt.at(i as usize) else {
-                return None;
-            };
-            t = next;
-        }
-        None
-    }
-    /// The variable that is made next is known to be wide.
-    #[cold]
-    pub(super) fn forced(&mut self) -> Ty {
-        let t = self.wides[self.wat].2;
-        self.wat += 1;
-        self.next_wide();
-        self.lt.push(Lt::Link(t));
-        t
     }
     fn next_wide(&mut self) {
         self.wnext = self.wides.get(self.wat).filter(|w| w.0 == self.pass()).map_or(NONE, |w| w.1);

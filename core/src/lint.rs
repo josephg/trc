@@ -1741,30 +1741,6 @@ fn left_operand(g: &G, op: u32) -> Option<u32> {
 fn ends_operand(t: u32) -> bool {
     matches!(t.kind(), k::IDENT | k::INT | k::FLOAT | k::STR | k::RP | k::RB) || t == kw(s::SELF)
 }
-/// Where the expression begins that ends at `z` and is a statement.
-pub fn begins(g: &G, z: u32) -> u32 {
-    let mut q = z;
-    loop {
-        match g.tok(q).kind() {
-            k::RP | k::RB | k::RC => {
-                let brace = g.tok(q).kind() == k::RC;
-                let next = g.tok(q + 1);
-                if brace
-                    && q < z
-                    && !matches!(next.kind(), k::DOT | k::COMMA | k::ODD | k::RP | k::RB)
-                    && next != kw(s::ELSE)
-                    && next != kw(s::AS)
-                {
-                    return q + 1;
-                }
-                q = open(g, q);
-            }
-            k::SEMI | k::LC | k::LP | k::LB | k::EOF | k::FATARROW => return q + 1,
-            _ => {}
-        }
-        q -= 1;
-    }
-}
 /// The bracket that the one at `q` closes.
 pub fn open(g: &G, q: u32) -> u32 {
     crate::attr::open_of(g, q)

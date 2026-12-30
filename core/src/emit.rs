@@ -36,28 +36,6 @@ impl<'g> Fx<'g> {
         });
         l
     }
-    #[inline]
-    pub(super) fn use_local(&mut self, l: usize) {
-        let p = self.pos();
-        let depth = self.loopstack.len();
-        let nc = self.b.ncalls;
-        let x = &mut self.room.b.locals[l];
-        x.end = p;
-        x.call_e = nc;
-        x.weight = x.weight.saturating_add(1 << (3 * depth.min(5)));
-        if depth > x.depth as usize {
-            x.loopid = self.room.loopstack[x.depth as usize];
-        }
-    }
-    fn cross_local(&self, i: u32) -> u32 {
-        let l = self.b.insts[i as usize].crossing_local(i as usize, &self.b.bigcross);
-        l.expect("a value that lives in a local")
-    }
-    /// A panic here reads local `l`.
-    pub(crate) fn stays(&mut self, l: u32) {
-        self.use_local(l as usize);
-        self.b.locals[l as usize].call_s = u32::MAX;
-    }
 
     // ------------------------------------------------------------ values
 

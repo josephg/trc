@@ -23,24 +23,6 @@ fn trait_head(g: &G, tr: TraitId) -> (u32, u32) {
         (if t.gt != 0 { t.gt & !GC } else { t.tok }, end(g, t.tok))
     }
 }
-/// Of the impl that an alias is, the alias; one from a `derive` has none.
-fn impl_head(g: &G, im: TImplId) -> (u32, u32) {
-    if im < g.base.timpls {
-        return (0, 0);
-    }
-    let x = &g.timpls[im];
-    if g.traits[x.tr].is_alias() {
-        return trait_head(g, x.tr);
-    }
-    let mut q = x.tok;
-    while g.tok(q) != kw(s::IMPL) {
-        if matches!(g.tok(q).kind(), k::SEMI | k::LC | k::RC | k::EOF) {
-            return (0, 0);
-        }
-        q -= 1;
-    }
-    (q, end(g, q))
-}
 fn fn_head(g: &G, f: &Func) -> (u32, u32) {
     // The `main` that calls the tests has no header: it is said to be where the crate begins.
     let is_made = matches!(f.code.get(), FnCode::Start(0) | FnCode::Lost);
@@ -92,21 +74,5 @@ pub fn places(g: &G) {
                 bad(item_head(g, a));
             }
         }
-    }
-}
-impl Fx<'_> {
-    /// The bounds that say so between the tokens `r`; does each always hold, or if those of the fn around do?
-    fn cmarks(&self, r: (u32, u32)) -> Vec<(bool, Bound)> {
-        if r.1 == 0 {
-            return vec![];
-        }
-        self.g
-            .cmarks
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|m| r.0 <= m.0 && m.0 < r.1)
-            .map(|m| (m.1, m.2))
-            .collect()
     }
 }

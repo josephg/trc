@@ -1,6 +1,6 @@
 //! Impls that are for the same type: errors, but for specialization, where one goes before the other.
 use crate::lex::Token;
-use crate::{decls::has_init, glob::*, lex, lint, mac};
+use crate::{decls::has_init, glob::*, lex, mac};
 
 impl G {
     /// Of the head of the impl whose type is at `tok`: 1 there are lifetimes in what it is for, 2 `'static` is

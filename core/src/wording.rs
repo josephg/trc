@@ -187,23 +187,6 @@ pub fn operator(g: &G, t: u32) -> Option<String> {
     (k::MULEQ..=k::GE).contains(&t).then(|| g.tok_text(t))
 }
 
-/// The error where type `me` has no impl at all of the trait of an operator.
-#[cold]
-pub fn no_operator(g: &G, tok: u32, tr: TraitId, sign: &str, me: &str, others: &[String]) -> CompileError {
-    let assigns = sign.ends_with('=') && !["==", "!=", "<=", ">="].contains(&sign);
-    if assigns {
-        let msg = format!("binary assignment operation `{sign}` cannot be applied to type `{me}`");
-        let e = CompileError::new(tok, msg).with_code(368);
-        return crate::fx::operands::beside_assignment(g, e, tr, me);
-    }
-    let msg = if sign.contains(['=', '>', '<']) && !matches!(sign, "<<" | ">>") {
-        format!("binary operation `{sign}` cannot be applied to type `{me}`")
-    } else {
-        g.unmet_text(tr, me, others)
-    };
-    let other = others.first().map_or(me, |other| other);
-    crate::fx::operands::beside_operator(g, CompileError::new(tok, msg).with_code(369), tok, tr, me, other)
-}
 
 impl G {
     /// The error where type `me` does not implement trait `tr`, see `unmet_text`.
@@ -233,37 +216,6 @@ impl G {
     }
 }
 
-/// What a type is, as in "no method named `f` found for struct `S`".
-#[cold]
-pub fn kind_of(g: &G, ty: Ty) -> &'static str {
-    if ty.is_local() && !is_ptr(ty) {
-        return "type";
-    }
-    if is_ptr(ty) {
-        return match g.deref(ty).0 {
-            REF => "reference",
-            MUTREF => "mutable reference",
-            _ => "raw pointer",
-        };
-    }
-    if ty == t::UNIT {
-        return "unit type";
-    }
-    match g.tys[ty] {
-        Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => adt_kind(&g.adts[a]),
-        Tk::Param(_) => "type parameter",
-        Tk::Proj(it, _) if g.opaque(it) => "opaque type",
-        Tk::Proj(..) => "associated type",
-        Tk::Tuple(..) => "tuple",
-        Tk::Array(..) => "array",
-        Tk::Slice(_) => "slice",
-        Tk::FnPtr(..) => "fn pointer",
-        Tk::FnDef(..) => "fn item",
-        Tk::Closure(..) => "closure",
-        Tk::Dyn(..) => "trait object",
-        _ => "type",
-    }
-}
 pub fn adt_kind(a: &Adt) -> &'static str {
     if a.is_enum() {
         "enum"
@@ -381,35 +333,7 @@ pub fn param_names(g: &G, gt: u32) -> Vec<String> {
     names
 }
 
-/// How many arguments the list of parameters at `gt` needs, and how many it may have.
-#[cold]
-pub fn takes(g: &G, gt: u32) -> (u32, u32) {
-    if gt & !GC == 0 {
-        return (0, 0);
-    }
-    let mut params = vec![];
-    let (_, end) = g.generics(gt, |_, q| params.push(q));
-    let ends = params.iter().skip(1).copied().chain([end]);
-    let needed = params.iter().zip(ends).filter(|(from, to)| {
-        let mut q = **from;
-        // Not that of an attribute of the next one.
-        while q < *to && g.tok(q) != k::EQ {
-            q = g.behind_tree(q);
-        }
-        q >= *to
-    });
-    (needed.count() as u32, params.len() as u32)
-}
 
-/// How many lifetimes the generics at `lt` declare.
-#[cold]
-pub fn lifetimes(g: &G, lt: u32) -> u32 {
-    let from = lt & !GC;
-    let begins = |q: u32| matches!(g.tok(q - 1), k::LT | k::COMMA);
-    (from + 1..g.skip_angles(from))
-        .filter(|q| g.tok(*q).kind() == k::LIFE && begins(*q))
-        .count() as u32
-}
 
 /// `text` with `_` for each parameter of a type.
 #[cold]

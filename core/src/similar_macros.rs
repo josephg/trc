@@ -29,10 +29,6 @@ const ATTRIBUTES: [&str; 11] = [
 ];
 const DERIVES: [&str; 9] = ["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd"];
 
-/// Is there a macro `name` that could be called at `tok`?
-pub fn is_macro(g: &G, tok: u32, name: &str) -> bool {
-    !DERIVES.contains(&name) && (known(g).contains_key(name) || written_before(g, tok).contains_key(name))
-}
 
 /// What is said of the name at `tok`, which is no macro of this kind.
 pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {

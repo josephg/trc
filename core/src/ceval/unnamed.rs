@@ -53,13 +53,6 @@ impl Unnamed<'_> {
         });
         (v, behind)
     }
-    /// The same of a type that is no number, as a constant argument: see `Fx::adt_const`.
-    #[cold]
-    pub fn argument(&self, g: &G) -> (Ty, u32) {
-        let _apart = apart();
-        let (mut fx, _, behind) = self.read(g);
-        (argument(self.run(g, &mut fx), self.p, 0), behind)
-    }
     /// What it takes to run it, the value if that is known already, and the position after it.
     fn read<'g>(&self, g: &'g G) -> (Evaluator<'g>, Option<i64>, u32) {
         let mut fx = Evaluator::new(g);

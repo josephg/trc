@@ -506,28 +506,6 @@ pub struct EarlyImpls {
     clash: Vec<(Ty, u32, Def)>,
 }
 
-/// A constant is evaluated while the bounds of traits are read. Reads the headers of all impls, but for those that need
-/// a constant themselves, or a trait whose bounds are just being read.
-#[cold]
-pub fn impls_early(g: &G) {
-    {
-        let mut state = g.headers.lock().unwrap();
-        if !matches!(*state, HeadersOfImpls::Unread) {
-            return;
-        }
-        *state = HeadersOfImpls::Begun;
-    }
-    let impls = g.impls.all();
-    let mut early = EarlyImpls { read: vec![false; impls.len()], clash: vec![] };
-    let mut rows = Rows::new(g);
-    for (i, im) in impls.iter().enumerate() {
-        early.read[i] = without_constants(|| impl_header(g, &mut rows, i, im, &mut early.clash)).is_some();
-    }
-    for i in (0..impls.len()).filter(|i| early.read[*i]) {
-        link_header(g, impls, i);
-    }
-    *g.headers.lock().unwrap() = HeadersOfImpls::Early(early);
-}
 
 /// Reads the header of impl `i`, which is `im`.
 fn impl_header(g: &G, rows: &mut Rows, i: usize, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {

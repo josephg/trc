@@ -253,64 +253,7 @@ fn with_character(src: &[u8], at: usize, msg: &str) -> String {
     }
 }
 
-/// For what in a signature or item the type at `q` is: `_` may not be there.
-#[cold]
-pub fn item_with(g: &G, q: u32) -> &'static str {
-    let mut p = q;
-    let (mut result, mut list) = (false, q);
-    loop {
-        p -= 1;
-        let word = g.tok(p);
-        match word.kind() {
-            k::RP | k::RB | k::RC | k::NTC => p = crate::attr::open_of(g, p),
-            k::ARROW => result = true,
-            // Out of the parameters of a `Fn(_)` or of the fn itself.
-            k::LP => (result, list) = (false, p),
-            k::EOF => return "functions",
-            _ => {}
-        }
-        if p < 2 {
-            return "functions";
-        }
-        let inside = |fns: &'static str, method: &'static str| if in_impl(g, p) { method } else { fns };
-        match word {
-            _ if word == kw(s::FN) && g.tok(p + 1).kind() == k::IDENT => {
-                let method = (list + 1..list + 5).any(|q| g.tok(q) == kw(s::SELF));
-                return match () {
-                    _ if result => "return types",
-                    _ if method => "methods",
-                    _ => inside("functions", "associated functions"),
-                };
-            }
-            _ if word == kw(s::CONST) && g.tok(p + 1).kind() != k::LC => {
-                return inside("constants", "associated constants");
-            }
-            _ if word == kw(s::STATIC) => return "static variables",
-            _ if word == kw(s::STRUCT) => return "structs",
-            _ if word == kw(s::ENUM) => return "enums",
-            _ if word == kw(s::TYPE) => return inside("type aliases", "associated types"),
-            _ if word == kw(s::IMPL) => return "implementations",
-            _ if word == kw(s::TRAIT) => return "traits",
-            _ => {}
-        }
-    }
-}
 
-/// Is `q` in the brackets of an impl or a trait?
-fn in_impl(g: &G, q: u32) -> bool {
-    let mut p = q - 1;
-    while g.tok(p).kind() != k::LC {
-        if p < 2 || matches!(g.tok(p).kind(), k::EOF) {
-            return false;
-        }
-        if matches!(g.tok(p).kind(), k::RP | k::RB | k::RC | k::NTC) {
-            p = crate::attr::open_of(g, p);
-        }
-        p -= 1;
-    }
-    let head = crate::spans::head_words(g, p);
-    head.iter().any(|word| *word == kw(s::IMPL) || *word == kw(s::TRAIT))
-}
 
 /// Of `Vec(u8)` at `at`, which is said to be wrong, all is marked, and `Vec<u8>` proposed.
 #[cold]

@@ -2,7 +2,6 @@
 //! constants the arguments of the `Tk::Proj` are a pair: those of the trait, and a tuple of the type's own
 //! (`G::own_split`). Its parameters come behind those of the trait or impl.
 use super::*;
-use crate::wording::wrong_count;
 
 /// A type with a lifetime that methods only give away as `Self::Item<'l>` of a `&'l self` must have `where Self: 'a`,
 /// as rustc asks; see `check_gat_where_clauses` there. What is not plain from the text is accepted.
