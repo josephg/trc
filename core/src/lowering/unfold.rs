@@ -96,28 +96,30 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             formats: vec![],
             cuts: 0,
         };
-        let mut q = of.start;
+        // All between such places goes in one piece: a macro may be called by a path.
+        let (mut from, mut q) = (of.start, of.start);
         while q < of.end {
             let token = g.tok(q);
-            q = match token.kind() {
-                k::HASH if unfolder.last() != Some(Kind::OpenParen) => g.generic_attrs(q),
+            let in_params = q > of.start && g.tok(q - 1).kind() == k::LP;
+            let behind = match token.kind() {
+                k::HASH if !in_params => {
+                    unfolder.tokens(from..q, Around::Other)?;
+                    g.generic_attrs(q)
+                }
                 k::GE | k::SHREQ => {
+                    unfolder.tokens(from..q, Around::Other)?;
                     unfolder.sign(if token.kind() == k::GE { Kind::Gt } else { Kind::Shr }, q);
                     unfolder.sign(Kind::Eq, q);
                     q + 1
                 }
-                k::MACID if mac::is_bracket(g.tok(q + 2)) => {
-                    let end = g.behind_tree(q + 2);
-                    unfolder.tokens(q..end, Around::Other)?;
-                    end
-                }
                 _ => {
-                    let end = g.behind_tree(q);
-                    unfolder.tokens(q..end, Around::Other)?;
-                    end
+                    q = g.behind_tree(q);
+                    continue;
                 }
-            }
+            };
+            (from, q) = (behind, behind);
         }
+        unfolder.tokens(from..q.min(of.end).max(from), Around::Other)?;
         Ok(())
     }
 
