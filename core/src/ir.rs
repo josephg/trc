@@ -1935,6 +1935,7 @@ const _: () = {
         (left::OF_CALLEE, DF_ONCE),
         (left::IF_FLAG, DF_FLAG),
         (left::PARTS, DF_OPEN),
+        (left::UNALIGNED, DF_PACK),
     ];
     let bytes = [
         (local::MEMORY, MEM),

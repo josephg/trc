@@ -267,7 +267,7 @@ impl Target for Asked<'_, '_> {
                 scalar: 0,
                 passing: Passing::Nothing,
                 laid: false,
-                packed: false,
+                packed: None,
                 drops: false,
                 count: 0,
             });
@@ -279,7 +279,7 @@ impl Target for Asked<'_, '_> {
             Cls::Agg => Class::Memory,
         };
         let (mut laid, mut count) = (fx.conc(ty), 0);
-        let mut packed = false;
+        let packed = Some(g.packed(ty)).filter(|_| g.packed_to(ty) != u8::MAX);
         let form = if mods(ty) != 0 {
             Form::Pointer
         } else {
@@ -311,7 +311,6 @@ impl Target for Asked<'_, '_> {
                 _ if g.no_size(ty) => Form::Unsized,
                 _ => match g.adt(ty) {
                     Some(a) => {
-                        packed = a.repr & crate::attr::PACKED != 0;
                         if matches!(g.itself(ty), Some(Tk::App(d, _)) if g.is_lang(d, La::BOX)) {
                             if !laid {
                                 // The pointer comes first, whatever the allocator is.

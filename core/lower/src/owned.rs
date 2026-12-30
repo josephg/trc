@@ -313,11 +313,39 @@ impl<T: Target> Pass<'_, T> {
         }
         self.due_now()?;
         match place.spot {
-            Spot::At(at, offset) => self.w.drop_at(row.ty, at, offset, x, b),
+            Spot::At(at, offset) => {
+                let packed = if self.is_in_packed(id)? { left::UNALIGNED } else { 0 };
+                self.w.drop_at(row.ty, at, offset, x | packed, b)
+            }
             Spot::Nothing => {}
             _ => return no(Refused::NotInMemory),
         }
         self.is_moved(id)
+    }
+    /// Is it part of something packed, so that it may lie at an address that is not aligned?
+    fn is_in_packed(&mut self, id: PlaceId) -> Res<bool> {
+        let place = self.code.places[id.index()];
+        // The common case, without a look at any type.
+        if !self.way_of(place).iter().any(|step| matches!(step, Proj::Field { .. })) {
+            return Ok(false);
+        }
+        let mut row = self.row_of(self.code.locals[place.local.index()].ty)?;
+        let mut packed = false;
+        for at in place.from..place.from + place.len {
+            row = match self.code.projs[at as usize] {
+                Proj::Field { variant, field } => {
+                    packed |= self.s.rows.row(row).packed.is_some();
+                    self.s.rows.field(self.t, row, variant, field)?.row
+                }
+                Proj::Deref => {
+                    packed = false;
+                    self.s.rows.inner(self.t, row)?
+                }
+                Proj::Index(_) | Proj::At { .. } => self.s.rows.inner(self.t, row)?,
+                Proj::Sub { .. } => row,
+            };
+        }
+        Ok(packed)
     }
     /// `Op::Drop`. If the value makes room for the next one, that gets there also if the drop panics.
     pub fn drop_place(&mut self, x: Inst) -> Res<()> {
