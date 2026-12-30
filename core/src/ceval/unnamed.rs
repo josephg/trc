@@ -221,3 +221,81 @@ fn argument(value: Place, tk: u32, deep: u32) -> Ty {
     let fields = fields.map(|(_, i, of)| argument(value.part(g.field_off(ty, i) as u32, of), tk, deep + 1));
     list(is.map(|v| g.val(t::U32, v.bits() as i64)).into_iter().chain(fields).collect())
 }
+
+/// An object with the value that `argument` made `value` of: the way back.
+pub(super) fn object_of_argument(g: &G, ty: Ty, value: Ty) -> u32 {
+    let layout = g.layout(ty);
+    let mut ob = Obj::constant(vec![0; layout.size as usize], 1 << layout.lg);
+    put_argument(g, &mut ob, 0, ty, value);
+    ob.relocs.sort_unstable();
+    g.new_obj(ob)
+}
+/// Writes it to byte `at`.
+fn put_argument(g: &G, ob: &mut Obj, at: u32, ty: Ty, value: Ty) {
+    let Some(Tk::Val(_, parts, _)) = g.itself(value) else {
+        unreachable!("a constant argument is a value")
+    };
+    let mut put = |off: u32, bytes: &[u8]| {
+        let start = (at + off) as usize;
+        ob.bytes[start..start + bytes.len()].copy_from_slice(bytes)
+    };
+    if mods(ty) == 0 && wide::is_wide(ty) {
+        return put(0, &wide_of(g, value).to_le_bytes());
+    }
+    let kind = if mods(ty) == 0 { g.layout(ty).kind } else { 0 };
+    if (t::BOOL..t::STR).contains(&ty) || kind != 0 && g.is_cenum(ty) {
+        return put(0, &g.num(value).to_le_bytes()[..g.layout(ty).size as usize]);
+    }
+    let parts = g.tuple_of(Ty::of_bits(parts));
+    if mods(ty) != 0 {
+        let to = g.deref(ty).1;
+        // What is behind it lies in an object of its own.
+        let element = match g.kind(to) {
+            _ if to == t::STR => Some(t::U8),
+            Tk::Slice(el) if mods(to) == 0 => Some(el),
+            _ => None,
+        };
+        let behind = match element {
+            Some(el) => {
+                put(g.pw, &(parts.len() as u64).to_le_bytes()[..g.pw as usize]);
+                let layout = g.layout(el);
+                let mut all = Obj::constant(vec![0; layout.size as usize * parts.len()], 1 << layout.lg);
+                for (i, part) in (0..).zip(parts) {
+                    put_argument(g, &mut all, i * layout.size, el, *part);
+                }
+                all.relocs.sort_unstable();
+                g.new_obj(all)
+            }
+            None => object_of_argument(g, to, parts[0]),
+        };
+        ob.relocs.push((at, behind, 0));
+        return;
+    }
+    if let Some(Tk::Array(el, _)) = g.itself(ty) {
+        let size = g.layout(el).size;
+        for (i, part) in (0..).zip(parts) {
+            put_argument(g, ob, at + i * size, el, *part);
+        }
+        return;
+    }
+    let (is, parts) = if g.adt(ty).is_some_and(|a| a.is_enum()) {
+        let (variant, parts) = parts.split_first().expect("the variant comes first");
+        (Some(VariantId::at(g.num(*variant) as u32)), parts)
+    } else {
+        (None, parts)
+    };
+    let fields = g.all_fields(ty).into_iter().filter(|f| f.0 == is);
+    for ((_, i, of), part) in fields.zip(parts) {
+        put_argument(g, ob, at + g.field_off(ty, i) as u32, of, *part);
+    }
+    if let Some((off, kind, mark, behind)) = is.and_then(|variant| g.says(ty, variant)) {
+        let mut put = |off: u32, bytes: &[u8]| {
+            let start = (at + off) as usize;
+            ob.bytes[start..start + bytes.len()].copy_from_slice(bytes)
+        };
+        put(off, &mark.to_le_bytes()[..1 << (kind & 3)]);
+        if let Some(behind) = behind {
+            put(off + 8, &behind.to_le_bytes())
+        }
+    }
+}
