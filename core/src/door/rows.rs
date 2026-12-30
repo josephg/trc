@@ -1,6 +1,7 @@
 //! Today's rows of declarations, made from what the reader of declarations gives: types and bounds as `Ty` and `Bound`,
 //! in which lifetimes are erased and not counted among the parameters. Layouts and instances need them.
 use super::declared::{read_or_fail, Header, OfItem, Reader};
+use derust_body::ty_parse::Demands;
 use super::types::Types;
 use super::*;
 use std::cell::Cell;
@@ -287,6 +288,7 @@ impl<'g> Rows<'g> {
     pub fn value(&mut self, im: &Impl, at: u32) -> ItemRow {
         let around = self.header_of_impl(im);
         let read = read_or_fail(self.reader.of_value(im, at, &around));
+        self.enter_said(&read.of_opaques, &around.clauses, &read.header.kinds, at);
         self.item_row(read, around.kinds.len(), at)
     }
     pub fn impl_head(&mut self, im: &Impl) -> ImplHead {
@@ -320,27 +322,33 @@ impl<'g> Rows<'g> {
         let (header, ty, said) = read_or_fail(self.reader.of_alias(a));
         let (kinds, at) = (&header.kinds, g.aliases[a].tok);
         let w = &g.answers().terms;
-        for it in g.own_atys().filter(|it| g.atys[*it].stands == StandsBits::ALIAS) {
-            let is_it = |term: &Term| w.kind(*term) == Kind::Opaque(ids::OpaqueId(it.bits()));
-            let about = |clause: &&Term| {
-                let mut about = g.subject(**clause);
-                // `impl A<B: C>` says something of an associated type.
-                while matches!(w.kind(about), Kind::Assoc(_)) {
-                    about = w.children(about)[0]
-                }
-                is_it(&about)
-            };
-            let clauses: Vec<Term> = said.clauses.iter().filter(about).copied().collect();
-            if clauses.is_empty() {
-                continue;
+        self.enter_said(&said, &header.clauses, kinds, at);
+        self.ty(ty, kinds, at)
+    }
+    /// Enters what is said of the opaque types of an alias, or of an associated type in an impl.
+    fn enter_said(&self, said: &Demands, needs: &[Term], kinds: &[ParamKind], at: u32) {
+        let g = self.g;
+        let w = &g.answers().terms;
+        let about = |clause: &Term| {
+            let mut about = g.subject(*clause);
+            // `impl A<B: C>` says something of an associated type.
+            while matches!(w.kind(about), Kind::Assoc(_)) {
+                about = w.children(about)[0]
             }
-            let (bounds, needs) = (self.bounds(&clauses, kinds, at), self.bounds(&header.clauses, kinds, at));
-            let x = g.atys.at(it);
+            about
+        };
+        let mut all: Vec<Term> = said.clauses.iter().map(about).chain(said.relaxed.iter().copied()).collect();
+        all.sort();
+        all.dedup();
+        for term in all {
+            let Kind::Opaque(id) = w.kind(term) else { continue };
+            let clauses: Vec<Term> = said.clauses.iter().filter(|clause| about(clause) == term).copied().collect();
+            let (bounds, needs) = (self.bounds(&clauses, kinds, at), self.bounds(needs, kinds, at));
+            let x = g.atys.at(ATyId::at(id.0));
             (x.b0, x.nb) = (g.bounds.extend(&bounds), bounds.len() as u32);
             (x.w0, x.nw) = (g.bounds.extend(&needs), needs.len() as u32);
-            x.has_size = !said.relaxed.iter().any(is_it);
+            x.has_size = !said.relaxed.contains(&term);
         }
-        self.ty(ty, kinds, at)
     }
     /// The type of a constant or static, whose `:` is at its token.
     pub fn const_type(&mut self, c: ConstId) -> Ty {
@@ -384,7 +392,7 @@ impl<'g> Rows<'g> {
             all.extend(own);
             (fun.b0, fun.nb) = (g.bounds.extend(&all), all.len() as u16);
         }
-        if let Some(me) = params.first().filter(|_| read.has_self && fun.self_ty != Ty::NONE) {
+        if let Some(me) = params.first().filter(|_| read.names_type_of_self && read.has_self) {
             let is_plain = *me == fun.self_ty || g.deref(*me).1 == fun.self_ty && g.deref(*me).0 <= MUTREF;
             if !is_plain {
                 g.mark(fun.name, ODD);
@@ -498,7 +506,9 @@ impl G {
     }
     /// An associated type, as far as it can be told from the impls that are known by now.
     pub fn settled(&self, ty: Ty) -> Ty {
-        self.subst(ty, &crate::types::params(t::params()))
+        // A bound that never holds may name what nobody has: `where &'a S: Trait`.
+        let known = || self.subst(ty, &crate::types::params(t::params()));
+        crate::fail::unless_wrong(known).unwrap_or(ty)
     }
 }
 impl AType {

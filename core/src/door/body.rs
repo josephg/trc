@@ -903,6 +903,10 @@ impl Door for G {
         if rows::puts_constant_off() {
             return Err(derust_body::problem::Missing::ConstantOfType);
         }
+        if self.ready.peek() == 0 {
+            // It may call what an impl has.
+            crate::decls::impls_early(self);
+        }
         let ty = types::Types::new(self, &[]).of(ty, &mut |ty| ty);
         let ty = ty.map_err(|_| derust_body::problem::Missing::ConstantOfType)?;
         let scope = self.scope(from);

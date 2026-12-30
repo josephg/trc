@@ -59,19 +59,45 @@ fn fn_signatures(g: &G) {
         alias(g, &mut rows, a);
     }
 }
-/// Makes a row for each `impl` in what an alias stands for, so that whoever reads that finds it.
+/// Makes a row for each `impl` in what an alias or an associated type of an impl stands for, so that whoever reads that
+/// finds it.
 fn opaque_in_aliases(g: &G) {
-    for a in g.own_aliases() {
-        let x = &g.aliases[a];
-        let mut q = x.tok;
+    let enter = |mut q: u32, row: &dyn Fn(u32) -> AType| {
         while !matches!(g.tok(q).kind(), lex::k::SEMI | lex::k::EOF) {
             if g.tok(q) == lex::kw(lex::s::IMPL) {
-                let of = Some(a).filter(|_| x.np != 0).into();
-                let row = AType::opaque(Maybe::NONE, Giver::Alias, q, StandsBits::ALIAS);
-                g.atys.add(AType { alias: of, ..row });
+                g.atys.add(row(q));
                 g.aliased.store(true, Relaxed);
             }
             q += 1;
+        }
+    };
+    for a in g.own_aliases() {
+        let x = &g.aliases[a];
+        let alias = Some(a).filter(|_| x.np != 0);
+        enter(x.tok, &|q| AType { alias: alias.into(), ..AType::opaque(Maybe::NONE, Giver::Alias, q, StandsBits::ALIAS) });
+    }
+    if !(g.feat(Feature::ImplTraitInAssocType) || inside()) {
+        return;
+    }
+    for im in g.impls.all().iter().filter(|im| im.for_tok != 0) {
+        for item in g.items(im).iter().filter(|item| dk(item.1) == d::ATYPE) {
+            let stands = Stands::Impl(im.id).into();
+            enter(g.type_at[di(item.1)], &|q| AType::opaque(Maybe::NONE, Giver::Alias, q, stands));
+        }
+    }
+}
+/// How many parameters the items without a name have that stand for `impl Trait` in the results of a trait's fns: those
+/// of the fn.
+fn unnamed_items(g: &G) {
+    for tr in g.own_traits() {
+        let x = &g.traits[tr];
+        for it in x.t0.run(x.nt).filter(|it| g.atys[*it].name == lex::s::IMPL) {
+            let Some(f) = g.fn_around(x, &g.atys[it]) else { continue };
+            let sig = g.fns[f].sig;
+            let named = if g.fns[f].gt == 0 { 0 } else { g.generics(g.fns[f].gt, |_, _| {}).0 };
+            let params = sig..sig + g.tok(sig).payload();
+            let unnamed = params.filter(|q| g.tok(*q) == lex::kw(lex::s::IMPL)).count() as u32;
+            g.atys.at(it).np = named + unnamed;
         }
     }
 }
@@ -373,6 +399,7 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
 /// `G::ready` says how far this is, for those who ask from within a constant. `lib`: there is no `main`.
 pub fn signatures(g: &G, lib: bool) {
     opaque_in_aliases(g);
+    unnamed_items(g);
     let own_traits = g.traits.len() > NBT.row();
     let impls = g.impls.all();
     if own_traits {
@@ -506,6 +533,29 @@ pub struct EarlyImpls {
     clash: Vec<(Ty, u32, Def)>,
 }
 
+
+/// A constant is evaluated while the bounds of traits are read. Reads the headers of all impls, but for those that need
+/// a constant themselves, or a trait whose bounds are just being read.
+#[cold]
+pub fn impls_early(g: &G) {
+    {
+        let mut state = g.headers.lock().unwrap();
+        if !matches!(*state, HeadersOfImpls::Unread) {
+            return;
+        }
+        *state = HeadersOfImpls::Begun;
+    }
+    let impls = g.impls.all();
+    let mut early = EarlyImpls { read: vec![false; impls.len()], clash: vec![] };
+    let mut rows = Rows::new(g);
+    for (i, im) in impls.iter().enumerate() {
+        early.read[i] = without_constants(|| impl_header(g, &mut rows, i, im, &mut early.clash)).is_some();
+    }
+    for i in (0..impls.len()).filter(|i| early.read[*i]) {
+        link_header(g, impls, i);
+    }
+    *g.headers.lock().unwrap() = HeadersOfImpls::Early(early);
+}
 
 /// Reads the header of impl `i`, which is `im`.
 fn impl_header(g: &G, rows: &mut Rows, i: usize, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {

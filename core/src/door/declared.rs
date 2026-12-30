@@ -36,6 +36,8 @@ pub struct Signature {
     /// What is said of the opaque types in the result.
     pub of_opaques: Demands,
     pub has_self: bool,
+    /// `self: A`
+    pub names_type_of_self: bool,
     /// How many of its parameters are `impl Trait`.
     pub unnamed: u32,
 }
@@ -49,6 +51,8 @@ pub struct OfItem {
     pub relaxed: bool,
     /// Behind the `=`.
     pub value: Option<Term>,
+    /// What is said of opaque types in it.
+    pub of_opaques: Demands,
 }
 
 impl Header {
@@ -69,7 +73,9 @@ impl<'g> Reader<'g> {
         Reader { g, reader: Declarations::new(g) }
     }
     /// The next text, of an item in this module.
-    fn begin(&mut self, module: ModId, of: std::ops::Range<u32>) -> Result<&Tape, Unread> {
+    fn begin(&mut self, module: ModId, mut of: std::ops::Range<u32>) -> Result<&Tape, Unread> {
+        // What ends in a list whose last token is one with a `=` ends behind that.
+        of.end += self.g.ends_list_before_sign(of.end) as u32;
         let text = crate::fx::lowering::text_of_declaration(self.g, module, of);
         let mut text = text.map_err(|(missing, at)| (missing.into(), at))?;
         Ok(self.reader.begin(&mut text))
@@ -553,12 +559,16 @@ impl<'g> Reader<'g> {
             .filter(|(_, kind)| **kind != ParamKind::Lifetime)
             .map(|(n, _)| w.make(Kind::Param(n), &[]))
             .collect();
+        let mut names_type_of_self = false;
         let has_self = {
             let mut toks = self.reader.tape().toks[params_at + 1..params_end].iter();
             let kinds = toks.by_ref().map(|tok| tok.kind);
             use derust_body::token::Kind as T;
             let mut kinds = kinds.skip_while(|kind| matches!(kind, T::And | T::Lifetime | T::Mut));
-            kinds.next() == Some(T::SelfValue) && kinds.next() != Some(T::PathSep)
+            let is_self = kinds.next() == Some(T::SelfValue);
+            let next = kinds.next();
+            names_type_of_self = next == Some(T::Colon);
+            is_self && next != Some(T::PathSep)
         };
         let unnamed = impls.len() as u32;
         let mut future = None;
@@ -599,7 +609,7 @@ impl<'g> Reader<'g> {
             Ok((p.signature(how, late.clone(), me)?, p.demands_of_unnamed(true)?, p.demands_of_unnamed(false)?))
         })?;
         header.add(more);
-        let mut signature = Signature { header, pointer, gives: None, of_opaques, has_self, unnamed };
+        let mut signature = Signature { header, pointer, gives: None, of_opaques, has_self, names_type_of_self, unnamed };
         // The value of a call of an `async fn` is a type without a name; what stands in the text is what that gives.
         if let Some(future) = future.filter(|_| fun.asyn) {
             let mut parts = w.children(pointer).to_vec();
@@ -650,10 +660,9 @@ impl<'g> Reader<'g> {
         (header.relaxed, header.implied) = (vec![], vec![]);
         let first = if list == 0 { at } else { list };
         let sign = g.end_of_header(at);
-        // `type A<T>= u8`: one token for the reader of this text, two for that of types.
-        let ends_list = |q: u32| list != 0 && matches!(g.tok(q), k::GE | k::SHREQ);
-        let sign = if ends_list(at) { at } else if list != 0 && ends_list(at - 1) { at - 1 } else { sign };
-        let is_given = g.tok(sign) == k::EQ || ends_list(sign);
+        // `type A<T>= u8`: `at` may be behind that.
+        let sign = if list != 0 && g.ends_list_before_sign(at - 1) { at - 1 } else { sign };
+        let is_given = g.tok(sign) == k::EQ || g.ends_list_before_sign(sign);
         let end = if is_given { g.end_of_header(sign + 1) } else { sign };
         self.begin(module, first..end)?;
         if list != 0 {
@@ -668,7 +677,15 @@ impl<'g> Reader<'g> {
         let value_at = is_given.then(|| self.reader.tape().toks.iter().position(is_sign)).flatten();
         let list = place(list);
         let me = it.map(|it| self.item_itself(it, &header));
-        let scope = self.scope(&header, module, vec![]);
+        let w = &g.answers().terms;
+        let own = (0..).zip(&header.kinds).filter(|(_, kind)| **kind != ParamKind::Lifetime);
+        let own: Vec<Term> = own.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
+        let is_here = |it: &ATyId| {
+            matches!(g.atys[*it].stands.get(), Stands::Impl(_)) && (first..end).contains(&g.atys[*it].tok)
+        };
+        let opaques = g.own_atys().filter(is_here);
+        let impls = opaques.map(|it| (g.atys[it].tok, w.make(Kind::Opaque(ids::OpaqueId(it.bits())), &own)));
+        let scope = self.scope(&header, module, impls.collect());
         let mut needs = self.read((&header, scope), 0, |p| p.demands(None, list, before))?;
         if behind.is_some() {
             header.clauses.extend(&needs.clauses);
@@ -681,9 +698,11 @@ impl<'g> Reader<'g> {
         if let (Some(me), Some(at)) = (me, supers) {
             said = self.read((&header, scope), 0, |p| p.demands(Some((me, at)), None, None))?;
         }
-        let value = value_at.map(|at| self.read((&header, scope), at + 1, |p| p.ty())).transpose()?;
+        let read = |p: &mut TyParser<'_, 'g, G>| Ok((p.ty()?, p.demands_of_unnamed(false)?));
+        let value = value_at.map(|at| self.read((&header, scope), at + 1, read)).transpose()?;
+        let (value, of_opaques) = value.unzip();
         let relaxed = !said.relaxed.is_empty();
-        Ok(OfItem { header, needs: needs.clauses, bounds: said.clauses, relaxed, value })
+        Ok(OfItem { header, needs: needs.clauses, bounds: said.clauses, relaxed, value, of_opaques: of_opaques.unwrap_or_default() })
     }
     /// The type that begins at `at`, in an item with this header.
     pub fn type_at(&mut self, header: &Header, module: ModId, at: u32) -> Result<Term, Unread> {
@@ -919,6 +938,10 @@ impl G {
             0
         }
     }
+    /// `>=` or `>>=`, which in a declaration is the end of a list and a sign.
+    fn ends_list_before_sign(&self, q: u32) -> bool {
+        matches!(self.tok(q), k::GE | k::SHREQ)
+    }
     /// Behind the list `<..>` that begins at `q`, with a `=` that is one token with its end.
     fn end_of_list(&self, q: u32) -> u32 {
         let end = self.skip_angles(q);
@@ -945,6 +968,13 @@ impl G {
                 k::SHL => depth += 2,
                 k::GT => depth -= 1,
                 k::SHR => depth -= 2,
+                // The end of a list and the `=` behind it are one token.
+                k::GE | k::SHREQ => {
+                    depth -= 1 + (token.kind() == k::SHREQ) as i32;
+                    if depth <= 0 {
+                        return q;
+                    }
+                }
                 k::EOF => return q,
                 k::MACID => {
                     q = crate::collect::past_call(self, q);

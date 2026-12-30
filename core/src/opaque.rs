@@ -257,6 +257,44 @@ pub fn link(g: &G) {
             }
             continue;
         }
+        let Stands::Impl(im) = x.stands.get() else { continue };
+        let im = g.timpls[im];
+        let t = g.traits[im.tr];
+        let mut some = im.items == 0;
+        for i in 0..t.nf + t.nc {
+            let y = g.iitems[(im.items + i) as usize].def();
+            if y.is_none() {
+                continue;
+            }
+            if i >= t.nf {
+                let (c, mut l) = (ConstId::of(y), vec![]);
+                if c >= g.base.consts {
+                    g.opaques_in(crate::ceval::type_of(g, c), 0, &mut |o| o == it, &mut l);
+                    if !l.is_empty() {
+                        addk(c, it);
+                        some = true;
+                    }
+                }
+                continue;
+            }
+            let f = FnId::of(y);
+            if f < g.base.fns {
+                continue;
+            }
+            let y = g.fns[f];
+            let within = g.within_bounds(g.bounds.slice(y.b0, y.nb as usize), y.np as u32, u64::MAX);
+            let mut l = vec![];
+            for t in g.list(y.params).iter().copied().chain([y.ret]) {
+                g.opaques_in(g.settled_within(t, within), 0, &mut |o| o == it, &mut l);
+            }
+            if !l.is_empty() {
+                add(f, it);
+                some = true;
+            }
+        }
+        if !some {
+            fail(x.tok, "unconstrained opaque type");
+        }
     }
     // Who calls one of the others needs a look at its signature: values of these types are in there.
     let mut dummy = Maybe::NONE;
