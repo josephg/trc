@@ -442,7 +442,9 @@ impl<W: Door> TyParser<'_, '_, W> {
         let of_lifetime = self.peek() == Kind::Lifetime;
         let mut names = due.names.clone();
         if !of_lifetime {
-            names.extend(self.for_lifetimes()?)
+            names.extend(self.for_lifetimes()?);
+            // `for<'a> [const] Fn(&'a T)`
+            self.modifiers()
         }
         // Both `for<..>`, that of the predicate and that of the bound, are one, as with rustc.
         self.binders.push(Binder::new(names));
@@ -508,6 +510,9 @@ impl<W: Door> TyParser<'_, '_, W> {
             out.push(self.sol.ty.mk(TermKind::Equal, &[named, is]))
         }
         let of_items = out.len();
+        // `R: Try<Residual: Residual<R::Output>>` names an item by what was just read.
+        let known = self.assumed.len();
+        self.assumed.extend_from_slice(out);
         for (assoc, args, at) in std::mem::take(&mut self.of_assocs) {
             // `Trait<Name: A + B>`
             let named = self.sol.ty.mk(TermKind::Assoc(assoc), &args);
@@ -531,6 +536,7 @@ impl<W: Door> TyParser<'_, '_, W> {
             }
             (self.at, self.half) = (here, half);
         }
+        self.assumed.truncate(known);
         Ok(of_items)
     }
     /// `impl A + B` in a declaration: a parameter without a name if it stands in those of a fn, else what the door
@@ -629,9 +635,9 @@ impl<W: Door> TyParser<'_, '_, W> {
         if self.peek() == Kind::Const || self.peek() == Kind::OpenBracket {
             self.at = at + 1
         }
-        self.me = Some(me);
+        self.of_header = Some(me);
         let read = self.trait_ref(Some(me));
-        self.me = None;
+        self.of_header = None;
         let (of, args, _) = read?;
         let kind = if is_negative {
             TermKind::NotTrait(of)

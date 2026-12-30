@@ -61,13 +61,16 @@ impl si::Items for G {
                     _ => None,
                 },
             };
-            let mut supers = vec![];
-            self.clauses(self.bounds.slice(x.b0, x.ns as usize), &kinds, &mut supers);
+            let mut supers = self.implied_by(tr);
             if x.sized {
                 supers.extend(self.is_sized(self.answers().terms.make(Kind::Param(0), &[])));
             }
-            let mut clauses = supers.clone();
-            self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut clauses);
+            let mut clauses = self.schemes(&self.header_of_trait(tr).clauses);
+            for above in &supers {
+                if !clauses.contains(above) {
+                    clauses.push(*above)
+                }
+            }
             let relaxed = |i: u32| x.gt & !GC != 0 && crate::fx::relaxed_in(self, x.gt, 0, i);
             let relaxed = (1..x.np.min(64)).filter(|i| relaxed(i - 1)).fold(1, |r, i| r | 1 << i);
             self.sized_params(&kinds, relaxed, &mut clauses);
@@ -112,20 +115,26 @@ impl si::Items for G {
             let x = &self.atys[it];
             let kinds: Box<[ParamKind]> = self.assoc_kinds(it).into();
             let w = &self.answers().terms;
-            let mut all = vec![];
-            self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut all);
+            let mut clauses = vec![];
+            let mut all = if x.name == s::IMPL {
+                let is_it = |kind: Kind| kind == Kind::Assoc(id);
+                let of_fn = |f: FnId| self.has_text(f).then(|| self.said_of_unnamed(f, &is_it, &kinds)).flatten();
+                let found = tr.f0.run(tr.nf).find_map(of_fn);
+                found.map_or(vec![], |(_, said)| said)
+            } else {
+                let read = declared::Reader::new(self).of_item(it, self.header_of_trait(of));
+                let read = declared::read_or_fail(read);
+                clauses = self.schemes(&read.needs);
+                self.schemes(&read.bounds)
+            };
             let me = w.make(Kind::Assoc(id), &self.declared_args(&kinds));
-            if !x.rlx {
+            if !x.rlx && x.name != s::IMPL {
                 all.extend(self.is_sized(me));
             }
             let all = self.elaborated(all);
             // About the type itself, or about one within it.
             let (bounds, inner_bounds): (Vec<Scheme>, Vec<Scheme>) =
-                all.into_iter().partition(|c| self.subject(*c) == me);
-            let facts = |l: Vec<Scheme>| l.into_iter().map(|fact| self.as_fact(fact)).collect();
-            let (bounds, inner_bounds) = (facts(bounds), facts(inner_bounds));
-            let mut clauses = vec![];
-            self.clauses(self.bounds.slice(x.w0, x.nw as usize), &kinds, &mut clauses);
+                all.into_iter().partition(|c| self.subject(c.erased) == me);
             for param in &self.generics_of_item(it, 0).consts {
                 let n = w.make(Kind::Param(param.number), &[]);
                 clauses.push(same(w.make(Kind::ConstHasType, &[n, param.ty])));
@@ -161,26 +170,26 @@ impl si::Items for G {
         Some(self.row_of_type(a, &t.adts, &t.unfinished.0, |x| {
             let kinds = self.kinds_of_type(a);
             let term = |ty: Ty| same(self.numbered(self.term(ty), &kinds));
-            let mut fields: Vec<Scheme> = vec![];
-            for f in self.fields.slice(x.f0, x.nf as usize) {
-                let f = term(f.ty);
-                if !fields.contains(&f) {
-                    fields.push(f);
+            let (mut fields, mut last) = (vec![], None);
+            let mut clauses = vec![];
+            if x.is_written() {
+                let (header, types) = self.header_of_type(a);
+                clauses = self.schemes(&header.clauses);
+                fields = self.schemes(types);
+                last = types.last().map(|ty| self.as_written(*ty));
+            } else {
+                for f in self.fields.slice(x.f0, x.nf as usize) {
+                    last = Some(term(f.ty));
+                    fields.extend(last.filter(|f| !fields.contains(f)));
                 }
             }
-            let last = if x.kind == Form::Enum || x.nfields == 0 {
-                None
-            } else {
-                Some(term(self.fields[x.fields.nth(x.nfields - 1)].ty))
-            };
+            let last = last.filter(|_| x.kind != Form::Enum);
             let tail = x.tail;
             let may = last.is_some()
                 && mods(tail) == 0
                 && (tail == t::STR
                     || matches!(self.tys[tail], Tk::Param(_) | Tk::Proj(..) | Tk::Slice(_) | Tk::Dyn(..)));
             let sized = may.then(|| term(tail));
-            let mut clauses = vec![];
-            self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut clauses);
             self.sized_params(&kinds, self.relaxed_type(a), &mut clauses);
             si::Adt {
                 is_struct: !x.is_enum(),
@@ -216,20 +225,29 @@ impl si::Items for G {
         Some(self.answers().opaques.get(id.0, || {
             let x = &self.atys[it];
             let w = &self.answers().terms;
-            let mut bounds = vec![];
-            self.clauses(self.bounds.slice(x.b0, x.nb as usize), &[], &mut bounds);
-            // All of them name it with the parameters of its fn.
-            let me = bounds
-                .iter()
-                .map(|c| self.subject(*c))
-                .find(|of| matches!(w.kind(*of), Kind::Opaque(_)));
-            if let Some(me) = me.filter(|_| x.has_size) {
-                bounds.extend(self.is_sized(me));
-            }
+            let is_it = |kind: Kind| kind == Kind::Opaque(id);
+            let of_fn = match x.of.peek().get() {
+                Giver::Fn(f) if self.has_text(f) => {
+                    // It counts no lifetimes among its parameters.
+                    let kinds = self.signature_of_fn(f).header.kinds.iter().copied();
+                    let kinds: Vec<ParamKind> = kinds.filter(|kind| *kind != ParamKind::Lifetime).collect();
+                    self.said_of_unnamed(f, &is_it, &kinds)
+                }
+                _ => None,
+            };
+            let (me, bounds) = of_fn.map(|(me, said)| (Some(me), said)).unwrap_or_else(|| {
+                let mut said = vec![];
+                self.clauses(self.bounds.slice(x.b0, x.nb as usize), &[], &mut said);
+                let mut said: Vec<Scheme> = said.into_iter().map(|fact| self.as_fact(fact)).collect();
+                // All of them name it with the parameters of its item.
+                let me = said.iter().map(|c| self.subject(c.erased)).find(|of| is_it(w.kind(*of)));
+                if let Some(me) = me.filter(|_| x.has_size) {
+                    said.extend(self.is_sized(me));
+                }
+                (me, said)
+            });
             let (bounds, inner_bounds): (Vec<Scheme>, Vec<Scheme>) =
-                self.elaborated(bounds).into_iter().partition(|c| Some(self.subject(*c)) == me);
-            let facts = |l: Vec<Scheme>| l.into_iter().map(|fact| self.as_fact(fact)).collect();
-            let (bounds, inner_bounds) = (facts(bounds), facts(inner_bounds));
+                self.elaborated(bounds).into_iter().partition(|c| Some(self.subject(c.erased)) == me);
             si::Opaque { hidden: None, bounds, inner_bounds, clauses: vec![] }
         }))
     }
@@ -241,30 +259,25 @@ impl si::Items for G {
             let f = Door::func(self, id);
             let w = &self.answers().terms;
             let f_kinds = &f.generics.kinds;
-            let mut l = f.params.clone();
-            l.push(f.ret);
-            let mut lifetimes = 0;
-            let (header, is_callable) = match self.fn_row(id) {
-                FnRow::Fn(f) => {
-                    let fun = &self.fns[f];
-                    let mark = if fun.asyn {
-                        t::UNMARKED
-                    } else {
-                        // Which lifetimes each call chooses comes with rows that are read from the text.
-                        t::UNMARKED
-                    };
-                    if mark != t::UNMARKED {
-                        let mut signature = self.list(fun.params).to_vec();
-                        signature.push(fun.ret);
-                        let pointer = self.term(self.intern(Tk::FnPtr(self.intern_tuple(&signature), mark)));
-                        if let Kind::FnPointer(_, count) = w.kind(pointer) {
-                            lifetimes = count;
-                            l = w.children(pointer).iter().map(|ty| self.numbered(*ty, f_kinds)).collect();
-                        }
-                    }
-                    (terms::header_of(w, fun), !fun.unsaf && !fun.feat)
+            let (signature, header) = match self.fn_row(id) {
+                FnRow::Fn(row) if self.has_text(row) => {
+                    let said = self.signature_of_fn(row);
+                    let pointer = self.renumbered(said.pointer, &said.header.kinds, f_kinds);
+                    (Some(self.as_written(pointer)), terms::header_of(w, &self.fns[row]))
                 }
-                FnRow::Constructor(..) => (FnHeader { abi: w.text("Rust"), safe: true, variadic: false }, true),
+                FnRow::Fn(row) => (None, terms::header_of(w, &self.fns[row])),
+                FnRow::Constructor(..) => {
+                    (None, FnHeader { abi: w.text("Rust"), safe: true, variadic: false })
+                }
+            };
+            let is_callable = match self.fn_row(id) {
+                FnRow::Fn(row) => !self.fns[row].unsaf && !self.fns[row].feat,
+                FnRow::Constructor(..) => true,
+            };
+            let of_row = || {
+                let mut parts = f.params.clone();
+                parts.push(f.ret);
+                same(w.make(Kind::FnPointer(header, 0), &parts))
             };
             let mut clauses = f.needs.clone();
             for n in &f.sized {
@@ -272,7 +285,7 @@ impl si::Items for G {
             }
             si::FnItem {
                 is_callable,
-                signature: same(w.make(Kind::FnPointer(header, lifetimes), &l)),
+                signature: signature.unwrap_or_else(of_row),
                 clauses,
             }
         }))
@@ -308,18 +321,11 @@ impl si::Items for G {
             let w = &t.terms;
             if let ImplRow::Derived(a, tr) = numbers::impl_row(id) {
                 let x = &self.adts[a];
-                let kinds = Self::only_kinds(self.adt_kinds(a));
+                let kinds = self.kinds_of_type(a);
                 let of = ids::TraitId(tr.bits());
-                let own = self.identity(x.np);
-                let mut args = vec![w.erased(); self.adt_lifes(a) as usize];
-                args.extend(&own);
-                let me = w.make(Kind::Adt(ids::AdtId(a.bits())), &args);
-                let mut clauses = vec![];
-                self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut clauses);
+                let me = self.head_of_type(a).me.expect("a type has one");
+                let mut clauses = self.demands_of_derive(a, tr);
                 self.sized_params(&kinds, self.relaxed_type(a), &mut clauses);
-                let types = own.iter().zip(&kinds).filter(|x| *x.1 == ParamKind::Type).map(|x| *x.0);
-                let asks = self.list(x.asks).iter().map(|ty| self.term(*ty));
-                clauses.extend(types.chain(asks).map(|ty| same(w.make(Kind::Trait(of), &[ty]))));
                 return si::Impl {
                     krate: self.crate_of_impl(a >= self.base.adts, x.module),
                     of,
@@ -327,7 +333,7 @@ impl si::Items for G {
                     is_default: false,
                     is_for_unsized: false,
                     params: kinds,
-                    head: same(w.make(Kind::Trait(of), &[me])),
+                    head: self.as_written(w.make(Kind::Trait(of), &[me])),
                     clauses,
                     wider: vec![],
                     values: Default::default(),
@@ -336,10 +342,7 @@ impl si::Items for G {
             let i = TImplId::at(id.0);
             let im = &self.timpls[i];
             let tr = self.trait_ready(im.tr);
-            let kinds = self.impl_kinds(i);
-            let mut clauses = vec![];
-            self.clauses(self.bounds.slice(im.b0, im.nb as usize), &kinds, &mut clauses);
-            self.sized_params(&kinds, im.rlx_said(), &mut clauses);
+            let (kinds, head, clauses) = self.said_by_impl(i);
             let mut wider = vec![];
             let mut up = im.par.get();
             while let Some(w) = up {
@@ -357,7 +360,14 @@ impl si::Items for G {
                 };
                 let is_final = !im.dfl || self.iitems[(at + tr.nf + tr.nc + tr.nt) as usize] != ImplItem::DEFAULT;
                 let value = if own.is_some() {
-                    Some(same(self.term(own.ty())))
+                    let written = im.written.get().filter(|_| !im.shown);
+                    let written = written.and_then(|id| self.value_in_impl(id, self.atys[it].name));
+                    written.or_else(|| {
+                        // Of a copy for what is behind an opaque type, or what stands for `impl Trait` in a fn.
+                        let own_lifetimes = self.own_life_count(it);
+                        let value = self.numbered(self.term(own.ty()), &kinds);
+                        Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
+                    })
                 } else {
                     let inherited = wider.iter().find_map(|w| {
                         let w = &self.timpls[TImplId::at(w.0)];
@@ -367,24 +377,13 @@ impl si::Items for G {
                     if inherited.is_some() {
                         continue;
                     }
-                    self.atys[it]
-                        .hid
-                        .get()
-                        .map(|ty| same(self.term(self.subst(ty, self.trargs(im.tr, &im.args)))))
+                    // In the words of the trait, whose arguments it gets.
+                    let default = self.atys[it].hid.get();
+                    default.map(|ty| same(self.numbered(self.term(ty), self.assoc_kinds(it))))
                 };
                 l.push((ids::AssocId(it.bits()), si::AssocValue { value, is_final, is_own: own.is_some() }));
             }
             let of = ids::TraitId(im.tr.bits());
-            let head = self.trait_args(im.tr, &im.args);
-            let head = w.make(if im.neg { Kind::NotTrait(of) } else { Kind::Trait(of) }, &head);
-            let (head, lifetimes) = self.with_own_lifetimes(head, kinds.len() as u32);
-            // The own parameters of an associated type come behind all those of the impl.
-            for (it, si::AssocValue { value, .. }) in &mut l {
-                let own = lifetimes + self.own_life_count(ATyId::at(it.0));
-                *value = value.map(|value| same(self.moved_params(value.erased, kinds.len() as u32, own)));
-            }
-            let lifetimes = std::iter::repeat_n(ParamKind::Lifetime, lifetimes as usize);
-            let kinds = kinds.iter().copied().chain(lifetimes).collect();
             si::Impl {
                 krate: self.crate_of_impl(i >= self.base.timpls, self.crate_at(im.tok).root),
                 of,
@@ -403,6 +402,10 @@ impl si::Items for G {
         let t = self.answers();
         t.buckets.get((of, head), || {
             let tr = TraitId::at(of.0);
+            // The solver itself knows that one holds where all that it stands for does.
+            if self.traits[tr].is_alias() {
+                return Bucket::default();
+            }
             let old = match head {
                 None => Some(ANY),
                 Some(Head::Primitive(p)) => Some(type_of(p).bits()),

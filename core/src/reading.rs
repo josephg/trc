@@ -48,7 +48,7 @@ impl Fx<'_> {
         } else {
             self.made_for.is_some() as u32 | (self.cread as u32) << 1
         };
-        let _reading = (f < self.g.base.fns).then(|| crate::pre::Reading::body(f.bits(), form));
+        let _reading = (f < self.g.base.fns).then(|| crate::pre::Reading::body(f.bits(), form, self.made_for));
         crate::glob::GENERIC.set(self.g.fns[f].np != 0);
         let _asked = opaque::Asked::none();
         let noted = crate::lint::OfBody::begin();

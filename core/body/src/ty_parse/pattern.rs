@@ -24,16 +24,31 @@ impl<W: Door> TyParser<'_, '_, W> {
         // Which bits a number of this type has.
         let mask = ends.map_or(u128::MAX, |(_, mask)| mask);
         let mut ranges = Vec::new();
-        loop {
-            ranges.push(self.range_in(of, ends.map(|ends| ends.0), mask)?);
-            if !self.eat(Kind::Or) {
-                break;
-            }
-        }
+        self.ranges_in(of, ends.map(|ends| ends.0), mask, &mut ranges)?;
         self.expect(Kind::CloseParen)?;
         let Range { from, to } = in_one(ranges, mask).ok_or(Missing::PatternType)?;
         let text = self.sol.door.global().text(&format!("{from:x}-{to:x}"));
         Ok(self.sol.ty.mk(TermKind::Pattern(text), &[of]))
+    }
+    /// `1..=5 | 7..`, maybe as a macro got it: as one pattern.
+    fn ranges_in(&mut self, of: Ty, ends: Option<Range>, mask: u128, ranges: &mut Vec<Range>) -> Res<()> {
+        loop {
+            if self.peek() == Kind::OpenNone && self.has_ranges_within() {
+                self.at += 1;
+                self.ranges_in(of, ends, mask, ranges)?;
+                self.expect(Kind::CloseNone)?;
+            } else {
+                ranges.push(self.range_in(of, ends, mask)?);
+            }
+            if !self.eat(Kind::Or) {
+                return Ok(());
+            }
+        }
+    }
+    /// Is what the brackets that open here have in them more than a number?
+    fn has_ranges_within(&self) -> bool {
+        let is_more = |at: u32| matches!(self.tape.kind(at), Kind::DotDot | Kind::DotDotEq | Kind::Or | Kind::Not);
+        (self.at as u32 + 1..self.tape.close(self.at as u32)).any(is_more)
     }
     /// The least and the greatest value of a type of numbers, and the mask of its bits.
     fn ends_of(&self, of: Ty) -> Option<(Range, u128)> {
@@ -71,7 +86,7 @@ impl<W: Door> TyParser<'_, '_, W> {
             _ => return Ok(Range { from, to: from }),
         };
         self.at += 1;
-        if matches!(self.peek(), Kind::CloseParen | Kind::Or) {
+        if matches!(self.peek(), Kind::CloseParen | Kind::CloseNone | Kind::Or) {
             return Ok(Range { from, to: ends.to });
         }
         let to = self.number_in(of)?;

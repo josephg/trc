@@ -643,12 +643,14 @@ impl Door for G {
             let kinds = &generics.kinds;
             let mut needs = vec![];
             if let Some(tr) = of_trait {
-                let me = t
-                    .terms
-                    .make(Kind::Trait(ids::TraitId(tr.bits())), &self.declared_args(self.trait_kinds(tr)));
-                needs.push(same(me));
+                let (_, me) = self.header_of_trait(tr).of.expect("it has its own goal");
+                needs.push(self.as_written(me));
             }
-            self.clauses(self.bounds.slice(x.b0, x.nb as usize), kinds, &mut needs);
+            if self.has_text(f) {
+                needs.extend(self.demands_of_fn(f, kinds))
+            } else {
+                self.clauses(self.bounds.slice(x.b0, x.nb as usize), kinds, &mut needs)
+            }
             let term = |ty: Ty| self.numbered(self.term(ty), kinds);
             let params: Vec<Term> = self.list(x.params).iter().map(|ty| term(*ty)).collect();
             let own = if of_trait.is_some() {
@@ -713,7 +715,11 @@ impl Door for G {
             let lifetimes = self.adt_lifes(a);
             generics.kinds = self.kinds_of_type(a);
             let kinds = generics.kinds.clone();
-            let needs = self.needs_of(self.bounds.slice(x.b0, x.nb as usize), &kinds);
+            let needs = if x.is_written() {
+                self.schemes(&self.head_of_type(a).clauses)
+            } else {
+                vec![]
+            };
             generics.consts.iter_mut().for_each(|param| param.number += lifetimes);
             let shape = |form: Form| match form {
                 Form::Named | Form::Enum => bi::Shape::Named,
@@ -976,7 +982,19 @@ impl Door for G {
                 }
             };
             let generics = self.generics_at(module, None, [igt, 0]);
-            let needs = self.needs_of(self.bounds.slice(b0, nb), &generics.kinds);
+            let written = match numbers::impl_row(id) {
+                ImplRow::OfFn(f) => self.fns[f].imp.get(),
+                _ => None,
+            };
+            let needs = match written {
+                Some(written) => {
+                    let header = self.header_of_impl(written);
+                    let goals = header.clauses.iter();
+                    let goals = goals.map(|goal| self.renumbered(*goal, &header.kinds, &generics.kinds));
+                    self.schemes(&goals.collect::<Vec<_>>())
+                }
+                None => self.needs_of(self.bounds.slice(b0, nb), &generics.kinds),
+            };
             bi::Inherent {
                 self_ty: same(self.term(self_ty)),
                 outlives: vec![],

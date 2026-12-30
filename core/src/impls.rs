@@ -263,6 +263,7 @@ pub fn trait_impl(g: &G, rows: &mut Rows, im: &Impl) {
             rlx: relaxed,
             dfl: marks.is_some(),
             par: Maybe::NONE,
+            written: im.written,
         },
     );
 }

@@ -62,7 +62,7 @@ impl G {
     }
     /// What the bound says by which trait `n` of these stands above `tr`, and what is said there of its associated
     /// types: goals for the parameters of `tr`.
-    fn bound_above(&self, tr: TraitId, n: usize) -> &[Term] {
+    pub(super) fn bound_above(&self, tr: TraitId, n: usize) -> &[Term] {
         self.answers().heads.bounds_above.get((tr, n), || {
             let Some(_entered) = enter(Part::Above(tr, n)) else {
                 let x = &self.traits[tr];

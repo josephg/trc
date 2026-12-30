@@ -43,10 +43,11 @@ pub struct TyParser<'a, 'w, W> {
     /// Of `Trait<Name: Bound>` that was just read: the associated type, the arguments of its trait, and where its
     /// bounds begin.
     of_assocs: Vec<(AssocId, Vec<Ty>, usize)>,
-    /// What `Self` is in the header of an impl, once that is read; no scope says it yet.
-    me: Option<Ty>,
     /// Each `impl Trait` of a declaration, and where its bounds begin.
     impls: Vec<(Ty, usize)>,
+    /// `Self` in the trait of an impl: the type that was just read, which has its left out lifetimes from the outermost
+    /// binder.
+    of_header: Option<Ty>,
 }
 
 type Res<T> = Result<T, Problem>;
@@ -99,8 +100,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             in_declaration: false,
             assumed: Vec::new(),
             of_assocs: Vec::new(),
-            me: None,
             impls: Vec::new(),
+            of_header: None,
         }
     }
     /// Gives a type as it is written: with the lifetimes that have a name, and with associated types and aliases as
@@ -601,6 +602,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     }
 
     fn ask(&mut self, space: Space, name: Tok) -> Option<Def> {
+        if let Some(me) = self.of_header.filter(|_| name.kind == Kind::SelfType && space == Space::Types) {
+            let within = self.binders.len().saturating_sub(1) as u16;
+            let me = self.sol.ty.a.terms.inwards(me, within);
+            return Some(Def::Type(Scheme { erased: me, written: me }));
+        }
         let of_macro = self.tape.scope_of(name.mark);
         of_macro
             .and_then(|scope| self.sol.door.name(scope, space, name.sym))
@@ -761,13 +767,6 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     }
     fn path(&mut self) -> Res<Ty> {
         let start = self.at;
-        if let Some(me) = self.me.filter(|_| self.peek() == Kind::SelfType) {
-            self.at += 1;
-            // Its lifetimes that are left out belong to the binder around the whole header.
-            let inwards = self.binders.len() - 1;
-            let me = self.sol.ty.a.terms.inwards(me, inwards as u16);
-            return self.assoc_after(me);
-        }
         let mut def = self.first_of_path();
         let first = self.tape.toks[self.at - 1];
         if let Some(Def::Module(module)) = def

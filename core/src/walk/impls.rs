@@ -117,6 +117,7 @@ impl Collect<'_> {
             part: h.is.default,
             uns: h.is.unsaf,
             konst: h.is.konst,
+            written: Maybe::NONE,
         });
     }
     /// The fns from number `from` on are in a `const impl` or a `const trait`, if `h` is one.
