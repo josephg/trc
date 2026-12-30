@@ -207,6 +207,11 @@ impl<T: Target> Pass<'_, T> {
                 let number = self.s.rows.row(of.ok_or(Refused::NotAType)?).ty;
                 self.assembly(number, nth(list, 0)?, ret)?
             }
+            // It has been moved, and nobody drops it.
+            Intrinsic::Forgets => {
+                self.operand(nth(list, 0)?)?;
+                Way::Nothing
+            }
             Intrinsic::Hides => {
                 let at = self.nth_one(list, 0)?;
                 self.w.uses(at);

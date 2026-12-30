@@ -247,7 +247,16 @@ impl<W: Door> Check<'_, '_, W> {
     /// What a closure takes, and how, from the uses in its body. rustc: `upvar.rs`. Gives the kind that follows.
     /// rustc: `ObligationCauseCode::VariableType`.
     fn check_locals_have_size(&mut self) {
-        for n in 0..self.s.out.locals.len() {
+        // The parameters come first.
+        let may_lack = self.sol.door.has_named_feature(self.scope_id(), "unsized_fn_params");
+        let params = self
+            .s
+            .done
+            .first()
+            .and_then(|done| done.as_ref())
+            .map_or(0, |whole| whole.code.params as usize);
+        let first = if may_lack { params } else { 0 };
+        for n in first..self.s.out.locals.len() {
             let Local { ty, name: Some(_), at, .. } = self.s.out.locals[n] else {
                 continue;
             };

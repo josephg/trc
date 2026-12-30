@@ -3,9 +3,9 @@
 //! The reader says of each drop what is there. Where only a flag can tell, there is one here for the value and for each
 //! part of it that is moved anywhere in the body.
 
-use crate::ir::{self, left, Node, Op as Out, Path, Ref, NONE};
+use crate::ir::{self, left, Node, Op as Out, Path, Ref, Ty, NONE};
 use crate::lower::{moved, state_of, Pass, Res};
-use crate::places::{Spot, Way};
+use crate::places::{Place, Spot, Way};
 use crate::pointers::Access;
 use crate::rows::{Form, RowId};
 use crate::target::{no, Refused, Target};
@@ -331,15 +331,34 @@ impl<T: Target> Pass<'_, T> {
             return Ok(());
         }
         self.due_now()?;
-        match place.spot {
-            Spot::At(at, offset) => {
-                let packed = if self.is_in_packed(id)? { left::UNALIGNED } else { 0 };
-                self.w.drop_at(row.ty, at, offset, x | packed, b)
-            }
-            Spot::Nothing => {}
-            _ => return no(Refused::NotInMemory),
+        if let Some((ty, at, offset)) = self.dropped_as(place)? {
+            let packed = if self.is_in_packed(id)? { left::UNALIGNED } else { 0 };
+            self.w.drop_at(ty, at, offset, x | packed, b)
         }
         self.is_moved(id)
+    }
+    /// A parameter without a size, whose place the caller gave: a drop, and whoever unwinds, finds it by a value here.
+    pub fn hold(&mut self, row: RowId, at: Ref, tail: Ref) {
+        let row = *self.s.rows.row(row);
+        if row.drops {
+            let ty = self.t.held(row.ty);
+            let held = self.w.new_memory(ty);
+            self.w.store(self.k.usize_, held, 0, at);
+            self.w.store(self.k.usize_, held, self.k.word_size(), tail);
+            self.s.held.push((at, ty, held));
+        }
+    }
+    /// What is dropped for the value at `place`: of which type, and where. `None`: it has no content.
+    fn dropped_as(&mut self, place: Place) -> Res<Option<(Ty, Ref, u32)>> {
+        Ok(match place.spot {
+            Spot::At(at, offset) => Some((self.s.rows.row(place.row).ty, at, offset)),
+            Spot::Long(at, _) => {
+                let held = self.s.held.iter().find(|held| held.0 == at).ok_or(Refused::NotInMemory)?;
+                Some((held.1, held.2, 0))
+            }
+            Spot::Nothing => None,
+            Spot::Registers(_) => return no(Refused::NotInMemory),
+        })
     }
     /// Is it part of something packed, so that it may lie at an address that is not aligned?
     fn is_in_packed(&mut self, id: PlaceId) -> Res<bool> {
@@ -489,12 +508,13 @@ impl<T: Target> Pass<'_, T> {
             if let Some((x, b)) = self.left_of(node.place, node.state, node.parts)? {
                 let place = self.place(node.place)?;
                 let row = *self.s.rows.row(place.row);
-                if let (Spot::At(at, offset), true) = (place.spot, row.drops) {
+                let is_there = row.drops && !matches!(place.spot, Spot::Registers(_));
+                if let Some((ty, at, offset)) = if is_there { self.dropped_as(place)? } else { None } {
                     // A node serves all ways through the body, so its address is worked out before they part.
                     if at.kind() == ir::Kind::Result && at.n() >= self.entry {
                         return no(Refused::DropAtOpenAddress);
                     }
-                    self.w.b.nodes.push(Node { ty: row.ty, at, offset, x: x as u32, b, up });
+                    self.w.b.nodes.push(Node { ty, at, offset, x: x as u32, b, up });
                     up = self.w.b.nodes.len() as u32 - 1;
                 }
             }

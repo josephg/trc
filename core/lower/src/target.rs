@@ -280,6 +280,8 @@ pub enum Intrinsic {
     Assembly,
     /// Whatever is behind the pointer may be read or changed here.
     Hides,
+    /// `forget`
+    Forgets,
     AtomicLoad,
     AtomicStore,
     /// Changes a number in memory by this and gives what was there.
@@ -505,6 +507,8 @@ pub trait Target {
     fn may_transmute(&mut self, from: Ty, to: Ty) -> Asked<()>;
     /// What says of which variant an enum is that a `transmute` makes of a value of type `from`.
     fn valid_tags(&mut self, from: Ty, to: Ty) -> Tags;
+    /// A type with a pointer to a value of this one, which has no size, that drops this value when it is dropped.
+    fn held(&mut self, ty: Ty) -> Ty;
     fn without_size(&mut self, ty: Ty) -> Asked<Unsized>;
     fn array(&mut self, of: Ty, count: u32) -> Ty;
     fn tuple(&mut self, of: &[Ty]) -> Ty;

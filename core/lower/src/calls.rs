@@ -3,7 +3,7 @@
 use crate::ir::{self, goes, told, Op as Out, Ref, Ty};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
-use crate::rows::{Class, Form, Passing, RowId};
+use crate::rows::{Class, Form, Passing, RowId, Tail};
 use crate::target::{no, CallBy, ForeignAbi, FormatArg, Refused, Target};
 use derust_body::code::{Callee, FormatRoom, Inst, Operand, View};
 use derust_body::types::Tys;
@@ -58,7 +58,11 @@ impl<T: Target> Pass<'_, T> {
                 if callee.is_clone {
                     return self.clone_of(ret);
                 }
-                let flag = if callee.is_instruction { self.t.as_instruction() } else { 0 };
+                let flag = if callee.is_instruction {
+                    self.t.as_instruction()
+                } else {
+                    0
+                };
                 let inst = self.emit(target, ret, CallAs { flag, ..CallAs::PLAIN })?;
                 self.tell_call(inst, callee.told);
                 Ok(())
@@ -134,6 +138,10 @@ impl<T: Target> Pass<'_, T> {
             Way::One(r) => {
                 let r = self.typed(r, self.s.rows.row(id).ty);
                 self.s.args.push((r, Ty::NONE))
+            }
+            // Of one without a size the callee gets the place.
+            Way::Two(at, tail) if self.s.rows.row(id).tail != Tail::Sized => {
+                self.s.args.extend([(at, Ty::NONE), (tail, Ty::NONE)])
             }
             // The two words of a wide number, which goes by address.
             Way::Two(..) if self.s.rows.row(id).class == Class::Memory => {

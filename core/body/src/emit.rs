@@ -14,7 +14,7 @@ use crate::solve::Tri;
 use crate::told::{Level, TellId, Telling};
 use crate::types::{Ty, TyKind, Tys};
 use crate::write::ListAt;
-use derust_traits::term::{FnHeader, Kind as TermKind, Primitive};
+use derust_traits::term::{Flags, FnHeader, Kind as TermKind, Primitive};
 
 id_or_none!(
     /// A scope that is open, counted from the outermost one of the function.
@@ -445,6 +445,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
                     self.s.f.waits[i].done = true;
                     return;
                 }
+                // One without a size can't be anywhere else: it stays until it is moved.
+                if matches!(view, View::Move(_)) && self.lacks_size(ty) {
+                    return;
+                }
                 let local = self.new_local(ty, None);
                 let place = self.place_id(Pl::of(local));
                 self.begin_life(local, None);
@@ -456,6 +460,12 @@ impl<'w, W: Door> Check<'w, '_, W> {
         };
         // BACK: an operand that waits is written out before something can change it; until then nothing was.
         self.s.f.waits[i] = Wait { op: new, ty, done: true, own };
+    }
+    fn lacks_size(&mut self, ty: Ty) -> bool {
+        let ty = self.sol.ty.resolve(ty);
+        !self.sol.ty.a.terms.has(ty, Flags::VAR.or(Flags::ERROR))
+            && !self.sol.ty.a.is_plainly_sized(ty, self.sol.env)
+            && self.sol.has(ty, self.sol.lang.sized) == Tri::No
     }
     /// The place of a join that nothing drops yet.
     fn is_loose(&self, place: PlaceId) -> bool {

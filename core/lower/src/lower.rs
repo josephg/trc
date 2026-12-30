@@ -37,6 +37,8 @@ pub(crate) struct State {
     pub rows: Rows,
     pub order: Order,
     pub homes: Vec<Home>,
+    /// See `Pass::hold`: where the value is, the type that drops it, and where the one of that type is.
+    pub held: Vec<(Ref, Ty, Ref)>,
     /// By instruction of the reader, what it gave.
     pub values: Vec<Value>,
     /// By instruction, the label in front of it; and of the first one of a loop, the one behind that.
@@ -387,6 +389,9 @@ impl<'a, T: Target> Pass<'a, T> {
         // All of them are there from the start, so none goes to memory before the last one has its registers.
         for n in params {
             let Home { spot, row, in_memory, .. } = self.s.homes[n];
+            if let (Some(Spot::Long(at, tail)), Some(row)) = (spot, row) {
+                self.hold(row, at, tail);
+            }
             if in_memory && let (Some(spot @ Spot::Registers(_)), Some(row)) = (spot, row) {
                 let value = self.read(Place { spot, row });
                 self.s.homes[n].spot = None;
@@ -402,7 +407,12 @@ impl<'a, T: Target> Pass<'a, T> {
         let w = &mut self.w;
         let is_foreign = self.convention != Convention::Rust;
         let spot = match row.class {
-            _ if row.tail != Tail::Sized => return no(Refused::Unsized),
+            // It lies where the caller had it, and is this fn's to drop.
+            _ if row.tail != Tail::Sized => {
+                let [at, tail] = [(); 2].map(|()| w.new_local(self.k.usize_, 0));
+                w.b.params.extend([at, tail]);
+                Spot::Long(Ref::local(at), Ref::local(tail))
+            }
             Class::Unit => {
                 if self.convention == Convention::Windows {
                     let local = w.new_local(row.ty, 0);
