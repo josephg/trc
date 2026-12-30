@@ -186,9 +186,11 @@ impl<I: Items> Asker<'_, I> {
         if !self.terms.has(term, Flags::VAR) {
             return term;
         }
+        // What becomes twice as large at each level is too large long before it is too deep.
+        const MOST: usize = 1 << 10;
         let slots = &mut self.variables;
-        self.terms.map(term, &mut |terms, t, _| {
-            if !terms.has(t, Flags::VAR) {
+        let new = self.terms.map(term, &mut |terms, t, _| {
+            if !terms.has(t, Flags::VAR) || variables.len() > MOST {
                 return Some(t);
             }
             let kind = kind_of_var(terms.kind(t))?;
@@ -197,7 +199,11 @@ impl<I: Items> Asker<'_, I> {
                 variables.len() - 1
             });
             Some(slots.slot(terms, kind, i as u32))
-        })
+        });
+        if variables.len() > MOST {
+            self.left_after_deep = Some(0);
+        }
+        new
     }
     /// With the variables in their slots; new ones where there are too few.
     fn fill_slots(&mut self, term: Term, variables: &mut Vec<Term>) -> Term {

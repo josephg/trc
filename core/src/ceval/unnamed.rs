@@ -130,6 +130,11 @@ fn tree(value: Place, deep: u32) -> Value {
             None if !g.no_size(to) && g.layout(to).size == 0 => Place::nowhere(g, to),
             None => return Value::Other,
         };
+        // One from an `extern` block has no bytes.
+        let is_changeable = |c: ConstId| g.consts[c].kind == ConstKind::StaticMut || behind.ob.bytes.is_empty();
+        if !g.no_size(to) && behind.ob.own.is_some_and(is_changeable) {
+            return Value::Changeable;
+        }
         return Value::One(vec![match g.kind(to) {
             _ if to == t::STR => return Value::Other,
             Tk::Slice(el) if mods(to) == 0 => elements(behind, value.word(g.pw, g.pw) as u32, el),
@@ -188,7 +193,11 @@ fn argument(value: Place, tk: u32, deep: u32) -> Ty {
     let elements =
         |of: Place, n: u32, el: Ty| list((0..n).map(|i| argument(of.element(i, el), tk, deep + 1)).collect());
     if mods(ty) != 0 {
-        let to = g.deref(ty).1;
+        let (kind, to) = g.deref(ty);
+        // That is an error where the parameter is declared.
+        if kind != REF {
+            return g.val(ty, value.word(0, g.pw) as i64);
+        }
         let behind = match value.address(0) {
             Some((x, at)) => Place { g, ob: g.ob(x as usize), at, ty: to },
             None => Place::nowhere(g, to),
@@ -245,6 +254,9 @@ fn put_argument(g: &G, ob: &mut Obj, at: u32, ty: Ty, value: Ty) {
     let kind = if mods(ty) == 0 { g.layout(ty).kind } else { 0 };
     if (t::BOOL..t::STR).contains(&ty) || kind != 0 && g.is_cenum(ty) {
         return put(0, &g.num(value).to_le_bytes()[..g.layout(ty).size as usize]);
+    }
+    if mods(ty) != 0 && g.deref(ty).0 != REF {
+        return put(0, &g.num(value).to_le_bytes()[..g.pw as usize]);
     }
     let parts = g.tuple_of(Ty::of_bits(parts));
     if mods(ty) != 0 {

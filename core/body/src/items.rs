@@ -242,6 +242,8 @@ pub enum Value {
     Elements(Vec<Value>),
     /// A text, a float, a pointer: something that patterns can't list.
     Other,
+    /// It lies in a static that the program or somebody else may change.
+    Changeable,
 }
 /// What the value of a constant has in it. rustc: `mir_const_qualif`, by the constant's own body.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]

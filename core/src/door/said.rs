@@ -369,7 +369,10 @@ impl G {
             let mut clauses = self.schemes(&header.clauses);
             self.sized_params(&header.kinds, im.rlx_said(), &mut clauses);
             // `impl A for <u8 as B>::C` is found under the type that this is.
-            let head = if w.has(head.written, derust_traits::term::Flags::ASSOC) {
+            // If that hangs on this impl, it stays as it is written.
+            let has_types = w.has(head.written, derust_traits::term::Flags::ASSOC);
+            let entered = has_types.then(|| heads::enter(heads::Part::Header(i))).flatten();
+            let head = if entered.is_some() {
                 let t = self.answers();
                 self.as_written(self.with_types_told(head.written, t.envs.add(w, clauses.clone())))
             } else {

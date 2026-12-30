@@ -505,9 +505,17 @@ impl<'w, I: Items> Rows<'w, I> {
         }
         resting
     }
+    pub fn recursion_limit(&self) -> u16 {
+        self.items.recursion_limit()
+    }
     pub fn impl_(&self, id: ImplId) -> &'w Impl {
         self.note_one(ReadKind::Impl, id.0);
         self.items.impl_(id)
+    }
+    /// `Items::value_of_impl`.
+    pub fn value_of_impl(&self, id: ImplId, of: AssocId) -> Option<&'w AssocValue> {
+        self.note_one(ReadKind::Impl, id.0);
+        self.items.value_of_impl(id, of)
     }
     pub fn header(&self, id: ImplId) -> Header {
         let &Impl { krate, is_negative, is_default, head, .. } = self.items.impl_(id);

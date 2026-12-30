@@ -194,10 +194,15 @@ impl<I: Items> Asker<'_, I> {
             }
         }
         let term = self.zonk(term);
+        self.count_step();
+        if self.is_past_deep() {
+            return self.value_later(id, term, p, out);
+        }
         if !term.is_local() {
             return self.replace_known(id, term, p, out);
         }
         if p.depth > self.settings.limit {
+            self.note_deep();
             return self.value_later(id, term, p, out);
         }
         // Under `for` as well, if it names none of its lifetimes: those of the value are then as good as any from
@@ -208,7 +213,7 @@ impl<I: Items> Asker<'_, I> {
         match self.project(term, p) {
             Projected::Is(value, goals) => {
                 out.extend(goals);
-                self.normalize(value, &p.deeper(), out)
+                self.normalize(value, &self.for_value(value, p), out)
             }
             Projected::Rigid => term,
             Projected::No => {
@@ -300,6 +305,13 @@ impl<I: Items> Asker<'_, I> {
         let assoc_type = self.terms.make(kind, &arguments);
         let value = self.normalize(value, p, out);
         self.terms.make(Kind::Equal, &[assoc_type, value])
+    }
+
+    /// How deep the value of an associated type lies. If it names others, that is one move of those that rustc counts:
+    /// `<A<T::X> as Tr>::X` for `T::X` has more to do each time.
+    pub(super) fn for_value(&self, value: Term, p: &Pending) -> Pending {
+        let more = if self.terms.has(value, Flags::ASSOC) { self.cost_of_move() } else { 1 };
+        Pending { depth: p.depth.saturating_add(more), ..p.clone() }
     }
 
     // ---- what one stands for
@@ -502,9 +514,9 @@ impl<I: Items> Asker<'_, I> {
         p: &Pending,
     ) -> Projected {
         let an_impl = self.items.impl_(by);
-        let Some(item) = an_impl.values.get(&id) else {
+        let Some(item) = self.items.value_of_impl(by, id) else {
             // One that specializes others has what it leaves out from the nearest of them that says it.
-            let has_it = |wide: &&ImplId| self.items.impl_(**wide).values.get(&id).is_some();
+            let has_it = |wide: &&ImplId| self.items.value_of_impl(**wide, id).is_some();
             if let Some(&wide) = an_impl.wider.iter().find(has_it) {
                 return self.value_by_impl(id, assoc, wide, assoc_type, goal, p);
             }

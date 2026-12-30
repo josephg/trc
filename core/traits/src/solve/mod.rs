@@ -83,7 +83,7 @@ pub enum Own {
 /// What a caller, mostly a test, may choose. The defaults are for bodies.
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
-    /// How deep goals may be nested. Four times as deep as in rustc, as that accepts some programs only because it
+    /// How deep goals may be nested: `Items::recursion_limit`, but four times as deep as in rustc, as that accepts some programs only because it
     /// asked a shallower question first.
     pub limit: u16,
     /// Steps allowed, against searches without end.
@@ -310,6 +310,8 @@ pub struct Asker<'w, I> {
     nesting: u32,
     /// Something ran too deep since the goals above asked.
     ran_deep: bool,
+    /// How many steps are left for what is asked now, once a branch of it has gone as deep as it may.
+    left_after_deep: Option<u32>,
     pub counts: Counts,
 }
 
@@ -325,7 +327,7 @@ impl<'w, I: Items> Asker<'w, I> {
             terms: Terms::new(items.terms()),
             rules,
             mode,
-            settings: Settings::default(),
+            settings: Settings { limit: 4 * items.recursion_limit(), ..Settings::default() },
             sees: None,
             keeps_aliases: false,
             own: vec![],
@@ -347,6 +349,7 @@ impl<'w, I: Items> Asker<'w, I> {
             is_direct: false,
             nesting: 0,
             ran_deep: false,
+            left_after_deep: None,
             counts: Counts::default(),
         }
     }
@@ -376,6 +379,7 @@ impl<'w, I: Items> Asker<'w, I> {
         self.items.clear();
         self.first = Choice::Undecided;
         self.ran_deep = false;
+        self.left_after_deep = None;
         self.counts = Counts::default();
     }
 

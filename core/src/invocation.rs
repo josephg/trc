@@ -39,7 +39,7 @@ pub fn call_around(g: &G, tok: u32) -> u32 {
     let mut open = tok;
     while name_of_call(g, tok).is_none() {
         open = opener(g, open);
-        if matches!(g.tok(open).kind(), k::EOF) {
+        if open == 0 || matches!(g.tok(open).kind(), k::EOF) {
             return tok;
         }
         let is_name = |q: u32| matches!(g.tok(q).kind(), k::IDENT | k::MACID | k::KW);

@@ -47,7 +47,16 @@ pub trait Items: Sync {
     fn resting(&self, id: CoroutineId) -> Option<&[Scheme]> {
         self.coroutine(id).map(|coroutine| &coroutine.hidden[..])
     }
+    /// `#![recursion_limit = ".."]`, at least 128.
+    fn recursion_limit(&self) -> u16 {
+        128
+    }
     fn impl_(&self, id: ImplId) -> &Impl;
+    /// What an associated type is for an impl. `None`: at most an impl that it specialises says that. Asked apart from
+    /// the impl, as the length of an array in it may need that impl.
+    fn value_of_impl(&self, id: ImplId, of: AssocId) -> Option<&AssocValue> {
+        self.impl_(id).values.get(&of)
+    }
     /// The impls of a trait whose `Self` begins with this head; `None`: those for any type.
     fn impls(&self, of: TraitId, head: Option<Head>) -> &Bucket;
     /// Whether some impl of the trait specialises another.

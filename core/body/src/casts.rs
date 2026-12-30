@@ -89,6 +89,19 @@ impl<W: Door> Check<'_, '_, W> {
             _ => Some(Wrong::NoSuchCast),
         }
     }
+    /// Raw pointers to objects of one trait: their lifetimes may differ in any way, which no coercion allows.
+    pub fn points_to_same_trait(&mut self, from: Ty, to: Ty) -> bool {
+        let (TyKind::Ptr { mutable: is, to: from }, TyKind::Ptr { mutable: wants, to }) =
+            (self.sol.ty.kind(from), self.sol.ty.kind(to))
+        else {
+            return false;
+        };
+        let (from, to) = (self.sol.ty.shallow(from), self.sol.ty.shallow(to));
+        let is_same = |a, b| matches!((a, b), (TyKind::Dyn(Some(a), _), TyKind::Dyn(Some(b), _)) if a == b);
+        is == wants
+            && is_same(self.sol.ty.kind(from), self.sol.ty.kind(to))
+            && self.may_change_object(from, to)
+    }
     /// Two objects of the same trait, or `to` has none but auto traits.
     fn may_change_object(&mut self, from: Ty, to: Ty) -> bool {
         let principal = |this: &Self, ty: Ty| {

@@ -736,8 +736,23 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             (wrong, _) => return wrong,
         }
         self.at = from;
+        if is == Unnamed::Argument {
+            self.stands_in_braces()?
+        }
         let end = self.end_of_constant(is);
         self.worked_out(of, is, end)
+    }
+    /// An argument that is more than a literal or a name.
+    fn stands_in_braces(&self) -> Res<()> {
+        let begins = self.peek();
+        let is_statement = matches!(begins, Kind::If | Kind::Match | Kind::Loop | Kind::While | Kind::For | Kind::Unsafe);
+        if is_statement || matches!(begins, Kind::Or | Kind::OrOr | Kind::Move) {
+            return Err(Wrong::NoConstArgument.into());
+        }
+        if matches!(begins, Kind::OpenParen | Kind::OpenBracket | Kind::And | Kind::Not | Kind::Star) {
+            return Err(Wrong::ConstArgumentWithoutBraces.into());
+        }
+        Ok(())
     }
     /// The same for one that ends before `end`, as it stands among the arguments of a call.
     pub fn constant_up_to(&mut self, of: Option<Ty>, end: usize) -> Res<Ty> {

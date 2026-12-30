@@ -1776,7 +1776,9 @@ impl<W: Door> Check<'_, '_, W> {
             _ => !self.sol.ty.has_open(to),
         };
         if !self.sol.ty.has_open(from) && is_told && !self.is_scalar(from) {
-            if let Some((val, _)) = self.coerce_to(val, to, false) {
+            if !self.points_to_same_trait(from, to)
+                && let Some((val, _)) = self.coerce_to(val, to, false)
+            {
                 return Val { ty: to, ..val };
             }
             if let Some(wrong) = self.bad_cast(from, to) {

@@ -135,7 +135,13 @@ impl si::Items for G {
             };
             let me = w.make(Kind::Assoc(id), &self.declared_args(&kinds));
             // `trait A where Self::B: C` says so of the item, too.
+            let written = w.make(Kind::Assoc(id), &declared::Reader::own_args(self, &kinds));
             for clause in self.schemes(&self.header_of_trait(of).clauses) {
+                let clause = if matches!(w.kind(clause.erased), Kind::ForAll(_)) {
+                    self.said_for_all(clause, written).unwrap_or(clause)
+                } else {
+                    clause
+                };
                 // Or of one of its own items.
                 let mut about = self.subject(clause.erased);
                 while about != me && matches!(w.kind(about), Kind::Assoc(_)) {
@@ -214,7 +220,7 @@ impl si::Items for G {
                 is_phantom: x.is(La::PHANTOM),
                 is_manually_drop: x.is(La::MANUALLY),
                 has_unsafe_fields: false,
-                is_fundamental: x.is(La::BOX) || x.is(La::PIN),
+                is_fundamental: self.funda(AdtId::at(id.0)),
                 // See `Items::variances` below.
                 variances: Box::default(),
                 params: kinds,
@@ -373,52 +379,12 @@ impl si::Items for G {
             }
             let i = TImplId::at(id.0);
             let im = &self.timpls[i];
-            let tr = self.trait_ready(im.tr);
             let (kinds, head, clauses) = self.said_by_impl(i);
             let mut wider = vec![];
             let mut up = im.par.get();
             while let Some(w) = up {
                 wider.push(ids::ImplId(w.bits()));
                 up = self.timpls[w].par.get();
-            }
-            let mut l: Vec<(ids::AssocId, si::AssocValue)> = vec![];
-            for n in 0..tr.nt {
-                let it = tr.t0.nth(n);
-                let at = im.items + tr.nf + tr.nc + n;
-                let own = if im.items == 0 {
-                    ImplItem::NONE
-                } else {
-                    self.iitems[at as usize]
-                };
-                let is_final = !im.dfl || self.iitems[(at + tr.nf + tr.nc + tr.nt) as usize] != ImplItem::DEFAULT;
-                // By the text, as this may be asked before the rows of the items are there.
-                let told = im.written.get().filter(|_| !im.shown).and_then(|id| {
-                    if self.atys[it].name == s::IMPL {
-                        self.value_of_unnamed(i, id, it)
-                    } else {
-                        self.value_in_impl(id, self.atys[it].name)
-                    }
-                });
-                let is_own = told.is_some() || own.is_some();
-                let value = if told.is_some() {
-                    told
-                } else if own.is_some() {
-                    // Of a copy for what is behind an opaque type.
-                    let own_lifetimes = self.own_life_count(it);
-                    let value = self.numbered(self.term(own.ty()), &kinds);
-                    Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
-                } else {
-                    let inherited = wider.iter().find_map(|w| {
-                        let w = &self.timpls[TImplId::at(w.0)];
-                        (w.items != 0 && self.iitems[(w.items + tr.nf + tr.nc + n) as usize].is_some()).then_some(())
-                    });
-                    // One of a wider impl speaks of that one's parameters.
-                    if inherited.is_some() {
-                        continue;
-                    }
-                    self.default_of_assoc(it).or_else(|| self.default_of_unnamed(it))
-                };
-                l.push((ids::AssocId(it.bits()), si::AssocValue { value, is_final, is_own }));
             }
             let of = ids::TraitId(im.tr.bits());
             si::Impl {
@@ -431,9 +397,21 @@ impl si::Items for G {
                 head,
                 clauses,
                 wider,
-                values: l.into_iter().collect(),
+                values: Default::default(),
             }
         })
+    }
+    fn recursion_limit(&self) -> u16 {
+        self.deep() as u16
+    }
+    fn value_of_impl(&self, id: ids::ImplId, of: ids::AssocId) -> Option<&si::AssocValue> {
+        let ImplRow::OfTrait(i) = numbers::impl_row(id) else { return None };
+        let value = self.answers().values.get((id, of), || {
+            let it = ATyId::at(of.0);
+            let _entered = heads::enter(heads::Part::Value(i, it)).unwrap_or_else(|| self.value_is_itself(i, it));
+            self.value_said(i, it)
+        });
+        value.as_ref()
     }
     fn impls(&self, of: ids::TraitId, head: Option<Head>) -> &Bucket {
         let t = self.answers();
@@ -539,5 +517,109 @@ impl G {
     fn default_of_assoc(&self, it: ATyId) -> Option<Scheme> {
         let default = self.atys[it].hid.get();
         default.map(|ty| same(self.numbered(self.term(ty), self.assoc_kinds(it))))
+    }
+}
+
+impl G {
+    /// `for<'a, 'b> Self::Item<'a>: Tr<'b>`, or that of an item of it, as `me`, which is `Self::Item<'x>` with the
+    /// parameters of its declaration, says it: `for<'b> Self::Item<'x>: Tr<'b>`. `None`: it is about something else, or
+    /// not about all such types. rustc: `remap_gat_vars_and_recurse_into_nested_projections`.
+    fn said_for_all(&self, clause: Scheme, me: Term) -> Option<Scheme> {
+        let w = &self.answers().terms;
+        let Kind::ForAll(count) = w.kind(clause.written) else { return None };
+        let inside = w.children(clause.written)[0];
+        let mut about = self.subject(inside);
+        while w.kind(about) != w.kind(me) {
+            if !matches!(w.kind(about), Kind::Assoc(_)) {
+                return None;
+            }
+            about = w.children(about)[0]
+        }
+        // By lifetime of the `for`: which parameter it stands for.
+        let mut is: Vec<Option<Term>> = vec![None; count as usize];
+        for (given, own) in w.children(about).iter().zip(w.children(me)) {
+            match w.kind(*given) {
+                _ if given == own => {}
+                Kind::Bound(0, n) if is[n as usize].is_none() => is[n as usize] = Some(*own),
+                _ => return None,
+            }
+        }
+        if is.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut left = 0;
+        let new: Vec<Result<Term, u16>> = is
+            .into_iter()
+            .map(|own| {
+                own.ok_or_else(|| {
+                    left += 1;
+                    left - 1
+                })
+            })
+            .collect();
+        let mut terms = Terms::new(w);
+        let goal = terms.map(inside, &mut |terms, part, depth| match terms.kind(part) {
+            Kind::Bound(out, n) if out == depth => Some(match new[n as usize] {
+                Ok(own) => own,
+                Err(n) => terms.make(Kind::Bound(out, n), &[]),
+            }),
+            _ => None,
+        });
+        let goal = if left == 0 {
+            goal
+        } else {
+            terms.make(Kind::ForAll(left), &[goal])
+        };
+        Some(self.as_written(goal))
+    }
+    #[cold]
+    fn value_is_itself(&self, i: TImplId, it: ATyId) -> ! {
+        let im = &self.timpls[i];
+        let at = im.written.get().and_then(|id| self.item_in_impl(id, self.atys[it].name));
+        let msg = format!("cycle detected when computing type of `{}`", self.name(self.atys[it].name));
+        CompileError::new(at.unwrap_or(im.tok), msg).with_code(391).raise()
+    }
+    /// What the associated type `it` is for impl `i`, by its text or by what the trait says. `None`: an impl that it
+    /// specialises has it.
+    fn value_said(&self, i: TImplId, it: ATyId) -> Option<si::AssocValue> {
+        let im = &self.timpls[i];
+        let tr = self.trait_ready(im.tr);
+        let n = (0..tr.nt).find(|n| tr.t0.nth(*n) == it)?;
+        let at = im.items + tr.nf + tr.nc + n;
+        let own = if im.items == 0 {
+            ImplItem::NONE
+        } else {
+            self.iitems[at as usize]
+        };
+        let is_final = !im.dfl || self.iitems[(at + tr.nf + tr.nc + tr.nt) as usize] != ImplItem::DEFAULT;
+        // By the text, as this may be asked before the rows of the items are there.
+        let told = im.written.get().filter(|_| !im.shown).and_then(|id| {
+            if self.atys[it].name == s::IMPL {
+                self.value_of_unnamed(i, id, it)
+            } else {
+                self.value_in_impl(id, self.atys[it].name)
+            }
+        });
+        let is_own = told.is_some() || own.is_some();
+        let value = if told.is_some() {
+            told
+        } else if own.is_some() {
+            // Of a copy for what is behind an opaque type.
+            let kinds = &si::Items::impl_(self, ids::ImplId(i.bits())).params;
+            let own_lifetimes = self.own_life_count(it);
+            let value = self.numbered(self.term(own.ty()), kinds);
+            Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
+        } else {
+            let says_it = |w: TImplId| {
+                let w = &self.timpls[w];
+                w.items != 0 && self.iitems[(w.items + tr.nf + tr.nc + n) as usize].is_some()
+            };
+            // One of a wider impl speaks of that one's parameters.
+            if std::iter::successors(im.par.get(), |w| self.timpls[*w].par.get()).any(says_it) {
+                return None;
+            }
+            self.default_of_assoc(it).or_else(|| self.default_of_unnamed(it))
+        };
+        Some(si::AssocValue { value, is_final, is_own })
     }
 }

@@ -337,11 +337,12 @@ impl<W: Door> Speaker<'_, W> {
         };
         let lang = Door::lang(self.door);
         let is_of = |of| Door::trait_(self.door, of).fns.iter().any(|(_, f)| *f == id);
-        let ty = *self.code.tys.get(at as usize)?;
+        // Only fns of these traits are sure to have one.
+        let of = || self.code.tys[at as usize];
         if is_of(lang.deref) || is_of(lang.deref_mut) {
-            Some(Source::Deref(ty))
+            Some(Source::Deref(of()))
         } else if is_of(lang.index) || is_of(lang.index_mut) {
-            Some(Source::Index(ty))
+            Some(Source::Index(of()))
         } else {
             None
         }

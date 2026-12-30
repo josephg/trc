@@ -78,7 +78,7 @@ impl P {
             Value::One(parts) => P::One(all(parts)),
             Value::Variant(n, parts) => P::Variant(n, all(parts)),
             Value::Elements(list) => P::Slice(all(list), Vec::new(), false),
-            Value::Other => P::Other,
+            Value::Other | Value::Changeable => P::Other,
         }
     }
     /// Whatever is chosen where it has a choice, the others do not fit then.
@@ -162,6 +162,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn not_structural(&mut self, ty: Ty, value: &Value) -> Option<Wrong> {
         let ty = self.sol.ty.shallow(ty);
         match (self.sol.ty.kind(ty), value) {
+            (_, Value::Changeable) => Some(Wrong::ChangeableInPattern),
             (TyKind::FnPtr(_), _) => Some(Wrong::PointerInPattern),
             (TyKind::Adt(adt, _), _) if !self.sol.door.is_structural(adt) => Some(Wrong::NotStructural),
             (TyKind::Adt(..) | TyKind::Tuple(_) | TyKind::Ref { .. }, Value::One(parts)) => {
@@ -202,6 +203,7 @@ impl<W: Door> Check<'_, '_, W> {
             return true;
         }
         let rows = pats.iter().map(|pat| Row { parts: vec![self.lower(*pat)], is_asked: false }).collect();
+        self.s.lints.cover_steps_left = 1 << 20;
         let covered = self.covers(rows, vec![Column { ty, is_there }], false, 0);
         self.sol.s.fresh.clear();
         covered
@@ -492,6 +494,11 @@ impl<W: Door> Check<'_, '_, W> {
             if self.s.lints.steps_left == 0 {
                 return false;
             }
+        } else {
+            self.s.lints.cover_steps_left = self.s.lints.cover_steps_left.saturating_sub(1);
+            if self.s.lints.cover_steps_left == 0 {
+                return false;
+            }
         }
         let Some(&column) = tys.last() else {
             return rows.iter().any(|row| !row.is_asked);
@@ -563,6 +570,13 @@ impl<W: Door> Check<'_, '_, W> {
         if self.sol.is_open_adt(adt) && !self.covers(wild.clone(), rest.to_vec(), asks, depth + 1) {
             return false;
         }
+        // The rows of all others are more than those of a variant that no row names: if these do, all do. With many
+        // columns the work would double with each.
+        let count = self.sol.adt(adt).variants.len() as u32;
+        let is_left_out = (0..count).any(|n| !by_variant.contains_key(&n));
+        if !asks && is_left_out && self.covers(wild.clone(), rest.to_vec(), asks, depth + 1) {
+            return true;
+        }
         for n in 0..self.sol.adt(adt).variants.len() as u32 {
             if column.is_there && self.variant_is_empty(column.ty, n) {
                 continue;
@@ -607,6 +621,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         // Where something begins or has ended; the last part goes on to the end.
         let ended = |b: i128| b.checked_add(1).filter(|next| *next <= high);
+        let wild = flat.iter().filter(|row| matches!(row.last(), Some(P::Wild))).count();
         let mut cuts: Vec<i128> = spans
             .iter()
             .flat_map(|(a, b)| [Some(*a), ended(*b)])
@@ -625,6 +640,10 @@ impl<W: Door> Check<'_, '_, W> {
                 .filter(|row| span(row).is_some_and(|(x, y)| x <= a && b <= y))
                 .map(|row| row.with(row[..row.len() - 1].to_vec()))
                 .collect();
+            // All other parts have these rows and more.
+            if !asks && rows.len() == wild {
+                return self.covers(rows, rest.to_vec(), asks, depth + 1);
+            }
             if !self.covers(rows, rest.to_vec(), asks, depth + 1) {
                 return false;
             }

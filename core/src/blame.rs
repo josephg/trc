@@ -59,6 +59,10 @@ impl G {
         if std::mem::replace(&mut e.placed, true) {
             return;
         }
+        // At once, too: what macros wrote is there only until the next body is read.
+        for next in e.more.iter_mut().flat_map(|more| &mut more.next) {
+            self.blame(next)
+        }
         self.name_params(e);
         self.move_to_beginning(e);
         let mut q = e.tok;

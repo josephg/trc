@@ -80,6 +80,8 @@ pub struct Lints {
     pub names: Vec<NamedInPattern>,
     /// How long the search goes on whether an arm is reached.
     pub steps_left: u32,
+    /// The same for whether a `match` covers all, where it is an error if none are left.
+    pub cover_steps_left: u32,
     /// By variable: how often it is read, and assigned to as a whole.
     uses: Vec<Uses>,
     /// By the place of each `unsafe` block, whether something in it needs that.
@@ -90,7 +92,7 @@ pub struct Lints {
 }
 impl Lints {
     pub fn clear(&mut self) {
-        let Lints { large, names, steps_left: _, uses, blocks, block, found } = self;
+        let Lints { large, names, steps_left: _, cover_steps_left: _, uses, blocks, block, found } = self;
         large.clear();
         names.clear();
         uses.clear();

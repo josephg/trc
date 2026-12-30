@@ -61,6 +61,7 @@ struct ByBounds {
 impl<'w, I: Items> Asker<'w, I> {
     pub(super) fn select(&mut self, goal: Term, p: &Pending) -> Selected {
         if self.nesting >= NESTING {
+            self.note_deep();
             self.trace(|a| format!("nested too deep: {}", a.show(goal)));
             self.gap(Gap::NestedTooDeep);
             return Selected::TooDeep;
