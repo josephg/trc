@@ -17,7 +17,7 @@ pub(super) fn read(job: &Job, at: image::Free) -> Result<(memory::Stretch, usize
     }
     let r = match &job.given {
         Some(l) => Ok(memory::copied(l[input], at.text, room)),
-        None => match realstd::patched(input) {
+        None => match realstd::text_of(input) {
             None => memory::map_file(input, at.text, room),
             Some(t) => t.map(|t| memory::copied(t, at.text, room)),
         },

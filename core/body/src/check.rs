@@ -496,6 +496,11 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         // Types of the item itself speak of its own parameters, but its associated types may be known here.
         let ret = self.sol.normal(item.ret.erased);
         let ret = self.sol.open_opaques(ret);
+        let given = self.sol.ty.a.hidden.len();
+        for alias in &item.aliases {
+            self.sol.open_opaques(*alias);
+        }
+        self.sol.s.aliases = given..self.sol.ty.a.hidden.len();
         self.s.f.ret = Some(ret);
         let mut whole = None;
         if item.owner == Owner::Fn {

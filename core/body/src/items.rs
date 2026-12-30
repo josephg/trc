@@ -271,6 +271,8 @@ pub struct Body {
     pub own_trait: Option<(TraitId, Ty)>,
     /// The opaque types whose hidden type it tells, and its coroutines.
     pub own: Vec<Own>,
+    /// Those of them that an alias without parameters names: they may stand anywhere in the body.
+    pub aliases: Vec<Ty>,
     /// By where their text begins.
     pub closures: Vec<(u32, ClosureItem)>,
 }

@@ -89,7 +89,7 @@ pub(super) enum From {
 impl From {
     pub fn open(g: &G, p: &str) -> std::io::Result<From> {
         match &g.given {
-            None => match crate::realstd::patched(p) {
+            None => match crate::realstd::text_of(p) {
                 None => std::fs::File::open(crate::project::real(g.env, p)).map(From::File),
                 Some(t) => t.map(From::Text),
             },

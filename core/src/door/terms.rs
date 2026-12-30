@@ -274,27 +274,33 @@ impl Slots<'_> {
                 l.push(w.make(Kind::Tuple, &captured));
                 w.make(Kind::Coroutine(numbers::of_row_of_coroutine(c)), &l)
             }
-            Tk::Closure(c, args) => {
+            Tk::Closure(c, around) => {
                 let x = &g.clos[c];
                 // As the reader writes it, see `Check::closure_kind`.
-                let kind = match x.kind.peek() {
-                    CloKind::Fn => Primitive::I8,
-                    CloKind::FnMut => Primitive::I16,
-                    CloKind::FnOnce => Primitive::I32,
-                    _ => return w.make(Kind::Other, &[]),
+                let kind_of = |kind| match kind {
+                    CallBy::Fn => Primitive::I8,
+                    CallBy::FnMut => Primitive::I16,
+                    CallBy::FnOnce => Primitive::I32,
                 };
-                let args = g.tuple_of(args);
+                let Some(by) = x.kind.peek().call() else { return w.make(Kind::Other, &[]) };
+                let args = g.tuple_of(around);
                 let of_closure = |ty: Ty| g.term(g.subst(ty, args));
                 let captured: Vec<Term> = g.list(x.real.peek()).iter().map(|ty| of_closure(*ty)).collect();
                 let signature = [x.params.peek(), x.ret.peek()].map(of_closure);
                 let header = FnHeader { abi: w.text("rust-call"), safe: true, variadic: false };
                 let mut l = self.parts(args);
                 l.extend([
-                    w.primitive(kind),
+                    w.primitive(kind_of(by)),
                     w.make(Kind::FnPointer(header, 0), &signature),
                     w.make(Kind::Tuple, &captured),
                 ]);
-                w.make(Kind::Closure(numbers::of_row_of_closure(c)), &l)
+                let id = numbers::of_row_of_closure(c);
+                // An `async` one gives another future if it is called by value or by the traits `Fn`.
+                if let Some((by, _, gives)) = x.whole.get().and_then(|_| g.callable(ty)) {
+                    l.push(w.make(Kind::Tuple, &[w.primitive(kind_of(by)), g.term(gives)]));
+                    return w.make(Kind::AsyncClosure(ids::AsyncClosureId(id.0)), &l);
+                }
+                w.make(Kind::Closure(id), &l)
             }
         }
     }

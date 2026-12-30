@@ -170,7 +170,7 @@ pub fn parse(args: &[String]) -> Opts {
     // Who writes the program to a pipe must not find it closed, whatever goes wrong from here on: a build script that
     // asks what compiles takes that for its own end.
     if words.free[..] == ["-"] {
-        crate::realstd::patched("-");
+        crate::realstd::text_of("-");
     }
     ask::target_features(&words);
     let target = words.last(Name::Target).map_or(target::host(), |t| {

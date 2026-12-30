@@ -4,11 +4,10 @@
     tools/stdpack.py COMPILER RUST [DOCS]
 
 COMPILER  a derust that can compile the library from RUST; it tells which files are needed
-RUST      a directory with library/, as the component rust-src has it, of the version that std.patch names
+RUST      a directory with library/, as the component rust-src has it, of the version that std.version names
 DOCS      share/doc/rust of the same version, for the notices (default: that of the rustc at hand)
 
-Lines that are only a comment, or `#[doc = ".."]`, which is another way to write one, become empty, so that places in the library stay the same;
-those that std.patch changes stay as they are. Notices are kept
+Lines that are only a comment, or `#[doc = ".."]`, which is another way to write one, become empty, so that places in the library stay the same. Notices are kept
 whole, but apart: `derust --licenses` prints them.
 """
 import argparse
@@ -24,7 +23,6 @@ import rustversion  # rustc of the version that we follow
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / 'core/src/lib/std.z'
-PATCH = ROOT / 'core/src/lib/std.patch'
 TARGETS = ['aarch64-apple-darwin', 'x86_64-unknown-linux-gnu', 'x86_64-unknown-freebsd', 'wasm32-wasip1', 'wasm32-unknown-unknown']
 LICENSE_FILE = re.compile(r'(LICENSE|COPYRIGHT|COPYING|NOTICE)([-_.].*)?$')
 LEGAL_WORDS = re.compile(r'copyright|SPDX-|licen[sc]e|permission to use', re.IGNORECASE)
@@ -61,20 +59,8 @@ def needed_files(compiler, rust):
 
 # ---- the text ----
 
-def patched_lines():
-    """File -> numbers of the lines in which std.patch replaces something."""
-    lines = {}
-    for line in PATCH.read_text().splitlines():
-        edit = re.match(r'(\d+) \d+ \d+( |$)', line)
-        if line.startswith('= '):
-            current = lines.setdefault(line[2:], set())
-        elif edit:
-            current.add(int(edit[1]))
-    return lines
-
-
-def blank_comments(text, keep):
-    """Empties the lines that are only a comment, but not those within a string or a `/* */` or whose number is in `keep`."""
+def blank_comments(text):
+    """Empties the lines that are only a comment, but not those within a string or a `/* */`."""
     output = []
     position = copied = 0
     fresh = True  # Has this line only blanks so far?
@@ -88,7 +74,7 @@ def blank_comments(text, keep):
         elif text.startswith('//', position) or fresh and DOC_LINE.match(text, position):
             end = text.find('\n', position)
             end = len(text) if end < 0 else end
-            if fresh and text.count('\n', 0, position) + 1 not in keep:
+            if fresh:
                 line = text.rfind('\n', 0, position) + 1
                 output.append(text[copied:line])
                 copied = end
@@ -194,9 +180,8 @@ def deflate(data):
 
 def crate_stream(library, files):
     stream = b''
-    keep = patched_lines()
     for path in sorted(files):
-        text = blank_comments((library / path).read_text(), keep.get(path, ())).encode()
+        text = blank_comments((library / path).read_text()).encode()
         stream += f'{path} {len(text)}\n'.encode() + text
     return stream
 

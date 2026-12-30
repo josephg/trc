@@ -51,7 +51,7 @@ Unpacking the last row takes 7 ms with zlib's own code and 55 ms with that of xz
 ## What is built: A
 
 1. `tools/stdpack.py COMPILER RUST_SRC` writes `core/src/lib/std.z`, and core/src/stdpack.rs reads it: one stream (deflate) for each crate, so that whoever compiles a crate
-   unpacks only that. The file is committed, so a build needs neither rust-src nor a download. `std.patch` stays apart, as it differs by target; lines that it changes are kept.
+   unpacks only that. The file is committed, so a build needs neither rust-src nor a download.
    Lines that are only `#[doc = ".."]` go like comments.
 2. It has 1.89 MB [M], not 1.37 as first thought: 1,178 files in place of 876. The first count looked for paths in the finished images and missed those of core::arch that
    stand behind each other without a gap, above all the tables for AVX-512, SVE and Neon (9 of the 18.6 MB), and it left out `test`, `proc_macro` and what they need.
@@ -62,7 +62,7 @@ Unpacking the last row takes 7 ms with zlib's own code and 55 ms with that of xz
    on macOS, `$XDG_CACHE_HOME/derust` or `~/.cache/derust` elsewhere; else, with a line that says so, to the directory for temporary files. When images are made, those of other builds go after a day without
    use, and all but the 8 directories used last, though none of the last ten minutes, if there is nothing in their directory that we have not made. Several compilers at once: one makes them, the others wait. tests/std_images.py tests all this.
 5. `derust --make-std [TARGET..]` makes them ahead, with and without `-O`, and those of `test` and `proc_macro`: for containers, CI and installers.
-6. `--rust-src DIR` stays, for work on the patch and other versions.
+6. `--rust-src DIR` stays, for work on other versions.
 7. The code in the images is made on all cores, up to 8 (`pre::make`, `Gen::absorb`): each worker has its own, and all goes behind that of the first. The image of std takes in the
    others itself (`image::bundle`), and bodies are not checked a second time but with `PRE=1`. 0.9 s in place of 1.4 on an M-series Mac [M]. Reading core, signatures and
    writing 140 MB are left, on one core: so the tables are small and in order.
@@ -96,18 +96,12 @@ code 7, names 6, fns 4, all other tables 24. No part of it is empty; IR has 40 %
 
 ## A newer library
 
-The library belongs to the version of the compiler, as with rustc: `std.patch` names the version, the commit and a sum. `tools/newrust.py VERSION` goes to a new one:
-it moves each piece of the patch to where its lines are in the new text and shows those that do not fit, makes the tables of features and lang items, packs the text, and writes docs/rust/VERSION.md, the
-news of that version as a list to tick off. `--ui` runs the tests of both versions and names those that differ. It stops where a person has to do something, and says what. From nothing, `tools/realstd.sh` for each target
-finds what stops us and `tools/stdpatch.py` writes the patch. The fewer entries the patch has the less work this is. Two versions in one binary would cost 1.4 MB more, but no one has asked for that.
+The library belongs to the version of the compiler, as with rustc: `core/src/lib/std.version` names the version, the commit and a sum. `tools/newrust.py VERSION` goes to a new one:
+it makes the tables of features and lang items, packs the text, and writes docs/rust/VERSION.md, the news of that version as a list to tick off. `--ui` runs the tests of both versions and names
+those that differ. It stops where a person has to do something, and says what. Two versions in one binary would cost 1.4 MB more, but no one has asked for that.
 
-What is in the patch, and what would take it out:
-
-| What | How it is made | What it needs |
-|---|---|---|
-| f16 and f128 in `core_arch` and `core::simd` (most lines, 40 files) | the two f16 rules of tools/realcore.py, and what does not compile without them | f16 as a type with its operations and vectors; nothing else |
-
-tools/stdpatch.py keeps what is by hand. Text that is only appended hardly ever hinders a newer version.
+The text is rustc's own, on all targets. Until 30 December 2026 a file, `std.patch`, replaced what the compiler could not take. What rustc itself puts beside the text stands in modules of ours that
+the compiler adds: to core the bodies of intrinsics (`lib/intrins.rs`, `lib/simd.rs`), to alloc what drops a `Box` with its content (`lib/boxes.rs`).
 
 ## Licences
 
@@ -116,6 +110,6 @@ Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)". [M: `license` in each C
 
 - Blanking comments takes the notices out of the files; the packed file therefore has to have, whole, the LICENSE files of the library and of each vendored crate, libm's
   LICENSE.txt, and every notice at the head of a file that says something of its own. Packed this is 11 KB [M].
-- `derust --licenses` prints them, and says that the text was changed: comments made empty, and what `std.patch` lists.
+- `derust --licenses` prints them, and says that the text was changed: comments are made empty.
 - Programs contain compiled parts of the library, as with rustc. What its users have to pass on is the same.
 - This is my reading, not a lawyer's.

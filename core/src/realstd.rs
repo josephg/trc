@@ -1,6 +1,5 @@
 //! The core, alloc and std of Rust, on which programs stand. Their images are made the first time, in a cache, from the
-//! text in the compiler (stdpack.rs) or a directory; where the compiler does not take a text yet, `lib/std.patch` says
-//! what stands there instead. See tools/realstd.sh, which writes that, and docs/design/shipping-std.md.
+//! text in the compiler (stdpack.rs) or a directory. It is rustc's own, unchanged. See docs/design/shipping-std.md.
 use crate::{stdpack, target::Target};
 use std::{
     collections::HashMap,
@@ -8,14 +7,12 @@ use std::{
     sync::OnceLock,
 };
 
-/// `rust VERSION COMMIT SUM`, `= FILE`, below it `LINE FROM LENGTH TEXT`, bytes of a line that are replaced;
-/// `LINE-LINE`, lines that are blank; and `+TEXT`, a line at the end. `? TARGET..`: what follows, up to the next `?`,
-/// is for these only.
-const PATCH: &str = include_str!("lib/std.patch");
+/// `rust VERSION COMMIT SUM`
+const VERSION: &str = include_str!("lib/std.version");
 /// The version of Rust that the compiler follows and says it is, here and nowhere else (tools/rustversion.py), the
 /// commit, and the sum of the text.
 pub fn head() -> (&'static str, &'static str, &'static str) {
-    let mut l = PATCH.lines().next().unwrap().split(' ').skip(1);
+    let mut l = VERSION.trim_end().split(' ').skip(1);
     (l.next().unwrap(), l.next().unwrap(), l.next().unwrap())
 }
 
@@ -140,8 +137,7 @@ pub fn make_all(targets: &[&'static Target], src: Option<&str>) -> Result<(), St
 pub fn licenses() -> Vec<u8> {
     let mut t = format!(
         "This compiler has the library of Rust {} in it, and programs that it makes have parts of \
-        that. The text of the library was changed: lines with nothing but a comment\nare empty, and some lines are \
-        others, those that core/src/lib/std.patch lists.\n\n",
+        that. The text of the library was changed: lines with nothing but a comment\nare empty.\n\n",
         head().0
     )
     .into_bytes();
@@ -239,11 +235,10 @@ const CORE_CFGS: &str = "target_c_char=\"i8\" target_c_short=\"i16\" target_c_in
     target_c_longlong=\"i64\" target_c_float=\"f32\" target_c_double=\"f64\" target_has_atomic \
     target_has_atomic_load_store";
 
-/// `library/` and what the patch says, by the files below it: while a crate of these is compiled (`--rust-src` with
-/// `--library`). The text too, if it is that in the compiler.
+/// `library/` while a crate of these is compiled (`--rust-src` with `--library`), and the text by the files below it, if
+/// it is that in the compiler.
 static OVER: OnceLock<(
     PathBuf,
-    HashMap<&'static str, Vec<&'static str>>,
     Option<HashMap<&'static str, &'static [u8]>>,
 )> = OnceLock::new();
 /// The text of the crate that is compiled, if it is one of ours. It has a place among the others,
@@ -254,16 +249,6 @@ fn place_of_ours(krate: &str) -> String {
 }
 /// `krate`: the one that is compiled.
 pub fn overlay(src: &str, target: &Target, krate: &str) {
-    let (mut m, mut on, mut file): (HashMap<&str, Vec<&str>>, _, _) = (HashMap::new(), true, "");
-    for l in PATCH.lines().skip(1) {
-        if let Some(t) = l.strip_prefix("? ") {
-            on = t.split(' ').any(|t| t == target.name);
-        } else if let Some(f) = l.strip_prefix("= ") {
-            file = f;
-        } else if on {
-            m.entry(file).or_default().push(l);
-        }
-    }
     let ours = match krate {
         crate::wasmlink::CRATE => Some(crate::wasmlink::library(target)),
         "derust_macros" => Some(MACROS.into()),
@@ -275,7 +260,6 @@ pub fn overlay(src: &str, target: &Target, krate: &str) {
     }
     let _ = OVER.set((
         clean(&Path::new(src).join("library")),
-        m,
         (Path::new(src) == own()).then(|| stdpack::files(krate).unwrap_or_default()),
     ));
 }
@@ -298,9 +282,8 @@ fn clean(p: &Path) -> PathBuf {
 fn own() -> PathBuf {
     format!("/rustc/{}", head().1).into()
 }
-/// The text of the file `p`, if it is in the compiler, or the patch has something about it, or it is `-`, the standard
-/// input.
-pub fn patched(p: &str) -> Option<std::io::Result<&'static [u8]>> {
+/// The text of the file `p`, if it is in the compiler, or it is `-`, the standard input.
+pub fn text_of(p: &str) -> Option<std::io::Result<&'static [u8]>> {
     // It is read once: another start from the beginning must find it, too.
     if p == "-" {
         static TEXT: OnceLock<Vec<u8>> = OnceLock::new();
@@ -310,62 +293,14 @@ pub fn patched(p: &str) -> Option<std::io::Result<&'static [u8]>> {
             t
         })));
     }
-    let (dir, m, texts) = OVER.get()?;
+    let (dir, texts) = OVER.get()?;
     let p = clean(Path::new(p));
     let name = p.strip_prefix(dir).ok()?.to_str()?;
     if let Some(o) = OURS.get().filter(|o| o.0 == name) {
         return Some(Ok(o.1));
     }
-    let l = m.get(name);
-    if let Some(m) = texts {
-        let Some(&t) = m.get(name) else {
-            return Some(Err(std::io::ErrorKind::NotFound.into()));
-        };
-        if l.is_none() {
-            return Some(Ok(t));
-        }
-    }
-    let l = l?;
-    Some(
-        texts
-            .as_ref()
-            .map_or_else(|| std::fs::read(&p), |m| Ok(m[name].to_vec()))
-            .and_then(|t| {
-                apply(&t, l)
-                    .map(|t| &*t.leak())
-                    .ok_or_else(|| std::io::Error::other("this is not the text that the compiler knows"))
-            }),
-    )
-}
-fn apply(t: &[u8], l: &[&str]) -> Option<Vec<u8>> {
-    let mut lines: Vec<Vec<u8>> = t.split(|c| *c == b'\n').map(|l| l.to_vec()).collect();
-    // From the end of a line to its start, so that places stay right.
-    let mut edits: Vec<(usize, usize, usize, &str)> = vec![];
-    for x in l {
-        if let Some(x) = x.strip_prefix('+') {
-            let n = lines.len() - 1;
-            lines.insert(n, x.as_bytes().to_vec());
-            continue;
-        }
-        let (n, r) = x.split_once(' ').unwrap_or((x, ""));
-        if let Some((a, b)) = n.split_once('-') {
-            for l in lines.get_mut(a.parse::<usize>().ok()? - 1..b.parse().ok()?)? {
-                l.clear();
-            }
-            continue;
-        }
-        let mut r = r.splitn(3, ' ');
-        edits.push((n.parse().ok()?, r.next()?.parse().ok()?, r.next()?.parse().ok()?, r.next().unwrap_or("")));
-    }
-    edits.sort_by_key(|e| std::cmp::Reverse((e.0, e.1)));
-    for (n, at, len, new) in edits {
-        let l = lines.get_mut(n - 1)?;
-        if at + len > l.len() {
-            return None;
-        }
-        l.splice(at..at + len, new.bytes());
-    }
-    Some(lines.join(&b'\n'))
+    let text = texts.as_ref()?.get(name).copied();
+    Some(text.ok_or_else(|| std::io::ErrorKind::NotFound.into()))
 }
 
 /// Where a crate of the library starts: `library/core/src/lib.rs`, `library/vendor/libc-0.2.177/src/lib.rs`.
@@ -494,12 +429,6 @@ fn age(m: &std::fs::Metadata) -> u64 {
 /// compile again whatever has such checks. Other compilers may ask for it at the same time.
 pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<String, String> {
     use std::{io::Write, os::unix::fs::MetadataExt};
-    if !PATCH
-        .lines()
-        .any(|l| l.strip_prefix("? ").is_some_and(|l| l.split(' ').any(|t| t == target.name)))
-    {
-        return Err(format!("`--std real` is not supported for {}", target.name));
-    }
     let _ = FROM.set((target, src.map(|s| s.into()), bare));
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let name = format!("{NAME}{:016x}-{}{}", crate::image::ID, target.name, if bare { BARE } else { "" });

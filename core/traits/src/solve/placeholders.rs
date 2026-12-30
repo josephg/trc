@@ -193,7 +193,7 @@ impl<I: Items> Asker<'_, I> {
         let concerns = if self.relates_lifetimes() {
             Flags::LIFETIME
         } else {
-            Flags::LIFETIME_VAR.or(Flags::NAMED)
+            Flags::TOLD_LIFETIME
         };
         if self.is_replaying() || !self.terms.has(term, concerns) {
             return term;
