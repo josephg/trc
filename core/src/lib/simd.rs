@@ -4,7 +4,7 @@
 mod simd_ {
     #![allow(warnings)]
     use super::intrinsics_::{
-        ceilf64, cos, exp, exp2, floorf64, fmaf32, fmaf64, log, log10, log2, round_ties_even_f64, roundf64, sin,
+        ceilf64, cos, exp, exp2, floorf64, fmaf64, log, log10, log2, odd_sum, round_ties_even_f64, roundf64, sin,
         sqrtf64, stop, truncf64,
     };
     use crate::{
@@ -93,6 +93,14 @@ mod simd_ {
             v
         }
     }
+    /// `x * y + z`, rounded once, for lanes of this kind.
+    const fn fused(k: u32, x: f64, y: f64, z: f64) -> f64 {
+        if k == 11 {
+            fmaf64(x, y, z)
+        } else {
+            odd_sum(x * y, z)
+        }
+    }
     /// In the lanes of this integer that may be too large.
     const fn clamp(k: u32, v: i128) -> i128 {
         if v < low(k) {
@@ -177,12 +185,8 @@ mod simd_ {
         simd_round_ties_even(x) k stop(), round_ties_even_f64(x);
         simd_trunc(x) k stop(), truncf64(x);
         simd_fsqrt(x) k stop(), sqrtf64(x);
-        simd_fma(x y z) k stop(), if k == 10 { fmaf32(x as f32, y as f32, z as f32) as f64 } else { fmaf64(x, y, z) };
-        simd_relaxed_fma(x y z) k stop(), if k == 10 {
-            fmaf32(x as f32, y as f32, z as f32) as f64
-        } else {
-            fmaf64(x, y, z)
-        };
+        simd_fma(x y z) k stop(), fused(k, x, y, z);
+        simd_relaxed_fma(x y z) k stop(), fused(k, x, y, z);
     }
     macro_rules! libm {
         ($($n:ident $f:ident)*) => {

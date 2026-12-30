@@ -50,9 +50,9 @@ def bits(type):
     """The size of a vector, or None for a number."""
     if m := re.fullmatch(r"[iuf](\d+)x(\d+)", type):
         return int(m[1]) * int(m[2])
-    if m := re.fullmatch(r"__m(128|256|512)[id]?", type):
+    if m := re.fullmatch(r"__m(128|256|512)(?:[idh]|bh)?", type):
         return int(m[1])
-    return {"f32": 128, "f64": 128}.get(type)
+    return {"f16": 128, "f32": 128, "f64": 128}.get(type)
 
 
 def register(size, n):
@@ -85,7 +85,7 @@ class Operands:
             elif name in ("rounding", "sae", "scale"):
                 self.control = name
                 self.kinds.append(None)
-            elif name in ("imm8", "op", "mantissas"):
+            elif name in ("imm5", "imm8", "op", "mantissas"):
                 self.immediate = "II"
                 self.kinds.append("i")
             else:
@@ -144,9 +144,9 @@ def fill_in(op, order, o, control):
 # order of its operands, see `fill_in`.
 INSTRUCTIONS = [
     # Two vectors, one result.
-    (r"(add|sub|mul|div)\.(ps|pd)", r"v\1\2", "r a b"),
-    (r"(min|max)\.(ps|pd)", r"v\1\2", "r a b"),
-    (r"sqrt\.(ps|pd)", r"vsqrt\1", "r a"),
+    (r"(add|sub|mul|div)\.(ps|pd|ph)", r"v\1\2", "r a b"),
+    (r"(min|max)\.(ps|pd|ph)", r"v\1\2", "r a b"),
+    (r"sqrt\.(ps|pd|ph)", r"vsqrt\1", "r a"),
     (r"(packssdw|packsswb|packusdw|packuswb)", r"v\1", "r a b"),
     (r"(pavg|pmulh|pmulhu|psll|psra|psrl)\.([bwdq])", r"v\1\2", "r a b"),
     (r"(psllv|psrav|psrlv)\.([wdq])", r"v\1\2", "r a b"),
@@ -173,14 +173,15 @@ INSTRUCTIONS = [
     (r"(vpdpbusds?|vpdpwssds?)", r"\1", "a= b c"),
     (r"vpmadd52([hl])\.uq", r"vpmadd52\1uq", "a= b c"),
     (r"pternlog\.([dq])", r"vpternlog\1", "a= b c i"),
-    (r"(vfmadd|vfmaddsub)\.(ps|pd)", r"\g<1>213\2", "a= b c"),
+    (r"(vfmadd|vfmaddsub)\.(ps|pd|ph)", r"\g<1>213\2", "a= b c"),
+    (r"vfmadd\.f16", "vfmadd213sh", "a= b c"),
     (r"vfmadd\.f32", "vfmadd213ss", "a= b c"),
     (r"vfmadd\.f64", "vfmadd213sd", "a= b c"),
     # Masks as the result.
-    (r"fpclass\.(ps|pd)", r"vfpclass\1", "r a i"),
-    (r"mask\.fpclass\.(ss|sd)", r"vfpclass\1", "r* a i"),
-    (r"mask\.cmp\.(ps|pd|ss|sd)", r"vcmp\1", "r* a b i"),
-    (r"vcomi\.(ss|sd)", r"vcmp\1", "r a b i"),
+    (r"fpclass\.(ps|pd|ph)", r"vfpclass\1", "r a i"),
+    (r"mask\.fpclass\.(ss|sd|sh)", r"vfpclass\1", "r* a i"),
+    (r"mask\.cmp\.(ps|pd|ph|ss|sd|sh)", r"vcmp\1", "r* a b i"),
+    (r"vcomi\.(ss|sd|sh)", r"vcmp\1", "r a b i"),
     (r"vpshufbitqmb", "vpshufbitqmb", "r a b"),
     # Lanes brought together, or apart.
     (r"mask\.(compress|expand)\.(ps|pd)", r"v\1\2", "b* a"),
@@ -197,34 +198,51 @@ INSTRUCTIONS = [
     (r"mask\.vcvtph2ps", "vcvtph2ps", "b* a"),
     (r"mask\.vcvtps2ph", "vcvtps2ph", "b* a i"),
     (r"(rcp14|rsqrt14)\.(ps|pd)", r"v\1\2", "b* a"),
-    (r"mask\.getexp\.(ps|pd)", r"vgetexp\1", "b* a"),
-    (r"mask\.(getmant|reduce|rndscale)\.(ps|pd)", r"v\1\2", "b* a i"),
+    (r"mask\.getexp\.(ps|pd|ph)", r"vgetexp\1", "b* a"),
+    (r"mask\.(getmant|reduce|rndscale)\.(ps|pd|ph)", r"v\1\2", "b* a i"),
     # Two vectors and what the mask leaves.
-    (r"mask\.scalef\.(ps|pd|ss|sd)", r"vscalef\1", "c* a b"),
+    (r"mask\.scalef\.(ps|pd|ph|ss|sd|sh)", r"vscalef\1", "c* a b"),
     (r"mask\.range\.(ps|pd|ss|sd)", r"vrange\1", "c* a b i"),
-    (r"mask\.(add|sub|mul|div)\.(ss|sd)\.round", r"v\1\2", "c* a b"),
-    (r"mask\.(min|max)\.(ss|sd)\.round", r"v\1\2", "c* a b"),
-    (r"mask\.sqrt\.(ss|sd)", r"vsqrt\1", "c* a b"),
+    (r"mask\.(add|sub|mul|div)\.(ss|sd|sh)\.round", r"v\1\2", "c* a b"),
+    (r"mask\.(min|max)\.(ss|sd|sh)\.round", r"v\1\2", "c* a b"),
+    (r"mask\.sqrt\.(ss|sd|sh)", r"vsqrt\1", "c* a b"),
     (r"mask\.cvtsd2ss\.round", "vcvtsd2ss", "c* a b"),
     (r"mask\.cvtss2sd\.round", "vcvtss2sd", "c* a b"),
-    (r"mask\.getexp\.(ss|sd)", r"vgetexp\1", "c* a b"),
-    (r"mask\.(getmant|reduce|rndscale)\.(ss|sd)", r"v\1\2", "c* a b i"),
+    (r"mask\.getexp\.(ss|sd|sh)", r"vgetexp\1", "c* a b"),
+    (r"mask\.(getmant|reduce|rndscale)\.(ss|sd|sh)", r"v\1\2", "c* a b i"),
     (r"(rcp14|rsqrt14)\.(ss|sd)", r"v\1\2", "c* a b"),
     (r"mask\.fixupimm\.(ps|pd|ss|sd)", r"vfixupimm\1", "a* b c i"),
     (r"maskz\.fixupimm\.(ps|pd|ss|sd)", r"vfixupimm\1", "a*z b c i"),
+    # Only of f16.
+    (r"mask\.(rcp|rsqrt)\.ph", r"v\1ph", "b* a"),
+    (r"mask\.(rcp|rsqrt)\.sh", r"v\1sh", "c* a b"),
+    (r"mask\.(vcvt(?:t?ph2(?:u?dq|u?qq|u?w|pd|psx)|(?:u?dq|u?qq|pd)2ph|ps2phx))", r"\1", "b* a"),
+    (r"mask\.(vcvt(?:s[sd]2sh|sh2s[sd]))\.round", r"\1", "c* a b"),
+    # Of two lanes each is one number.
+    (r"mask\.(vfc?(?:mul|madd))\.(cph|csh)", r"\1\2", "c* a b"),
+    (r"maskz\.(vfc?madd)\.(cph|csh)", r"\1\2", "c*z a b"),
+    # bf16
+    (r"cvtne2ps2bf16", "vcvtne2ps2bf16", "r a b"),
+    (r"cvtneps2bf16", "vcvtneps2bf16", "r a"),
+    (r"mask\.cvtneps2bf16", "vcvtneps2bf16", "b* a"),
+    (r"dpbf16ps", "vdpbf16ps", "a= b c"),
 ]
+
+
+INTEGER = {"16": "w", "32": "dq", "64": "qq"}
+FLOAT = {"16": "ph", "32": "ps", "64": "pd"}
 
 
 def conversions(name, o, control):
     """Between a number in a register and the first lane."""
-    if m := re.fullmatch(r"v?cvt(t?)(s[sd])2(u?)si(32|64|)", name):
+    if m := re.fullmatch(r"v?cvt(t?)(s[sdh])2(u?)si(32|64|)", name):
         op = f"vcvt{m[1]}{m[2]}2{m[3]}si"
         return f"{op} {'rax' if m[4] == '64' else 'eax'}, xmm0{', ' + control if control else ''}"
-    if m := re.fullmatch(r"cvt(u?)si(64|)2(s[sd])(32|64|)", name):
+    if m := re.fullmatch(r"v?cvt(u?)si(64|)2(s[sdh])(32|64|)", name):
         number = o.x[0]
         return f"vcvt{m[1]}si2{m[3]} xmm0, xmm0, {control + ', ' if control else ''}{number}"
     if m := re.fullmatch(r"([us])itofp\.round\.v\d+f(\d+)\.v\d+i(\d+)", name):
-        op = f"vcvt{'u' if m[1] == 'u' else ''}{'dq' if m[3] == '32' else 'qq'}2{'ps' if m[2] == '32' else 'pd'}"
+        op = f"vcvt{'u' if m[1] == 'u' else ''}{INTEGER[m[3]]}2{FLOAT[m[2]]}"
         return f"{op} {register(o.result, 0)}, {o.v[0]}{', ' + control if control else ''}"
     return None
 
@@ -251,7 +269,7 @@ def gathers(name, params, o, scale):
 def instructions(name, params, result, control_value):
     """What `name` is, for one value of the constant that says how to round, or None."""
     o = Operands(name, params, result)
-    short = name.removeprefix("x86.avx512.")
+    short = re.sub(r"^x86\.avx512(fp16|bf16|)\.", "", name)
     if asm := gathers(short, params, o, control_value):
         return asm
     if m := re.fullmatch(r"vp2intersect\.([dq])\.\d+", short):
@@ -279,8 +297,8 @@ FLOATS = [("f", 32), ("f", 64)]
 LETTER = {8: "b", 16: "w", 32: "d", 64: "q"}
 PACKED = {32: "ps", 64: "pd"}
 SIGNED = {"i": "s", "u": "u"}
-# Those that a `simd_*` needs, as in `sse::enough`: AVX512F, with AVX512BW.
-F, BW = 7, 8
+# Those that a `simd_*` needs, as in `sse::enough`: AVX512F, with AVX512BW, with AVX512FP16.
+F, BW, FP16 = 7, 8, 9
 
 
 def of_64_bytes():
@@ -363,6 +381,29 @@ def of_64_bytes():
         yield from casts(name)
 
 
+def of_f16():
+    """The same for vectors of `f16`, of any length."""
+    for bytes in (8, 16, 32, 64):
+        t, r = f".v{bytes // 2}h16", {32: "ymm", 64: "zmm"}.get(bytes, "xmm")
+        as_lanes = f"vpmovm2w {r}0, k1"
+        for op in ("add", "sub", "mul", "div"):
+            yield f"simd_{op}", "vv>v", t, FP16, f"v{op}ph {r}0, {r}0, {r}1"
+        for op, number in dict(eq=0, lt=1, le=2, ne=4, ge=13, gt=14).items():
+            yield f"simd_{op}", "vv>v", t, FP16, f"vcmpph k1, {r}0, {r}1, {number}; {as_lanes}"
+        ones = f"vpternlogd {r}1, {r}1, {r}1, 0xff"
+        yield "simd_neg", "v>v", t, FP16, f"{ones}; vpsllw {r}1, {r}1, 15; vpxord {r}0, {r}0, {r}1"
+        yield "simd_fabs", "v>v", t, FP16, f"{ones}; vpsrlw {r}1, {r}1, 1; vpandd {r}0, {r}0, {r}1"
+        yield "simd_fsqrt", "v>v", t, FP16, f"vsqrtph {r}0, {r}0"
+        for op, number in dict(floor=9, ceil=10, trunc=11, round_ties_even=8).items():
+            yield f"simd_{op}", "v>v", t, FP16, f"vrndscaleph {r}0, {r}0, {number}"
+        for op in ("fma", "relaxed_fma"):
+            yield f"simd_{op}", "vvv>v", t, FP16, f"vfmadd213ph {r}0, {r}1, {r}2"
+        yield "simd_splat", "v>v", t, FP16, f"vpbroadcastw {r}0, xmm0"
+        yield "simd_select", "vvv>v", t, FP16, f"vpternlogd {r}0, {r}1, {r}2, 0xca"
+        move, number = ("q", "rax") if bytes == 128 else ("d", "eax")
+        yield "simd_select_bitmask", "xvv>v", t, FP16, f"kmov{move} k1, {number}; vpblendmw {r}0 {{k1}}, {r}1, {r}0"
+
+
 def casts(name):
     """The types are those of the result and of the operand; the longer of the two has 64 bytes."""
     register = {64: "zmm0", 32: "ymm0", 16: "xmm0", 8: "xmm0"}
@@ -386,6 +427,19 @@ def casts(name):
     yield name, "v>v", ".v8f64.v8f32", F, "vcvtps2pd zmm0, ymm0"
     yield name, "v>v", ".v8f32.v8f64", F, "vcvtpd2ps ymm0, zmm0"
     # `simd_as` says what comes of numbers that do not fit, these do not.
+    for lanes in (4, 8, 16, 32):
+        short, long, longest = (register.get(lanes * bytes, "") for bytes in (2, 4, 8))
+        h = f".v{lanes}h16"
+        yield name, "v>v", f"{h}.v{lanes}i16", FP16, f"vcvtw2ph {short}, {short}"
+        yield name, "v>v", f"{h}.v{lanes}u16", FP16, f"vcvtuw2ph {short}, {short}"
+        if long:
+            yield name, "v>v", f"{h}.v{lanes}f32", FP16, f"vcvtps2phx {short}, {long}"
+            yield name, "v>v", f".v{lanes}f32{h}", FP16, f"vcvtph2psx {long}, {short}"
+            yield name, "v>v", f"{h}.v{lanes}i32", FP16, f"vcvtdq2ph {short}, {long}"
+            yield name, "v>v", f"{h}.v{lanes}u32", FP16, f"vcvtudq2ph {short}, {long}"
+        if longest:
+            yield name, "v>v", f"{h}.v{lanes}f64", FP16, f"vcvtpd2ph {short}, {longest}"
+            yield name, "v>v", f".v{lanes}f64{h}", FP16, f"vcvtph2pd {longest}, {short}"
     if name == "simd_cast":
         yield name, "v>v", ".v16i32.v16f32", F, "vcvttps2dq zmm0, zmm0"
         yield name, "v>v", ".v16u32.v16f32", F, "vcvttps2udq zmm0, zmm0"
@@ -400,7 +454,7 @@ def assemble(texts, number):
             f.write(".intel_syntax noprefix\n")
             for i, text in enumerate(texts):
                 f.write(f".globl m{i}\nm{i}:\n" + text.replace("; ", "\n").replace("II", str(number)) + "\n")
-        command = ["clang", "-c", "-target", "x86_64-unknown-linux-gnu", "-march=sapphirerapids", "-mavx512vp2intersect", f"{directory}/a.s", "-o", f"{directory}/a.o"]
+        command = ["clang", "-c", "-target", "x86_64-unknown-linux-gnu", "-march=sapphirerapids", "-mavx512vp2intersect", "-mavx512fp16", "-mavx512bf16", f"{directory}/a.s", "-o", f"{directory}/a.o"]
         done = subprocess.run(command, capture_output=True, text=True)
         if done.returncode:
             sys.exit(done.stderr[:6000])
@@ -414,7 +468,7 @@ def assemble(texts, number):
 
 def rounds(name):
     """The texts for the constant of `name`: does it round at all, or is there only the choice to have exceptions?"""
-    exact = r"cvtt|cvtph2ps|cvtps2pd|cvtss2sd|\.(min|max|getexp|getmant|reduce|rndscale|range|fixupimm|cmp|vcomi)\."
+    exact = r"cvtt|cvtph2p[sd]|cvtps2pd|cvtss2sd|cvtsh2s[sd]|\.(min|max|getexp|getmant|reduce|rndscale|range|fixupimm|cmp|vcomi)\."
     return NO_EXCEPTIONS if re.search(exact, name) else ROUNDING
 
 
@@ -425,7 +479,7 @@ def choices(name, o):
     if o.control == "scale":
         return SCALES
     # Of the shorter vectors none can say how to round.
-    short_vectors = re.search(r"\.(128|256)$|round\.v[24]f\d+\.v[24]i", name)
+    short_vectors = re.search(r"\.(128|256)$", name) or "itofp.round" in name and max(o.sizes) < 512
     if short_vectors:
         return "4"
     return rounds(name)
@@ -434,9 +488,6 @@ def choices(name, o):
 def main():
     lines, missing = [], []
     for name, (params, result) in sorted(declarations().items()):
-        # f16 is not yet there in vectors.
-        if "fp16" in name or "bf16" in name or "f16" in name:
-            continue
         o = Operands(name, params, result)
         made = [(c, instructions(name, params, result, c)) for c in choices(name, o)]
         if made[0][1] is None:
@@ -447,7 +498,7 @@ def main():
             lines.append((name, f"{kinds}>{o.gives}", ".", "0y" if o.wide() else "0", asm))
     if missing:
         print("not made: " + " ".join(missing), file=sys.stderr)
-    lines += [(name, kinds, types, f"{level}y", asm) for name, kinds, types, level, asm in of_64_bytes()]
+    lines += [(name, kinds, types, f"{level}y", asm) for name, kinds, types, level, asm in [*of_64_bytes(), *of_f16()]]
     texts = [l[-1] for l in lines]
     # Once with one number and once with another, to see where it goes.
     print("made by tools/simdtab_avx512.py; do not edit")

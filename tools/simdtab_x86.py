@@ -215,6 +215,9 @@ llvm('vsha512msg1', 'vv>v', '!vsha512msg1 ymm0, xmm1', 2); llvm('vsha512msg2', '
 llvm('vsm3msg1 vsm3msg2', 'vvv>v', lambda n: f'!{n} xmm0, xmm1, xmm2'); llvm('vsm3rnds2', 'vvvi>v', '!vsm3rnds2 xmm0, xmm1, xmm2, II')
 for n in ('vsm4key4', 'vsm4rnds4'): llvm(n + '128', 'vv>v', f'!{n} xmm0, xmm0, xmm1'); llvm(n + '256', 'vv>v', f'!{n} ymm0, ymm0, ymm1', 2)
 for n in 'bssd bssds bsud bsuds buud buuds wsud wsuds wusd wusds wuud wuuds'.split(): llvm(f'avx2.vpdp{n}.128', 'vvv>v', f'!vpdp{n} xmm0, xmm1, xmm2'); llvm(f'avx2.vpdp{n}.256', 'vvv>v', f'!vpdp{n} ymm0, ymm1, ymm2', 2)
+# Those that AVX-512 brought, for processors that have them without it: `vex` stands for `avx512` in the name.
+for n, o in {'vpdpbusd': 'vpdpbusd', 'vpdpbusds': 'vpdpbusds', 'vpdpwssd': 'vpdpwssd', 'vpdpwssds': 'vpdpwssds', 'vpmadd52l.uq': 'vpmadd52luq', 'vpmadd52h.uq': 'vpmadd52huq'}.items():
+    llvm(f'vex.{n}.128', 'vvv>v', f'!{{vex}} {o} xmm0, xmm1, xmm2'); llvm(f'vex.{n}.256', 'vvv>v', f'!{{vex}} {o} ymm0, ymm1, ymm2', 2)
 llvm('sse4a.extrq sse4a.insertq', 'vv>v', lambda n: f'!{op(n)} xmm0, xmm1'); llvm('sse4a.extrqi', 'vii>v', '!extrq xmm0, II, JJ'); llvm('sse4a.insertqi', 'vvii>v', '!insertq xmm0, xmm1, II, JJ')
 llvm('tbm.bextri.u32', 'xi>x', '!bextr eax, eax, LONG'); llvm('tbm.bextri.u64', 'xi>x', '!bextr rax, rax, LONG')
 llvm('loadiwkey', 'vvvx>-', '!loadiwkey xmm1, xmm2')
@@ -223,6 +226,8 @@ llvm('encodekey128', 'xv>k', '!encodekey128 eax, eax; !movaps xmm3, xmm4'); llvm
 for n in ('aesenc128kl', 'aesdec128kl', 'aesenc256kl', 'aesdec256kl'):
     llvm(n, 'vx>k', f'!{n} xmm0, [rax]; !sete al' + END); llvm(n.replace('c1', 'cwide1').replace('c2', 'cwide2'), 'xvvvvvvvv>k', f'!{n.replace("c1", "cwide1").replace("c2", "cwide2")} [rax]; !sete al' + END)
 llvm('movrsqi', 'x>x', '!movrs al, byte ptr [rax]'); llvm('movrshi', 'x>x', '!movrs ax, word ptr [rax]'); llvm('movrssi', 'x>x', '!movrs eax, dword ptr [rax]'); llvm('movrsdi', 'x>x', '!movrs rax, qword ptr [rax]'); llvm('prefetchrs', 'x>-', '!prefetchrst2 [rax]')
+for n in ('vbcstnebf162ps', 'vbcstnesh2ps', 'vcvtneebf162ps', 'vcvtneeph2ps', 'vcvtneobf162ps', 'vcvtneoph2ps'): llvm(n + '128', 'x>v', f'!{n} xmm0, [rax]'); llvm(n + '256', 'x>v', f'!{n} ymm0, [rax]', 2)
+llvm('vcvtneps2bf16128', 'v>v', '!{vex} vcvtneps2bf16 xmm0, xmm0'); llvm('vcvtneps2bf16256', 'v>v', '!{vex} vcvtneps2bf16 xmm0, ymm0', 2)
 # Tiles: which ones is in the instruction.
 llvm('tileloadd64 tileloaddt164 tileloaddrs64 tileloaddrst164', 'ixx>-', lambda n: f'!{n[:-2]} tmmT0, [rax + r11*1]'); llvm('tilestored64', 'ixx>-', '!tilestored [rax + r11*1], tmmT0'); llvm('ldtilecfg sttilecfg', 'x>-', lambda n: f'!{n} [rax]'); llvm('tilerelease', '>-', '!tilerelease'); llvm('tilezero', 'i>-', '!tilezero tmmT0')
 llvm('tdpbf16ps tdpbuud tdpbusd tdpbsud tdpbssd tdpfp16ps tcmmimfp16ps tcmmrlfp16ps tdpbf8ps tdpbhf8ps tdphbf8ps tdphf8ps', 'iii>-', lambda n: f'!{n} tmmT0, tmmT1, tmmT2')
@@ -238,7 +243,7 @@ def build(other=None):
         return a
     with tempfile.TemporaryDirectory() as d:
         open(f'{d}/a.s', 'w').write('.intel_syntax noprefix\n' + ''.join(f'.globl m{i}\nm{i}:\n' + fill(a.replace('; ', '\n')) + '\n' for i, (_, _, a) in enumerate(flat)))
-        r = subprocess.run(['clang', '-c', '-target', 'x86_64-unknown-linux-gnu', '-march=sapphirerapids', '-mfma', '-mxsaves', '-mxsavec', '-mrtm', '-mrdseed', '-msse4a', '-mtbm', '-mkl', '-mwidekl', '-msha512', '-msm3', '-msm4', '-mavxvnniint8', '-mavxvnniint16', '-mmovrs', '-mamx-tile', '-mamx-int8', '-mamx-bf16', '-mamx-fp16', '-mamx-complex', '-mamx-fp8', '-mamx-movrs', '-mamx-avx512', f'{d}/a.s', '-o', f'{d}/a.o'], capture_output=True, text=True)
+        r = subprocess.run(['clang', '-c', '-target', 'x86_64-unknown-linux-gnu', '-march=sapphirerapids', '-mfma', '-mxsaves', '-mxsavec', '-mrtm', '-mrdseed', '-msse4a', '-mtbm', '-mkl', '-mwidekl', '-msha512', '-msm3', '-msm4', '-mavxvnniint8', '-mavxvnniint16', '-mmovrs', '-mavxvnni', '-mavxifma', '-mavxneconvert', '-mamx-tile', '-mamx-int8', '-mamx-bf16', '-mamx-fp16', '-mamx-complex', '-mamx-fp8', '-mamx-movrs', '-mamx-avx512', f'{d}/a.s', '-o', f'{d}/a.o'], capture_output=True, text=True)
         if r.returncode: raise SystemExit(r.stderr[:4000])
         h = subprocess.check_output(['objdump', '-s', '-j', '.text', f'{d}/a.o'], text=True); t = subprocess.check_output(['objdump', '-t', f'{d}/a.o'], text=True)
     b = ''.join(re.match(r' [0-9a-f]+ ((?:[0-9a-f]+ ){1,4})', l)[1].replace(' ', '') for l in h.splitlines() if re.match(r' [0-9a-f]+ [0-9a-f]', l))

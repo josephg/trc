@@ -1342,19 +1342,22 @@ pub mod intrinsics_ {
     powi! { powif32 f32 }
     powi! { powif64 f64 }
     pub const fn fmaf32(a: f32, b: f32, c: f32) -> f32 {
-        // The product is exact as `f64`; the sum gets an odd last bit if it is not, so that rounding it again is right.
-        let (p, z) = (a as f64 * b as f64, c as f64);
+        // The product is exact as `f64`.
+        odd_sum(a as f64 * b as f64, c as f64) as f32
+    }
+    /// The sum, with an odd last bit if it is not exact, so that rounding it again to fewer digits is right.
+    pub const fn odd_sum(p: f64, z: f64) -> f64 {
         let s = p + z;
         let b = s.to_bits();
         if b >> 52 & 2047 == 2047 {
-            return s as f32;
+            return s;
         }
         let v = s - p;
         let e = (p - (s - v)) + (z - v);
         if e != 0.0 && b & 1 == 0 {
-            f64::from_bits(if (e > 0.0) == (s > 0.0) { b + 1 } else { b - 1 }) as f32
+            f64::from_bits(if (e > 0.0) == (s > 0.0) { b + 1 } else { b - 1 })
         } else {
-            s as f32
+            s
         }
     }
     /// The digits of a number that is not 0, as 53 bits, and what the last one counts.

@@ -525,7 +525,7 @@ impl Fx<'_> {
         })
     }
     /// The vector instructions of x86-64 that this fn may use: 0 SSE2, 1 SSSE3, 2 SSE4.1, 3 SSE4.2, 4 AVX, 5 AVX2, 6
-    /// AVX512F, 7 AVX512BW, and 8 more with FMA.
+    /// AVX512F, 7 AVX512BW, 8 more with FMA and 16 more with AVX512FP16.
     pub(super) fn level(&self) -> u32 {
         if self.g.target.arch == crate::target::Arch::X64 {
             self.g.level(self.cur) << LEVEL

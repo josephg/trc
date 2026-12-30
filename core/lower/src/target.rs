@@ -190,10 +190,8 @@ pub struct Callee {
     pub takes_result: bool,
     /// It is a C fn.
     pub foreign: Option<ForeignAbi>,
-    /// How it is called, if it is an instruction of the processor: what its first word in `Body::extra` says of that.
-    /// Else
-    /// 0.
-    pub how: u32,
+    /// The processor may have an instruction for it: see `Target::as_instruction`.
+    pub is_instruction: bool,
 }
 /// What a call has to know of a C fn or a pointer to one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -452,7 +450,10 @@ pub trait Target {
     /// The `asm!` that a type argument stands for, with the types of its values. `is_symbol`: which are addresses of
     /// fns and statics.
     fn assembly(&mut self, number: Ty, inputs: &[Ty], is_symbol: &[bool], outputs: &[Ty]) -> Asked<Assembly>;
-    /// The fn that is called for one, and how: see `Callee::how`.
+    /// What the first word in `Body::extra` says of a call that may become an instruction: also which features of the
+    /// processor the fn around it may use, so it is another one in each body.
+    fn as_instruction(&mut self) -> u32;
+    /// The fn that is called for one, and what `as_instruction` says of it.
     fn runs_assembly(&mut self) -> Asked<(u32, u32)>;
     fn has_checks(&mut self, which: Check) -> Setting;
     /// Which ordering a type argument stands for. `None`: it is none, or not known yet.

@@ -58,7 +58,8 @@ impl<T: Target> Pass<'_, T> {
                 if callee.is_clone {
                     return self.clone_of(ret);
                 }
-                let inst = self.emit(target, ret, CallAs { flag: callee.how, ..CallAs::PLAIN })?;
+                let flag = if callee.is_instruction { self.t.as_instruction() } else { 0 };
+                let inst = self.emit(target, ret, CallAs { flag, ..CallAs::PLAIN })?;
                 self.tell_call(inst, callee.told);
                 Ok(())
             }
