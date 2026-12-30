@@ -444,13 +444,6 @@ pub struct Facts {
 }
 const READ: u8 = 1;
 impl Facts {
-    /// Something needs the `unsafe` block around it. Is there one?
-    pub fn need(&self) -> bool {
-        if self.block != 0 {
-            self.blocks.borrow_mut().insert(self.block, true);
-        }
-        self.block != 0
-    }
     fn move_to(&mut self, all: &mut Facts) {
         for (q, x) in self.vars.drain() {
             *all.vars.entry(q).or_insert(0) |= x;

@@ -910,8 +910,6 @@ impl Holds {
     pub const CELL: Holds = Holds(1);
     /// Something that needs drop.
     pub const DROP: Holds = Holds(2);
-    /// What is not known yet may hold both.
-    pub const ANYTHING: Holds = Holds(3);
     pub fn bits(self) -> u8 {
         self.0
     }

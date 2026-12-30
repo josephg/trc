@@ -4,6 +4,4 @@
 //! there is no flag that was not there before. With many values due even writing these drops takes too long. A `return`
 //! or `?` jumps to a chain of drops then, which `far_ends` writes behind the body: from the last value to the first
 //! one, and each way out comes in where it belongs. If such a value was moved on some ways only, it gets a flag.
-use super::drops::{Own, Sch};
-use super::*;
 

@@ -602,11 +602,6 @@ impl<'g> Fx<'g> {
         let l = self.newlocal(ty, MEM);
         Dst { p: mk(ADDR, l), off: 0 }
     }
-    pub(super) fn temp(&mut self, e: E) -> E {
-        let d = self.memlocal(e.ty());
-        self.put(d, e);
-        E::new(e.ty(), L(d.p, 0))
-    }
 
     // ------------------------------------------------------------ operators
     /// Calls routine `r` of the runtime.

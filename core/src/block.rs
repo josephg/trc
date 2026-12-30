@@ -20,16 +20,4 @@ impl<'g> Fx<'g> {
         }
         q
     }
-    /// Is the static just read all that `&raw` takes the address of, also as a fragment? Then it is not used.
-    #[cold]
-    pub(super) fn raw_static(&self) -> bool {
-        let mut q = self.p;
-        while self.g.tok(q).kind() == k::NTC {
-            q += 1;
-        }
-        self.rawp < self.p
-            && !matches!(self.g.tok(q).kind(), k::DOT | k::LB)
-            && !(self.rawp..self.p)
-                .any(|q| !matches!(self.g.tok(q).kind(), k::IDENT | k::PATH | k::KW | k::NTO | k::NTC))
-    }
 }

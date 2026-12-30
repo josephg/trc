@@ -174,23 +174,4 @@ impl<'g> Fx<'g> {
     pub(super) fn of_lib(&self) -> bool {
         self.module < self.g.root.peek() || self.g.in_core(self.module) || crate::inside()
     }
-    #[cold]
-    pub(super) fn risky(&self, what: &str, tk: u32) {
-        if self.uns || self.lnt.as_ref().is_some_and(|l| l.need()) || tk >= self.risk.0.get() {
-            return;
-        }
-        if self.lnt.as_ref().is_some_and(|l| l.open) {
-            self.g.lint.note(
-                self.g,
-                tk,
-                crate::lint::l::unsafe_op_in_unsafe_fn,
-                format!("{what} is unsafe and requires unsafe block"),
-            );
-            return;
-        }
-        self.risk.0.set(tk);
-        self.risk
-            .1
-            .set(format!("{what} is unsafe and requires unsafe function or block"));
-    }
 }
