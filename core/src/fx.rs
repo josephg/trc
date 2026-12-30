@@ -64,8 +64,6 @@ mod cgen;
 pub mod cond;
 #[path = "denied.rs"]
 pub mod denied;
-#[path = "forall.rs"]
-mod forall;
 #[path = "gat.rs"]
 pub mod gat;
 #[path = "iconst.rs"]

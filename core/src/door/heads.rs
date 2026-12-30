@@ -16,6 +16,7 @@ enum Part {
     Above(TraitId, usize),
     OfItem(ATyId),
     Params(TraitId),
+    Fields(AdtId),
 }
 struct Entered;
 impl Drop for Entered {
@@ -52,6 +53,12 @@ impl Heads {
             of_items: Table::new(),
         }
     }
+}
+
+/// `None`: this thread is reading the fields of type `a` already, for a length in one of them.
+pub(super) fn while_reading_fields<T>(a: AdtId, read: impl FnOnce() -> T) -> Option<T> {
+    let _entered = enter(Part::Fields(a))?;
+    Some(read())
 }
 
 impl G {

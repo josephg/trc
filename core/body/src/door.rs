@@ -106,8 +106,13 @@ pub trait Door: Items {
         Items::trait_(self, id).is_some_and(|its_trait| its_trait.is_auto)
     }
     /// `FnOnce::Output`
-    fn output_of_fn(&self, of: TraitId) -> AssocId {
+    fn output_of_fn(&self, _of: TraitId) -> AssocId {
         Door::trait_(self, Door::lang(self).fn_once).assocs[0].1
+    }
+    /// The associated type `name` that a trait declares itself. Asks nothing of the traits above it.
+    fn own_assoc_named(&self, of: TraitId, name: Symbol) -> Option<AssocId> {
+        let assocs = &Door::trait_(self, of).assocs;
+        assocs.iter().find(|assoc| assoc.0 == name).map(|assoc| assoc.1)
     }
     /// The associated type `name` of a trait or of one above it: with the goal of the trait that has it, for the
     /// parameters of `of`.
@@ -514,6 +519,9 @@ impl<'w, W: Door> Noted<'w, W> {
             Defaults::Alias(id) => self.note(Question::Alias(id)),
         }
         self.door.generics_of(of)
+    }
+    pub fn own_assoc_named(&self, of: TraitId, name: Symbol) -> Option<AssocId> {
+        self.door.own_assoc_named(of, name)
     }
     pub fn output_of_fn(&self, of: TraitId) -> AssocId {
         self.door.output_of_fn(of)

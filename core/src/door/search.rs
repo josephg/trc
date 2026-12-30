@@ -1,0 +1,91 @@
+//! What code asks of traits, once types are known: which impl a type has a trait by, and what an associated type is. The
+//! answers are those of core/traits; `sels` and `found` keep them.
+use super::*;
+use crate::keys::ProofBits;
+use derust_traits::known::{Source, Verdict};
+use derust_traits::solve::Choice;
+
+
+impl G {
+    /// `about`: the types that the question names.
+    fn asker_of_code(&self, about: Ty) -> Asker<'_, G> {
+        // Where opaque types are hidden, nobody looks through those that are named.
+        let mode = if shown() || !self.names_opaque_type(about) {
+            Mode::Code
+        } else {
+            Mode::Check
+        };
+        let mut asker = Asker::new(self, Rules::Old, mode);
+        asker.settings.erased_is_any = true;
+        asker
+    }
+    fn goal_of(&self, tr: TraitId, args: Ty) -> Term {
+        let of = Kind::Trait(ids::TraitId(tr.bits()));
+        self.answers().terms.make(of, &self.trait_args(tr, &args))
+    }
+    /// By what the type has the trait, if it does.
+    pub fn proof_of(&self, tr: TraitId, args: Ty) -> Sel {
+        let mut asker = self.asker_of_code(args);
+        let done = asker.try_all(vec![Pending::new(self.goal_of(tr, args), Envs::EMPTY)]);
+        let none = Sel { tr, args, im: ProofBits::NONE, iargs: t::UNIT };
+        match done.verdict {
+            Verdict::Yes => {}
+            Verdict::TooDeep => self.too_deep(tr, args),
+            Verdict::No | Verdict::Maybe => return none,
+        }
+        let itself = Sel { im: ProofBits::ITSELF, ..none };
+        let Choice::Is(Source::Impl(id)) = done.choice else { return itself };
+        match numbers::impl_row(id) {
+            ImplRow::OfTrait(im) if !self.is_auto(tr) => {
+                let of_impl = self.args_of_impl(im, args, true).expect("the solver has chosen it");
+                Sel { im: ProofBits::by(im), iargs: self.intern_tuple(&of_impl), ..none }
+            }
+            _ => itself,
+        }
+    }
+    /// The arguments with which impl `im` is one for `args`; `NONE` for each that the header does not tell. With
+    /// `bounds` these have to hold, and tell the others.
+    pub fn args_of_impl(&self, im: TImplId, args: Ty, bounds: bool) -> Option<Vec<Ty>> {
+        let row = si::Items::impl_(self, ids::ImplId(im.bits()));
+        let mut asker = self.asker_of_code(args);
+        let own = asker.fresh(&row.params);
+        let head = asker.instantiate(row.head, &own);
+        let mut goals = vec![];
+        let head = asker.normalize(head, &Pending::new(head, Envs::EMPTY), &mut goals);
+        let wanted = self.trait_args(self.timpls[im].tr, &args);
+        let head = asker.terms.children(head).to_vec();
+        if head.len() != wanted.len() || !head.iter().zip(&wanted).all(|(own, wanted)| asker.unify(*own, *wanted)) {
+            return None;
+        }
+        if bounds {
+            goals.extend(row.clauses.iter().map(|clause| Pending::new(asker.instantiate(*clause, &own), Envs::EMPTY)));
+            if asker.try_all(goals).verdict != Verdict::Yes {
+                return None;
+            }
+        }
+        let mut types = types::Types::new(self, &[]);
+        let own = own.iter().zip(&row.params).filter(|(_, kind)| **kind != ParamKind::Lifetime);
+        let of = own.map(|(own, _)| types.of(asker.resolve(*own), &mut |ty| ty).unwrap_or(Ty::NONE));
+        Some(of.collect())
+    }
+    /// What associated type `p` is. `None`: nothing gives it.
+    pub fn given_type(&self, p: Ty) -> Option<Ty> {
+        let mut asker = self.asker_of_code(p);
+        let term = self.term(p);
+        let mut open = vec![];
+        let is = asker.normalize(term, &Pending::new(term, Envs::EMPTY), &mut open);
+        if !open.is_empty() && asker.try_all(open).verdict != Verdict::Yes {
+            return None;
+        }
+        let is = asker.resolve(is);
+        let ty = types::Types::new(self, &[]).of(is, &mut |ty| ty).ok()?;
+        (ty != p).then_some(ty)
+    }
+    /// Does `args: tr` follow from the bounds `env` on the parameters in it? For messages.
+    pub fn follows(&self, tr: Asks, args: Ty, env: &[Bound]) -> bool {
+        match tr.as_trait() {
+            Some(of) if !env.is_empty() || self.hasp(args) => !self.is_refused(&self.within_bounds(env), of, args),
+            _ => self.holds(tr, args, 0),
+        }
+    }
+}

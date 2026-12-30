@@ -523,7 +523,6 @@ pub fn plain_heads(g: &G, impls: &[Impl]) {
         .map(|im| (im, g.timpls[im.id].args))
         .filter(|x| g.hasj(x.1))
         .collect();
-    let asked = g.sels.len();
     // Until that is known nobody finds such an impl.
     for (im, args) in &todo {
         let x = g.timpls.at(im.id);
@@ -549,7 +548,6 @@ pub fn plain_heads(g: &G, impls: &[Impl]) {
         if todo.len() == n {
             std::panic::resume_unwind(Box::new(bad.unwrap()));
         }
-        g.select_again(asked);
     }
 }
 

@@ -152,7 +152,10 @@ impl<I: Items> Asker<'_, I> {
         if self.is_replaying() || relations.len() == from {
             return false;
         }
-        let equal = || relations.iter().filter(|r| r.kind == RelationKind::Equal);
+        let is_told = |r: &&Relation| {
+            !self.settings.erased_is_any || !r.sides.iter().any(|side| self.terms.kind(*side) == Kind::Erased)
+        };
+        let equal = || relations.iter().filter(|r| r.kind == RelationKind::Equal).filter(is_told);
         let mut groups = Groups::default();
         for relation in equal() {
             let [a, b] = relation.sides.map(|side| groups.root(side));
@@ -234,6 +237,9 @@ impl<I: Items> Asker<'_, I> {
         self.with_lifetime_variables_at(term, self.for_lifetimes.placeholders)
     }
     pub(super) fn with_lifetime_variables_at(&mut self, term: Term, level: u32) -> Term {
+        if self.settings.erased_is_any {
+            return term;
+        }
         let levels = &mut self.for_lifetimes.levels;
         self.terms.map_each(term, &mut |terms, t| {
             if !terms.has(t, Flags::LIFETIME) {

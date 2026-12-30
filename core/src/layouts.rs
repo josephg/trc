@@ -655,17 +655,6 @@ impl G {
     pub fn tail_unknown(&self, t: Ty) -> bool {
         self.tails[t].load(Relaxed) == 0
     }
-    /// Does the struct `t` end in itself?
-    #[cold]
-    pub fn endless_tail(&self, mut t: Ty) -> bool {
-        for _ in 0..200 {
-            t = self.tail_type(t);
-            if t == t::UNIT || mods(t) != 0 || t.is_prim() {
-                return false;
-            }
-        }
-        true
-    }
     /// `t`, or what is behind it if it is an opaque type that may have no size: code is made for that.
     #[inline]
     fn unveiled(&self, mut t: Ty) -> Ty {

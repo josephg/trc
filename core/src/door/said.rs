@@ -35,8 +35,16 @@ impl G {
         self.answers().said.heads_of_types.get(a.bits(), read)
     }
     pub(super) fn header_of_type(&self, a: AdtId) -> &(Header, Vec<Term>) {
-        let read = || read_or_fail(Reader::new(self).of_type(a));
-        self.answers().said.types.get(a.bits(), read)
+        self.fields_of_type(a).expect("only a body that computes a length in this type asks while it is read")
+    }
+    /// The same. `None`: this thread is reading the fields already, for a length in one of them whose body names the
+    /// very type.
+    pub(super) fn fields_of_type(&self, a: AdtId) -> Option<&(Header, Vec<Term>)> {
+        let table = &self.answers().said.types;
+        table.there(a.bits()).or_else(|| {
+            let read = || read_or_fail(Reader::new(self).of_type(a));
+            heads::while_reading_fields(a, || table.get(a.bits(), read))
+        })
     }
     /// One that has a text.
     pub(super) fn signature_of_fn(&self, f: FnId) -> &Signature {
@@ -112,6 +120,28 @@ impl G {
             Kind::Named(n) if to.get(n as usize) != Some(&ParamKind::Lifetime) => Some(self.answers().terms.erased()),
             _ => None,
         })
+    }
+    /// The parameters of fn `f`, which has a text, and its result behind them, for its parameters as `kinds` has them.
+    /// The lifetimes that a call chooses are erased.
+    pub(super) fn types_of_fn(&self, f: FnId, kinds: &[ParamKind]) -> Vec<Term> {
+        let w = &self.answers().terms;
+        let read = self.signature_of_fn(f);
+        let parts = w.children(read.pointer).iter();
+        parts.map(|part| self.type_in_fn(read, *part, kinds)).collect()
+    }
+    /// What the future of `async fn` `f` gives.
+    pub(super) fn given_by_fn(&self, f: FnId, kinds: &[ParamKind]) -> Option<Term> {
+        let read = self.signature_of_fn(f);
+        read.gives.map(|gives| self.type_in_fn(read, gives, kinds))
+    }
+    fn type_in_fn(&self, read: &Signature, part: Term, kinds: &[ParamKind]) -> Term {
+        let w = &self.answers().terms;
+        let count = match w.kind(read.pointer) {
+            Kind::FnPointer(_, count) => count,
+            _ => 0,
+        };
+        let part = Terms::new(w).open(part, &vec![w.erased(); count as usize]);
+        self.as_written(self.renumbered(part, &read.header.kinds, kinds)).erased
     }
     /// What fn `f`, which has a text, demands, for its parameters as `kinds` has them.
     pub(super) fn demands_of_fn(&self, f: FnId, kinds: &[ParamKind]) -> Vec<Scheme> {

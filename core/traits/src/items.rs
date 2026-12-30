@@ -30,6 +30,11 @@ pub trait Items: Sync {
     fn hidden(&self, id: OpaqueId) -> Option<Scheme> {
         self.opaque(id).and_then(|opaque| opaque.hidden)
     }
+    /// What the trait's own fn gives where its result has `impl Trait`, for impls that leave the fn out: known once
+    /// that body is read. `None`: this associated type stands for nothing of the kind.
+    fn given_by_default_fn(&self, _: AssocId) -> Option<Option<Scheme>> {
+        None
+    }
     fn signature(&self, id: FnId) -> Option<&FnItem>;
     fn coroutine(&self, id: CoroutineId) -> Option<&Coroutine>;
     /// The types that it keeps while it rests, if they are known by now: they may come while bodies are read.

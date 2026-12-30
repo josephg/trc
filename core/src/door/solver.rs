@@ -179,13 +179,14 @@ impl si::Items for G {
     }
     fn adt(&self, id: ids::AdtId) -> Option<&si::Adt> {
         let (t, a) = (self.answers(), AdtId::at(id.0));
+        // Not within the row, as in `Door::adt`.
+        let written = if self.adts[a].is_written() { self.fields_of_type(a) } else { None };
         Some(self.row_of_type(a, &t.adts, &t.unfinished.0, |x| {
             let kinds = self.kinds_of_type(a);
             let term = |ty: Ty| same(self.numbered(self.term(ty), &kinds));
             let (mut fields, mut last) = (vec![], None);
             let mut clauses = vec![];
-            if x.is_written() {
-                let (header, types) = self.header_of_type(a);
+            if let Some((header, types)) = written {
                 clauses = self.schemes(&header.clauses);
                 fields = self.schemes(types);
                 last = types.last().map(|ty| self.as_written(*ty));
@@ -243,7 +244,22 @@ impl si::Items for G {
                     // It counts no lifetimes among its parameters.
                     let kinds = self.signature_of_fn(f).header.kinds.iter().copied();
                     let kinds: Vec<ParamKind> = kinds.filter(|kind| *kind != ParamKind::Lifetime).collect();
-                    self.said_of_unnamed(f, &is_it, &kinds)
+                    let fun = &self.fns[f];
+                    match fun.of_trait() {
+                        // What the body of a trait's fn defines: the text says it of the item that stands for it.
+                        Some(tr) => {
+                            let x = &self.traits[tr];
+                            let item = x.t0.run(x.nt).find(|item| self.atys[*item].defines.get() == Some(it));
+                            let is_item = |kind: Kind| item.is_some_and(|n| kind == Kind::Assoc(ids::AssocId(n.bits())));
+                            let own = self.own_opaques(fun);
+                            let in_body = |term: Term| self.result_in_body(term, fun, &own);
+                            self.said_of_unnamed(f, &is_item, &kinds).map(|(me, said)| {
+                                let said = said.into_iter().map(|clause| same(in_body(clause.erased)));
+                                (in_body(me), said.collect())
+                            })
+                        }
+                        None => self.said_of_unnamed(f, &is_it, &kinds),
+                    }
                 }
                 _ => None,
             };
@@ -321,6 +337,10 @@ impl si::Items for G {
             }
         }))
     }
+    fn given_by_default_fn(&self, id: ids::AssocId) -> Option<Option<Scheme>> {
+        let it = ATyId::at(id.0);
+        (self.atys[it].name == s::IMPL).then(|| self.default_of_assoc(it))
+    }
     fn resting(&self, id: ids::CoroutineId) -> Option<&[Scheme]> {
         match numbers::row_of_coroutine(id) {
             Some(_) => si::Items::coroutine(self, id).map(|coroutine| &coroutine.hidden[..]),
@@ -389,9 +409,7 @@ impl si::Items for G {
                     if inherited.is_some() {
                         continue;
                     }
-                    // In the words of the trait, whose arguments it gets.
-                    let default = self.atys[it].hid.get();
-                    default.map(|ty| same(self.numbered(self.term(ty), self.assoc_kinds(it))))
+                    self.default_of_assoc(it)
                 };
                 l.push((ids::AssocId(it.bits()), si::AssocValue { value, is_final, is_own: own.is_some() }));
             }
@@ -507,5 +525,12 @@ impl si::Items for G {
             },
             _ => format!("{item:?}"),
         }
+    }
+}
+impl G {
+    /// In the words of the trait, whose arguments it gets.
+    fn default_of_assoc(&self, it: ATyId) -> Option<Scheme> {
+        let default = self.atys[it].hid.get();
+        default.map(|ty| same(self.numbered(self.term(ty), self.assoc_kinds(it))))
     }
 }

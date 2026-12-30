@@ -146,16 +146,6 @@ impl G {
         let d = self.mkshape(self.shape(d).0, &[], &[]);
         self.intern(Tk::Dyn(d, t::UNIT, t::UNMARKED))
     }
-    /// `tok`: where the text has a type of shape `d`; with `IN_ALIAS` only what an alias has to say as well is checked.
-    pub fn see_shape(&self, d: u32, tok: u32) {
-        let mut l = self.dynuse.lock().unwrap();
-        if !l.0 {
-            l.1.push((d, tok));
-        } else if l.2.insert(d) {
-            drop(l);
-            self.check_shape(d, tok);
-        }
-    }
     /// The signatures are known.
     pub fn check_odds(&self) {
         for (tk, t, me) in std::mem::take(&mut *self.odds.lock().unwrap()) {
@@ -504,13 +494,6 @@ impl G {
             self.params_in(t, out);
         }
     }
-    /// The type arguments of the applied struct or enum `t`.
-    pub fn app_list(&self, t: Ty) -> &[Ty] {
-        let Some(Tk::App(_, s)) = self.itself(t) else {
-            return &[];
-        };
-        self.list(s)
-    }
     /// The types that `t` is made of.
     pub fn parts_of(&self, t: Ty) -> Vec<Ty> {
         match self.tys[t] {
@@ -599,25 +582,6 @@ impl G {
             && self
                 .dyn_bounds(self.trargs(tr, &args)[0])
                 .contains(&Bound { tr: tr.into(), args })
-    }
-    /// The bounds of the associated types of trait `tr` that an object of shape `d` names.
-    fn dyn_asks(&self, tr: TraitId, d: u32) -> impl Iterator<Item = &Bound> + '_ {
-        let x = self.traits[tr];
-        let items = self.shape(d).1;
-        x.t0.run(x.nt).filter(move |i| items.contains(i)).flat_map(move |i| {
-            let y = self.atys[i].clone();
-            self.bounds.slice(y.b0, y.nb as usize)
-        })
-    }
-    /// Do the associated types of an object, for which `args: tr` holds, satisfy the bounds that the trait has for
-    /// them?
-    #[cold]
-    pub fn dyn_types(&self, tr: TraitId, args: Ty, depth: u32) -> bool {
-        let Some(Tk::Dyn(d, _, _)) = self.itself(self.trargs(tr, &args)[0]) else {
-            unreachable!()
-        };
-        self.dyn_asks(tr, d)
-            .all(|b| self.holds(b.tr, self.subst(b.args, self.trargs(tr, &args)), depth + 1))
     }
     /// Is fn `f` of a trait, with these arguments of the fn, one of an object?
     #[inline]

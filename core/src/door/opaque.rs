@@ -30,9 +30,10 @@ impl G {
         let terms = &self.answers().terms;
         match terms.kind(ty) {
             Kind::Coroutine(id) => out.push(id),
-            // Those of other crates know nothing of this one.
+            // Those of other crates know nothing of this one. What the body told, and not the row: only there coroutines
+            // have the numbers that `resting` goes by.
             Kind::Opaque(id) if ATyId::at(id.0) >= self.base.atys => {
-                if let Some(hidden) = self.hidden_behind(id) {
+                if let Some(hidden) = self.answers().hidden.there(id.0) {
                     self.coroutines_in(hidden.erased, out)
                 }
             }
@@ -64,11 +65,15 @@ impl G {
         }
     }
     pub(super) fn hidden_behind(&self, id: ids::OpaqueId) -> Option<Scheme> {
+        let it = ATyId::at(id.0);
+        let x = &self.atys[it];
+        // The closures in it have rows once its body is written; before that only the body itself knows their numbers.
+        if let Some(ty) = x.hid.get().filter(|ty| !self.unread(*ty)) {
+            return Some(same(self.term(ty)));
+        }
         if let Some(told) = self.answers().hidden.there(id.0) {
             return Some(*told);
         }
-        let it = ATyId::at(id.0);
-        let x = &self.atys[it];
         // That of another crate is found when somebody needs it, but not while bodies are read: they would wait for
         // each other.
         if x.hid.get().is_none() && it < self.base.atys && shown() {
@@ -85,13 +90,6 @@ impl G {
             return ty;
         }
         showing(true, || self.known(ty))
-    }
-    /// The same for an opaque type itself, of which somebody has to know more than its bounds say.
-    pub fn told_at_once(&self, ty: Ty) -> Ty {
-        match self.itself(ty) {
-            Some(Tk::Proj(it, _)) if mods(ty) == 0 && self.opaque(it) => showing(true, || self.known(ty)),
-            _ => ty,
-        }
     }
     /// For when all bodies are read.
     pub fn ask_later(&self, questions: &[AskLater]) {

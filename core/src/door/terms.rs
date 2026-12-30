@@ -34,6 +34,10 @@ impl G {
         if ty.is_param() && mods(ty) == 0 {
             return t.terms.make(Kind::Param(ty.param_number()), &[]);
         }
+        // What a closure is, of a body that is still being read, is not known yet: that may not stay.
+        if self.unread(ty) {
+            return self.make_term(ty);
+        }
         *t.by_type.get(ty, || self.make_term(ty))
     }
     pub(super) fn terms_of(&self, l: &[Ty]) -> Vec<Term> {
@@ -248,7 +252,8 @@ impl Slots<'_> {
                 let x = &g.clos[c];
                 let args = g.tuple_of(args);
                 let captured = g.list(x.real.peek()).iter().take(x.st.peek() as usize);
-                let captured = captured.map(|ty| self.part(g.subst(*ty, args))).collect::<Vec<_>>();
+                // The places for a lifetime in these are none of the type.
+                let captured = captured.map(|ty| g.term(g.subst(*ty, args))).collect::<Vec<_>>();
                 let kind = x.kind.peek();
                 let (resume, yields, returns) = if kind.is_coroutine() {
                     let (yields, returns) = g.pair(x.ret.peek());
@@ -258,7 +263,7 @@ impl Slots<'_> {
                 } else {
                     (t::UNIT, x.ret.peek(), t::UNIT)
                 };
-                let ways = [resume, yields, returns].map(|ty| self.part(g.subst(ty, args)));
+                let ways = [resume, yields, returns].map(|ty| g.term(g.subst(ty, args)));
                 let mut l = self.parts(args);
                 l.push(w.unit());
                 l.extend(ways);
@@ -275,7 +280,7 @@ impl Slots<'_> {
                     _ => return w.make(Kind::Other, &[]),
                 };
                 let args = g.tuple_of(args);
-                let mut of_closure = |ty: Ty| self.part(g.subst(ty, args));
+                let of_closure = |ty: Ty| g.term(g.subst(ty, args));
                 let captured: Vec<Term> = g.list(x.real.peek()).iter().map(|ty| of_closure(*ty)).collect();
                 let signature = [x.params.peek(), x.ret.peek()].map(of_closure);
                 let header = FnHeader { abi: w.text("rust-call"), safe: true, variadic: false };

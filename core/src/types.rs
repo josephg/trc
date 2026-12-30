@@ -134,11 +134,6 @@ impl Len {
     pub const fn is_zero(self) -> bool {
         self.0 == 0
     }
-    /// Are both numbers?
-    #[inline(always)]
-    pub const fn are_numbers(a: Len, b: Len) -> bool {
-        a.0 | b.0 < Self::END
-    }
     /// In a message; `name` is that of a type.
     pub fn said(self, name: impl FnOnce(Ty) -> String) -> String {
         match self.get() {
@@ -297,11 +292,6 @@ impl Ty {
     #[inline(always)]
     pub const fn with_pointer(self, kind: u32) -> Ty {
         Ty(self.0 | kind << 24)
-    }
-    /// Which parameter it is, if it is one or lies behind the parameters: to look it up in a list of them.
-    #[inline(always)]
-    pub fn param_row(self) -> Option<u32> {
-        self.0.checked_sub(t::PARAM0.0)
     }
     /// The type that lies `n` rows behind it.
     #[inline(always)]
