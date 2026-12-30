@@ -10,6 +10,8 @@ import collections, concurrent.futures, glob, os, re, subprocess, sys, tempfile
 os.environ.setdefault("DERUST_STRICT", "1")
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIST = f"{HERE}/lowering.txt"
+sys.path.append(f"{HERE}/../tools")
+import scores
 
 
 def counted(compiler, path, folder):
@@ -45,6 +47,7 @@ def main():
         print(done.stdout)
     if files:
         return print(*said, sep="\n")
+    scores.tell(compiler, "own", int(re.search(rf"^{host}: (\d+) ok", done.stdout, re.M)[1]), len(programs))
     if "--update" in rest:
         open(LIST, "w").write("\n".join(said) + "\n")
     known = open(LIST).read().splitlines()
