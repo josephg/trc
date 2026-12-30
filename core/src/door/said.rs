@@ -38,10 +38,13 @@ impl G {
         self.fields_of_type(a).expect("only a body that computes a length in this type asks while it is read")
     }
     /// The same. `None`: this thread is reading the fields already, for a length in one of them whose body names the
-    /// very type.
+    /// very type, or its rows, on which this stands.
     pub(super) fn fields_of_type(&self, a: AdtId) -> Option<&(Header, Vec<Term>)> {
         let table = &self.answers().said.types;
         table.there(a.bits()).or_else(|| {
+            if self.with_fields(a).state != FieldsAre::Read {
+                return None;
+            }
             let read = || read_or_fail(Reader::new(self).of_type(a));
             heads::while_reading_fields(a, || table.get(a.bits(), read))
         })

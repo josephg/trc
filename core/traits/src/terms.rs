@@ -330,7 +330,7 @@ impl<'w> Terms<'w> {
             if u16::from(node.outer) <= depth {
                 return Some(t);
             }
-            node.kind.bound_at(depth).map(|i| with[i as usize])
+            node.kind.bound_at(depth).map(|i| terms.inwards(with[i as usize], depth))
         })
     }
 

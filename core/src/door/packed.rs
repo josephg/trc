@@ -1,6 +1,7 @@
 //! No reference may lead to a field of a packed struct that needs more alignment than such a field has. rustc: E0793,
 //! `check_packed_ref`.
 use super::*;
+use crate::{attr, La};
 use derust_body::code::{Borrow, Code, Op, Place, Proj};
 
 impl G {
@@ -59,11 +60,45 @@ impl G {
         if most == u8::MAX {
             return false;
         }
+        self.known_align(&mut asker, ty, kinds, env).is_none_or(|lg| lg > most)
+    }
+    /// What a type is aligned to, as a logarithm, if that is the same for all that its parameters may be: those of
+    /// `PhantomData` and of pointers don't matter. rustc asks for its layout, which it has in the same cases.
+    fn known_align(&self, asker: &mut Asker<G>, ty: Term, kinds: &[ParamKind], env: ids::EnvId) -> Option<u8> {
         match types::Types::new(self, kinds).of(ty, &mut |ty| ty) {
-            // What a parameter needs nobody knows.
-            Ok(ty) => self.hasv(ty) && mods(ty) == 0 || !self.hasv(ty) && self.plain(ty) && self.layout(ty).lg > most,
-            Err(_) => false,
+            Ok(ty) if mods(ty) != 0 || !self.hasv(ty) && self.plain(ty) => return Some(self.layout(ty).lg),
+            _ => {}
         }
+        let parts = asker.terms.children(ty).to_vec();
+        match asker.terms.kind(ty) {
+            Kind::Tuple => self.most_of(asker, &parts, kinds, env),
+            Kind::Array | Kind::Slice => self.known_align(asker, parts[0], kinds, env),
+            Kind::Adt(id) => {
+                let adt = AdtId::at(id.0);
+                if self.is_lang(adt, La::PHANTOM) {
+                    return Some(0);
+                }
+                let repr = self.adts[adt].repr;
+                if repr & (attr::INT_TYPE | attr::SIMD) != 0 {
+                    return None;
+                }
+                let row = Door::adt(self, id);
+                let mut fields = vec![];
+                for field in row.variants.iter().flat_map(|variant| &variant.fields) {
+                    let ty = asker.instantiate(field.ty, &parts);
+                    fields.push(self.settled_by(ty, env))
+                }
+                let of_fields = self.field_align(self.most_of(asker, &fields, kinds, env)?, repr);
+                let asked = if repr & attr::ALIGNED != 0 { (repr & attr::LOG) as u8 } else { 0 };
+                // The number of the variant is an `int` for C.
+                let of_tag = if row.is_enum && repr & attr::C != 0 { 2 } else { 0 };
+                Some(of_fields.max(asked).max(of_tag))
+            }
+            _ => None,
+        }
+    }
+    fn most_of(&self, asker: &mut Asker<G>, tys: &[Term], kinds: &[ParamKind], env: ids::EnvId) -> Option<u8> {
+        tys.iter().try_fold(0, |most, ty| Some(most.max(self.known_align(asker, *ty, kinds, env)?)))
     }
     fn packed_as(&self, a: AdtId) -> u8 {
         self.field_align(u8::MAX, self.adts[a].repr)

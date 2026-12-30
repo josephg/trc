@@ -567,15 +567,17 @@ impl<W: Door> Check<'_, '_, W> {
         val
     }
     fn walk_range(&mut self, id: NodeId, from: Option<NodeId>, to: Option<NodeId>, closed: bool, cx: Cx) -> Val {
-        let of = match self.wanted(cx.want).map(|ty| self.sol.ty.kind(ty)) {
-            Some(TyKind::Adt(_, args)) if args.len == 1 => Want::Is(self.sol.ty.item(args, 0)),
-            _ => Want::None,
+        // As with the literal of a struct: if just this type is wanted, it says what the bounds have to become.
+        let adt = self.range_type(from.is_some(), to.is_some(), closed);
+        let bound = match self.wanted(cx.want).map(|ty| self.sol.ty.kind(ty)) {
+            Some(TyKind::Adt(id, args)) if id == adt && args.len == 1 => Some(self.sol.ty.item(args, 0)),
+            _ => None,
         };
         let from = from.map(|from| {
-            let val = self.walk(from, Cx::want(of));
-            self.range_from(val)
+            let val = self.walk(from, Cx::want(bound.map_or(Want::None, Want::Is)));
+            self.range_from(val, bound)
         });
-        let want = from.map_or(Want::None, |val| Want::Is(val.ty));
+        let want = from.map(|val| val.ty).or(bound).map_or(Want::None, Want::Is);
         let to = to.map(|to| self.walk(to, Cx::want(want)));
         self.go(id);
         let val = self.range(from, to, closed, self.first(id));

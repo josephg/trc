@@ -1662,17 +1662,22 @@ impl<W: Door> Check<'_, '_, W> {
         self.sol.door.symbol(text)
     }
 
-    /// `a..b` and its kin.
-    pub fn range(&mut self, from: Option<Val>, to: Option<Val>, closed: bool, first: u32) -> Val {
+    /// Which type `a..b` or one of its kin has.
+    pub fn range_type(&self, has_from: bool, has_to: bool, closed: bool) -> AdtId {
         let lang = self.sol.lang;
-        let adt = match (from.is_some(), to.is_some(), closed) {
+        match (has_from, has_to, closed) {
             (true, true, true) => lang.range_inclusive,
             (true, true, false) => lang.range,
             (true, false, _) => lang.range_from,
             (false, true, true) => lang.range_to_inclusive,
             (false, true, false) => lang.range_to,
             _ => lang.range_full,
-        };
+        }
+    }
+    /// `a..b` and its kin.
+    pub fn range(&mut self, from: Option<Val>, to: Option<Val>, closed: bool, first: u32) -> Val {
+        let lang = self.sol.lang;
+        let adt = self.range_type(from.is_some(), to.is_some(), closed);
         let args = if adt == lang.range_full {
             Tys::NONE
         } else {
@@ -1706,9 +1711,12 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.make(ty, 0, count)
     }
-    /// The first bound, whose type the second one has to have.
-    pub fn range_from(&mut self, val: Val) -> Val {
-        let val = self.of_any(val);
+    /// The first bound, whose type the second one has to have. `ty`: what it has to be itself, if that is known.
+    pub fn range_from(&mut self, val: Val, ty: Option<Ty>) -> Val {
+        let val = match ty {
+            Some(ty) => self.fit(val, ty, false),
+            None => self.of_any(val),
+        };
         self.hold(val);
         val
     }
