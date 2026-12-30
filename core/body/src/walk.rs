@@ -7,8 +7,8 @@ use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
 use crate::flow::Struct;
-use crate::lints::Lint;
 use crate::items::*;
+use crate::lints::Lint;
 use crate::pat::{Pat, PatOf};
 use crate::path::Path0;
 use crate::problem::Wrong;
@@ -383,13 +383,15 @@ impl<W: Door> Check<'_, '_, W> {
                 self.next();
                 // Its variables live as long as temporaries of the block's value do.
                 let around = ScopeNo::new(self.scope().index().saturating_sub(1));
-                self.let_(extend.unwrap_or(around));
+                // One within the value of another: with what the outermost hides.
+                let temporaries = self.temps_of(around).unwrap_or(around);
+                self.let_(extend.unwrap_or(around), Some(temporaries));
                 continue;
             }
             if self.peek() == Kind::Let {
                 let is_written = self.tok().mark == NO_MARK;
                 let block = self.scope();
-                self.let_(block);
+                self.let_(block, None);
                 // Of a macro the `;` behind its call may be what ends this.
                 if self.at == close && is_written {
                     self.no_rust(close)
@@ -530,7 +532,9 @@ impl<W: Door> Check<'_, '_, W> {
         true
     }
     /// `home`: where its variables live.
-    fn let_(&mut self, home: ScopeNo) {
+    /// `temporaries`: where those go, for a `super let`. `let x = { super let y = f(&g()); y };` keeps `y` as long as
+    /// `x`, but the value of `g` only up to the `;`.
+    fn let_(&mut self, home: ScopeNo, temporaries: Option<ScopeNo>) {
         self.warn_unreached(self.at, "statement");
         self.next();
         let start = self.at;
@@ -559,6 +563,10 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let before = self.level();
         self.open_scope();
+        if let Some(to) = temporaries {
+            let scope = self.scope();
+            self.s.f.passed_on.push((scope, to))
+        }
         let hold = if self.binds_by_ref(pat) { Some(home) } else { None };
         let want = declared.map_or(Want::None, |ty| self.hint(ty));
         let cx = Cx { want, extend: Some(home), hold };
