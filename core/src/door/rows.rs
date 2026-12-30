@@ -404,7 +404,7 @@ impl<'g> Rows<'g> {
     }
     /// Makes the rows of the opaque types of a fn: one for each `impl` in its result, and one for the future of an
     /// `async fn`. In a trait only a body has some.
-    fn make_opaques(&mut self, f: FnId) {
+    pub(super) fn make_opaques(&mut self, f: FnId) {
         let g = self.g;
         let fun = g.fns.at(f);
         if !fun.has_body() {
@@ -508,7 +508,12 @@ impl G {
     pub fn settled(&self, ty: Ty) -> Ty {
         // A bound that never holds may name what nobody has: `where &'a S: Trait`.
         let known = || self.subst(ty, &crate::types::params(t::params()));
-        crate::fail::unless_wrong(known).unwrap_or(ty)
+        match crate::fail::guard(known) {
+            Ok(settled) => settled,
+            // That is a gap of ours, and nothing about the bound.
+            Err(error) if error.is_not_yet => error.raise(),
+            Err(_) => ty,
+        }
     }
 }
 impl AType {
