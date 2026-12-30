@@ -1245,7 +1245,12 @@ impl<W: Door> Check<'_, '_, W> {
                 TyKind::FnDef(id, args) => return self.call_fn(id, args, Want::None, first, (first, last)),
                 TyKind::FnPtr(tys) => return self.call_pointer(now, tys, first),
                 TyKind::Closure(d, _) if let Some(sig) = self.sol.closure(d) => {
-                    let (params, ret) = (sig.params, sig.ret);
+                    let ret = match sig.of_async {
+                        // It is given away, so the second one is called.
+                        Some(of) if sig.kind == Some(ClosureKind::FnOnce) => of.whole.gives_type,
+                        _ => sig.ret,
+                    };
+                    let params = sig.params;
                     let TyKind::Tuple(tys) = self.sol.ty.kind(params) else {
                         return wrong;
                     };
@@ -1274,9 +1279,14 @@ impl<W: Door> Check<'_, '_, W> {
     /// By `Fn`, `FnMut` or `FnOnce`, if the type has one of them.
     fn call_by_trait(&mut self, val: Val, count: u32, span: (u32, u32)) -> Option<Call> {
         let lang = self.sol.lang;
-        for (of, kind) in
-            [(lang.fn_, ClosureKind::Fn), (lang.fn_mut, ClosureKind::FnMut), (lang.fn_once, ClosureKind::FnOnce)]
-        {
+        for (of, kind) in [
+            (lang.fn_, ClosureKind::Fn),
+            (lang.fn_mut, ClosureKind::FnMut),
+            (lang.fn_once, ClosureKind::FnOnce),
+            (lang.async_fn, ClosureKind::Fn),
+            (lang.async_fn_mut, ClosureKind::FnMut),
+            (lang.async_fn_once, ClosureKind::FnOnce),
+        ] {
             let params = self.sol.ty.var();
             let args = self.sol.ty.make_list(&[val.ty, params]);
             if self.sol.holds(of, args) == Tri::No {
@@ -1293,7 +1303,19 @@ impl<W: Door> Check<'_, '_, W> {
                 return None;
             };
             let callee = self.call_closure(val, params, Some(kind), span);
-            let out = self.sol.trait_assoc(self.sol.lang.fn_once, 0);
+            let is_async = [lang.async_fn, lang.async_fn_mut, lang.async_fn_once].contains(&of);
+            let (out, args) = match kind {
+                _ if !is_async => (self.sol.trait_assoc(lang.fn_once, 0), args),
+                ClosureKind::FnOnce => (self.sol.trait_assoc(lang.async_fn_once, 0), args),
+                _ => {
+                    let future = self.sol.trait_assoc(lang.async_fn_mut, 0);
+                    let mut args = vec![val.ty, params];
+                    // Its own lifetime, if the door counts these.
+                    let count = self.sol.door.assoc_generics(future, args.len()).kinds.len();
+                    args.resize(count, self.sol.ty.plain.erased);
+                    (future, self.sol.ty.make_list(&args))
+                }
+            };
             let ret = self.sol.norm(out, args);
             self.flush();
             return Some(Call { lead: 1, method: true, ..Call::new(To::Callee(callee), tys, ret, span.0) });

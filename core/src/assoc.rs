@@ -86,6 +86,16 @@ impl G {
                 return Some(self.known(r));
             }
         }
+        if let Some(gives) = self.called_async(tr, args) {
+            let is_value = self.traits[tr].is(La::ASYNC_ONCE) && it != self.traits[tr].t0;
+            let r = if is_value {
+                self.try_proj(self.traits[self.lang_trait(La::FUTURE)?].t0, gives)?
+            } else {
+                gives
+            };
+            self.keep_projected(p, r);
+            return Some(self.known(r));
+        }
         if self.virt(tr, args) {
             let r = self.dyn_bounds(self.trargs(tr, &args)[0]).iter().find_map(|b| {
                 if b.tr == Asks::item(it) {

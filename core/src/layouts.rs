@@ -1006,6 +1006,7 @@ impl G {
             Tk::Closure(c, a) if self.clos[c].kind.peek().is_block() => {
                 let _in = Inside::closure(self, ty);
                 let c = &self.clos[c];
+                assert!(!c.caps.peek().is_empty(), "a coroutine has a layout when its body is known");
                 let a = self.tuple_of(a);
                 let p: Vec<Part> = self.list(c.caps.peek()).iter().map(|t| self.part(self.subst(*t, a))).collect();
                 let at = self
@@ -1038,20 +1039,13 @@ impl G {
                     }
                     (size, align) = (r.size.max(size), r.lg.max(align));
                 }
-                if let Some((t, o)) = self.room(ty) {
-                    let r = self.layout(t);
-                    let al = r.lg.max(self.pk & 3);
-                    size = up(size, al);
-                    of.push(size as u32);
-                    size += o as u64 + r.size as u64;
-                    align = align.max(al);
-                }
                 self.keep_offsets(ty, &of);
                 self.lay_ok(ty, up(size, align), align)
             }
             Tk::Closure(c, a) => {
                 let _in = Inside::closure(self, ty);
                 let c = &self.clos[c];
+                assert!(c.kind.peek() != CloKind::Unread, "a closure has a layout when its body is known");
                 let a = self.tuple_of(a);
                 let p: Vec<Part> = self.list(c.caps.peek()).iter().map(|t| self.part(self.subst(*t, a))).collect();
                 let l = layout::fields(&p, 0, Shape::Sized, &mut of);

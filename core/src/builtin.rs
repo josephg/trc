@@ -59,7 +59,9 @@ EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_it
 FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive"
 TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq"
 ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
-ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut"
+ASYNC_ONCE "async_fn_once" ASYNC_MUT "async_fn_mut" ASYNC_FN "async_fn" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE
+    "fn_once" TFNMUT
+    "fn_mut"
 TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized"
 DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" TRANSMUTE "transmute_trait"
 STRUCTEQ "structural_peq" TRIVIAL "trivial_clone" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
@@ -181,13 +183,10 @@ pub const FONCE: FnId = FnId::at(11);
 /// The method of a `Fn` trait for what the compiler knows how to call: arguments are the type, that of the tuple, and
 /// `CallBy::tag`. See `Fx::spread`.
 pub const FSPREAD: FnId = FnId::at(12);
-/// Drops a future made of an async block, given its address. See `Fx::drop_coro`.
+/// Drops a future made of an async block, given its address. See `Fx::drop_coroutine`.
 pub const FCORO: FnId = FnId::at(13);
-/// Of the future of an `async move` closure, given its address: when it begins, and when it ends. See `Fx::lent_shim`.
-pub const FBEGIN: FnId = FnId::at(14);
-pub const FEND: FnId = FnId::at(15);
 /// The first of the routines of the runtime, which are as generic fns that do not use their parameter.
-pub const FRT: FnId = FnId::at(16);
+pub const FRT: FnId = FnId::at(14);
 /// Number of fns that are not in the source: smaller numbers in `Instance::f` are these.
 pub const NBF: FnId = FnId::at(FRT.bits() + crate::routines::N);
 /// Is it one of `FCALL` to `FPTR`, a call of a value?

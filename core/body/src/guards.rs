@@ -257,6 +257,12 @@ impl<'a> Copier<'a> {
                 Inst { a: self.out.joins.len() as u32 - 1, b: self.operand(b), ..inst }
             }
             Op::Jump => Inst { a: self.label(LabelId(a)).0, ..inst },
+            Op::Yield => {
+                let Rest { to, takes, .. } = self.f.code.rests[b as usize];
+                let rest = Rest { to: self.label(to), takes, drops: None };
+                self.f.code.rests.push(rest);
+                Inst { a: self.operand(a), b: self.f.code.rests.len() as u32 - 1, ..inst }
+            }
             Op::Unless => Inst { a: self.operand(a), b: self.label(LabelId(b)).0, ..inst },
             Op::Exit => Inst { b: self.label(LabelId(b)).0, ..inst },
             Op::Switch => {

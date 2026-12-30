@@ -12,12 +12,8 @@ pub enum Missing {
     RepeatedNone,
     /// A macro other than `format_args!`, which must be expanded.
     Macro,
-    /// `async { .. }`, `async || ..`
-    AsyncBlock,
-    /// The use of an `async fn`.
-    AsyncCall,
-    /// `.await`
-    Await,
+    /// `async || ..`
+    AsyncClosure,
     /// `try { .. }`
     TryBlock,
     /// `const || ..`
@@ -200,6 +196,7 @@ wrongs! {
     VariableInConstant 435 "attempt to use a non-constant value in a constant",
     ContinueOfBlock 696 "`continue` pointing to a labeled block",
     TupleForNamed 769 "a tuple variant or struct is written as one with names, or the other way round",
+    AwaitOutsideAsync 728 "`await` is only allowed inside `async` functions and blocks",
     /// The type behind an `impl Trait` is that itself, or has it in it.
     OpaqueOfItself 720 "cannot resolve opaque type",
 }

@@ -348,7 +348,13 @@ impl World {
         let is_type = w.flag();
         let lang = match w.word() {
             "FnOnceOutput" => Some(LangAssoc::FnOnceOutput),
-            "FutureOutput" => Some(LangAssoc::FutureOutput),
+            "FutureOutput" => {
+                self.lang.future_output = Some(id);
+                Some(LangAssoc::FutureOutput)
+            }
+            "AsyncFnOnceOutput" => Some(LangAssoc::AsyncFnOutput),
+            "CallOnceFuture" => Some(LangAssoc::CallOnceFuture),
+            "CallRefFuture" => Some(LangAssoc::CallRefFuture),
             "CoroutineYield" => Some(LangAssoc::CoroutineYield),
             "CoroutineReturn" => Some(LangAssoc::CoroutineReturn),
             "Metadata" => Some(LangAssoc::Metadata),

@@ -334,26 +334,6 @@ impl Buckets {
     fn bucket(&self, mixed: u32) -> usize {
         (mixed >> (32 - self.last.len().trailing_zeros())) as usize
     }
-    /// The next entry of the list has this key.
-    pub fn push(&mut self, key: (u32, u32)) {
-        if self.before.len() >= 4 * self.last.len() {
-            self.grow();
-        }
-        let mixed = Self::mixed(key);
-        let of = self.bucket(mixed);
-        self.before.push((mixed, self.last[of]));
-        self.last[of] = self.before.len() as u32;
-    }
-    #[cold]
-    fn grow(&mut self) {
-        let n = (8 * self.last.len()).max(256);
-        self.last.clear();
-        self.last.resize(n, 0);
-        for i in 0..self.before.len() {
-            let of = self.bucket(self.before[i].0);
-            self.before[i].1 = std::mem::replace(&mut self.last[of], i as u32 + 1);
-        }
-    }
     pub fn truncate(&mut self, n: usize) {
         while self.before.len() > n {
             let (mixed, before) = self.before.pop().unwrap();

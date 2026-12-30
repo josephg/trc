@@ -11,19 +11,6 @@ use crate::types::{IntTy, Ty};
 #[derive(Clone, Copy, Debug)]
 pub struct ListAt(pub u32);
 
-/// Arithmetic that rustc checks: too large, or divided by zero.
-fn can_panic(inst: &Inst) -> bool {
-    match inst.op {
-        Op::Call | Op::Exit | Op::Return | Op::Bounds => true,
-        Op::Bin => match BinOp::of_byte(inst.flags) {
-            Some(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr) => true,
-            Some(_) | None => false,
-        },
-        Op::Un => inst.flags == Inst::NEGATE,
-        _ => false,
-    }
-}
-
 impl<W: Door> Check<'_, '_, W> {
     /// Puts an instruction behind the others, whatever waits.
     pub fn write(&mut self, inst: Inst) -> InstId {
@@ -47,6 +34,7 @@ impl<W: Door> Check<'_, '_, W> {
                 Op::Call
                 | Op::Exit
                 | Op::Return
+                | Op::Yield
                 | Op::Store
                 | Op::Join
                 | Op::Drop
@@ -57,7 +45,7 @@ impl<W: Door> Check<'_, '_, W> {
                 Op::Make | Op::Use | Op::Coerce | Op::Cast | Op::Repeat => self.s.f.moving,
                 _ => false,
             };
-        let panics = can_panic(&inst);
+        let panics = inst.can_leave();
         if changes {
             self.flush_waits()
         } else if panics {

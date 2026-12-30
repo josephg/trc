@@ -167,11 +167,6 @@ impl G {
                     .list(c.caps.peek())
                     .iter()
                     .map(|t| self.subst(*t, a))
-                    .chain(if c.lent.peek().is_some() {
-                        self.room(t).map(|r| r.0)
-                    } else {
-                        None
-                    })
                     .enumerate()
                     .filter(|x| which(x.1))
                     .map(|(i, t)| (None, i as u32, t))

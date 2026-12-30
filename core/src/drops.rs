@@ -325,14 +325,6 @@ impl Fx<'_> {
     pub(crate) fn nd(&self, t: Ty) -> bool {
         mods(t) == 0 && !t.is_prim() && self.bdr && self.nd1(t)
     }
-    /// The closure that future `t` may have to keep, see `G::room`.
-    #[cold]
-    fn lender(&self, t: Ty, closure: CloId) -> Ty {
-        let Some(Tk::Closure(_, a)) = self.g.itself(t) else {
-            unreachable!()
-        };
-        self.g.intern(Tk::Closure(closure, a))
-    }
     fn nd1(&self, t: Ty) -> bool {
         let t = self.sh(t);
         if mods(t) != 0 || t.is_prim() {
@@ -365,8 +357,8 @@ impl Fx<'_> {
                 let Some(c) = self.own_closure(t) else {
                     return self.g.needs_drop(t);
                 };
-                c.caps.iter().any(|c| self.nd(*c))
-                    || matches!(c.lends, super::clo::Lends::Keeps(closure) if self.nd(self.lender(t, closure)))
+                // What it keeps while it rests is known when its body is written.
+                c.kind.is_block() || c.caps.iter().any(|c| self.nd(*c))
             }
             _ => false,
         }
@@ -385,65 +377,6 @@ impl Fx<'_> {
     }
 
     // ------------------------------------------------------------ paths
-    fn new_path(&mut self, par: u32, fld: u32, ty: Ty, at: (Ref, u32)) -> u32 {
-        let q = self.b.paths.len() as u32;
-        self.b.paths.push(Path { par, fld, ty });
-        self.room.d.kids.push((
-            NONE,
-            if par == NONE {
-                NONE
-            } else {
-                self.room.d.kids[par as usize].0
-            },
-        ));
-        if par != NONE {
-            self.d.kids[par as usize].0 = q;
-        }
-        self.d.at.push((NOREF, 0));
-        self.seen_at(q, at);
-        q
-    }
-    /// The path `q` is at this place, if none is known.
-    #[inline]
-    fn seen_at(&mut self, q: u32, at: (Ref, u32)) {
-        let known = &mut self.d.at[q as usize];
-        if known.0 == NOREF {
-            *known = at;
-            if rk(at.0) == TMP {
-                self.d.placed.push(q);
-            }
-        }
-    }
-    fn child(&mut self, par: u32, fld: u32, ty: Ty, at: (Ref, u32)) -> u32 {
-        let (mut q, mut n) = (self.d.kids[par as usize].0, 0);
-        while q != NONE {
-            if n == 16 {
-                return self.child_wide(par, fld, ty, at);
-            }
-            n += 1;
-            if self.b.paths[q as usize].fld == fld {
-                self.seen_at(q, at);
-                return q;
-            }
-            q = self.d.kids[q as usize].1;
-        }
-        self.new_path(par, fld, ty, at)
-    }
-    #[cold]
-    fn child_wide(&mut self, par: u32, fld: u32, ty: Ty, at: (Ref, u32)) -> u32 {
-        let (kids, paths) = (&self.room.d.kids, &self.room.b.paths);
-        let l = self.room.d.wide.entry(par).or_insert_with(|| {
-            std::iter::successors(Some(kids[par as usize].0), |q| Some(kids[*q as usize].1).filter(|q| *q != NONE))
-                .map(|q| (paths[q as usize].fld, q))
-                .collect()
-        });
-        if let Some(&q) = l.get(&fld) {
-            self.seen_at(q, at);
-            return q;
-        }
-        l.insert(fld, paths.len() as u32);
-        self.new_path(par, fld, ty, at)
-    }
     /// The path of a place, if its moves are tracked.
     fn path_of(&self, p: Ref, off: u32, ty: Ty) -> u32 {
         let is_it = |i: usize| {
@@ -461,26 +394,6 @@ impl Fx<'_> {
             }
         }
         NONE
-    }
-    /// `n` is the place of field `fld`, of type `fty`, of the value of type `ty` at `o`.
-    #[inline]
-    pub(super) fn note_field(&mut self, o: (Ref, u32), ty: Ty, fld: u32, fty: Ty, n: (Ref, u32)) {
-        if !self.b.paths.is_empty() {
-            self.note_field1(o, ty, fld, fty, n);
-        }
-    }
-    #[inline(never)]
-    fn note_field1(&mut self, o: (Ref, u32), ty: Ty, fld: u32, fty: Ty, n: (Ref, u32)) {
-        let q = self.path_of(o.0, o.1, ty);
-        if q == NONE || !self.incl && !self.nd(fty) {
-            return;
-        }
-        let q = self.child(q, fld, fty, n);
-        self.push_rec(n.0, n.1, fty, q);
-    }
-    fn push_rec(&mut self, p: Ref, off: u32, ty: Ty, path: u32) {
-        self.d.recs.push((p, off, ty, path));
-        self.d.rec_at.push((p, off));
     }
     fn ev(&mut self, o: Op, a: u32, b: u32) {
         if !self.dead || self.ghost {
@@ -796,9 +709,6 @@ impl Fx<'_> {
             return;
         }
         self.drop_at(s.ty, s.p, s.off, s.path, Mode::NONE);
-        if s.own == Own::Env && !self.coro.own.is_empty() {
-            self.lent_call(FEND);
-        }
         if s.cond {
             self.ev(op::MOVEP, s.path, NONE);
         }
@@ -962,7 +872,7 @@ impl Fx<'_> {
     }
     #[inline(never)]
     fn part1(&mut self, ty: Ty, p: Ref, off: u32) {
-        if self.nd(ty) || self.coro.out != Ty::NONE {
+        if self.nd(ty) {
             self.d.sch.push(Sch {
                 ty,
                 p,
@@ -1162,7 +1072,7 @@ impl Fx<'_> {
         let w = np.div_ceil(64);
         // With many paths, flags may have to speak for what is there (`budget`); then the state also tells of which
         // paths the flag says nothing.
-        let much = np > FEW && self.room.coro.out == Ty::NONE;
+        let much = np > FEW;
         let sw = if much { 3 * w } else { 2 * w };
         // Parts of each path, in the order made: parents come first.
         let (mut first, mut next) = (vec![NONE; np], vec![NONE; np]);
@@ -1402,41 +1312,21 @@ impl Fx<'_> {
                             }
                         }
                     };
-                    // Parameters of an `async fn` are parts of what the future holds, which is due below them: one more
-                    // or less of them is a change there.
-                    let asy = self.room.coro.out != Ty::NONE;
-                    let around = |q: u32, lowest: &[u32]| {
-                        let (mut q, mut k) = (q, usize::MAX);
-                        while q != NONE {
-                            q = b.paths[q as usize].par;
-                            if q != NONE {
-                                k = k.min(lowest[q as usize] as usize);
-                            }
-                        }
-                        k
-                    };
                     fresh.clear();
                     let mut top = b.due[nd].1;
                     while top != NONE && run.get(place[top as usize] as usize).is_none_or(|r| r.0 != top) {
                         fresh.push(top);
                         top = b.nodes[top as usize].up;
                     }
-                    let mut k0 = usize::MAX;
                     let mut k = if top == NONE {
                         0
                     } else {
                         place[top as usize] as usize + 1
                     };
-                    if asy {
-                        for r in run[k..].iter().map(|r| r.1).chain(fresh.iter().map(|n| b.nodes[*n as usize].b)) {
-                            k0 = k0.min(around(r, &lowest));
-                        }
-                    }
                     cut(&mut run, &mut lowest, k);
                     while tos.last().is_some_and(|t| *t >= k) {
                         tos.pop();
                     }
-                    k = k.min(k0);
                     for n in tos.iter().map(|t| run[*t].0).chain(fresh.iter().copied()) {
                         let n = b.nodes[n as usize];
                         if n.x & N_TO != 0 && n.b != NONE {
@@ -1492,9 +1382,6 @@ impl Fx<'_> {
                         if path != NONE {
                             let l = left!(path, cur, by);
                             parts += l.len();
-                            if asy {
-                                below(path, &mut |q| put(cur, q, false, false));
-                            }
                             if l.len() == 1 && l[0].1 != ST_LIVE {
                                 x.set_left(Left::IfFlag(l[0].1));
                             } else if l.len() > 1 {

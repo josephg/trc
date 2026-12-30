@@ -138,6 +138,10 @@ pub struct Telling {
 }
 
 impl Telling {
+    /// With the same list, which nobody adds to.
+    pub fn twin(&self) -> Telling {
+        Telling { list: self.list.clone(), ..Telling::default() }
+    }
     pub fn clear(&mut self, tells: Tells) {
         let Telling { on, types, scopes, count, lives, taken, list } = self;
         scopes.clear();

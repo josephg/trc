@@ -587,8 +587,8 @@ impl Target for Asked<'_, '_> {
     }
     fn call_by(&mut self, method: ids::FnId) -> By {
         match Door::text(self.fx.g, Door::func(self.fx.g, method).name) {
-            "call" => By::Shared,
-            "call_mut" => By::Mut,
+            "call" | "async_call" => By::Shared,
+            "call_mut" | "async_call_mut" => By::Mut,
             _ => By::Once,
         }
     }
@@ -700,6 +700,20 @@ impl Target for Asked<'_, '_> {
             Soft::Operate(op) => format!("q{}", format!("{op:?}").to_lowercase()),
         };
         let found = g.core_fn_at("intrinsics_", &name);
+        found.map(|f| f.bits()).ok_or_else(|| {
+            self.detail = name;
+            Refused::Intrinsic
+        })
+    }
+    fn resumed(&mut self, kind: CoroutineKind, has_panicked: bool) -> Asks<u32> {
+        let what = match kind {
+            CoroutineKind::Async => "async_fn_resumed",
+            CoroutineKind::AsyncGen => "async_gen_fn_resumed",
+            CoroutineKind::Coroutine => "coroutine_resumed",
+            CoroutineKind::Gen => "gen_fn_none",
+        };
+        let name = format!("panic_const_{what}{}", if has_panicked { "_panic" } else { "" });
+        let found = self.fx.g.core_item(&["panicking", "panic_const"], &name);
         found.map(|f| f.bits()).ok_or_else(|| {
             self.detail = name;
             Refused::Intrinsic

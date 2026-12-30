@@ -8,9 +8,6 @@ impl<'g> Fx<'g> {
     pub(super) fn on(&self) -> bool {
         self.g.has_our_core()
     }
-    pub(super) fn lang(&self, l: La) -> u32 {
-        self.g.lang[l as usize].peek()
-    }
     /// The struct or enum that is `l`, where the core is known to have it.
     pub(super) fn lang_adt(&self, l: La) -> AdtId {
         self.g.lang_adt(l)

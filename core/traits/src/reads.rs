@@ -438,7 +438,7 @@ impl<'w, I: Items> Rows<'w, I> {
     fn touch(&self, read: Read) {
         match read.kind() {
             ReadKind::Hidden => drop(self.items.opaque(OpaqueId(read.number()))),
-            ReadKind::Resting => drop(self.items.coroutine(CoroutineId(read.number()))),
+            ReadKind::Resting => drop(self.items.resting(CoroutineId(read.number()))),
             _ => {}
         }
     }
@@ -487,7 +487,11 @@ impl<'w, I: Items> Rows<'w, I> {
     pub fn resting(&self, id: CoroutineId) -> Option<&'w [Scheme]> {
         self.note_one(ReadKind::Resting, id.0);
         self.note(Read::late());
-        self.items.coroutine(id).map(|c| &c.hidden[..])
+        let resting = self.items.resting(id);
+        if resting.is_none() {
+            self.note(Read::own());
+        }
+        resting
     }
     pub fn impl_(&self, id: ImplId) -> &'w Impl {
         self.note_one(ReadKind::Impl, id.0);

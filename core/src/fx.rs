@@ -61,8 +61,6 @@ pub mod annotations;
 pub mod arguments;
 #[path = "clo.rs"]
 mod clo;
-#[path = "coro.rs"]
-mod coro;
 #[path = "drops.rs"]
 pub mod drops;
 #[path = "fmtc.rs"]
@@ -378,54 +376,6 @@ struct Merge {
     /// Its place, see `Fx::widen`; `None`: that is not for this one.
     at: Option<u32>,
 }
-
-/// See `Fx::coro`.
-struct Coro {
-    /// Where it begins.
-    tk: u32,
-    out: Ty,
-    cx: Ref,
-    env: u32,
-    end: u32,
-    held: Vec<(u32, Ty, V)>,
-    ends: Vec<(u32, u32)>,
-    /// Those of `super let`, which stay when their block is over.
-    kept: Vec<u32>,
-    own: Vec<u32>, // in `gargs`: where its own type belongs, if it is that of an `async move` closure
-    asy: bool,     // of an `async` closure
-    base: u32,     // the first variable of that
-    kind: CloKind,
-    yt: Ty,
-    rt: Ty,
-    /// Where the body makes what a call returns. It has no place in the frame: nothing in it outlives an `.await`.
-    room: Dst,
-    /// What it was given when it went on.
-    arg: Option<V>,
-    /// Where it goes when it is asked again after the end.
-    none: u32,
-    /// The state needs two bytes.
-    wide: bool,
-}
-const NO_CORO: Coro = Coro {
-    tk: 0,
-    out: Ty::NONE,
-    cx: NOREF,
-    env: 0,
-    end: 0,
-    held: vec![],
-    ends: vec![],
-    kept: vec![],
-    own: vec![],
-    asy: false,
-    base: 0,
-    kind: CloKind::Async,
-    yt: Ty::NONE,
-    rt: Ty::NONE,
-    room: ND,
-    arg: None,
-    none: 0,
-    wide: false,
-};
 
 /// `Fx::tagc`: a place with an enum, a local with what tells its variant, whether that is the discriminant, and the
 /// type: another enum may begin there too.
@@ -947,16 +897,9 @@ pub struct Room {
     over: bool,
     /// The place in a constant that was read last in `const_expr`, if it is one.
     within: Option<(Ref, u32)>,
-    /// In an async body: the type of its value (else NONE), `cx`, the first instruction behind the prologue, the end of
-    /// the block, and what is in scope at each `YIELD` (a label): type and place; and locals with the position behind
-    /// which they are out of scope.
-    coro: Coro,
     /// The type after `->` of the `async fn` whose body is read.
     aout: Ty,
     /// The closure that comes next is one.
-    is_coro: bool,
-    /// An `AsyncFn` bound is being looked at, for which closures will do whose futures refer to them.
-    lend_ok: bool,
     /// Behind `&mut`: what is here must be a new value.
     mutp: u32,
     /// Where the operand of the `&*` being read begins, or `NONE` once that has been promoted.
@@ -1343,10 +1286,7 @@ impl<'g> Fx<'g> {
                 prom: false,
                 repeats: false,
                 over: false,
-                coro: NO_CORO,
                 aout: Ty::NONE,
-                is_coro: false,
-                lend_ok: false,
                 mutp: 0,
                 lent_star: 0,
                 block_start: 0,

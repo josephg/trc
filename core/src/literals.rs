@@ -2,14 +2,6 @@
 use super::*;
 
 impl<'g> Fx<'g> {
-    pub(super) fn aggdst(&mut self, ty: Ty, dst: Dst) -> (Dst, V) {
-        if dst.p != NOREF {
-            (dst, Done)
-        } else {
-            let d = self.memlocal(ty);
-            (d, M(d.p, 0))
-        }
-    }
     /// The last name of the path from `tk` to the cursor.
     #[cold]
     pub(super) fn last_name(&self, tk: u32) -> u32 {

@@ -3,9 +3,6 @@ use super::*;
 
 impl<'g> Fx<'g> {
     pub fn pop_scope(&mut self, mark: usize) {
-        if self.coro.out != Ty::NONE {
-            self.scope_ends(mark);
-        }
         while self.undo.len() > mark {
             let (s, o) = self.undo.pop().unwrap();
             self.scope[s as usize] = o;

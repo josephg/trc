@@ -856,6 +856,8 @@ impl G {
                 Some((k, p, _)) => k >= fn_rank(tr) && p == a,
                 None => self.sel(tr.expect_trait(), args, depth).im.is_some() || self.by_opaque(tr, args),
             }
+        } else if self.called_async(tr.expect_trait(), args).is_some() {
+            true
         } else {
             self.sel(tr.expect_trait(), args, depth).im.is_some() || self.by_opaque(tr, args)
         }
@@ -1273,6 +1275,10 @@ impl G {
         }
         if is_fn_trait(tr) && self.callable(l[0]).is_some() {
             return (FSPREAD.into(), self.intern_tuple(&[l[0], l[1], fn_rank(tr).tag()]));
+        }
+        if let Some(by) = self.async_rank(tr).filter(|_| self.called_async(tr, ta).is_some()) {
+            // By reference its own coroutine is wanted, and not that of the traits `Fn`.
+            return (FSPREAD.into(), self.intern_tuple(&[l[0], l[1], by.tag(), t::UNIT]));
         }
         let Some(s) = self.select(tr, ta, 0) else {
             if self.virt(tr, ta) || t.is(La::TRANSMUTE) {

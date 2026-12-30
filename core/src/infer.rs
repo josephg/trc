@@ -551,12 +551,7 @@ impl<'g> Fx<'g> {
             self.newlt(Lt::Tuple(Elems::own(s, l.len() as u32)))
         }
     }
-    /// Is it one of `AsyncFnOnce`, `AsyncFnMut` and `AsyncFn`, which core declares in a row?
-    #[inline(never)]
-    pub(crate) fn async_fns(&self, tr: impl Into<Asks>) -> bool {
-        let first = self.lang(La::ASYNC_ONCE);
-        first != 0 && tr.into().as_trait().is_some_and(|tr| (first..first + 3).contains(&tr.bits()))
-    }
+
     pub(super) fn trself(&self, tr: TraitId, args: Ty) -> Ty {
         if self.g.traits[tr].np == 1 {
             return self.sh(args);
@@ -1022,15 +1017,6 @@ impl<'g> Fx<'g> {
     /// Is the (nominal) type an enum without fields, held in a register?
     pub(super) fn is_cenum(&self, ty: Ty) -> bool {
         !ty.is_local() && self.g.is_cenum(ty)
-    }
-    /// The type of a field or constant without parameters: it may have opaque types.
-    #[inline]
-    pub(super) fn plain_ty(&mut self, t: Ty) -> Ty {
-        if !t.is_local() && self.g.hasj(t) {
-            self.nz(t)
-        } else {
-            t
-        }
     }
     pub(super) fn lk_any(&self, t: Ty) -> Lt {
         let t = self.sh(t);
