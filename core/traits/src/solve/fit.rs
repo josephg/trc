@@ -126,8 +126,7 @@ impl<I: Items> Asker<'_, I> {
     }
     /// Whether the pattern with these arguments is the term.
     fn fit_in(&self, pattern: Term, term: Term, args: &mut [Option<Term>]) -> PartFit {
-        // A type may have a lifetime of the try that found it.
-        const OPEN: Flags = Flags::VAR.or(Flags::PLACEHOLDER).or(Flags::LIFETIME_VAR);
+        const OPEN: Flags = Flags::VAR.or(Flags::PLACEHOLDER).or(Flags::TOLD_LIFETIME);
         let term = self.shallow(term);
         let (of_pattern, of_term) = (self.terms.node(pattern), self.terms.node(term));
         if let Kind::Param(i) = of_pattern.kind {
