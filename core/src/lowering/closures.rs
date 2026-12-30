@@ -172,7 +172,7 @@ impl Asked<'_, '_> {
             }
             self.fx.hidt.push((it, ty));
         }
-        self.fx.g.tell_hidden(&code.hidden);
+        self.fx.g.tell_hidden(&code.hidden, &self.params);
         self.fx.publish();
         Ok(())
     }

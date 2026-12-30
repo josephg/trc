@@ -4,10 +4,11 @@ use derust_traits::known::Verdict;
 use derust_traits::solve::Pending;
 
 impl G {
-    /// A body has been read and says what is behind these.
-    pub fn tell_hidden(&self, found: &[(ids::OpaqueId, Term)]) {
+    /// A body whose item has the parameters `kinds` has been read and says what is behind these. An opaque type gets
+    /// the parameters of its fn without the lifetimes.
+    pub fn tell_hidden(&self, found: &[(ids::OpaqueId, Term)], kinds: &[ParamKind]) {
         for (id, ty) in found {
-            self.answers().hidden.get(id.0, || same(*ty));
+            self.answers().hidden.get(id.0, || same(self.numbered_as_rows(*ty, kinds)));
         }
     }
     /// The same of a coroutine: what it keeps while it rests.
@@ -113,7 +114,7 @@ impl G {
                 continue;
             }
             let about = asker.terms.children(goal).first().copied();
-            let ty = about.map(|of| types::Types::new(self).of(of, &mut |ty| ty));
+            let ty = about.map(|of| types::Types::new(self, &[]).of(of, &mut |ty| ty));
             if let (Kind::Trait(of), Some(Ok(ty))) = (asker.terms.kind(goal), ty) {
                 self.unmet(Written::at(at), TraitId::at(of.0), ty).raise()
             }
