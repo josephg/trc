@@ -14,6 +14,34 @@ pub struct IConst {
 }
 
 impl Fx<'_> {
+    /// Types are known now. Those outside of generic fns get their values, the others are kept for the instances.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn finish_consts(&mut self) {
+        let g = self.g;
+        for mut c in std::mem::take(&mut self.iconsts) {
+            std::mem::swap(&mut self.b, &mut c.body);
+            self.b.ltres = std::mem::take(&mut c.body.ltres);
+            self.p = c.tok;
+            let k = &g.consts[c.c];
+            k.ty.set(c.ty);
+            if k.np != 0 {
+                self.b.settle(g);
+            }
+            c.body.ltres = std::mem::take(&mut self.b.ltres);
+            if k.np != 0 {
+                g.kbodies.row(c.c).set(self.b.keep(g));
+            }
+            std::mem::swap(&mut self.b, &mut c.body);
+            if k.np == 0 && !c.off {
+                c.body.ltres.clone_from(&self.b.ltres);
+                crate::ceval::settle_value(g, c.c, &mut c.body, c.cmut, self.opqs);
+            }
+            k.state.set(ValueIs::Known);
+            self.pool.push(c.body);
+        }
+        crate::ceval::later(g);
+    }
     /// A constant without a name, at `tok`. It gets its value in `finish_consts`.
     fn new_unnamed(&self, tok: u32, is_promoted: bool, np: u32) -> ConstId {
         self.g.new_const(Konst {

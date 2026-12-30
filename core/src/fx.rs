@@ -1577,6 +1577,12 @@ impl<'g> Fx<'g> {
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
         self.b.ltres.clear();
+        if !self.pclos.is_empty() {
+            self.finish_closures();
+        }
+        if !self.iconsts.is_empty() {
+            self.finish_consts();
+        }
         self.b.late = self.opqs;
         if !self.b.arrs.is_empty() {
             crate::arrays::arrays(self.g, &mut self.b);

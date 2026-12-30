@@ -340,7 +340,10 @@ impl<'g> Rows<'g> {
             (None, None) => Rc::default(),
         };
         // Those of a signature that is read again are there already.
-        let opaques = if fun.opaques.is_none() { self.opaques_of(f) } else { vec![] };
+        if fun.opaques.is_none() {
+            self.make_opaques(f)
+        }
+        let opaques: Vec<ATyId> = std::iter::successors(fun.opaques.get(), |it| g.atys[*it].before()).collect();
         let read = read_or_fail(self.reader.of_fn(f, &around));
         let (header, kinds) = (&read.header, &read.header.kinds);
         let types = self.tuple(&mut Types::new(g, kinds), g.answers().terms.children(read.pointer), fun.sig);
@@ -370,21 +373,18 @@ impl<'g> Rows<'g> {
     }
     /// Makes the rows of the opaque types of a fn: one for each `impl` in its result, and one for the future of an
     /// `async fn`. In a trait only a body has some.
-    fn opaques_of(&mut self, f: FnId) -> Vec<ATyId> {
+    fn make_opaques(&mut self, f: FnId) {
         let g = self.g;
         let fun = g.fns.at(f);
         if !fun.has_body() {
-            return vec![];
+            return;
         }
         let mut places = read_or_fail(self.reader.impls_in_result(f));
         places.extend(Some(fun.sig).filter(|_| fun.asyn));
-        let mut made = vec![];
         for tok in places {
             let it = g.atys.add(AType::opaque(fun.opaques, Giver::Fn(f), tok, StandsBits::RESULT));
             fun.opaques = Some(it).into();
-            made.push(it);
         }
-        made
     }
     fn enter_opaques(&self, f: FnId, read: &declared::Signature, of_trait: Option<TraitId>, own: &[ATyId]) {
         let g = self.g;

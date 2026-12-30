@@ -87,6 +87,72 @@ pub struct Scratch {
 }
 
 impl Fx<'_> {
+    /// Publishes the closures of the fn, now that all types are known.
+    #[inline(never)]
+    pub(super) fn finish_closures(&mut self) {
+        let g = self.g;
+        let mut l = std::mem::take(&mut self.pclos);
+        for (n, c) in l.iter().enumerate() {
+            // One of an image is as it was: others may be looking at it.
+            if let Some(args) = self.made_for {
+                g.wclos.lock().unwrap().insert((self.cur.unwrap(), n as u32, args), c.id);
+            }
+            if c.id < g.base.clos {
+                continue;
+            }
+            if self.made_for.is_none() {
+                let x = &g.clos[c.id];
+                let up = x.up.peek();
+                x.sibling
+                    .set(l[..n].iter().filter(|c| g.clos[c.id].up.peek() == up).count() as u32);
+                let within = match (self.cur, crate::pre::Reading::of()) {
+                    (Some(f), _) => CloIn::Fn(f, n as u32),
+                    (None, Some(c)) => CloIn::Const(c),
+                    (None, None) => CloIn::Other,
+                };
+                x.within.set(within.into());
+            }
+            if (!c.kind.is_block() || c.kind.is_coroutine())
+                && [c.params, c.ret].iter().chain(&c.real).any(|t| g.has_closure(*t, c.id))
+            {
+                fail(c.tok, "closure/coroutine type that references itself");
+            }
+            let caps0 = g.add_list(&c.caps);
+            let x = &g.clos[c.id];
+            if c.kind.is_block() {
+                x.inner.set(g.add_list(&c.real[x.st.peek() as usize..]));
+                x.at.set(g.states.extend(&c.at));
+            }
+            x.lends.set(c.lends);
+            x.caps.set(caps0);
+            x.params.set(c.params);
+            x.ret.set(c.ret);
+            x.real.set(if c.real == c.caps { caps0 } else { g.add_list(&c.real) });
+            x.kind.set(c.kind);
+        }
+        if let Some(cur) = self
+            .cur
+            .filter(|f| self.made_for.is_none() && g.fns[*f].np != 0 && !l.is_empty())
+        {
+            let of = l.iter().enumerate().map(|(n, c)| ((cur, n as u32), c.id));
+            g.first_clos.lock().unwrap().extend(of);
+        }
+        for c in &mut l {
+            std::mem::swap(&mut self.b, &mut c.body);
+            self.b.ltres = std::mem::take(&mut c.body.ltres);
+            self.p = c.tok;
+            self.b.settle(g);
+            if !self.b.arrs.is_empty() {
+                crate::arrays::arrays(g, &mut self.b);
+            }
+            self.verify(crate::verify::Step::Finished);
+            c.body.ltres = std::mem::take(&mut self.b.ltres);
+            g.set_clo_kept(c.id, self.b.keep(g));
+            std::mem::swap(&mut self.b, &mut c.body);
+        }
+        self.pool.extend(l.drain(..).map(|c| c.body));
+        self.pclos = l;
+    }
     // ------------------------------------------------------------ callable types
     /// What this body knows of the closure `t`, if it is one of its own.
     pub(super) fn own_closure(&self, t: Ty) -> Option<&PClo> {

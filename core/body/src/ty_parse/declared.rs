@@ -514,6 +514,9 @@ impl<W: Door> TyParser<'_, '_, W> {
             let (here, half) = (self.at, self.half);
             (self.at, self.half) = (at, false);
             loop {
+                self.modifiers();
+                let names = self.for_lifetimes()?;
+                self.binders.last_mut().expect("a bound has one").names.extend(names);
                 if self.peek() == Kind::Lifetime {
                     let shorter = self.lifetime();
                     out.push(self.sol.ty.mk(TermKind::TypeOutlives, &[named, shorter]))
@@ -626,7 +629,10 @@ impl<W: Door> TyParser<'_, '_, W> {
         if self.peek() == Kind::Const || self.peek() == Kind::OpenBracket {
             self.at = at + 1
         }
-        let (of, args, _) = self.trait_ref(Some(me))?;
+        self.me = Some(me);
+        let read = self.trait_ref(Some(me));
+        self.me = None;
+        let (of, args, _) = read?;
         let kind = if is_negative {
             TermKind::NotTrait(of)
         } else {

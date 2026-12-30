@@ -296,9 +296,9 @@ impl G {
     #[inline]
     fn answers(&self) -> &Answers {
         self.door_now()
-            .get()
-            .and_then(|d| d.as_deref())
-            .expect("`has_door` comes first")
+            .get_or_init(|| Answers::new(self).map(Box::new))
+            .as_deref()
+            .expect("without core nothing is declared that needs these")
     }
     /// The row of `a` in `table`, or in `unfinished` while its fields are just being read.
     fn row_of_type<'a, T>(

@@ -937,6 +937,10 @@ impl G {
                 k::GT => depth -= 1,
                 k::SHR => depth -= 2,
                 k::EOF => return q,
+                k::MACID => {
+                    q = crate::collect::past_call(self, q);
+                    continue;
+                }
                 _ if depth > 0 => {}
                 k::LC | k::SEMI | k::RC | k::RP | k::RB => return q,
                 k::COMMA | k::COLON | k::PLUS | k::EQ | k::BANG if !within(token) => return q,

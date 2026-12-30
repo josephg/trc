@@ -200,6 +200,10 @@ fn compare(g: &G, special: bool, pairs: &mut Pairs, i: TImplId, j: TImplId) {
             }
         }
     }
+    // The impls of std are right.
+    if g.old.making {
+        return;
+    }
     let earlier = &g.timpls[i.min(j)];
     conflicting(g, earlier, later.tok, conflict()).raise();
 }
