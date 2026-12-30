@@ -5,6 +5,8 @@ use crate::code::{Callee, LocalId, Op, View};
 use crate::door::Door;
 use crate::emit::{Is, Val};
 use crate::items::{AdtId, FnId, Shape};
+use crate::pat::PatId;
+use crate::problem::Wrong;
 use crate::solve::Tri;
 use crate::token::{Symbol, Tok};
 use crate::types::{Ty, TyKind};
@@ -24,6 +26,8 @@ pub enum Lint {
         name: Symbol,
         is_assigned: bool,
     },
+    /// The arms before it take all that this pattern does.
+    UnreachedPattern,
     /// An `unsafe` block without need.
     NeedlessUnsafe,
     /// A statement gives a value of this type that nothing takes. `of`: the fn that gave it.
@@ -72,6 +76,8 @@ pub struct NamedInPattern {
 pub struct Lints {
     pub large: Vec<Large>,
     pub names: Vec<NamedInPattern>,
+    /// How long the search goes on whether an arm is reached.
+    pub steps_left: u32,
     /// By variable: how often it is read, and assigned to as a whole.
     uses: Vec<Uses>,
     /// By the place of each `unsafe` block, whether something in it needs that.
@@ -82,7 +88,7 @@ pub struct Lints {
 }
 impl Lints {
     pub fn clear(&mut self) {
-        let Lints { large, names, uses, blocks, block, found } = self;
+        let Lints { large, names, steps_left: _, uses, blocks, block, found } = self;
         large.clear();
         names.clear();
         uses.clear();
@@ -172,9 +178,18 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.lints.found.push((Lint::Dropped { ty, of }, at))
         }
     }
+    pub fn note_unreached_arms(&mut self, arms: &[(PatId, bool)], ty: Ty, is_there: bool) {
+        if arms.len() < 2 {
+            return;
+        }
+        for arm in self.unreached_arms(arms, ty, is_there) {
+            let at = self.s.pats[arm].tok;
+            self.s.lints.found.push((Lint::UnreachedPattern, at))
+        }
+    }
     /// Notes a number that not every type can have.
     pub fn note_number(&mut self, ty: Ty, is: Number, is_negative: bool, at: u32) {
-        if !is.is_small() {
+        if !is.is_small() || is_negative {
             self.s.lints.large.push(Large { ty, is, is_negative, at })
         }
     }
@@ -199,7 +214,10 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         for large in std::mem::take(&mut self.s.lints.large) {
-            if let Some(ty) = self.is_too_large(large) {
+            // `-10..=0u8`: when the sign was read, the type was not known.
+            if large.is_negative && matches!(self.sol.ty.kind(large.ty), TyKind::Int(int) if !int.signed()) {
+                self.error_at(Wrong::TraitNotThere, large.at)
+            } else if let Some(ty) = self.is_too_large(large) {
                 self.s.lints.found.push((Lint::NumberTooLarge(ty), large.at))
             }
         }

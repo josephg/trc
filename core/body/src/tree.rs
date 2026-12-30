@@ -173,6 +173,8 @@ impl<W: Door> Check<'_, '_, W> {
             | Node::Question(_)
             | Node::Await { .. }
             | Node::Macro
+            // `return as u32` may be what the types ask for.
+            | Node::Cast { .. }
             | Node::Error => None,
             Node::Call { .. } => Some((first, "call")),
             Node::Method { name, .. } => Some((name, "call")),

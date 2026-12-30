@@ -45,6 +45,8 @@ pub mod judge;
 mod must_use;
 #[path = "door/numbers.rs"]
 mod numbers;
+#[path = "door/objects.rs"]
+mod objects;
 #[path = "door/opaque.rs"]
 mod opaque;
 #[path = "door/packed.rs"]
@@ -101,6 +103,7 @@ pub struct Answers {
     has_private_types: std::sync::OnceLock<bool>,
     /// Fns of libraries that need a feature.
     marked: Table<bool>,
+    asked_of_objects: Table<Vec<ids::AssocId>>,
     /// Fns, types and traits whose values should be used.
     must_use: Found<Def, bool>,
     by_type: Found<Ty, Term>,
@@ -238,6 +241,7 @@ impl Answers {
             said: said::Said::new(),
             has_private_types: Default::default(),
             marked: Table::new(),
+            asked_of_objects: Table::new(),
             must_use: Found::new(),
             by_type: Found::new(),
             numbers: Found::new(),

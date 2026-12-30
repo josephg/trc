@@ -71,7 +71,8 @@ impl<W: Door> Check<'_, '_, W> {
         }
         if self.s.errors.is_empty() {
             let mut exhaust = std::mem::take(&mut self.s.exhaust);
-            for Exhaust { pats, ty, is_there, tok, wrong } in exhaust.drain(..) {
+            for Exhaust { pats, arms, ty, is_there, tok, wrong } in exhaust.drain(..) {
+                self.note_unreached_arms(&arms, ty, is_there);
                 // BACK: whether patterns cover all is asked at the end, as rustc is silent about it after any error.
                 if self.is_covered(&pats, ty, is_there) {
                     continue;
@@ -88,6 +89,9 @@ impl<W: Door> Check<'_, '_, W> {
             return Some(self.refusal());
         }
         self.look_at_lints();
+        if self.is_refused() {
+            return Some(self.refusal());
+        }
         self.settle_late();
         // BACK: the impl that a call goes to was found later than the call was written.
         for (callee, id) in self.sol.impls_of_callees() {

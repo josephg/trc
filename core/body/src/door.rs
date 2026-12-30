@@ -458,6 +458,10 @@ impl<'w, W: Door> Noted<'w, W> {
         self.note(Question::Qualities(id));
         self.door.qualities(id)
     }
+    /// The type that this is depends on it, so that is noted already.
+    pub fn needs_of_assoc(&self, id: AssocId) -> &'w [Scheme] {
+        self.door.assoc(id).map_or(&[], |assoc| &assoc.clauses)
+    }
     pub fn constant_term(&mut self, id: ConstId) -> Option<Ty> {
         self.note(Question::Const(id));
         self.door.constant_term(id)

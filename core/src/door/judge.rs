@@ -39,7 +39,8 @@ impl<'g> Judge<'g> {
     pub(super) fn assume(&mut self, kinds: &[ParamKind], said: Vec<Scheme>) {
         self.asker.next_body();
         self.kinds = kinds.to_vec();
-        self.said.clone_from(&said);
+        // With what follows from them, which costs no question then.
+        self.said = self.g.elaborated(said.clone());
         self.env = self.g.env_of(said);
     }
     /// Looks at one declaration; an error in reading it is one like the others. What can't be read yet says nothing
@@ -119,8 +120,17 @@ impl<'g> Judge<'g> {
         self.asker.demands_of_type(term, self.env)
     }
     pub(super) fn demand_formed(&mut self, term: Term, at: u32) {
+        self.objects_told(term, at);
         for goal in self.needs_of(term) {
             self.demand(goal, at);
+        }
+    }
+    /// An object says what each associated type of its trait is.
+    pub(super) fn objects_told(&mut self, term: Term, at: u32) {
+        for object in self.g.objects_in(term) {
+            if let Some(error) = self.g.untold_in_object(object, at) {
+                self.tell(error)
+            }
         }
     }
     /// `goal` must hold; else that is an error at `at`.

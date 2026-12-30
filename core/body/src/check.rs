@@ -129,6 +129,8 @@ struct Name {
 /// A `match` or pattern whose arms are looked at when its types are known.
 pub struct Exhaust {
     pub pats: Vec<PatId>,
+    /// Of a `match`, all of them, with whether a guard follows.
+    pub arms: Vec<(PatId, bool)>,
     pub ty: Ty,
     /// The value is there for sure: it is no place behind a pointer, nor in a union.
     pub is_there: bool,

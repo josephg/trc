@@ -9,8 +9,9 @@ use derust_traits::term::Primitive;
 struct Seen {
     is_changed: bool,
     writes: u32,
-    /// It has begun, and since then no other way has come in.
-    is_fresh: bool,
+    has_begun: bool,
+    /// Since it began another way has come in, so that a write may be the second one there.
+    is_late: bool,
 }
 
 pub fn needless_mut(door: &impl Door, code: &Code) -> Vec<LocalId> {
@@ -42,7 +43,7 @@ pub fn needless_mut(door: &impl Door, code: &Code) -> Vec<LocalId> {
                 match how {
                     How::Write if place.len == 0 => {
                         of.writes += 1;
-                        of.is_changed |= of.writes > 1 || !of.is_fresh
+                        of.is_changed |= of.writes > 1 || of.is_late
                     }
                     How::Write | How::Lend(Borrow::Mut | Borrow::TwoPhase | Borrow::RawMut) | How::Capture(By::Mut) => {
                         of.is_changed |= way.is_none() || is_own(way, place.len)
@@ -50,10 +51,12 @@ pub fn needless_mut(door: &impl Door, code: &Code) -> Vec<LocalId> {
                     _ => {}
                 }
             }
-            Step::Begin(local, _) => seen[local.index()].is_fresh = true,
-            Step::Label(_) => seen.iter_mut().for_each(|of| of.is_fresh = false),
+            Step::Begin(local, _) => seen[local.index()].has_begun = true,
+            Step::Label(_) => seen.iter_mut().for_each(|of| of.is_late = of.has_begun),
             _ => {}
         })
     }
-    (0..code.locals.len()).filter(is_asked).filter(|n| !seen[*n].is_changed).map(|n| LocalId(n as u32)).collect()
+    // Of one that is never reached nothing is known.
+    let is_needless = |n: &usize| !seen[*n].is_changed && (seen[*n].has_begun || seen[*n].writes > 0);
+    (0..code.locals.len()).filter(is_asked).filter(is_needless).map(|n| LocalId(n as u32)).collect()
 }

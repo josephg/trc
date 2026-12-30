@@ -1621,6 +1621,7 @@ impl<W: Door> Check<'_, '_, W> {
         let is_there = self.is_there(&val);
         self.s.exhaust.push(Exhaust {
             pats: vec![pat],
+            arms: Vec::new(),
             ty,
             is_there,
             tok: self.s.pats[pat].tok,

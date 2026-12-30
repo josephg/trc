@@ -477,6 +477,7 @@ impl<'g> Fx<'g> {
                 found(g, at, l::unreachable_code, format!("unreachable {what}"))
             }
             Lint::Unreached(_) => {}
+            Lint::UnreachedPattern => found(g, at, l::unreachable_patterns, "unreachable pattern"),
             Lint::NeedlessUnsafe => found(g, at, l::unused_unsafe, "unnecessary `unsafe` block"),
             Lint::OnlyPath { drops } => {
                 let msg = if drops {

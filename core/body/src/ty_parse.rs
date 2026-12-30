@@ -504,6 +504,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 break;
             }
         }
+        let count = parts.iter().filter(|part| matches!(self.sol.ty.a.terms.kind(**part), TermKind::DynTrait(..))).count();
+        if count > 1 {
+            return Err(Wrong::SeveralTraitsInObject.into());
+        }
+        if count == 0 && autos.is_empty() {
+            return Err(Wrong::NoTraitInObject.into());
+        }
         // rustc's order: by the item's own hash; the tables' types have it so.
         autos.sort_by_key(|t| {
             if let TermKind::DynAuto(d) = self.sol.ty.a.terms.kind(*t) {
@@ -816,6 +823,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             self.ask(Space::Types, name)
         }
     }
+    /// What was named last takes no arguments.
+    fn no_args(&self) -> Res<()> {
+        let at = usize::from(self.peek() == Kind::PathSep);
+        match self.peek_at(at) {
+            Kind::Lt | Kind::Shl => Err(Wrong::ArgsNotAllowed.into()),
+            _ => Ok(()),
+        }
+    }
     fn path(&mut self) -> Res<Ty> {
         let start = self.at;
         let mut def = self.first_of_path();
@@ -826,6 +841,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             def = Some(Def::Type(plain));
         }
         while let Some(Def::Module(module)) = def {
+            self.no_args()?;
             self.expect(Kind::PathSep)?;
             let name = self.tape.toks[self.at];
             self.at += 1;
@@ -836,6 +852,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
         match def {
             Some(Def::Param(n)) => {
+                self.no_args()?;
                 let ty = self.sol.ty.mk(TermKind::Param(n), &[]);
                 self.assoc_after(ty)
             }
@@ -844,6 +861,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 if self.peek() == Kind::Lt && self.peek_at(1) == Kind::Gt {
                     self.at += 2
                 }
+                self.no_args()?;
                 let ty = self.declared_self(ty);
                 // `Self::Name` in an impl of a trait is first of all what that trait has: `impl A<B<T>> for T where T: A<T>`.
                 if first.kind == Kind::SelfType
@@ -953,6 +971,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             all.push(left_out);
         }
         let args = self.sol.ty.make_list(&all);
+        // What the item demands of its own parameters: that shows no more when it is known which type this is.
+        if !self.in_declaration && self.is_written.is_none() && !own.kinds.is_empty() {
+            self.sol.need_of_item(assoc, args, self.tape.toks[self.at.saturating_sub(1)].at)
+        }
         Ok(self.associated(assoc, args))
     }
 
@@ -1000,6 +1022,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 if kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
                     args.push(life)
                 }
+            } else if self.peek() == Kind::Ident && matches!(self.peek_at(1), Kind::Eq | Kind::Colon) {
+                return Err(Wrong::ConstraintNotAllowed.into());
             } else {
                 given.others += 1;
                 while kinds.get(args.len()) == Some(&ParamKind::Lifetime) {

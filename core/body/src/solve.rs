@@ -532,6 +532,13 @@ impl<'w, W: Door> Solver<'w, W> {
     pub fn register(&mut self, goal: Ty, tok: u32, callee: Option<CalleeId>) {
         self.owed.push(Owed { what: What::Goal(goal), tok, callee })
     }
+    /// What an associated type demands of its own parameters, which somebody has written at `tok`.
+    pub fn need_of_item(&mut self, assoc: AssocId, args: Tys, tok: u32) {
+        for need in self.door.needs_of_assoc(assoc) {
+            let goal = self.plain_inst(need.erased, args);
+            self.register(goal, tok, None)
+        }
+    }
     /// A type that somebody has written: what it demands of its arguments must hold. rustc: `register_wf_obligation`.
     pub fn must_make_sense(&mut self, ty: Ty, tok: u32) {
         let has_parts = !self.ty.a.terms.children(self.ty.shallow(ty)).is_empty();

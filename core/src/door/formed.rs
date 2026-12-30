@@ -244,6 +244,78 @@ impl Judge<'_> {
             }
         });
     }
+    /// What an alias stands for is not looked at, as with rustc, but for objects, and that it uses its parameters.
+    pub fn alias_formed(&mut self, a: AliasId) {
+        let g = self.g;
+        let x = &g.aliases[a];
+        self.look(x.tok, |judge| {
+            let (header, ty, _) = declared::read_or_fail(Reader::new(g).of_alias(a));
+            judge.objects_told(ty, x.tok);
+            let w = &g.answers().terms;
+            let mut used = vec![];
+            judge.asker.terms.visit(ty, &mut |part| {
+                if let Kind::Param(n) | Kind::Named(n) = w.kind(part) {
+                    used.push(n)
+                }
+                true
+            });
+            // A constant may be named in an expression, which only its value is left of.
+            let is_unused = |(n, kind): &(u32, &ParamKind)| **kind == ParamKind::Type && !used.contains(n);
+            if let Some((n, _)) = (0..).zip(&header.kinds).find(is_unused) {
+                let list = (x.gt | x.lt) & !GC;
+                let name = g.listed_params(false, &[x.gt]).get(params::number_in_rows(&header.kinds, n) as usize).map(|p| p.0);
+                let name = name.map_or(String::new(), |name| g.name(name).to_string());
+                judge.tell(CompileError::new(list + 1, format!("type parameter `{name}` is never used")).with_code(91));
+            }
+        });
+    }
+    /// The types of the constant parameters in this list, as the marks of its place say that there are some.
+    fn const_params_formed(&mut self, module: ModId, of_trait: Option<TraitId>, lists: [u32; 2]) {
+        let g = self.g;
+        let own = if lists[1] != 0 { lists[1] } else { lists[0] };
+        if own & GC == 0 {
+            return;
+        }
+        let at = own & !GC;
+        self.look(at, |judge| {
+            let w = &g.answers().terms;
+            let has_types = ["adt_const_params", "unsized_const_params", "min_adt_const_params"].iter().any(|f| g.feature(f));
+            for param in &g.generics_at(module, of_trait, lists).consts {
+                let ty = param.ty;
+                let mut has_params = false;
+                judge.asker.terms.visit(ty, &mut |part| {
+                    has_params |= matches!(w.kind(part), Kind::Param(_));
+                    !has_params
+                });
+                let what = match w.kind(ty) {
+                    _ if has_params && !g.feature("generic_const_parameter_types") => {
+                        let msg = "the type of const parameters must not depend on other generic parameters";
+                        judge.tell(CompileError::new(at, msg).with_code(770));
+                        continue;
+                    }
+                    Kind::Primitive(Primitive::F16 | Primitive::F32 | Primitive::F64 | Primitive::F128) if has_types => {
+                        let msg = format!("`{}` can't be used as a const parameter type", judge.name_of(ty));
+                        judge.tell(CompileError::new(at, msg).with_code(741));
+                        continue;
+                    }
+                    Kind::Primitive(
+                        Primitive::Str | Primitive::Never | Primitive::F16 | Primitive::F32 | Primitive::F64 | Primitive::F128,
+                    ) => format!("`{}` is", judge.name_of(ty)),
+                    Kind::Primitive(_) | Kind::Error => continue,
+                    Kind::FnPointer(..) => "using function pointers as const generic parameters is".into(),
+                    Kind::Pointer(_) => "using raw pointers as const generic parameters is".into(),
+                    _ if has_types => continue,
+                    _ => format!("`{}` is", judge.name_of(ty)),
+                };
+                let msg = if what.starts_with('`') {
+                    format!("{what} forbidden as the type of a const generic parameter")
+                } else {
+                    format!("{what} forbidden")
+                };
+                judge.tell(CompileError::new(at, msg));
+            }
+        });
+    }
     /// The type of a constant or static.
     pub fn const_formed(&mut self, c: ConstId) {
         let g = self.g;
@@ -281,6 +353,26 @@ impl G {
             let x = &self.consts[c];
             if x.tok != 0 && !x.is_promoted() && self.tok(x.tok) == k::COLON {
                 judge.const_formed(c)
+            }
+        }
+        for a in (self.base.aliases.row()..self.aliases.len()).map(AliasId::new) {
+            judge.alias_formed(a)
+        }
+        // Constants among the parameters of all that has some.
+        for x in self.adts.slice(self.base.adts, self.own_adts().len()) {
+            judge.const_params_formed(x.module, None, [x.gt, 0])
+        }
+        for im in self.impls.all() {
+            judge.const_params_formed(im.module, None, [im.gt, 0])
+        }
+        for tr in (self.base.traits.max(NBT).row()..self.traits.len()).map(TraitId::new) {
+            let x = &self.traits[tr];
+            judge.const_params_formed(x.module, None, [x.gt, 0])
+        }
+        for f in (self.base.fns.max(NBF).row()..self.fns.len()).map(FnId::new) {
+            let x = &self.fns[f];
+            if x.gt & GC != 0 && self.has_text(f) {
+                judge.const_params_formed(x.module, x.of_trait(), [x.igt, x.gt])
             }
         }
         judge.wrong
