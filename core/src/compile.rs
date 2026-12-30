@@ -374,7 +374,6 @@ pub fn check_some(g: &G, fns: &[FnId]) -> Result<(), Stop> {
     errs.check(g, || crate::life::bodies(g));
     show(true);
     if errs.none() {
-        errs.check(g, || g.leaked());
         errs.check(g, || g.answer_later());
     }
     show(false);

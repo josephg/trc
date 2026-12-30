@@ -196,7 +196,6 @@ fn compare(g: &G, special: bool, pairs: &mut Pairs, i: TImplId, j: TImplId) {
         if a_first != b_first {
             let (child, parent) = if a_first { (i, j) } else { (j, i) };
             let (c, p) = (&g.timpls[child], &g.timpls[parent]);
-            g.no_circle(c, p);
             // All of core's are taken for const.
             if c.konst || !p.konst || parent < g.base.timpls {
                 pairs.push((child, parent));

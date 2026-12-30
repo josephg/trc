@@ -205,32 +205,6 @@ pub fn asks(g: &G) {
         }
     }
 }
-thread_local!(static DEEP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-impl G {
-    /// Has all that a derived impl of `tr` for `t` asks for beside the type parameters? See `Adt::asks`.
-    #[cold]
-    pub fn asked_held(&self, tr: TraitId, t: Ty, env: &[Bound], depth: u32) -> bool {
-        let Some(Tk::App(d, a)) = self.itself(t) else {
-            return true;
-        };
-        let (x, args) = (&self.adts[d], self.list(a));
-        // A type may come back to itself this way.
-        if DEEP.get() > 64 {
-            return true;
-        }
-        struct Back;
-        impl Drop for Back {
-            fn drop(&mut self) {
-                DEEP.set(DEEP.get() - 1);
-            }
-        }
-        DEEP.set(DEEP.get() + 1);
-        let _back = Back;
-        let l = self.list(x.asks);
-        l.iter().all(|t| self.follows(tr.into(), self.subst(*t, args), env, depth + 1))
-    }
-}
-
 /// A derived impl has the bounds of its struct or enum too, and one for each projection in the type of a field.
 pub fn derived_bounds(g: &G, from: TImplId) {
     for i in g.own_timpls().skip_while(|i| *i < from) {

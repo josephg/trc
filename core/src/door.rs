@@ -45,6 +45,8 @@ mod params;
 pub mod rows;
 #[path = "door/said.rs"]
 mod said;
+#[path = "door/search.rs"]
+mod search;
 #[path = "door/solver.rs"]
 mod solver;
 #[path = "door/survey.rs"]

@@ -739,7 +739,7 @@ fn check_impls(g: &G) {
 }
 
 /// Drop, `Copy`, unions and coercions. Whether types meet the bounds of what they are made of is not asked yet.
-fn check_types(g: &G, traits: bool) {
+fn check_types(g: &G, _traits: bool) {
     if g.packed.load(Relaxed) {
         for a in own_adts(g).iter().filter(|a| a.repr & attr::PACKED != 0 && a.tail != t::UNIT) {
             packed_tail(g, a);
@@ -747,14 +747,6 @@ fn check_types(g: &G, traits: bool) {
     }
     if g.mayd.peek() {
         drop_bounds(g);
-    }
-    if traits && !inside() {
-        for i in g.own_timpls() {
-            let im = &g.timpls[i];
-            if im.nb != 0 {
-                placed(im.tok, || g.no_cycle(im));
-            }
-        }
     }
     // Those of std are right.
     if g.lang[La::COERCE as usize].peek() != 0 && !g.old.making {

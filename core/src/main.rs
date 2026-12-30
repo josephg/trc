@@ -103,7 +103,6 @@ mod builtin;
 mod calls;
 mod crowd;
 mod ctypes;
-mod cycles;
 mod dead;
 mod discriminants;
 mod distance;
