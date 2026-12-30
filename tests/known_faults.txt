@@ -66,7 +66,6 @@ growth | GROWS questions
 growth | GROWS rest_moved
 growth | GROWS variables
 lowering | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
-lowering | more called wrong: a trait bound is not satisfied: 1, not 0
 messages | BAD 105: differs
 messages | BAD 106: differs
 messages | BAD 114: differs
@@ -1788,6 +1787,7 @@ split | BAD tests/run_bugs/fn_of_own_type.rs
 split | BAD tests/run_bugs/for_output.rs
 split | BAD tests/run_bugs/layout_waits_for_opaque.rs
 split | BAD tests/run_bugs/method_for_any_lifetime.rs
+split | BAD tests/run_bugs/opaque_open.rs
 split | BAD tests/run_bugs/opaque_without_size_circle.rs
 split | BAD tests/run_bugs/opaque_without_size_inside.rs
 split | BAD tests/run_bugs/pointer_with_type_not_known_yet.rs
@@ -2152,8 +2152,6 @@ rustc-ui | async-await/multiple-lifetimes/variance: pass -> gap derust can't com
 rustc-ui | async-await/nested-in-impl: pass -> gap derust can't compile this yet: async fn
 rustc-ui | async-await/no-move-across-await-struct: pass -> gap derust can't compile this yet: async fn
 rustc-ui | async-await/no-move-across-await-tuple: pass -> gap derust can't compile this yet: async fn
-rustc-ui | async-await/normalize-output-in-signature-deduction#current: gap -> wrong-crash exit 70: panicked at src/types.rs:803:47: internal error: entered unreachable code
-rustc-ui | async-await/normalize-output-in-signature-deduction#next: gap -> wrong-crash exit 70: panicked at src/types.rs:803:47: internal error: entered unreachable code
 rustc-ui | async-await/recursive-async-impl-trait-type: pass -> gap recursion in an async fn requires boxing
 rustc-ui | attributes/args-checked: pass -> weak unsupported attribute `test_runner`
 rustc-ui | attributes/key-value-expansion-scope: pass -> wrong-accept cannot find macro `in_block` in this scope cannot find macro `in_mod_escape` in the current scope wh
@@ -2172,7 +2170,6 @@ rustc-ui | coroutine/delayed-obligations-emit#next: pass -> wrong-accept E0275
 rustc-ui | coroutine/discriminant: gap -> wrong-run exit 101
 rustc-ui | coroutine/gen_block_move: pass -> late-borrowck E0373
 rustc-ui | coroutine/layout-error: pass -> gap mismatched types
-rustc-ui | coroutine/overlap-locals: gap -> wrong-run exit 101
 rustc-ui | coroutine/size-moved-locals: gap -> wrong-run exit 101
 rustc-ui | error-emitter/highlighting: weak -> wrong-accept
 rustc-ui | error-emitter/unicode-output: weak -> wrong-accept
@@ -2201,7 +2198,6 @@ rustc-ui | self/arbitrary_self_types_pin_lifetime_mismatch-async: pass -> late-b
 rustc-ui | traits/const-traits/inline-incorrect-early-bound-in-ctfe: pass -> gap cannot call non-const function `foo` in constants
 rustc-ui | traits/eval-caching-error-region: pass -> gap cannot add `N` to `&N`
 rustc-ui | traits/next-solver/corecursive-trait-solver-issue-162343: pass -> wrong-accept E0275
-rustc-ui | traits/next-solver/coroutine_query_cycle: gap -> wrong-crash signal 6: overflowed its stack
 rustc-ui | traits/next-solver/unsize-goal-mismatch#current: gap -> wrong-accept E0283
 rustc-ui | type-alias-impl-trait/const_generic_type#infer: pass -> wrong-crash the compiler crashed while it looked for other errors: internal error: entered unreachable code, at
 rustc-ui | type-alias-impl-trait/const_generic_type#no_infer: pass -> wrong-crash the compiler crashed while it looked for other errors: internal error: entered unreachable code, at
