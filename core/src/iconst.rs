@@ -54,16 +54,6 @@ impl Fx<'_> {
         let args: Vec<Ty> = (0..np).map(Ty::param).collect();
         (c, self.intern_tuple(&args))
     }
-    /// An operator on numbers that are known overflows, in a constant.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn fails(&mut self, why: impl FnOnce(&Self) -> String) {
-        if !self.prom {
-            let m = why(self);
-            self.err(m);
-        }
-        self.over = true;
-    }
     /// Types are known now. Those outside of generic fns get their values, the others are kept for the instances.
     #[cold]
     #[inline(never)]
@@ -77,7 +67,6 @@ impl Fx<'_> {
             std::mem::swap(&mut self.b, &mut c.body);
             self.b.ltres = std::mem::take(&mut c.body.ltres);
             self.p = c.tok;
-            self.unsolved();
             self.settle_calls();
             let k = &g.consts[c.c];
             k.ty.set(ty);

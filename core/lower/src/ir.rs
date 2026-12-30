@@ -288,6 +288,9 @@ pub struct Node {
     pub up: u32,
 }
 impl Node {
+    /// The first of a run of values, which is gone where it came out. `at` of the next one, `TO`, is how many there
+    /// are with it.
+    pub const REST: u32 = 32;
     pub const FROM: u32 = 64;
     pub const TO: u32 = 128;
 }

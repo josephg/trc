@@ -73,65 +73,63 @@ pub fn overlaps(g: &G, fx: &mut Fx) {
         .nth(g.crowds.limits.1 as usize)
         .is_some();
     for i in g.own_timpls() {
-        fx.alone(|fx| {
-            let a = g.timpls[i];
-            if a.part {
-                return;
+        let a = g.timpls[i];
+        if a.part {
+            continue;
+        }
+        if a.neg && !g.is_auto(a.tr) {
+            negative(g, fx, i);
+            continue;
+        }
+        if a.neg {
+            if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.kind(a.args)) {
+                same_bounds(g, fx, &g.adts[d], &a);
             }
-            if a.neg && !g.is_auto(a.tr) {
-                negative(g, fx, i);
-                return;
-            }
-            if a.neg {
-                if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.kind(a.args)) {
-                    same_bounds(g, fx, &g.adts[d], &a);
+        }
+        // The library says of `&T` that it is no `DerefMut`, also for a `T` from here.
+        let me = of_self(&a);
+        if !a.neg && a.tr < g.base.traits && (mods(me) != 0 || g.is_box(me)) {
+            for j in g.impls_of(a.tr).into_iter().filter(|j| *j < first) {
+                let b = g.timpls[j];
+                if b.neg && !g.is_auto(a.tr) && fx.conflict(&a, &b) {
+                    fail(
+                        a.tok,
+                        format!(
+                            "found both positive and negative implementation of trait `{}` for type `{}`",
+                            g.name(g.traits[a.tr].name),
+                            g.tyname(me)
+                        ),
+                    );
                 }
             }
-            // The library says of `&T` that it is no `DerefMut`, also for a `T` from here.
-            let me = of_self(&a);
-            if !a.neg && a.tr < g.base.traits && (mods(me) != 0 || g.is_box(me)) {
-                for j in g.impls_of(a.tr).into_iter().filter(|j| *j < first) {
-                    let b = g.timpls[j];
-                    if b.neg && !g.is_auto(a.tr) && fx.conflict(&a, &b) {
-                        fail(
-                            a.tok,
-                            format!(
-                                "found both positive and negative implementation of trait `{}` for type `{}`",
-                                g.name(g.traits[a.tr].name),
-                                g.tyname(me)
-                            ),
-                        );
-                    }
+        }
+        let mut one = |j: TImplId| {
+            if !g.timpls[j].part {
+                compare(g, fx, special, &mut pairs, i, j);
+            }
+        };
+        let mut l = g.rivals(i, many);
+        while let Some((c, _)) = l.next(g) {
+            one(c);
+        }
+        // An associated type may be any type.
+        if g.is_proj(Ty::of_bits(head(&a))) && !a.neg {
+            for j in g.impls_of(a.tr).into_iter() {
+                if j != i && !g.timpls[j].neg {
+                    one(j);
                 }
             }
-            let mut one = |j: TImplId| {
-                if !g.timpls[j].part {
-                    compare(g, fx, special, &mut pairs, i, j);
+        }
+        // Those for all types in this crate test this one; those of other crates do not.
+        if first.row() != 0 && head(&a) != ANY {
+            let mut next = g.first_impl(a.tr, ANY);
+            while let Some(c) = next {
+                if c < first {
+                    one(c);
                 }
-            };
-            let mut l = g.rivals(i, many);
-            while let Some((c, _)) = l.next(g) {
-                one(c);
+                next = g.next_impl(c);
             }
-            // An associated type may be any type.
-            if g.is_proj(Ty::of_bits(head(&a))) && !a.neg {
-                for j in g.impls_of(a.tr).into_iter() {
-                    if j != i && !g.timpls[j].neg {
-                        one(j);
-                    }
-                }
-            }
-            // Those for all types in this crate test this one; those of other crates do not.
-            if first.row() != 0 && head(&a) != ANY {
-                let mut next = g.first_impl(a.tr, ANY);
-                while let Some(c) = next {
-                    if c < first {
-                        one(c);
-                    }
-                    next = g.next_impl(c);
-                }
-            }
-        });
+        }
     }
     if special {
         // `default impl`s are in no list.
@@ -415,7 +413,7 @@ pub fn cands(g: &G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, Def, u32
         g.feat(Feature::DeclMacro) && g.ctx(at) != g.ctx(other) && (is_modern(at) || is_modern(other))
     };
     for (_, name, at, other) in bad.into_iter().filter(|x| !is_other(x.2, x.3)) {
-        g.fault(duplicate(g, name, at, other));
+        duplicate(g, name, at, other).raise();
     }
     twins
 }

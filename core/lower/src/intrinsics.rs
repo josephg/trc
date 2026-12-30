@@ -266,7 +266,7 @@ impl<T: Target> Pass<'_, T> {
         Ok(Ordering::SeqCst)
     }
     /// Drops what this pointer leads to, a value of that row.
-    fn drop_behind(&mut self, of: RowId, pointer: Way) -> Res<()> {
+    pub fn drop_behind(&mut self, of: RowId, pointer: Way) -> Res<()> {
         let row = *self.s.rows.row(of);
         if !row.drops {
             return Ok(());

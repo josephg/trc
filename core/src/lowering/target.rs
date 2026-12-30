@@ -201,6 +201,42 @@ impl Asked<'_, '_> {
             _ => return None,
         })
     }
+    /// Where a static is.
+    fn static_(&mut self, c: ConstId) -> Asks<Constants> {
+        let g = self.fx.g;
+        let k = &g.consts[c];
+        if k.import.is_none() && !k.tls && (self.fx.cmode || self.fx.kclo) {
+            // A constant needs no more than the address: the evaluator asks for the value when it reads it. Nothing is
+            // read of one without content, but it may be a cycle.
+            crate::ceval::declare(g, c);
+            if self.fx.cls(k.ty.peek()) == Cls::Unit {
+                crate::ceval::need(g, c);
+            }
+            return Ok(Constants::Static(k.obj.peek()));
+        }
+        crate::ceval::need(g, c);
+        let here = Constants::Static(k.obj.peek());
+        if k.import.is_some() {
+            // No constant can read it. Who writes the program makes an address in a constant that of the static, not of
+            // the slot that has it.
+            if self.fx.cmode {
+                return Ok(here);
+            }
+            // One of this program, or behind an address that the loader finds out. The slot itself may have the address
+            // as its value.
+            return match g.meant_static(c) {
+                Some(own) => self.static_(own),
+                None if k.tls => Err(Refused::ConstantElsewhere),
+                None if k.val.peek() != 0 => Ok(here),
+                None => Ok(Constants::Slot(k.obj.peek())),
+            };
+        }
+        // Each thread has its own; on wasm there is one thread, and one without size is the same for all.
+        if k.tls && g.target.arch != crate::target::Arch::Wasm32 && g.layout(k.ty.peek()).size != 0 {
+            return Ok(Constants::OfThread(k.obj.peek()));
+        }
+        Ok(here)
+    }
     /// The value of a constant that lies in an object: that of a wide number may help the operators.
     fn object_or_wide(&self, object: u32, offset: u32, ty: li::Ty) -> Constants {
         let is_wide = matches!(back(ty), t::I128 | t::U128);
@@ -624,56 +660,17 @@ impl Target for Asked<'_, '_> {
                 None => self.object_or_wide(x.obj.get(), 0, ty),
             });
         }
-        let k = &g.consts[c];
-        if !k.kind.is_static() && !self.fx.incl {
-            // A closure in the value of a constant may name that one: it asks for the value when it runs.
-            if crate::ceval::within(g, c) {
-                return Ok(Constants::Late(c.bits(), g.intern_tuple(&[]).bits()));
-            }
-            crate::ceval::need(g, c);
-            return Ok(match k.number() {
-                Some(n) => Constants::Number(n),
-                None => self.object_or_wide(k.obj.peek(), 0, ty),
-            });
+        if is_static {
+            return self.static_(c);
         }
-        if k.import.is_some() {
-            crate::ceval::need(g, c);
-            // No constant can read it. Who writes the program makes an address in a constant that of the static, not of
-            // the slot that has it.
-            if self.fx.cmode {
-                return Ok(Constants::Static(k.obj.peek()));
-            }
-            if g.meant_static(c).is_none() && !k.tls && k.val.peek() == 0 {
-                return Ok(Constants::Slot(k.obj.peek()));
-            }
-        } else if k.tls {
-            crate::ceval::need(g, c);
-            // There is one thread.
-            if g.target.arch == crate::target::Arch::Wasm32 {
-                return Ok(Constants::Static(k.obj.peek()));
-            }
-            if g.layout(k.ty.peek()).size != 0 {
-                return Ok(Constants::OfThread(k.obj.peek()));
-            }
+        // A closure in the value of a constant may name that one: it asks for the value when it runs.
+        if self.fx.incl && self.fx.kclo || crate::ceval::within(g, c) {
+            return Ok(Constants::Late(c.bits(), g.intern_tuple(&[]).bits()));
         }
-        let before = self.fx.b.insts.len();
-        // Whether it stands within `unsafe` is the checker's business.
-        let was = std::mem::replace(&mut self.fx.uns, true);
-        let e = self.fx.const_place(c);
-        self.fx.uns = was;
-        if self.fx.b.insts.len() != before {
-            return Err(Refused::ConstantElsewhere);
-        }
-        Ok(match e.v() {
-            V::S(r) if !is_static => match self.fx.b.cval(r) {
-                Some(n) => Constants::Number(n),
-                None if rk(r) == OBJ => Constants::Static(ri(r) as u32),
-                None => return Err(Refused::ConstantElsewhere),
-            },
-            V::L(p, 0) | V::M(p, 0) if rk(p) == OBJ && is_static => Constants::Static(ri(p) as u32),
-            V::L(p, off) | V::M(p, off) if rk(p) == OBJ && !is_static => self.object_or_wide(ri(p) as u32, off, ty),
-            V::Unit if !is_static => Constants::Number(0),
-            _ => return Err(Refused::ConstantElsewhere),
+        crate::ceval::need(g, c);
+        Ok(match g.consts[c].number() {
+            Some(n) => Constants::Number(n),
+            None => self.object_or_wide(g.consts[c].obj.peek(), 0, ty),
         })
     }
     fn evaluate(&mut self, ty: li::Ty, body: &mut li::Body<InToday>) -> Asks<(u32, u32)> {
@@ -753,6 +750,50 @@ impl Target for Asked<'_, '_> {
     }
     fn valid_tags(&mut self, from: li::Ty, to: li::Ty) -> Tags {
         self.fx.valid_tags(back(from), back(to))
+    }
+    fn without_size(&mut self, ty: li::Ty) -> Asks<Unsized> {
+        let (g, t) = (self.fx.g, back(ty));
+        let align = g.layout(t).align();
+        let drops = g.needs_drop(t);
+        let is_object = g.is_dyn(t);
+        if is_object || g.tail(t) != DYN_TAIL && !drops || matches!(g.itself(t), Some(Tk::Slice(_))) || t == t::STR {
+            let ends = if is_object {
+                let drop = self.fx.mkfnptr(g.intern_tuple(&[t::USIZE, t::UNIT]), t::UNMARKED);
+                Ends::Object { drop: out(drop) }
+            } else {
+                let [each, before] = [intr::PER, intr::FIXED].map(|what| g.about(what.into(), t));
+                let of = match g.itself(t) {
+                    Some(Tk::Slice(element)) => Some(out(element)),
+                    _ => None,
+                };
+                Ends::Elements { each, before, of }
+            };
+            return Ok(Unsized { ends, align, drops, own: None, parts: vec![] });
+        }
+        let (last, last_ty) = g.last_field(t);
+        let fields = g.drop_fields(t);
+        let own = g.adt(t).and_then(|a| Some((a, a.drop.get()?))).map(|(a, im)| {
+            let drop = FnId::of(g.iitems[g.timpls[im].items as usize].def());
+            let args = if g.fns[drop].np == 0 {
+                vec![]
+            } else {
+                let Some(found) = g.select(DROP, t, 0) else {
+                    fail(a.tok, "`Drop` is not implemented for all types of this kind")
+                };
+                g.tuple_of(found.iargs).iter().map(|ty| out(*ty)).collect()
+            };
+            (drop.bits(), args)
+        });
+        let packed = g.packed_to(t);
+        let last_field = LastField {
+            offset: g.field_off(t, last) as u32,
+            ty: out(last_ty),
+            drops: fields.iter().any(|field| field.1 == last),
+            packed: (packed != u8::MAX).then(|| 1 << packed),
+        };
+        let parts = fields.iter().filter(|field| field.1 != last);
+        let parts = parts.map(|field| (g.field_off(t, field.1) as u32, out(field.2))).collect();
+        Ok(Unsized { ends: Ends::Field(last_field), align, drops, own, parts })
     }
     fn array(&mut self, of: li::Ty, count: u32) -> li::Ty {
         out(self.fx.g.intern(Tk::Array(back(of), Len::of(count))))

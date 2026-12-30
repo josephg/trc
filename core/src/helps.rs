@@ -99,7 +99,7 @@ fn without_object(g: &G, ty: u32) -> Option<Vec<Remark>> {
         applicability: Applicability::MaybeIncorrect,
         ..Remark::default()
     };
-    if g.original(ty) != kw(s::DYN) {
+    if g.tok(ty) != kw(s::DYN) {
         return None;
     }
     let word = Edit { from: ty, to: ty + 1, is_behind: false, with: "impl".into() };
@@ -489,46 +489,6 @@ pub fn restricting(g: &G, tok: u32, name: &str, bound: &str, of: &str) -> Option
     let (edit, is_first) = with_bound(g, tok, name, bound)?;
     let further = if is_first { "" } else { "further " };
     Some(help(format!("consider {further}restricting type parameter `{name}` with trait `{of}`"), edit))
-}
-
-/// How the type parameter `name`, or the trait around if it is `Self`, gets one of `bounds`: what is done then, and the
-/// changes for each of them.
-pub fn ways_to_bound(g: &G, tok: u32, name: &str, bounds: &[String]) -> Option<(String, Vec<Vec<Edit>>)> {
-    let restrict = format!("restrict type parameter `{name}` with");
-    if name == "Self" {
-        let mut open = crate::around::opener(g, tok);
-        let word = loop {
-            if g.tok(open).kind() == k::EOF {
-                return None;
-            }
-            let count = spans::head_words(g, open).iter().position(|word| *word == kw(s::TRAIT));
-            if g.tok(open).kind() == k::LC && count.is_some() {
-                break open - 1 - count? as u32;
-            }
-            open = crate::around::opener(g, open);
-        };
-        let mut end = word + 2;
-        if g.tok(end) == k::LT {
-            end = g.skip_angles(end);
-        }
-        let has_bounds = g.tok(end) == k::COLON;
-        // The bounds go to the `where` or the `{`.
-        let last = (end..open).find(|q| g.tok(*q) == kw(s::WHERE)).unwrap_or(open) - 1;
-        let (sign, article) = if has_bounds { (" +", "another") } else { (":", "a") };
-        let edit = |bound: &String| vec![Edit::behind(last, format!("{sign} {bound}"))];
-        return Some((format!("add {article} supertrait for"), bounds.iter().map(edit).collect()));
-    }
-    if name.starts_with("impl ") {
-        let place = crate::around::declared_param(g, tok, name)?;
-        let last = g.skip_ty(place.tok) - 1;
-        let edit = |bound: &String| vec![Edit::behind(last, format!(" + {bound}"))];
-        return Some((restrict, bounds.iter().map(edit).collect()));
-    }
-    let edits: Option<Vec<_>> = bounds
-        .iter()
-        .map(|bound| Some(vec![with_bound(g, tok, name, bound)?.0]))
-        .collect();
-    Some((restrict, edits?))
 }
 
 /// Where the type parameter `name` is declared that is in scope at `tok`.

@@ -839,7 +839,7 @@ impl Project {
             Stop::Failed
         };
         let (mut libs, procs) = self.externs(i).map_err(fails)?;
-        let (mut assets, mut lenient): (Vec<String>, bool) = (vec![], false);
+        let mut assets: Vec<String> = vec![];
         let began = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |t| t.as_nanos());
@@ -872,7 +872,6 @@ impl Project {
                     given: None,
                     assets: assets.clone(),
                     drops: true,
-                    lenient,
                     prev: Some(self.ground.clone()),
                     win: *shared::crate_window(no),
                     below,
@@ -902,12 +901,6 @@ impl Project {
                     }
                     self.rows[i].store(rows.max(LEAST) * 4, Relaxed);
                     continue;
-                }
-                Err(Stop::Lenient) => {
-                    if std::env::var_os("TREE_SAY").is_some() {
-                        eprintln!("project: `{}` has an error in a declaration: all of it again", c.o.name);
-                    }
-                    lenient = true
                 }
                 // Those of the goes before are needed as well. While each go finds more, it is not in vain.
                 Err(Stop::Again) => {
@@ -1186,9 +1179,6 @@ impl Project {
     /// if a macro or a build script has it: what these do may be different now. `programs`: all that use it.
     fn new_bodies(&self, i: usize, l: Vec<(usize, Option<Vec<u8>>)>, programs: &[usize]) -> bool {
         let g = self.table(i);
-        if g.lenient.on {
-            return false;
-        }
         let mut files = self.files[i].lock().unwrap();
         // The names in them need their numbers before anybody reads.
         let plans: Option<Vec<_>> = l
@@ -1754,7 +1744,6 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         given: Some(HashMap::from([("<ground>".to_string(), &b""[..])])),
         assets: vec![],
         drops: false,
-        lenient: false,
         prev: None,
         win: Window::default(),
         below: vec![],

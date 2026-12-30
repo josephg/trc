@@ -209,13 +209,6 @@ impl Collect<'_> {
             Walks::Hole(_) => ChunkLengths::default(),
         }
     }
-    /// Takes back what the chunk being read has got since then.
-    pub(super) fn cut_chunk_to(&mut self, lengths: ChunkLengths) {
-        if let Walks::Chunk(walk) = &mut self.what {
-            walk.mods.truncate(lengths.mods);
-            walk.marks.truncate(lengths.marks);
-        }
-    }
 }
 
 impl ChunkWalk {

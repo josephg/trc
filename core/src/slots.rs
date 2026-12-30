@@ -352,18 +352,6 @@ impl G {
         let l = self.tuple_of(a);
         [self.trargs(x.of.peek().expect_trait(), &l[0]), &list(l[1])].concat()
     }
-    /// The fn in whose result the `impl Trait` numbered `it` is.
-    pub fn fn_that_hides(&self, it: ATyId) -> Option<FnId> {
-        let x = &self.atys[it];
-        let t = match x.of.peek().get() {
-            Giver::Fn(f) => return Some(f),
-            Giver::Alias => return None,
-            Giver::Trait(tr) => &self.traits[tr],
-        };
-        (t.f0.run(t.nf))
-            .filter(|i| self.fns[*i].sig < x.tok)
-            .max_by_key(|i| self.fns[*i].sig)
-    }
     /// How many slots the arguments `a` of the trait have, for its associated type `it` that is not known, if `Self`
     /// has some: that of an `impl Trait` may hold what this captures, and `<&'a F as IntoIterator>::IntoIter` holds
     /// `'a`. An impl for a struct says itself what it is.

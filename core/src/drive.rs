@@ -23,8 +23,6 @@ pub struct Job<'a> {
     pub given: Option<HashMap<String, &'static [u8]>>,
     pub assets: Vec<String>,
     pub drops: bool,
-    /// See lenient.rs.
-    pub lenient: bool,
     /// In a project: the crate below all, its part of the tables, and its environment.
     pub prev: Option<Arc<G>>,
     pub win: crate::shared::Window,
@@ -64,7 +62,6 @@ pub fn drive(o: &opts::Opts) -> i32 {
                 given: None,
                 assets: vec![],
                 drops: false,
-                lenient: false,
                 prev: None,
                 win: Default::default(),
                 below: vec![],
@@ -108,10 +105,6 @@ fn run(mut j: Job) -> Result<(), Stop> {
         // Each go knows more, so there is an end.
         match r {
             Err(Stop::Again) => {}
-            Err(Stop::Lenient) => {
-                j.lenient = true;
-                crate::internal::errors_are_known();
-            }
             _ => return r.map(|_| ()),
         }
         j.drops |= DROPS.replace(false);
@@ -272,8 +265,6 @@ pub enum Stop {
     Again,
     /// In a project: a body of another crate is wrong. That crate tells it, when it is checked.
     Elsewhere,
-    /// There is an error in a declaration, and it has not been told: the next go finds all others.
-    Lenient,
     /// In a project: it has more rows than it was given. The next go has more.
     Room,
     /// In a project: a table that all crates share is full, `limits.rs`.
@@ -627,7 +618,6 @@ pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, 
                 given: Some(given),
                 assets: vec![],
                 drops: false,
-                lenient: false,
                 prev: None,
                 win: Default::default(),
                 below: vec![],
