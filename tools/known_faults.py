@@ -39,13 +39,19 @@ FAULT = re.compile(r"^\s*(?:\d+ +)?(COMPILE-FAIL|FAIL|BAD|WORSE|GROWS|MORE|NOT C
 # messages.py names the case that differs, full_tables.py the table and how many threads; at which edit it ends hangs on the machine.
 CASE = re.compile(r"^\s*(\d+: differs)$")
 TABLE = re.compile(r"^\s*(\w+=\d+, -j\d+)(?:, edit \d+)?: (crashes|ends with no answer|says nothing of a table)")
+# core/traits/check.py: each line of a table that is not as expected, with its numbers.
+TRAITS = re.compile(r"^\s*(check-[\w-]+): (DIFFERENT|as expected)")
 CRASH = re.compile(r"^\s*CRASH panicked at ([^:]+)[\d:]*:? ?(.*)")
 
 
 def faults_of(output):
     """The faults that the output of a step names. A crash counts by its file and words, as lines move."""
-    found = set()
+    found, table_of_traits = set(), None
     for line in output.splitlines():
+        if traits := TRAITS.match(line):
+            table_of_traits = traits[1] if traits[2] == "DIFFERENT" else None
+        elif table_of_traits and re.match(r"^\s*\+(?!\+)", line):
+            found.add(f"BAD {table_of_traits}: {' '.join(line.strip()[1:].split())}")
         if crash := CRASH.match(line):
             found.add(f"CRASH {crash[1]}: {re.sub('[0-9]+', 'N', crash[2])[:80].strip()}")
         elif case := CASE.match(line):
