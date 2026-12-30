@@ -50,7 +50,7 @@
 
 use crate::{
     check::Check,
-    code::{BinOp, Borrow, Callee, Coercion, Const, ConstIx, Inst, Op, Operand, Place, PlaceId, Proj, View},
+    code::{BinOp, Borrow, Callee, Coercion, Const, ConstIx, Inst, LocalId, Op, Operand, Place, PlaceId, Proj, View},
     door::Door,
     emit::Pl,
     items::{Container, Qualities, Value},
@@ -100,7 +100,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
     /// the part: at a field of an enum, which is there if the `match` has found the variant, and at `[i]`. So many
     /// steps from the end of `pl` are left for it. The temporary keeps its value, as somebody may still write to it.
     pub fn constant_field(&mut self, pl: Pl, tok: u32) -> Option<(ConstIx, u32)> {
-        let held = self.s.holds[pl.local.index()];
+        let held = self.held_here(pl.local);
         if held == Operand::NOTHING {
             return None;
         }
@@ -218,10 +218,19 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         spent.push(at);
         Ok(self.new_const(inst.ty, value))
     }
+    /// What a temporary of this function holds: one of a function around it is a captured value, and what it holds
+    /// an instruction over there.
+    fn held_here(&self, local: LocalId) -> Operand {
+        if self.s.out.locals[local.index()].owner == self.s.f.id {
+            self.s.holds[local.index()]
+        } else {
+            Operand::NOTHING
+        }
+    }
     /// What stands in a temporary or a part of it: `(1, 2).0`.
     fn constant_in(&mut self, place: PlaceId) -> Result<ConstIx, Not> {
         let Place { local, from, len } = self.s.out.places[place.index()];
-        let held = self.s.holds[local.index()];
+        let held = self.held_here(local);
         if held == Operand::NOTHING {
             return Err(Not::Constant);
         }
@@ -249,7 +258,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         if !leads || !is_raw && Borrow::of_byte(inst.flags) != Some(Borrow::Shared) {
             return Err(Not::Constant);
         }
-        let held = self.s.holds[local.index()];
+        let held = self.held_here(local);
         if held == Operand::NOTHING {
             return Err(Not::Constant);
         }

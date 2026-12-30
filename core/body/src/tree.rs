@@ -495,9 +495,11 @@ impl<W: Door> Check<'_, '_, W> {
     fn walk_question(&mut self, id: NodeId, of: NodeId, cx: Cx) -> Val {
         let val = self.walk(of, Cx::NONE);
         self.go(id);
+        let is_place = !matches!(val.is, Is::Op(_));
         let mut val = self.question(val);
-        // It is a value, moved out of what was asked. That shows only if it lives longer than the statement.
-        if cx.hold.or(cx.extend).is_some() && matches!(val.is, Is::Place(_)) {
+        // It is a value, moved out of what was asked. That shows if this is a variable, and if the value lives longer
+        // than the statement.
+        if (is_place || cx.hold.or(cx.extend).is_some()) && matches!(val.is, Is::Place(_)) {
             val.is = Is::Op(self.use_val(val));
         }
         // rustc has two expressions here: the `match`, and what comes out of it.

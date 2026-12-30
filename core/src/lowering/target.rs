@@ -651,9 +651,12 @@ impl Target for Asked<'_, '_> {
             if g.target.arch == crate::target::Arch::Wasm32 {
                 return Ok(Constants::Static(k.obj.peek()));
             }
-            if g.layout(k.ty.peek()).size != 0 {
-                return Ok(Constants::OfThread(k.obj.peek()));
-            }
+            // One without content is the same for all.
+            return Ok(if g.layout(k.ty.peek()).size == 0 {
+                Constants::Static(k.obj.peek())
+            } else {
+                Constants::OfThread(k.obj.peek())
+            });
         }
         let before = self.fx.b.insts.len();
         // Whether it stands within `unsafe` is the checker's business.
