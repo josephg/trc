@@ -1,7 +1,7 @@
 //! What a body does that is allowed, but that rustc tells of: found where the construct is read, and looked at when all
 //! types are known.
 use crate::check::Check;
-use crate::code::{Callee, LocalId, Op, View};
+use crate::code::{Callee, LocalId, Op};
 use crate::door::Door;
 use crate::emit::{Is, Val};
 use crate::items::{AdtId, FnId, Shape};
@@ -163,16 +163,14 @@ impl<W: Door> Check<'_, '_, W> {
             return self.s.lints.found.push((Lint::DroppedResult(what), at));
         }
         let of = match val.is {
-            Is::Op(op) => match op.view() {
-                View::Value(id) => {
-                    let inst = self.s.f.code.insts[id.index()];
-                    match (inst.op == Op::Call).then(|| self.s.out.callees[inst.b as usize]) {
-                        Some(Callee::Fn { id, .. }) => Some(id),
-                        _ => None,
-                    }
+            // `None` for what no instruction gave.
+            Is::Op(op) => op.inst().and_then(|id| {
+                let inst = self.s.f.code.insts[id.index()];
+                match (inst.op == Op::Call).then(|| self.s.out.callees[inst.b as usize]) {
+                    Some(Callee::Fn { id, .. }) => Some(id),
+                    _ => None,
                 }
-                _ => None,
-            },
+            }),
             _ => None,
         };
         let is_plain = matches!(self.sol.ty.kind(ty), TyKind::Int(_) | TyKind::Bool | TyKind::Float(_) | TyKind::Char);

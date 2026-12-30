@@ -410,7 +410,10 @@ impl<'g> Fx<'g> {
             }
             let here = crate::door::std_calls::Place { env: row.env, place: &|n| core.reader.place(n) };
             g.look_at_std_calls(&core.code, &here);
-            g.look_at_known_panics(&core.code, here.place);
+            // rustc finds these while it makes code, so `cargo check` is silent about them.
+            if !g.codeless {
+                g.look_at_known_panics(&core.code, here.place);
+            }
             g.unstable_callee(&core.code, |n| core.reader.place(n));
             let begins = row.toks.start;
             let private = g.private_type_of_body(&core.code, self.module, begins, |n| core.reader.place(n));
