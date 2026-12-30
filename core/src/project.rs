@@ -282,8 +282,7 @@ impl Code {
         g.taken.tell(code.taken);
         g.done.tell(code.done);
         g.made.tell(code.made.shared());
-        let end = ENDS.get().and_then(|ends| *ends.last()?).unwrap_or(usize::MAX);
-        g.calls.tell(code.calls.shared().up_to(end));
+        g.calls.tell(code.calls.shared());
         g.pbatch.tell(code.batches.shared());
     }
     /// That of the way in which `new` makes code. The first is in the tables of `old`, the library.
@@ -363,11 +362,14 @@ fn settle(g: &G) {
     ] {
         limits::begins_at(of, used);
     }
-    macro_rules! ends { ($($f:ident)*) => { vec![$(limits::room(stringify!($f), g.$f.len()),)*] } }
-    let _ = ENDS.set(common! { ends });
+    // Those of the ground too: its generic bodies are read later, and their types are added to these tables.
+    macro_rules! ends { ($($f:ident)*) => { $(
+        if let Some(end) = limits::room(stringify!($f), g.$f.len()) {
+            g.$f.ends_at(end)
+        }
+    )* } }
+    common! { ends }
 }
-/// Where the tables of `common` end, if `DERUST_TABLES` says so.
-static ENDS: OnceLock<Vec<Option<usize>>> = OnceLock::new();
 /// How many rows the longest table of the ground has.
 fn longest(g: &G) -> usize {
     let mut n = g.mac.defs.len().max(g.mac.scopes.len());
@@ -387,11 +389,7 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.scopes = w.of(&old.mac.scopes, 19);
     new.mac.paths = old.mac.paths.shared();
     (new.mac.space.next, new.mac.text) = (old.mac.space.next, old.mac.text);
-    let mut ends = ENDS.get().into_iter().flatten().copied();
-    macro_rules! same { ($($f:ident)*) => { $(
-        let end = ends.next().flatten().unwrap_or(usize::MAX);
-        new.$f = old.$f.shared().up_to(end).into();
-    )* } }
+    macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared().into();)* } }
     common! { same }
     new.lists = old.lists;
     // Until `Code::choose`, as are `codes`, `taken` and `done`. No code is made before that.

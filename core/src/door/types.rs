@@ -288,6 +288,16 @@ impl<'g> Types<'g> {
                     }
                 }
             }
+            // Its own lifetimes come first, then those of its trait, then what is in its types.
+            Kind::Assoc(id) if !g.is_hidden(ATyId::at(id.0)) => {
+                let lifetimes: Vec<Term> = kids.iter().copied().filter(|kid| w.kind(*kid).is_lifetime()).collect();
+                let count = g.trait_life_count(ATyId::at(id.0)) as usize;
+                let (of_trait, own) = lifetimes.split_at(count.min(lifetimes.len()));
+                out.extend(own.iter().chain(of_trait).map(|lifetime| which(*lifetime)));
+                for kid in kids.iter().filter(|kid| !w.kind(**kid).is_lifetime()) {
+                    self.places(*kid, depth, out)?
+                }
+            }
             // The terms do not say yet which lifetimes these have.
             Kind::Assoc(_) | Kind::Opaque(_) => {
                 let slots = self.known.get(&term).map(|ty| g.life_slots(*ty));

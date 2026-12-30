@@ -396,13 +396,16 @@ pub enum CoreTells {
     Counts,
     /// What the borrow checker finds in each body: `-Z core=check`, see `door::survey`.
     Faults,
+    /// What the declarations of the crate say: `-Z core=declared`, see `door::declared`.
+    Declared,
 }
 fn core_way(words: &Words) -> CoreTells {
     match words.unstable("core") {
         None => CoreTells::Nothing,
         Some("check") => CoreTells::Faults,
+        Some("declared") => CoreTells::Declared,
         Some("tell") => CoreTells::Counts,
-        Some(v) => bad(format!("`-Z core={v}`: check or tell")),
+        Some(v) => bad(format!("`-Z core={v}`: check, declared or tell")),
     }
 }
 fn body_order(words: &Words) -> crate::bodies::Order {

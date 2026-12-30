@@ -105,7 +105,7 @@ pub struct Use {
 pub struct Wait {
     pub op: Operand,
     pub ty: Ty,
-    done: bool,
+    pub done: bool,
     own: bool,
 }
 
@@ -669,7 +669,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 if is == Tri::No {
                     return Operand::moved(place);
                 }
-                // Copy or move is told later: the operand is where it can be changed.
+                // Copy or move is told later: the operand is where it can be changed. If it moves, parts of it must
+                // have been read before: `S { count: self.count, of: self }`.
+                self.flush_waits();
                 let op = self.emit_use(val.ty, Operand::moved(place));
                 // BACK: copy or move, of a type not yet known.
                 if let Some(inst) = op.inst() {
@@ -1541,7 +1543,19 @@ impl<'w, W: Door> Check<'w, '_, W> {
                             [m.join.expect("seen above").index()]
                         .changes
                         .push((inst, change)),
-                        Adj { derefs: 1, last: None, .. } if is_ref => {}
+                        Adj { derefs: 1, last: None, .. } if is_ref => {
+                            // BACK: a `&mut` that becomes a `&` is lent on and not moved: its place may be behind a
+                            // reference.
+                            let join = m.join.expect("seen above").0;
+                            for at in &mut self.s.f.code.insts {
+                                if at.op == Op::Join
+                                    && at.a == join
+                                    && let View::Move(place) = Operand::of_bits(at.b).view()
+                                {
+                                    at.b = Operand::copy(place).bits()
+                                }
+                            }
+                        }
                         _ => {
                             // BACK: the same, but a call is needed: they get a label of their own, and the change is
                             // written behind the arms.
@@ -1564,7 +1578,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let ty = m.now.expect("set above");
         // Noted also where it is never reached: a closure takes it all the same.
         let op = self.use_val(val);
-        if !self.s.f.live {
+        // Nobody gets here; but where this value changes the type, the earlier ones need a place of the new one.
+        let is_reached = self.s.f.live;
+        if !is_reached && (m.levels.is_empty() || m.join.is_some()) {
             return Ok(());
         }
         if self.sol.ty.shallow(ty) == self.sol.ty.plain.unit {
@@ -1582,7 +1598,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 *m.join.insert(JoinId::new(self.s.out.joins.len() - 1))
             }
         };
-        self.emit_join(ty, join, op);
+        if is_reached {
+            self.emit_join(ty, join, op);
+        }
         Ok(())
     }
     fn label_like(&mut self, label: LabelId) -> LabelId {

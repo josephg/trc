@@ -6,6 +6,10 @@
 pub enum Missing {
     /// A constant that a type needs, as a length or an argument, and that must be worked out.
     ConstantOfType,
+    /// `pattern_type!(u32 is 1..)` in a declaration.
+    PatternType,
+    /// An `impl Trait` where nobody can say what it stands for.
+    ImplTrait,
     /// A call of a fn that wants features of the processor, where they may be lacking.
     FeaturesOfFn,
     /// `[x; _]` of what has to be dropped, when it shows later that there is none.
@@ -56,8 +60,6 @@ pub enum Missing {
     AttributeInBody,
     /// A closure that the door has no number for.
     ClosureOutOfTable,
-    /// `let f = ..; { fn f() {} f() }`: an item in a block hides the variable around it.
-    ItemHidesVariable,
     /// A type that has itself in it, or larger and larger ones: an error of its declaration (E0072).
     TypeWithinItself,
     /// An arm with a guard whose pattern has more than a thousand choices that do not exclude each other.

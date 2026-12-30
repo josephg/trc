@@ -110,7 +110,54 @@ fn above<'a>(it: &mut dyn Above<'a>, text: &'a str) -> &'a str {
     it.name()
 }
 
+// A fn pointer binds the lifetime of an associated type's trait, and one within the types that it is for.
+trait Cut<'a> {
+    type Part: Debug;
+    fn cut(&self, from: &'a str) -> Self::Part;
+}
+impl<'a> Cut<'a> for u8 {
+    type Part = &'a str;
+    fn cut(&self, from: &'a str) -> &'a str {
+        &from[*self as usize..]
+    }
+}
+impl<'a, 'b> Cut<'a> for &'b str {
+    type Part = (&'a str, &'b str);
+    fn cut(&self, from: &'a str) -> (&'a str, &'b str) {
+        (from, self)
+    }
+}
+type Cutter<C> = for<'a> fn(&C, &'a str) -> <C as Cut<'a>>::Part;
+type OfText = for<'a, 'b> fn(&'b str, &'a str) -> <&'b str as Cut<'a>>::Part;
+fn cut<'a, C: Cut<'a>>(by: &C, from: &'a str) -> C::Part {
+    by.cut(from)
+}
+fn with(by: Cutter<u8>, text: OfText) {
+    let from = String::from("abcdef");
+    println!("{} {:?}", by(&2, &from), text("x", &from));
+}
+
+// The body of a trait's own fn says what is behind its `impl Trait`.
+trait Extract<'a, 'b, T: Debug>: Sized + Debug {
+    fn all(self, more: T) -> Option<impl Iterator<Item = (Self, T)>> {
+        struct Once<X>(Option<X>);
+        impl<X> Iterator for Once<X> {
+            type Item = X;
+            fn next(&mut self) -> Option<X> {
+                self.0.take()
+            }
+        }
+        if false {
+            return None::<Once<(Self, T)>>;
+        }
+        Some(Once(Some((self, more))))
+    }
+}
+impl<'a, 'b> Extract<'a, 'b, u8> for &'a str {}
+
 fn main() {
+    println!("{:?}", "all".all(3u8).into_iter().flatten().collect::<Vec<_>>());
+    with(|by, from| cut(by, from), |by, from| by.cut(from));
     println!("{:?} {:?}", all(Word, "a bc def"), all(Number, "1 22 x"));
     println!("{:?} {:?}", Word.twice("one two"), Number.twice("7 8 9"));
     let boxed_parser: Box<dyn for<'i> Parse<'i, Out = u32>> = Box::new(Number);

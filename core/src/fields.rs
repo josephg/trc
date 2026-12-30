@@ -149,7 +149,7 @@ impl Reader<'_> {
         let leaks = g.hidden(ty, vis).is_some();
         let vis = if a.is_enum() { ModId::TOP } else { vis };
         self.found
-            .push(Field { name, ty, off: Told::new(0), vis: Vis::from(vis).leaking(leaks) });
+            .push(Field { name, ty, off: Told::new(0), vis: Vis::from(vis).leaking(leaks), tok: p });
         behind
     }
     /// Only the last field of a struct may have a type without a size.

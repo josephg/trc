@@ -150,6 +150,14 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             kind => matches!(kind, TyKind::Tuple(_)),
         }
     }
+    /// From a reference to an array to one to a slice.
+    fn loses_length(&self, from: Ty, to: Ty) -> bool {
+        let behind = |ty| match self.sol.ty.kind(ty) {
+            TyKind::Ref { to, .. } => Some(self.sol.ty.kind(self.sol.ty.shallow(to))),
+            _ => None,
+        };
+        matches!((behind(from), behind(to)), (Some(TyKind::Array(..)), Some(TyKind::Slice(_))))
+    }
     /// The number of an element, if it is a constant and there is such an element.
     fn element_number(&self, of: ConstIx, index: Operand) -> Option<u32> {
         let View::Const(index) = index.view() else {
@@ -184,7 +192,10 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             // `Use` is a cast whose type is told later, or one to the same type.
             Op::Use | Op::Cast => {
                 let of = self.constant_of(operand, spent)?;
-                match (self.is_address(self.s.out.consts[of.index()].0), inst.op) {
+                let was = self.s.out.consts[of.index()].0;
+                match (self.is_address(was), inst.op) {
+                    // `&[] as &[u8]`, whose elements are told by the cast.
+                    (_, Op::Use) if self.loses_length(was, inst.ty) => Const::Coerce { coercion: Coercion::Unsize, of },
                     (true, Op::Use) => return Ok(of),
                     (true, _) if !self.is_address(inst.ty) => return Err(Not::Constant),
                     _ => Const::Cast(of),

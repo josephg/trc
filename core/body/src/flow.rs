@@ -387,7 +387,10 @@ impl<W: Door> Check<'_, '_, W> {
             m.variant = variant
         }
         if guarded {
-            self.bind(pat, m.pl, if rows.len() > 1 { When::Guards } else { When::Guard })
+            match rows.first() {
+                Some(row) if rows.len() > 1 => self.bind_row(pat, m.pl, When::Guards, row),
+                _ => self.bind(pat, m.pl, When::Guard),
+            }
         }
         self.s.f.diverges = false;
         let guard = self.guard_start();
@@ -460,7 +463,7 @@ impl<W: Door> Check<'_, '_, W> {
             a.fail = if i + 1 == a.rows.len() { a.next } else { self.label() };
             let mut variant = m.variant;
             self.test(a.pat, m.pl, a.fail, &mut variant, row);
-            self.bind(a.pat, m.pl, When::Guards);
+            self.bind_row(a.pat, m.pl, When::Guards, row);
             self.end_label();
             let at = self.position();
             let result = self.emit_use(bool, op);
@@ -1291,7 +1294,37 @@ impl<W: Door> Check<'_, '_, W> {
                     for i in 0..list.count as usize {
                         let slot = first + i;
                         let from = self.position();
-                        let old = self.s.f.waits[slot].op;
+                        let mut old = self.s.f.waits[slot].op;
+                        // A `&mut` that becomes a `&` is lent on and not moved.
+                        if matches!(self.sol.ty.kind(before), TyKind::Ref { mutable: true, .. })
+                            && matches!(self.sol.ty.kind(ty), TyKind::Ref { mutable: false, .. })
+                        {
+                            let is_out = self.s.f.waits[slot].done;
+                            let lent = |bits: &mut u32| {
+                                if let View::Move(place) = Operand::of_bits(*bits).view() {
+                                    *bits = Operand::copy(place).bits()
+                                }
+                            };
+                            match old.view() {
+                                View::Move(place) => {
+                                    old = Operand::copy(place);
+                                    // BACK: written out it has a place of its own, and was moved to that.
+                                    let insts = &mut self.s.f.code.insts;
+                                    let mut stores = insts.iter_mut().rev();
+                                    if is_out && let Some(at) = stores.find(|at| at.op == Op::Store && at.a == place.0)
+                                    {
+                                        lent(&mut at.b)
+                                    }
+                                }
+                                View::Value(inst) => {
+                                    let at = &mut self.s.f.code.insts[inst.index()];
+                                    if at.op == Op::Use {
+                                        lent(&mut at.a)
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         let old = Val { fact: list.facts[i], ..self.val(before, Is::Op(old)) };
                         let new = self.adjust(old, adj, ty, false, None);
                         let new = self.use_val(new);

@@ -10,10 +10,7 @@ bodies | * numbers of bodies, and hashes
 bodies-ui | * tells only how many
 body-order | * programs hang on the order in which bodies are read
 both-ways | * crashes in ceval/instances.rs and what follows from them
-both-ways-wasm | BAD tests/run_opt/rings.rs
 build-command | * 3 of its stories
-caught | * the crashes that other steps name
-cpus | * core/25_intrinsics.rs and run_opt/cpu.rs: other bytes without the code of the images
 crates | BAD 19_extern_statics.rs
 crates | BAD 28_decl_macros.rs
 crates | BAD 33_edition_2015.rs
@@ -28,12 +25,9 @@ crates | BAD bare_trait_owner.rs
 crates | BAD constants_computed_twice.rs
 crates | BAD crates_that_nobody_names.rs
 crates | BAD names_2015.rs
-crates | BAD nearby_impls.rs
-crates | BAD number_and_unseen_impl.rs
 crates-wasm | BAD 19_extern_statics.rs
 crates-wasm | BAD 28_decl_macros.rs
 crates-wasm | BAD 33_edition_2015.rs
-crates-wasm | BAD 44_macros_of_core.rs
 crates-wasm | BAD 52_captures_2018.rs
 crates-wasm | BAD 53_opaque_aliases.rs
 crates-wasm | BAD 54_opaque_consts.rs
@@ -42,8 +36,6 @@ crates-wasm | BAD bare_trait_by_old_macro.rs
 crates-wasm | BAD bare_trait_owner.rs
 crates-wasm | BAD constants_computed_twice.rs
 crates-wasm | BAD names_2015.rs
-crates-wasm | BAD nearby_impls.rs
-crates-wasm | BAD number_and_unseen_impl.rs
 crates_err | BAD 100_unsized_value_by_argument.rs
 crates_err | BAD 101_opaque_impl_is_not_for_what_is_behind.rs
 crates_err | BAD 84_not_structural.rs
@@ -55,7 +47,7 @@ crates_err | BAD 98_unsized_value_by_argument_and_cast.rs
 crates_err | BAD 99_unsized_value_by_cast.rs
 edits | * by chance other programs than from a new process
 edits-items | * as edits
-full-tables | * by chance: with -j8 a table that has to grow (tylist, insts) crashes, each time another one
+full-tables | * kinsts: a process that stays gets no further than some 170 edits, exit -9; on main too (#3952). Perhaps the 20 s of processor time that check.py gives
 growth | GROWS closures
 growth | GROWS else_ifs
 growth | GROWS fields
@@ -65,7 +57,6 @@ growth | GROWS macro_made
 growth | GROWS questions
 growth | GROWS rest_moved
 growth | GROWS variables
-lowering | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
 messages | BAD 105: differs
 messages | BAD 106: differs
 messages | BAD 114: differs
@@ -86,11 +77,8 @@ messages-wasm | BAD 114: differs
 messages-wasm | BAD 11: differs
 messages-wasm | BAD 12: differs
 messages-wasm | BAD 13: differs
-messages-wasm | BAD 37: differs
 messages-wasm | BAD 73: differs
 messages-wasm | BAD 75: differs
-messages-wasm | BAD 89: differs
-messages-wasm | BAD 90: differs
 misfits | FAIL expr|let $x = 1;|new_name: exit 0, errors at []
 misfits | FAIL path|let $x = 1;|new_name: exit 0, errors at []
 misfits | FAIL path|match 1 { $x => {} }|new_name: exit 0, errors at []
@@ -123,443 +111,101 @@ realtests | FAIL no_std: rustc no, ours ok : pub fn f() { let _ = [[1], [2]].con
 realtests | FAIL no_std: rustc no, ours ok : pub fn f(x: &[u8]) { let _ = x.to_ascii_uppercase(); }
 realtests | FAIL no_std: rustc no, ours ok : pub fn f(x: &mut [u8]) { x.sort(); }
 realtests | FAIL no_std: rustc no, ours ok : pub fn f(x: &str) { str::to_uppercase(x); }
-realtests | FAIL tests/core/01_ops.rs other bytes
-realtests | FAIL tests/core/02_iter.rs other bytes
-realtests | FAIL tests/core/03_try.rs other bytes
 realtests | FAIL tests/core/04_derive.rs other bytes
-realtests | FAIL tests/core/05_drops.rs other bytes
-realtests | FAIL tests/core/06_refs_unsized.rs other bytes
-realtests | FAIL tests/core/07_try_values.rs other bytes
-realtests | FAIL tests/core/08_foreign_impls.rs other bytes
-realtests | FAIL tests/core/10_debug.rs other bytes
-realtests | FAIL tests/core/11_op_order.rs other bytes
-realtests | FAIL tests/core/12_op_types.rs other bytes
 realtests | FAIL tests/core/13_op_drops.rs other bytes
-realtests | FAIL tests/core/14_coerce.rs other bytes
-realtests | FAIL tests/core/14_numbers.rs other bytes
-realtests | FAIL tests/core/15_deref_mut.rs other bytes
-realtests | FAIL tests/core/16_merge.rs other bytes
 realtests | FAIL tests/core/17_merge_order.rs other bytes
-realtests | FAIL tests/core/18_const_numbers.rs other bytes
-realtests | FAIL tests/core/18_ref_literals.rs other bytes
-realtests | FAIL tests/core/19_items_in_fns.rs
-realtests | FAIL tests/core/19_unsafe.rs other bytes
-realtests | FAIL tests/core/20_const_fn.rs other bytes
-realtests | FAIL tests/core/21_const_ctor.rs other bytes
-realtests | FAIL tests/core/22_float_consts.rs other bytes
-realtests | FAIL tests/core/22_mem_ptr.rs other bytes
 realtests | FAIL tests/core/23_cell_transmute.rs other bytes
-realtests | FAIL tests/core/23_int_methods.rs other bytes
-realtests | FAIL tests/core/24_float_methods.rs other bytes
-realtests | FAIL tests/core/24_macro_items.rs other bytes
-realtests | FAIL tests/core/25_intrinsics.rs other bytes
-realtests | FAIL tests/core/25_val_slices.rs other bytes
-realtests | FAIL tests/core/26_atomics.rs other bytes
-realtests | FAIL tests/core/26_macro_items_hygiene.rs other bytes
 realtests | FAIL tests/core/27_const_cells.rs other bytes
 realtests | FAIL tests/core/27_macro_items_bodies.rs other bytes
-realtests | FAIL tests/core/28_auto_traits.rs other bytes
 realtests | FAIL tests/core/28_intrinsic_fns.rs other bytes
 realtests | FAIL tests/core/29_auto_closures.rs other bytes
-realtests | FAIL tests/core/29_const_share.rs other bytes
-realtests | FAIL tests/core/30_const_drop.rs other bytes
-realtests | FAIL tests/core/30_hash_tryfrom.rs other bytes
-realtests | FAIL tests/core/31_const_drop_field.rs other bytes
-realtests | FAIL tests/core/31_tuples.rs other bytes
-realtests | FAIL tests/core/32_late_fat.rs other bytes
-realtests | FAIL tests/core/32_merged.rs other bytes
 realtests | FAIL tests/core/33_lang_traits.rs other bytes
-realtests | FAIL tests/core/33_order_cells.rs other bytes
-realtests | FAIL tests/core/34_libm.rs other bytes
-realtests | FAIL tests/core/34_unsized_params.rs other bytes
-realtests | FAIL tests/core/35_late_rem.rs other bytes
-realtests | FAIL tests/core/35_unsized_assoc.rs other bytes
-realtests | FAIL tests/core/36_ordering_params.rs other bytes
-realtests | FAIL tests/core/36_unsized_tail.rs other bytes
-realtests | FAIL tests/core/37_big_consts.rs other bytes
-realtests | FAIL tests/core/38_bare_intrinsics.rs other bytes
-realtests | FAIL tests/core/38_self_in_bounds.rs other bytes
-realtests | FAIL tests/core/38_size_of_val_ref.rs other bytes
 realtests | FAIL tests/core/38_unsized_bounds.rs other bytes
-realtests | FAIL tests/core/38_unsized_layout.rs other bytes
 realtests | FAIL tests/core/39_dyn.rs other bytes
-realtests | FAIL tests/core/39_dyn_fn.rs other bytes
-realtests | FAIL tests/core/39_dyn_implied.rs other bytes
 realtests | FAIL tests/core/39_dyn_items.rs other bytes
-realtests | FAIL tests/core/39_dyn_layout.rs other bytes
 realtests | FAIL tests/core/39_dyn_packed.rs other bytes
 realtests | FAIL tests/core/39_dyn_slots.rs other bytes
-realtests | FAIL tests/core/39_dyn_tail.rs other bytes
 realtests | FAIL tests/core/39_dyn_up.rs other bytes
-realtests | FAIL tests/core/39_text.rs other bytes
-realtests | FAIL tests/core/40_fn_ptr.rs other bytes
-realtests | FAIL tests/core/40_for_real_core.rs other bytes
 realtests | FAIL tests/core/41_bound_first.rs other bytes
 realtests | FAIL tests/core/41_coerce_struct.rs other bytes
-realtests | FAIL tests/core/41_const_fns.rs other bytes
-realtests | FAIL tests/core/41_object_rules.rs other bytes
-realtests | FAIL tests/core/41_ptr_casts.rs other bytes
-realtests | FAIL tests/core/41_unsize.rs other bytes
 realtests | FAIL tests/core/42_box.rs other bytes
-realtests | FAIL tests/core/42_fat_output.rs other bytes
 realtests | FAIL tests/core/42_nonnull_slice.rs other bytes
-realtests | FAIL tests/core/43_alloc.rs other bytes
-realtests | FAIL tests/core/43_global_allocator.rs other bytes
-realtests | FAIL tests/core/43_one_token.rs other bytes
-realtests | FAIL tests/core/44_box_temporaries.rs other bytes
 realtests | FAIL tests/core/44_none_first.rs other bytes
-realtests | FAIL tests/core/45_behind_consts.rs other bytes
 realtests | FAIL tests/core/45_box_local.rs other bytes
-realtests | FAIL tests/core/46_behind_consts_forms.rs other bytes
-realtests | FAIL tests/core/46_box_moves.rs other bytes
-realtests | FAIL tests/core/46_coerce_impls.rs other bytes
-realtests | FAIL tests/core/47_assert_eq.rs other bytes
-realtests | FAIL tests/core/47_number_hints.rs other bytes
-realtests | FAIL tests/core/48_assert_order.rs other bytes
-realtests | FAIL tests/core/48_sort.rs other bytes
-realtests | FAIL tests/core/48_vec.rs other bytes
-realtests | FAIL tests/core/49_const_params_copy.rs other bytes
-realtests | FAIL tests/core/49_cstr.rs other bytes
-realtests | FAIL tests/core/50_match_bool.rs other bytes
-realtests | FAIL tests/core/50_quest_first.rs other bytes
 realtests | FAIL tests/core/51_enum_at_enum.rs other bytes
-realtests | FAIL tests/core/51_fmt.rs other bytes
-realtests | FAIL tests/core/51_nonzero.rs other bytes
 realtests | FAIL tests/core/52_format_args.rs
-realtests | FAIL tests/core/52_more_int.rs other bytes
-realtests | FAIL tests/core/53_byte_str.rs other bytes
-realtests | FAIL tests/core/53_no_overlap.rs other bytes
-realtests | FAIL tests/core/56_type_name.rs other bytes
-realtests | FAIL tests/core/57_fmt_temps.rs other bytes
-realtests | FAIL tests/core/58_float_parse.rs other bytes
-realtests | FAIL tests/core/59_uninit_array.rs other bytes
-realtests | FAIL tests/core/60_future.rs other bytes
-realtests | FAIL tests/core/61_try.rs other bytes
 realtests | FAIL tests/core/62_const_in_own_closure.rs
-realtests | FAIL tests/core/63_boxed_futures.rs other bytes
 realtests | FAIL tests/core/64_capture_unsized.rs other bytes
-realtests | FAIL tests/core/64_wrapping_duration.rs other bytes
-realtests | FAIL tests/core/65_c_methods_of_dyn.rs other bytes
-realtests | FAIL tests/core/66_capture_boxed.rs other bytes
-realtests | FAIL tests/core/66_pin_method_order.rs other bytes
-realtests | FAIL tests/core/67_iterator.rs other bytes
-realtests | FAIL tests/core/67_objects_of_boxes.rs other bytes
 realtests | FAIL tests/core/68_c_methods_boxed.rs other bytes
-realtests | FAIL tests/core/68_option_result_cell.rs other bytes
-realtests | FAIL tests/core/69_no_drops_named.rs other bytes
-realtests | FAIL tests/core/69_sort_ranges.rs other bytes
-realtests | FAIL tests/core/70_daily.rs other bytes
-realtests | FAIL tests/core/70_drop_of_core.rs other bytes
-realtests | FAIL tests/core/70_drops_by_method.rs other bytes
-realtests | FAIL tests/core/71_const_unsized.rs other bytes
-realtests | FAIL tests/core/71_copy_by_where.rs other bytes
-realtests | FAIL tests/core/71_enum_eq_borrows.rs other bytes
-realtests | FAIL tests/core/71_out_of_box.rs other bytes
-realtests | FAIL tests/core/72_net.rs other bytes
-realtests | FAIL tests/core/72_string.rs other bytes
-realtests | FAIL tests/core/73_discriminant_nonnull.rs other bytes
-realtests | FAIL tests/core/73_string_text.rs other bytes
-realtests | FAIL tests/core/74_again_opaque.rs other bytes
-realtests | FAIL tests/core/74_rc.rs other bytes
-realtests | FAIL tests/core/74_shift_refs.rs other bytes
-realtests | FAIL tests/core/75_once_thread.rs other bytes
-realtests | FAIL tests/core/76_nonzero_128.rs other bytes
-realtests | FAIL tests/core/78_closure_in_block.rs other bytes
-realtests | FAIL tests/core/79_dyn_type_fragment.rs other bytes
 realtests | FAIL tests/core/80_waker_static.rs other bytes
-realtests | FAIL tests/core/81_rest_of_box.rs other bytes
-realtests | FAIL tests/core/82_raw_places.rs other bytes
-realtests | FAIL tests/core/84_eq_by_impl.rs other bytes
 realtests | FAIL tests/core/86_disjoint_try_from.rs other bytes
 realtests | FAIL tests/core/89_call_by_deref.rs
-realtests | FAIL tests/core/91_error.rs other bytes
-realtests | FAIL tests/core/92_layout_unstable.rs other bytes
-realtests | FAIL tests/core/93_eq_unsized.rs other bytes
-realtests | FAIL tests/core/93_repeat_zero.rs other bytes
-realtests | FAIL tests/core/93_shorthand_const.rs other bytes
-realtests | FAIL tests/core/94_header_assoc.rs other bytes
-realtests | FAIL tests/core/95_opaque_twice.rs other bytes
-realtests | FAIL tests/core/96_unsized_where.rs other bytes
-realtests | FAIL tests/core/97_from_blanket.rs other bytes
-realtests | FAIL tests/core/98_alias_defaults.rs other bytes
-realtests | FAIL tests/core/98_layout_wide_tags.rs other bytes
-realtests | FAIL tests/core/99_align_large.rs other bytes
-realtests | FAIL tests/core/99_box_tail.rs other bytes
 realtests | FAIL tests/core/99_call_unsized.rs
 realtests | FAIL tests/core/99_compare_table.rs other bytes
 realtests | FAIL tests/core/99_const_params.rs other bytes
-realtests | FAIL tests/core/99_format_nested.rs other bytes
-realtests | FAIL tests/core/99_layout_aligned.rs other bytes
-realtests | FAIL tests/core/99_let_later.rs other bytes
-realtests | FAIL tests/core/99_negative_coherence.rs other bytes
-realtests | FAIL tests/core/99_nonzero_wide.rs other bytes
 realtests | FAIL tests/core/99_paren_sugar.rs
-realtests | FAIL tests/core/99_right_side.rs other bytes
-realtests | FAIL tests/core/99_same_constant.rs other bytes
 realtests | FAIL tests/core/99_unsize_bound.rs
 realtests | FAIL tests/core/99_unsized_by_value.rs
-realtests | FAIL tests/core/99_use_prelude.rs other bytes
-realtests | FAIL tests/core/array_len_drop.rs other bytes
 realtests | FAIL tests/core/discriminant_of_no_enum.rs
-realtests | FAIL tests/core/drop_given_by_impl.rs other bytes
-realtests | FAIL tests/core/drop_items_of_closures.rs other bytes
-realtests | FAIL tests/core/flags_library.rs other bytes
-realtests | FAIL tests/core/supervisor_assert.rs other bytes
 realtests | FAIL tests/core/supervisor_assert_order.rs other bytes
-realtests | FAIL tests/core/supervisor_assoc_bounds.rs other bytes
-realtests | FAIL tests/core/supervisor_auto_cgen.rs other bytes
 realtests | FAIL tests/core/supervisor_auto_cycle.rs other bytes
-realtests | FAIL tests/core/supervisor_behind_const.rs other bytes
-realtests | FAIL tests/core/supervisor_borrow_align.rs other bytes
-realtests | FAIL tests/core/supervisor_box.rs other bytes
-realtests | FAIL tests/core/supervisor_box_closures.rs other bytes
-realtests | FAIL tests/core/supervisor_coerce.rs other bytes
-realtests | FAIL tests/core/supervisor_const_cells.rs other bytes
-realtests | FAIL tests/core/supervisor_constfn.rs other bytes
 realtests | FAIL tests/core/supervisor_constgen.rs other bytes
-realtests | FAIL tests/core/supervisor_cstr.rs other bytes
-realtests | FAIL tests/core/supervisor_ctor.rs other bytes
-realtests | FAIL tests/core/supervisor_derive_bounds.rs other bytes
-realtests | FAIL tests/core/supervisor_dyn.rs other bytes
 realtests | FAIL tests/core/supervisor_dyn_ptr.rs other bytes
-realtests | FAIL tests/core/supervisor_expected.rs other bytes
-realtests | FAIL tests/core/supervisor_fmt.rs other bytes
-realtests | FAIL tests/core/supervisor_gat.rs other bytes
-realtests | FAIL tests/core/supervisor_gat_wf.rs other bytes
-realtests | FAIL tests/core/supervisor_hash.rs other bytes
 realtests | FAIL tests/core/supervisor_impltrait.rs other bytes
 realtests | FAIL tests/core/supervisor_imports.rs
-realtests | FAIL tests/core/supervisor_index.rs other bytes
-realtests | FAIL tests/core/supervisor_index_box.rs other bytes
-realtests | FAIL tests/core/supervisor_iter_clone.rs other bytes
-realtests | FAIL tests/core/supervisor_lang.rs other bytes
 realtests | FAIL tests/core/supervisor_late.rs other bytes
-realtests | FAIL tests/core/supervisor_libm.rs other bytes
-realtests | FAIL tests/core/supervisor_macitems.rs other bytes
-realtests | FAIL tests/core/supervisor_macitems2.rs other bytes
-realtests | FAIL tests/core/supervisor_mem.rs other bytes
-realtests | FAIL tests/core/supervisor_mix.rs other bytes
-realtests | FAIL tests/core/supervisor_names.rs other bytes
-realtests | FAIL tests/core/supervisor_niche.rs other bytes
-realtests | FAIL tests/core/supervisor_niche_unsized.rs other bytes
-realtests | FAIL tests/core/supervisor_none.rs other bytes
-realtests | FAIL tests/core/supervisor_num2.rs other bytes
-realtests | FAIL tests/core/supervisor_numbers.rs other bytes
-realtests | FAIL tests/core/supervisor_opplace.rs other bytes
 realtests | FAIL tests/core/supervisor_opplace2.rs other bytes
-realtests | FAIL tests/core/supervisor_order.rs other bytes
-realtests | FAIL tests/core/supervisor_packed.rs other bytes
-realtests | FAIL tests/core/supervisor_pat.rs other bytes
-realtests | FAIL tests/core/supervisor_prom.rs other bytes
-realtests | FAIL tests/core/supervisor_promote.rs other bytes
-realtests | FAIL tests/core/supervisor_promote2.rs other bytes
-realtests | FAIL tests/core/supervisor_range.rs other bytes
-realtests | FAIL tests/core/supervisor_reread.rs other bytes
 realtests | FAIL tests/core/supervisor_rpitit.rs other bytes
-realtests | FAIL tests/core/supervisor_strings.rs other bytes
-realtests | FAIL tests/core/supervisor_syntax.rs other bytes
-realtests | FAIL tests/core/supervisor_union.rs other bytes
-realtests | FAIL tests/core/supervisor_unsized.rs other bytes
-realtests | FAIL tests/core/supervisor_unsized_tail.rs other bytes
 realtests | FAIL tests/realstd/11_sized_hierarchy.rs
-realtests | FAIL tests/realstd/alloc_error_hook.rs other bytes
-realtests | FAIL tests/realstd/alloc_renamed.rs other bytes
-realtests | FAIL tests/realstd/allowed_in_macros.rs other bytes
-realtests | FAIL tests/realstd/arm_question.rs other bytes
 realtests | FAIL tests/realstd/arms_become_dyn.rs another output
-realtests | FAIL tests/realstd/arms_become_dyn.rs other bytes
-realtests | FAIL tests/realstd/async_closure_dead_end.rs other bytes
 realtests | FAIL tests/realstd/async_gen.rs
 realtests | FAIL tests/realstd/async_send.rs other bytes
 realtests | FAIL tests/realstd/attr_consts.rs
-realtests | FAIL tests/realstd/attribute_from_type.rs other bytes
-realtests | FAIL tests/realstd/auto_for_closures.rs other bytes
-realtests | FAIL tests/realstd/auto_impl_bound.rs other bytes
-realtests | FAIL tests/realstd/autoref_tuple.rs other bytes
-realtests | FAIL tests/realstd/await_never.rs other bytes
-realtests | FAIL tests/realstd/backtrace_bare.rs other bytes
 realtests | FAIL tests/realstd/backtrace_lines.rs another output
-realtests | FAIL tests/realstd/backtrace_lines.rs other bytes
-realtests | FAIL tests/realstd/backtrace_names.rs other bytes
 realtests | FAIL tests/realstd/backtrace_plain_panics.rs another output
-realtests | FAIL tests/realstd/backtrace_plain_panics.rs other bytes
-realtests | FAIL tests/realstd/backtrace_stripped.rs other bytes
 realtests | FAIL tests/realstd/before_main.rs
 realtests | FAIL tests/realstd/before_main_order.rs
-realtests | FAIL tests/realstd/block_behind_ref.rs other bytes
-realtests | FAIL tests/realstd/block_macro_tail.rs other bytes
-realtests | FAIL tests/realstd/bodies_in_types.rs other bytes
-realtests | FAIL tests/realstd/bound_on_itself.rs other bytes
-realtests | FAIL tests/realstd/bounds_with_parameters.rs other bytes
-realtests | FAIL tests/realstd/bounds_without_end.rs other bytes
-realtests | FAIL tests/realstd/captures_changed.rs other bytes
-realtests | FAIL tests/realstd/captures_of_borrows.rs other bytes
-realtests | FAIL tests/realstd/cas_many_live.rs other bytes
-realtests | FAIL tests/realstd/cast_open_number.rs other bytes
-realtests | FAIL tests/realstd/cast_to_infer.rs other bytes
 realtests | FAIL tests/realstd/cfg_and_consts.rs
-realtests | FAIL tests/realstd/char_ranges.rs other bytes
-realtests | FAIL tests/realstd/circles.rs other bytes
-realtests | FAIL tests/realstd/closure_late_move.rs other bytes
-realtests | FAIL tests/realstd/closure_told_once.rs other bytes
-realtests | FAIL tests/realstd/closure_with_type_called.rs
-realtests | FAIL tests/realstd/const_arg_macros.rs other bytes
-realtests | FAIL tests/realstd/const_arg_types.rs other bytes
 realtests | FAIL tests/realstd/const_eval_select.rs another output
-realtests | FAIL tests/realstd/const_eval_select.rs other bytes
-realtests | FAIL tests/realstd/const_heap.rs other bytes
-realtests | FAIL tests/realstd/const_heap_zero.rs other bytes
-realtests | FAIL tests/realstd/const_pointers.rs other bytes
 realtests | FAIL tests/realstd/const_queries.rs
-realtests | FAIL tests/realstd/const_temporaries.rs other bytes
-realtests | FAIL tests/realstd/constant_addresses.rs other bytes
-realtests | FAIL tests/realstd/copies.rs other bytes
-realtests | FAIL tests/realstd/copy_by_impl.rs other bytes
 realtests | FAIL tests/realstd/coroutine_ends.rs other bytes
 realtests | FAIL tests/realstd/coroutines.rs other bytes
-realtests | FAIL tests/realstd/crates_syntax.rs other bytes
-realtests | FAIL tests/realstd/crates_types.rs
-realtests | FAIL tests/realstd/crates_types2.rs other bytes
 realtests | FAIL tests/realstd/crates_types3.rs
-realtests | FAIL tests/realstd/crates_types4.rs other bytes
 realtests | FAIL tests/realstd/dead_consts.rs other bytes
-realtests | FAIL tests/realstd/denied_not.rs other bytes
-realtests | FAIL tests/realstd/deref_of_another_dyn.rs other bytes
-realtests | FAIL tests/realstd/derive_by_other_name.rs other bytes
-realtests | FAIL tests/realstd/derived_eq_generic.rs other bytes
-realtests | FAIL tests/realstd/drop_params_by_bounds.rs other bytes
-realtests | FAIL tests/realstd/exhaustive_empty_array.rs other bytes
 realtests | FAIL tests/realstd/expect_call_of_call.rs
 realtests | FAIL tests/realstd/expect_value_call.rs
 realtests | FAIL tests/realstd/extern_type_generic.rs
 realtests | FAIL tests/realstd/extern_types.rs
 realtests | FAIL tests/realstd/f16_f128_types.rs other bytes
-realtests | FAIL tests/realstd/f32_from_literal.rs other bytes
-realtests | FAIL tests/realstd/final_fns.rs other bytes
-realtests | FAIL tests/realstd/flat_unsized.rs other bytes
-realtests | FAIL tests/realstd/float_intrinsics.rs other bytes
 realtests | FAIL tests/realstd/fn_colons.rs
 realtests | FAIL tests/realstd/fn_item_arrays.rs
-realtests | FAIL tests/realstd/fn_ptr.rs other bytes
 realtests | FAIL tests/realstd/for_all_lifetimes.rs
-realtests | FAIL tests/realstd/fragment_fits.rs other bytes
 realtests | FAIL tests/realstd/gen_blocks.rs other bytes
-realtests | FAIL tests/realstd/global_alloc.rs other bytes
-realtests | FAIL tests/realstd/heads.rs other bytes
-realtests | FAIL tests/realstd/if_block_as.rs other bytes
-realtests | FAIL tests/realstd/impl_in_bounds.rs other bytes
-realtests | FAIL tests/realstd/impl_in_dyn_ret.rs other bytes
 realtests | FAIL tests/realstd/implements_trick.rs another output
-realtests | FAIL tests/realstd/implements_trick.rs other bytes
 realtests | FAIL tests/realstd/impls_by_bounds.rs
-realtests | FAIL tests/realstd/impls_further_down.rs other bytes
-realtests | FAIL tests/realstd/in_place.rs other bytes
-realtests | FAIL tests/realstd/in_place2.rs other bytes
-realtests | FAIL tests/realstd/include_name_from_macro.rs other bytes
-realtests | FAIL tests/realstd/index_or_deref.rs other bytes
-realtests | FAIL tests/realstd/intrinsic_with_body.rs other bytes
-realtests | FAIL tests/realstd/iterators.rs other bytes
 realtests | FAIL tests/realstd/kept_over_await.rs other bytes
 realtests | FAIL tests/realstd/kept_over_yield.rs other bytes
-realtests | FAIL tests/realstd/known_values.rs other bytes
-realtests | FAIL tests/realstd/large_values.rs another output
 realtests | FAIL tests/realstd/large_values.rs other bytes
-realtests | FAIL tests/realstd/late_open_args.rs other bytes
-realtests | FAIL tests/realstd/late_operand.rs other bytes
-realtests | FAIL tests/realstd/late_operands.rs other bytes
-realtests | FAIL tests/realstd/late_raw_cast.rs other bytes
-realtests | FAIL tests/realstd/late_types.rs other bytes
-realtests | FAIL tests/realstd/late_unary.rs other bytes
 realtests | FAIL tests/realstd/less_common.rs
-realtests | FAIL tests/realstd/let_else_question.rs other bytes
-realtests | FAIL tests/realstd/let_nothing_unsized.rs other bytes
-realtests | FAIL tests/realstd/let_without_size.rs other bytes
-realtests | FAIL tests/realstd/library_as_it_is.rs other bytes
-realtests | FAIL tests/realstd/library_macro_hidden.rs other bytes
-realtests | FAIL tests/realstd/lifetimes_by_bounds.rs other bytes
-realtests | FAIL tests/realstd/lifetimes_named.rs other bytes
-realtests | FAIL tests/realstd/lints_false.rs other bytes
-realtests | FAIL tests/realstd/lints_false_macros.rs other bytes
-realtests | FAIL tests/realstd/lints_of_editions.rs other bytes
-realtests | FAIL tests/realstd/lints_quiet.rs other bytes
-realtests | FAIL tests/realstd/lints_quiet_std.rs other bytes
-realtests | FAIL tests/realstd/literal_cast.rs other bytes
-realtests | FAIL tests/realstd/literals_by_macros.rs other bytes
-realtests | FAIL tests/realstd/macro_assign.rs other bytes
-realtests | FAIL tests/realstd/macro_brace_tail.rs other bytes
-realtests | FAIL tests/realstd/macro_fn_type.rs other bytes
-realtests | FAIL tests/realstd/macro_open_end.rs other bytes
-realtests | FAIL tests/realstd/macro_read_twice.rs other bytes
 realtests | FAIL tests/realstd/macro_rest.rs
-realtests | FAIL tests/realstd/macros_of_macros.rs other bytes
-realtests | FAIL tests/realstd/many_moved_unwind.rs other bytes
-realtests | FAIL tests/realstd/methods_behind_deref.rs other bytes
-realtests | FAIL tests/realstd/moved_unwind_flags.rs other bytes
-realtests | FAIL tests/realstd/names_of_inner_traits.rs other bytes
-realtests | FAIL tests/realstd/new_in_1_101.rs other bytes
-realtests | FAIL tests/realstd/no_core.rs other bytes
-realtests | FAIL tests/realstd/no_prelude_macros.rs other bytes
-realtests | FAIL tests/realstd/no_size_no_place.rs other bytes
-realtests | FAIL tests/realstd/nonnull.rs other bytes
-realtests | FAIL tests/realstd/number_dot_name.rs other bytes
 realtests | FAIL tests/realstd/object_known_later.rs
 realtests | FAIL tests/realstd/opaque_items.rs other bytes
-realtests | FAIL tests/realstd/own_c_fns.rs other bytes
-realtests | FAIL tests/realstd/own_fn_impl.rs other bytes
 realtests | FAIL tests/realstd/own_opaque.rs
 realtests | FAIL tests/realstd/panic_parens.rs another output
 realtests | FAIL tests/realstd/panic_parens.rs other bytes
-realtests | FAIL tests/realstd/part_of_new_struct.rs other bytes
-realtests | FAIL tests/realstd/partial_eq_open_len.rs other bytes
 realtests | FAIL tests/realstd/pin_temporaries.rs another output
-realtests | FAIL tests/realstd/pin_temporaries.rs other bytes
-realtests | FAIL tests/realstd/places_by_pointer.rs other bytes
-realtests | FAIL tests/realstd/poison.rs other bytes
 realtests | FAIL tests/realstd/range_macros.rs
-realtests | FAIL tests/realstd/raw_lifetime_text.rs other bytes
-realtests | FAIL tests/realstd/raw_module_path.rs other bytes
-realtests | FAIL tests/realstd/raw_of_macro.rs other bytes
-realtests | FAIL tests/realstd/reassigned_in_closure.rs other bytes
 realtests | FAIL tests/realstd/recursion_limit.rs other bytes
-realtests | FAIL tests/realstd/register_tools.rs other bytes
-realtests | FAIL tests/realstd/safe_before_2024.rs other bytes
-realtests | FAIL tests/realstd/signalling_nan_lanes.rs other bytes
-realtests | FAIL tests/realstd/simd_signalling_nan.rs other bytes
 realtests | FAIL tests/realstd/sized_self.rs other bytes
-realtests | FAIL tests/realstd/spin_intrinsic.rs other bytes
 realtests | FAIL tests/realstd/splat.rs
-realtests | FAIL tests/realstd/statement_fragments.rs other bytes
-realtests | FAIL tests/realstd/stops.rs other bytes
-realtests | FAIL tests/realstd/stringify_brackets.rs other bytes
-realtests | FAIL tests/realstd/thread_local_attr.rs other bytes
-realtests | FAIL tests/realstd/thread_local_await.rs other bytes
 realtests | FAIL tests/realstd/thread_local_ends.rs other bytes
-realtests | FAIL tests/realstd/thread_local_shapes.rs other bytes
-realtests | FAIL tests/realstd/thread_locals.rs other bytes
 realtests | FAIL tests/realstd/told_by_output.rs other bytes
-realtests | FAIL tests/realstd/traits_from_globs.rs other bytes
 realtests | FAIL tests/realstd/transmute.rs
 realtests | FAIL tests/realstd/try_as_dyn.rs
-realtests | FAIL tests/realstd/two_results.rs other bytes
-realtests | FAIL tests/realstd/type_name_within.rs other bytes
-realtests | FAIL tests/realstd/type_names_bound.rs other bytes
-realtests | FAIL tests/realstd/ub_checks_twice.rs other bytes
-realtests | FAIL tests/realstd/unsized_closures.rs other bytes
-realtests | FAIL tests/realstd/unstable_items_not_named.rs another output
-realtests | FAIL tests/realstd/unstable_items_not_named.rs other bytes
-realtests | FAIL tests/realstd/unstable_name.rs other bytes
-realtests | FAIL tests/realstd/unused_bad_alias.rs other bytes
-realtests | FAIL tests/realstd/unwind.rs other bytes
 realtests | FAIL tests/realstd/unwind_async_closure.rs other bytes
-realtests | FAIL tests/realstd/unwind_fields.rs other bytes
-realtests | FAIL tests/realstd/use_self_vis.rs other bytes
-realtests | FAIL tests/realstd/valid_types.rs other bytes
 realtests | FAIL tests/realstd/variadic_const.rs
 realtests | FAIL tests/realstd/variadic_def.rs
-realtests | FAIL tests/realstd/vectors.rs other bytes
-realtests | FAIL tests/realstd/ways_out_many.rs other bytes
 realtests | FAIL tests/realstd/ways_out_unwind.rs other bytes
-realtests | FAIL tests/realstd/wide_after_trial.rs other bytes
 realtests-O | FAIL no_std: rustc no, ours ok : pub fn f() -> f64 { 2f64.sqrt() }
 realtests-O | FAIL no_std: rustc no, ours ok : pub fn f() -> f64 { f64::floor(2.) + f64::abs(2.) }
 realtests-O | FAIL no_std: rustc no, ours ok : pub fn f() -> f64 { f64::sqrt(2.) }
@@ -570,442 +216,53 @@ realtests-O | FAIL no_std: rustc no, ours ok : pub fn f() { let _ = [[1], [2]].c
 realtests-O | FAIL no_std: rustc no, ours ok : pub fn f(x: &[u8]) { let _ = x.to_ascii_uppercase(); }
 realtests-O | FAIL no_std: rustc no, ours ok : pub fn f(x: &mut [u8]) { x.sort(); }
 realtests-O | FAIL no_std: rustc no, ours ok : pub fn f(x: &str) { str::to_uppercase(x); }
-realtests-O | FAIL tests/core/01_ops.rs other bytes
-realtests-O | FAIL tests/core/02_iter.rs other bytes
-realtests-O | FAIL tests/core/03_try.rs other bytes
-realtests-O | FAIL tests/core/04_derive.rs other bytes
-realtests-O | FAIL tests/core/05_drops.rs other bytes
-realtests-O | FAIL tests/core/06_refs_unsized.rs other bytes
-realtests-O | FAIL tests/core/07_try_values.rs other bytes
-realtests-O | FAIL tests/core/08_foreign_impls.rs other bytes
-realtests-O | FAIL tests/core/10_debug.rs other bytes
-realtests-O | FAIL tests/core/11_op_order.rs other bytes
-realtests-O | FAIL tests/core/12_op_types.rs other bytes
-realtests-O | FAIL tests/core/13_op_drops.rs other bytes
-realtests-O | FAIL tests/core/14_coerce.rs other bytes
-realtests-O | FAIL tests/core/14_numbers.rs other bytes
-realtests-O | FAIL tests/core/15_deref_mut.rs other bytes
-realtests-O | FAIL tests/core/16_merge.rs other bytes
-realtests-O | FAIL tests/core/17_merge_order.rs other bytes
-realtests-O | FAIL tests/core/18_const_numbers.rs other bytes
-realtests-O | FAIL tests/core/18_ref_literals.rs other bytes
-realtests-O | FAIL tests/core/19_items_in_fns.rs
-realtests-O | FAIL tests/core/19_unsafe.rs other bytes
-realtests-O | FAIL tests/core/20_const_fn.rs other bytes
-realtests-O | FAIL tests/core/21_const_ctor.rs other bytes
-realtests-O | FAIL tests/core/22_float_consts.rs other bytes
-realtests-O | FAIL tests/core/22_mem_ptr.rs other bytes
-realtests-O | FAIL tests/core/23_cell_transmute.rs other bytes
-realtests-O | FAIL tests/core/23_int_methods.rs other bytes
-realtests-O | FAIL tests/core/24_float_methods.rs other bytes
-realtests-O | FAIL tests/core/24_macro_items.rs other bytes
-realtests-O | FAIL tests/core/25_intrinsics.rs other bytes
-realtests-O | FAIL tests/core/25_val_slices.rs other bytes
-realtests-O | FAIL tests/core/26_atomics.rs other bytes
-realtests-O | FAIL tests/core/26_macro_items_hygiene.rs other bytes
-realtests-O | FAIL tests/core/27_const_cells.rs other bytes
 realtests-O | FAIL tests/core/27_macro_items_bodies.rs other bytes
-realtests-O | FAIL tests/core/28_auto_traits.rs other bytes
-realtests-O | FAIL tests/core/28_intrinsic_fns.rs other bytes
-realtests-O | FAIL tests/core/29_auto_closures.rs other bytes
-realtests-O | FAIL tests/core/29_const_share.rs other bytes
-realtests-O | FAIL tests/core/30_const_drop.rs other bytes
-realtests-O | FAIL tests/core/30_hash_tryfrom.rs other bytes
-realtests-O | FAIL tests/core/31_const_drop_field.rs other bytes
-realtests-O | FAIL tests/core/31_tuples.rs other bytes
-realtests-O | FAIL tests/core/32_late_fat.rs other bytes
-realtests-O | FAIL tests/core/32_merged.rs other bytes
-realtests-O | FAIL tests/core/33_lang_traits.rs other bytes
-realtests-O | FAIL tests/core/33_order_cells.rs other bytes
-realtests-O | FAIL tests/core/34_libm.rs other bytes
-realtests-O | FAIL tests/core/34_unsized_params.rs other bytes
-realtests-O | FAIL tests/core/35_late_rem.rs other bytes
-realtests-O | FAIL tests/core/35_unsized_assoc.rs other bytes
-realtests-O | FAIL tests/core/36_ordering_params.rs other bytes
-realtests-O | FAIL tests/core/36_unsized_tail.rs other bytes
-realtests-O | FAIL tests/core/37_big_consts.rs other bytes
-realtests-O | FAIL tests/core/38_bare_intrinsics.rs other bytes
-realtests-O | FAIL tests/core/38_self_in_bounds.rs other bytes
-realtests-O | FAIL tests/core/38_size_of_val_ref.rs other bytes
-realtests-O | FAIL tests/core/38_unsized_bounds.rs other bytes
-realtests-O | FAIL tests/core/38_unsized_layout.rs other bytes
-realtests-O | FAIL tests/core/39_dyn.rs other bytes
-realtests-O | FAIL tests/core/39_dyn_fn.rs other bytes
-realtests-O | FAIL tests/core/39_dyn_implied.rs other bytes
-realtests-O | FAIL tests/core/39_dyn_items.rs other bytes
-realtests-O | FAIL tests/core/39_dyn_layout.rs other bytes
-realtests-O | FAIL tests/core/39_dyn_packed.rs other bytes
-realtests-O | FAIL tests/core/39_dyn_slots.rs other bytes
-realtests-O | FAIL tests/core/39_dyn_tail.rs other bytes
-realtests-O | FAIL tests/core/39_dyn_up.rs other bytes
-realtests-O | FAIL tests/core/39_text.rs other bytes
-realtests-O | FAIL tests/core/40_fn_ptr.rs other bytes
-realtests-O | FAIL tests/core/40_for_real_core.rs other bytes
-realtests-O | FAIL tests/core/41_bound_first.rs other bytes
-realtests-O | FAIL tests/core/41_coerce_struct.rs other bytes
-realtests-O | FAIL tests/core/41_const_fns.rs other bytes
-realtests-O | FAIL tests/core/41_object_rules.rs other bytes
-realtests-O | FAIL tests/core/41_ptr_casts.rs other bytes
-realtests-O | FAIL tests/core/41_unsize.rs other bytes
-realtests-O | FAIL tests/core/42_box.rs other bytes
-realtests-O | FAIL tests/core/42_fat_output.rs other bytes
-realtests-O | FAIL tests/core/42_nonnull_slice.rs other bytes
-realtests-O | FAIL tests/core/43_alloc.rs other bytes
-realtests-O | FAIL tests/core/43_global_allocator.rs other bytes
-realtests-O | FAIL tests/core/43_one_token.rs other bytes
-realtests-O | FAIL tests/core/44_box_temporaries.rs other bytes
-realtests-O | FAIL tests/core/44_none_first.rs other bytes
-realtests-O | FAIL tests/core/45_behind_consts.rs other bytes
-realtests-O | FAIL tests/core/45_box_local.rs other bytes
-realtests-O | FAIL tests/core/46_behind_consts_forms.rs other bytes
-realtests-O | FAIL tests/core/46_box_moves.rs other bytes
-realtests-O | FAIL tests/core/46_coerce_impls.rs other bytes
-realtests-O | FAIL tests/core/47_assert_eq.rs other bytes
-realtests-O | FAIL tests/core/47_number_hints.rs other bytes
-realtests-O | FAIL tests/core/48_assert_order.rs other bytes
-realtests-O | FAIL tests/core/48_sort.rs other bytes
-realtests-O | FAIL tests/core/48_vec.rs other bytes
-realtests-O | FAIL tests/core/49_const_params_copy.rs other bytes
-realtests-O | FAIL tests/core/49_cstr.rs other bytes
-realtests-O | FAIL tests/core/50_match_bool.rs other bytes
-realtests-O | FAIL tests/core/50_quest_first.rs other bytes
-realtests-O | FAIL tests/core/51_enum_at_enum.rs other bytes
-realtests-O | FAIL tests/core/51_fmt.rs other bytes
-realtests-O | FAIL tests/core/51_nonzero.rs other bytes
 realtests-O | FAIL tests/core/52_format_args.rs
-realtests-O | FAIL tests/core/52_more_int.rs other bytes
-realtests-O | FAIL tests/core/53_byte_str.rs other bytes
-realtests-O | FAIL tests/core/53_no_overlap.rs other bytes
-realtests-O | FAIL tests/core/56_type_name.rs other bytes
-realtests-O | FAIL tests/core/57_fmt_temps.rs other bytes
-realtests-O | FAIL tests/core/58_float_parse.rs other bytes
-realtests-O | FAIL tests/core/59_uninit_array.rs other bytes
-realtests-O | FAIL tests/core/60_future.rs other bytes
-realtests-O | FAIL tests/core/61_try.rs other bytes
 realtests-O | FAIL tests/core/62_const_in_own_closure.rs
-realtests-O | FAIL tests/core/63_boxed_futures.rs other bytes
-realtests-O | FAIL tests/core/64_capture_unsized.rs other bytes
-realtests-O | FAIL tests/core/64_wrapping_duration.rs other bytes
-realtests-O | FAIL tests/core/65_c_methods_of_dyn.rs other bytes
-realtests-O | FAIL tests/core/66_capture_boxed.rs other bytes
-realtests-O | FAIL tests/core/66_pin_method_order.rs other bytes
-realtests-O | FAIL tests/core/67_iterator.rs other bytes
-realtests-O | FAIL tests/core/67_objects_of_boxes.rs other bytes
-realtests-O | FAIL tests/core/68_c_methods_boxed.rs other bytes
-realtests-O | FAIL tests/core/68_option_result_cell.rs other bytes
-realtests-O | FAIL tests/core/69_no_drops_named.rs other bytes
-realtests-O | FAIL tests/core/69_sort_ranges.rs other bytes
-realtests-O | FAIL tests/core/70_daily.rs other bytes
-realtests-O | FAIL tests/core/70_drop_of_core.rs other bytes
-realtests-O | FAIL tests/core/70_drops_by_method.rs other bytes
-realtests-O | FAIL tests/core/71_const_unsized.rs other bytes
-realtests-O | FAIL tests/core/71_copy_by_where.rs other bytes
-realtests-O | FAIL tests/core/71_enum_eq_borrows.rs other bytes
-realtests-O | FAIL tests/core/71_out_of_box.rs other bytes
-realtests-O | FAIL tests/core/72_net.rs other bytes
-realtests-O | FAIL tests/core/72_string.rs other bytes
-realtests-O | FAIL tests/core/73_discriminant_nonnull.rs other bytes
-realtests-O | FAIL tests/core/73_string_text.rs other bytes
-realtests-O | FAIL tests/core/74_again_opaque.rs other bytes
-realtests-O | FAIL tests/core/74_rc.rs other bytes
-realtests-O | FAIL tests/core/74_shift_refs.rs other bytes
-realtests-O | FAIL tests/core/75_once_thread.rs other bytes
-realtests-O | FAIL tests/core/76_nonzero_128.rs other bytes
-realtests-O | FAIL tests/core/78_closure_in_block.rs other bytes
-realtests-O | FAIL tests/core/79_dyn_type_fragment.rs other bytes
-realtests-O | FAIL tests/core/80_waker_static.rs other bytes
-realtests-O | FAIL tests/core/81_rest_of_box.rs other bytes
-realtests-O | FAIL tests/core/82_raw_places.rs other bytes
-realtests-O | FAIL tests/core/84_eq_by_impl.rs other bytes
-realtests-O | FAIL tests/core/86_disjoint_try_from.rs other bytes
 realtests-O | FAIL tests/core/89_call_by_deref.rs
-realtests-O | FAIL tests/core/91_error.rs other bytes
-realtests-O | FAIL tests/core/92_layout_unstable.rs other bytes
-realtests-O | FAIL tests/core/93_eq_unsized.rs other bytes
-realtests-O | FAIL tests/core/93_repeat_zero.rs other bytes
-realtests-O | FAIL tests/core/93_shorthand_const.rs other bytes
-realtests-O | FAIL tests/core/94_header_assoc.rs other bytes
-realtests-O | FAIL tests/core/95_opaque_twice.rs other bytes
-realtests-O | FAIL tests/core/96_unsized_where.rs other bytes
-realtests-O | FAIL tests/core/97_from_blanket.rs other bytes
-realtests-O | FAIL tests/core/98_alias_defaults.rs other bytes
-realtests-O | FAIL tests/core/98_layout_wide_tags.rs other bytes
-realtests-O | FAIL tests/core/99_align_large.rs other bytes
-realtests-O | FAIL tests/core/99_box_tail.rs other bytes
 realtests-O | FAIL tests/core/99_call_unsized.rs
-realtests-O | FAIL tests/core/99_compare_table.rs other bytes
 realtests-O | FAIL tests/core/99_const_params.rs other bytes
-realtests-O | FAIL tests/core/99_format_nested.rs other bytes
-realtests-O | FAIL tests/core/99_layout_aligned.rs other bytes
-realtests-O | FAIL tests/core/99_let_later.rs other bytes
-realtests-O | FAIL tests/core/99_negative_coherence.rs other bytes
-realtests-O | FAIL tests/core/99_nonzero_wide.rs other bytes
 realtests-O | FAIL tests/core/99_paren_sugar.rs
-realtests-O | FAIL tests/core/99_right_side.rs other bytes
-realtests-O | FAIL tests/core/99_same_constant.rs other bytes
 realtests-O | FAIL tests/core/99_unsize_bound.rs
 realtests-O | FAIL tests/core/99_unsized_by_value.rs
-realtests-O | FAIL tests/core/99_use_prelude.rs other bytes
-realtests-O | FAIL tests/core/array_len_drop.rs other bytes
 realtests-O | FAIL tests/core/discriminant_of_no_enum.rs
-realtests-O | FAIL tests/core/drop_given_by_impl.rs other bytes
-realtests-O | FAIL tests/core/drop_items_of_closures.rs other bytes
-realtests-O | FAIL tests/core/flags_library.rs other bytes
-realtests-O | FAIL tests/core/supervisor_assert.rs other bytes
-realtests-O | FAIL tests/core/supervisor_assert_order.rs other bytes
-realtests-O | FAIL tests/core/supervisor_assoc_bounds.rs other bytes
-realtests-O | FAIL tests/core/supervisor_auto_cgen.rs other bytes
-realtests-O | FAIL tests/core/supervisor_auto_cycle.rs other bytes
-realtests-O | FAIL tests/core/supervisor_behind_const.rs other bytes
-realtests-O | FAIL tests/core/supervisor_borrow_align.rs other bytes
-realtests-O | FAIL tests/core/supervisor_box.rs other bytes
-realtests-O | FAIL tests/core/supervisor_box_closures.rs other bytes
-realtests-O | FAIL tests/core/supervisor_coerce.rs other bytes
-realtests-O | FAIL tests/core/supervisor_const_cells.rs other bytes
-realtests-O | FAIL tests/core/supervisor_constfn.rs other bytes
 realtests-O | FAIL tests/core/supervisor_constgen.rs other bytes
-realtests-O | FAIL tests/core/supervisor_cstr.rs other bytes
-realtests-O | FAIL tests/core/supervisor_ctor.rs other bytes
-realtests-O | FAIL tests/core/supervisor_derive_bounds.rs other bytes
-realtests-O | FAIL tests/core/supervisor_dyn.rs other bytes
-realtests-O | FAIL tests/core/supervisor_dyn_ptr.rs other bytes
-realtests-O | FAIL tests/core/supervisor_expected.rs other bytes
-realtests-O | FAIL tests/core/supervisor_fmt.rs other bytes
-realtests-O | FAIL tests/core/supervisor_gat.rs other bytes
-realtests-O | FAIL tests/core/supervisor_gat_wf.rs other bytes
-realtests-O | FAIL tests/core/supervisor_hash.rs other bytes
-realtests-O | FAIL tests/core/supervisor_impltrait.rs other bytes
 realtests-O | FAIL tests/core/supervisor_imports.rs
-realtests-O | FAIL tests/core/supervisor_index.rs other bytes
-realtests-O | FAIL tests/core/supervisor_index_box.rs other bytes
-realtests-O | FAIL tests/core/supervisor_iter_clone.rs other bytes
-realtests-O | FAIL tests/core/supervisor_lang.rs other bytes
-realtests-O | FAIL tests/core/supervisor_late.rs other bytes
-realtests-O | FAIL tests/core/supervisor_libm.rs other bytes
-realtests-O | FAIL tests/core/supervisor_macitems.rs other bytes
-realtests-O | FAIL tests/core/supervisor_macitems2.rs other bytes
-realtests-O | FAIL tests/core/supervisor_mem.rs other bytes
-realtests-O | FAIL tests/core/supervisor_mix.rs other bytes
-realtests-O | FAIL tests/core/supervisor_names.rs other bytes
-realtests-O | FAIL tests/core/supervisor_niche.rs other bytes
-realtests-O | FAIL tests/core/supervisor_niche_unsized.rs other bytes
-realtests-O | FAIL tests/core/supervisor_none.rs other bytes
-realtests-O | FAIL tests/core/supervisor_num2.rs other bytes
-realtests-O | FAIL tests/core/supervisor_numbers.rs other bytes
-realtests-O | FAIL tests/core/supervisor_opplace.rs other bytes
-realtests-O | FAIL tests/core/supervisor_opplace2.rs other bytes
-realtests-O | FAIL tests/core/supervisor_order.rs other bytes
-realtests-O | FAIL tests/core/supervisor_packed.rs other bytes
-realtests-O | FAIL tests/core/supervisor_pat.rs other bytes
-realtests-O | FAIL tests/core/supervisor_prom.rs other bytes
-realtests-O | FAIL tests/core/supervisor_promote.rs other bytes
-realtests-O | FAIL tests/core/supervisor_promote2.rs other bytes
-realtests-O | FAIL tests/core/supervisor_range.rs other bytes
-realtests-O | FAIL tests/core/supervisor_reread.rs other bytes
-realtests-O | FAIL tests/core/supervisor_rpitit.rs other bytes
-realtests-O | FAIL tests/core/supervisor_strings.rs other bytes
-realtests-O | FAIL tests/core/supervisor_syntax.rs other bytes
-realtests-O | FAIL tests/core/supervisor_union.rs other bytes
-realtests-O | FAIL tests/core/supervisor_unsized.rs other bytes
-realtests-O | FAIL tests/core/supervisor_unsized_tail.rs other bytes
 realtests-O | FAIL tests/realstd/11_sized_hierarchy.rs
-realtests-O | FAIL tests/realstd/alloc_error_hook.rs other bytes
-realtests-O | FAIL tests/realstd/alloc_renamed.rs other bytes
-realtests-O | FAIL tests/realstd/allowed_in_macros.rs other bytes
-realtests-O | FAIL tests/realstd/arm_question.rs other bytes
 realtests-O | FAIL tests/realstd/arms_become_dyn.rs another output
-realtests-O | FAIL tests/realstd/arms_become_dyn.rs other bytes
-realtests-O | FAIL tests/realstd/async_closure_dead_end.rs other bytes
 realtests-O | FAIL tests/realstd/async_gen.rs
-realtests-O | FAIL tests/realstd/async_send.rs other bytes
 realtests-O | FAIL tests/realstd/attr_consts.rs
-realtests-O | FAIL tests/realstd/attribute_from_type.rs other bytes
-realtests-O | FAIL tests/realstd/auto_for_closures.rs other bytes
-realtests-O | FAIL tests/realstd/auto_impl_bound.rs other bytes
-realtests-O | FAIL tests/realstd/autoref_tuple.rs other bytes
-realtests-O | FAIL tests/realstd/await_never.rs other bytes
-realtests-O | FAIL tests/realstd/backtrace_bare.rs other bytes
 realtests-O | FAIL tests/realstd/backtrace_lines.rs another output
-realtests-O | FAIL tests/realstd/backtrace_lines.rs other bytes
-realtests-O | FAIL tests/realstd/backtrace_names.rs other bytes
 realtests-O | FAIL tests/realstd/backtrace_plain_panics.rs another output
-realtests-O | FAIL tests/realstd/backtrace_plain_panics.rs other bytes
-realtests-O | FAIL tests/realstd/backtrace_stripped.rs other bytes
 realtests-O | FAIL tests/realstd/before_main.rs
 realtests-O | FAIL tests/realstd/before_main_order.rs
-realtests-O | FAIL tests/realstd/block_behind_ref.rs other bytes
-realtests-O | FAIL tests/realstd/block_macro_tail.rs other bytes
-realtests-O | FAIL tests/realstd/bodies_in_types.rs other bytes
-realtests-O | FAIL tests/realstd/bound_on_itself.rs other bytes
-realtests-O | FAIL tests/realstd/bounds_with_parameters.rs other bytes
-realtests-O | FAIL tests/realstd/bounds_without_end.rs other bytes
-realtests-O | FAIL tests/realstd/captures_changed.rs other bytes
-realtests-O | FAIL tests/realstd/captures_of_borrows.rs other bytes
-realtests-O | FAIL tests/realstd/cas_many_live.rs other bytes
-realtests-O | FAIL tests/realstd/cast_open_number.rs other bytes
-realtests-O | FAIL tests/realstd/cast_to_infer.rs other bytes
 realtests-O | FAIL tests/realstd/cfg_and_consts.rs
-realtests-O | FAIL tests/realstd/char_ranges.rs other bytes
-realtests-O | FAIL tests/realstd/circles.rs other bytes
-realtests-O | FAIL tests/realstd/closure_late_move.rs other bytes
-realtests-O | FAIL tests/realstd/closure_told_once.rs other bytes
-realtests-O | FAIL tests/realstd/closure_with_type_called.rs
-realtests-O | FAIL tests/realstd/const_arg_macros.rs other bytes
-realtests-O | FAIL tests/realstd/const_arg_types.rs other bytes
 realtests-O | FAIL tests/realstd/const_eval_select.rs another output
-realtests-O | FAIL tests/realstd/const_eval_select.rs other bytes
-realtests-O | FAIL tests/realstd/const_heap.rs other bytes
-realtests-O | FAIL tests/realstd/const_heap_zero.rs other bytes
-realtests-O | FAIL tests/realstd/const_pointers.rs other bytes
 realtests-O | FAIL tests/realstd/const_queries.rs
-realtests-O | FAIL tests/realstd/const_temporaries.rs other bytes
-realtests-O | FAIL tests/realstd/constant_addresses.rs other bytes
-realtests-O | FAIL tests/realstd/copies.rs other bytes
-realtests-O | FAIL tests/realstd/copy_by_impl.rs other bytes
-realtests-O | FAIL tests/realstd/coroutine_ends.rs other bytes
-realtests-O | FAIL tests/realstd/coroutines.rs other bytes
-realtests-O | FAIL tests/realstd/crates_syntax.rs other bytes
-realtests-O | FAIL tests/realstd/crates_types.rs
-realtests-O | FAIL tests/realstd/crates_types2.rs other bytes
 realtests-O | FAIL tests/realstd/crates_types3.rs
-realtests-O | FAIL tests/realstd/crates_types4.rs other bytes
 realtests-O | FAIL tests/realstd/dead_consts.rs other bytes
-realtests-O | FAIL tests/realstd/denied_not.rs other bytes
-realtests-O | FAIL tests/realstd/deref_of_another_dyn.rs other bytes
-realtests-O | FAIL tests/realstd/derive_by_other_name.rs other bytes
-realtests-O | FAIL tests/realstd/derived_eq_generic.rs other bytes
-realtests-O | FAIL tests/realstd/drop_params_by_bounds.rs other bytes
-realtests-O | FAIL tests/realstd/exhaustive_empty_array.rs other bytes
 realtests-O | FAIL tests/realstd/expect_call_of_call.rs
 realtests-O | FAIL tests/realstd/expect_value_call.rs
 realtests-O | FAIL tests/realstd/extern_type_generic.rs
 realtests-O | FAIL tests/realstd/extern_types.rs
-realtests-O | FAIL tests/realstd/f16_f128_types.rs other bytes
-realtests-O | FAIL tests/realstd/f32_from_literal.rs other bytes
-realtests-O | FAIL tests/realstd/final_fns.rs other bytes
-realtests-O | FAIL tests/realstd/flat_unsized.rs other bytes
-realtests-O | FAIL tests/realstd/float_intrinsics.rs other bytes
 realtests-O | FAIL tests/realstd/fn_colons.rs
 realtests-O | FAIL tests/realstd/fn_item_arrays.rs
-realtests-O | FAIL tests/realstd/fn_ptr.rs other bytes
 realtests-O | FAIL tests/realstd/for_all_lifetimes.rs
-realtests-O | FAIL tests/realstd/fragment_fits.rs other bytes
-realtests-O | FAIL tests/realstd/gen_blocks.rs other bytes
-realtests-O | FAIL tests/realstd/global_alloc.rs other bytes
-realtests-O | FAIL tests/realstd/heads.rs other bytes
-realtests-O | FAIL tests/realstd/if_block_as.rs other bytes
-realtests-O | FAIL tests/realstd/impl_in_bounds.rs other bytes
-realtests-O | FAIL tests/realstd/impl_in_dyn_ret.rs other bytes
 realtests-O | FAIL tests/realstd/implements_trick.rs another output
-realtests-O | FAIL tests/realstd/implements_trick.rs other bytes
 realtests-O | FAIL tests/realstd/impls_by_bounds.rs
-realtests-O | FAIL tests/realstd/impls_further_down.rs other bytes
-realtests-O | FAIL tests/realstd/in_place.rs other bytes
-realtests-O | FAIL tests/realstd/in_place2.rs other bytes
-realtests-O | FAIL tests/realstd/include_name_from_macro.rs other bytes
-realtests-O | FAIL tests/realstd/index_or_deref.rs other bytes
-realtests-O | FAIL tests/realstd/intrinsic_with_body.rs other bytes
-realtests-O | FAIL tests/realstd/iterators.rs other bytes
-realtests-O | FAIL tests/realstd/kept_over_await.rs other bytes
-realtests-O | FAIL tests/realstd/kept_over_yield.rs other bytes
-realtests-O | FAIL tests/realstd/known_values.rs other bytes
-realtests-O | FAIL tests/realstd/large_values.rs other bytes
-realtests-O | FAIL tests/realstd/late_open_args.rs other bytes
-realtests-O | FAIL tests/realstd/late_operand.rs other bytes
-realtests-O | FAIL tests/realstd/late_operands.rs other bytes
-realtests-O | FAIL tests/realstd/late_raw_cast.rs other bytes
-realtests-O | FAIL tests/realstd/late_types.rs other bytes
-realtests-O | FAIL tests/realstd/late_unary.rs other bytes
 realtests-O | FAIL tests/realstd/less_common.rs
-realtests-O | FAIL tests/realstd/let_else_question.rs other bytes
-realtests-O | FAIL tests/realstd/let_nothing_unsized.rs other bytes
-realtests-O | FAIL tests/realstd/let_without_size.rs other bytes
-realtests-O | FAIL tests/realstd/library_as_it_is.rs other bytes
-realtests-O | FAIL tests/realstd/library_macro_hidden.rs other bytes
-realtests-O | FAIL tests/realstd/lifetimes_by_bounds.rs other bytes
-realtests-O | FAIL tests/realstd/lifetimes_named.rs other bytes
-realtests-O | FAIL tests/realstd/lints_false.rs other bytes
-realtests-O | FAIL tests/realstd/lints_false_macros.rs other bytes
-realtests-O | FAIL tests/realstd/lints_of_editions.rs other bytes
-realtests-O | FAIL tests/realstd/lints_quiet.rs other bytes
-realtests-O | FAIL tests/realstd/lints_quiet_std.rs other bytes
-realtests-O | FAIL tests/realstd/literal_cast.rs other bytes
-realtests-O | FAIL tests/realstd/literals_by_macros.rs other bytes
-realtests-O | FAIL tests/realstd/macro_assign.rs other bytes
-realtests-O | FAIL tests/realstd/macro_brace_tail.rs other bytes
-realtests-O | FAIL tests/realstd/macro_fn_type.rs other bytes
-realtests-O | FAIL tests/realstd/macro_open_end.rs other bytes
-realtests-O | FAIL tests/realstd/macro_read_twice.rs other bytes
 realtests-O | FAIL tests/realstd/macro_rest.rs
-realtests-O | FAIL tests/realstd/macros_of_macros.rs other bytes
-realtests-O | FAIL tests/realstd/many_moved_unwind.rs other bytes
-realtests-O | FAIL tests/realstd/methods_behind_deref.rs other bytes
-realtests-O | FAIL tests/realstd/moved_unwind_flags.rs other bytes
-realtests-O | FAIL tests/realstd/names_of_inner_traits.rs other bytes
-realtests-O | FAIL tests/realstd/new_in_1_101.rs other bytes
-realtests-O | FAIL tests/realstd/no_core.rs other bytes
-realtests-O | FAIL tests/realstd/no_prelude_macros.rs other bytes
-realtests-O | FAIL tests/realstd/no_size_no_place.rs other bytes
-realtests-O | FAIL tests/realstd/nonnull.rs other bytes
-realtests-O | FAIL tests/realstd/number_dot_name.rs other bytes
 realtests-O | FAIL tests/realstd/object_known_later.rs
-realtests-O | FAIL tests/realstd/opaque_items.rs other bytes
-realtests-O | FAIL tests/realstd/own_c_fns.rs other bytes
-realtests-O | FAIL tests/realstd/own_fn_impl.rs other bytes
 realtests-O | FAIL tests/realstd/own_opaque.rs
 realtests-O | FAIL tests/realstd/panic_parens.rs another output
-realtests-O | FAIL tests/realstd/panic_parens.rs other bytes
-realtests-O | FAIL tests/realstd/part_of_new_struct.rs other bytes
-realtests-O | FAIL tests/realstd/partial_eq_open_len.rs other bytes
 realtests-O | FAIL tests/realstd/pin_temporaries.rs another output
-realtests-O | FAIL tests/realstd/pin_temporaries.rs other bytes
-realtests-O | FAIL tests/realstd/places_by_pointer.rs other bytes
-realtests-O | FAIL tests/realstd/poison.rs other bytes
 realtests-O | FAIL tests/realstd/range_macros.rs
-realtests-O | FAIL tests/realstd/raw_lifetime_text.rs other bytes
-realtests-O | FAIL tests/realstd/raw_module_path.rs other bytes
-realtests-O | FAIL tests/realstd/raw_of_macro.rs other bytes
-realtests-O | FAIL tests/realstd/reassigned_in_closure.rs other bytes
 realtests-O | FAIL tests/realstd/recursion_limit.rs other bytes
-realtests-O | FAIL tests/realstd/register_tools.rs other bytes
-realtests-O | FAIL tests/realstd/safe_before_2024.rs other bytes
-realtests-O | FAIL tests/realstd/signalling_nan_lanes.rs other bytes
-realtests-O | FAIL tests/realstd/simd_signalling_nan.rs other bytes
-realtests-O | FAIL tests/realstd/sized_self.rs other bytes
-realtests-O | FAIL tests/realstd/spin_intrinsic.rs other bytes
 realtests-O | FAIL tests/realstd/splat.rs
-realtests-O | FAIL tests/realstd/statement_fragments.rs other bytes
-realtests-O | FAIL tests/realstd/stops.rs other bytes
-realtests-O | FAIL tests/realstd/stringify_brackets.rs other bytes
-realtests-O | FAIL tests/realstd/thread_local_attr.rs other bytes
-realtests-O | FAIL tests/realstd/thread_local_await.rs other bytes
-realtests-O | FAIL tests/realstd/thread_local_ends.rs other bytes
-realtests-O | FAIL tests/realstd/thread_local_shapes.rs other bytes
-realtests-O | FAIL tests/realstd/thread_locals.rs other bytes
-realtests-O | FAIL tests/realstd/told_by_output.rs other bytes
-realtests-O | FAIL tests/realstd/traits_from_globs.rs other bytes
 realtests-O | FAIL tests/realstd/transmute.rs
 realtests-O | FAIL tests/realstd/try_as_dyn.rs
-realtests-O | FAIL tests/realstd/two_results.rs other bytes
-realtests-O | FAIL tests/realstd/type_name_within.rs other bytes
-realtests-O | FAIL tests/realstd/type_names_bound.rs other bytes
-realtests-O | FAIL tests/realstd/ub_checks_twice.rs other bytes
-realtests-O | FAIL tests/realstd/unsized_closures.rs other bytes
-realtests-O | FAIL tests/realstd/unstable_items_not_named.rs another output
-realtests-O | FAIL tests/realstd/unstable_items_not_named.rs other bytes
-realtests-O | FAIL tests/realstd/unstable_name.rs other bytes
-realtests-O | FAIL tests/realstd/unused_bad_alias.rs other bytes
-realtests-O | FAIL tests/realstd/unwind.rs other bytes
-realtests-O | FAIL tests/realstd/unwind_async_closure.rs other bytes
-realtests-O | FAIL tests/realstd/unwind_fields.rs other bytes
-realtests-O | FAIL tests/realstd/use_self_vis.rs other bytes
-realtests-O | FAIL tests/realstd/valid_types.rs other bytes
 realtests-O | FAIL tests/realstd/variadic_const.rs
 realtests-O | FAIL tests/realstd/variadic_def.rs
-realtests-O | FAIL tests/realstd/vectors.rs other bytes
-realtests-O | FAIL tests/realstd/ways_out_many.rs other bytes
-realtests-O | FAIL tests/realstd/ways_out_unwind.rs other bytes
-realtests-O | FAIL tests/realstd/wide_after_trial.rs other bytes
 rejects | CRASH src/ceval/instances.rs: row N is behind a table with room for N
 rejects | FAIL tests/reject/03_unknown_type_07.rs exit
 rejects | FAIL tests/reject/137_cast.rs exit
@@ -1118,7 +375,7 @@ rejects | FAIL tests/reject_bugs/stability_of_a_missing_feature.rs
 rejects | FAIL tests/reject_bugs/static_mut_ref_empty.rs exit
 rejects | FAIL tests/reject_bugs/thread_local_const.rs exit
 rejects | FAIL tests/reject_bugs/transmute_dead.rs exit
-rejects | FAIL tests/reject_bugs/transmute_of_closure.rs
+rejects | FAIL tests/reject_bugs/transmute_of_closure.rs exit
 rejects | FAIL tests/reject_bugs/transmute_without_types.rs
 rejects | FAIL tests/reject_bugs/uncovered_parameters.rs
 rejects | FAIL tests/reject_bugs/unsafe_13.rs exit
@@ -1171,7 +428,6 @@ rejects | FAIL tests/reject_core/raw_of_temporary.rs exit
 rejects | FAIL tests/reject_core/wrapping_unstable.rs exit
 rejects | FAIL tests/reject_drop/explicit_generic.rs exit
 rejects | FAIL tests/reject_files/inner_in_statement/main.rs exit
-rejects | FAIL tests/reject_gaps/alias_used_panics.rs exit
 rejects | FAIL tests/reject_gaps/assign_err_two_rests.rs exit
 rejects | FAIL tests/reject_gaps/attribute_of_semicolon.rs exit
 rejects | FAIL tests/reject_gaps/borrow_of_awaited.rs exit
@@ -1327,6 +583,7 @@ rejects | FAIL tests/reject_surface/asm_sym.rs
 rejects | FAIL tests/reject_surface/assoc_bounds_result.rs exit
 rejects | FAIL tests/reject_surface/atomic_bool.rs exit
 rejects | FAIL tests/reject_surface/attr_end_of_args.rs exit
+rejects | FAIL tests/reject_surface/cast_of_literals.rs exit
 rejects | FAIL tests/reject_surface/cast_of_open_integer.rs exit
 rejects | FAIL tests/reject_surface/cell_block.rs exit
 rejects | FAIL tests/reject_surface/cgen_alias_type.rs
@@ -1480,7 +737,6 @@ rejects | FAIL tests/reject_surface/use_of_type_param.rs exit
 rejects | FAIL tests/reject_surface/variadic_ptr_abi.rs exit
 rejects | FAIL tests/reject_surface/variadic_ptr_fixed.rs exit
 routines | * `no core` can't be compiled yet
-run | COMPILE-FAIL tests/core/19_items_in_fns.rs
 run | COMPILE-FAIL tests/core/52_format_args.rs
 run | COMPILE-FAIL tests/core/62_const_in_own_closure.rs
 run | COMPILE-FAIL tests/core/89_call_by_deref.rs
@@ -1490,8 +746,6 @@ run | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run | COMPILE-FAIL tests/core/supervisor_imports.rs
-run | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
-run | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
 run | COMPILE-FAIL tests/run_bugs/for_output.rs
@@ -1500,10 +754,6 @@ run | COMPILE-FAIL tests/run_bugs/method_for_any_lifetime.rs
 run | COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
 run | COMPILE-FAIL tests/run_bugs/programs_types.rs
 run | COMPILE-FAIL tests/run_bugs/tail_projection.rs
-run | COMPILE-FAIL tests/run_bugs/transmute_check.rs
-run | COMPILE-FAIL tests/run_bugs/union_niches.rs
-run | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1524,12 +774,9 @@ run | COMPILE-FAIL tests/run_surface/93_let_guard_alternatives.rs
 run | COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
 run | COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
 run | COMPILE-FAIL tests/run_surface/const_life.rs
-run | COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
 run | COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
 run | COMPILE-FAIL tests/run_surface/union_macro2.rs
-run | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
 run | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
-run-O | COMPILE-FAIL tests/core/19_items_in_fns.rs
 run-O | COMPILE-FAIL tests/core/52_format_args.rs
 run-O | COMPILE-FAIL tests/core/62_const_in_own_closure.rs
 run-O | COMPILE-FAIL tests/core/89_call_by_deref.rs
@@ -1539,8 +786,6 @@ run-O | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run-O | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run-O | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run-O | COMPILE-FAIL tests/core/supervisor_imports.rs
-run-O | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
-run-O | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run-O | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run-O | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
 run-O | COMPILE-FAIL tests/run_bugs/for_output.rs
@@ -1549,10 +794,6 @@ run-O | COMPILE-FAIL tests/run_bugs/method_for_any_lifetime.rs
 run-O | COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
 run-O | COMPILE-FAIL tests/run_bugs/programs_types.rs
 run-O | COMPILE-FAIL tests/run_bugs/tail_projection.rs
-run-O | COMPILE-FAIL tests/run_bugs/transmute_check.rs
-run-O | COMPILE-FAIL tests/run_bugs/union_niches.rs
-run-O | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run-O | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run-O | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run-O | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run-O | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1572,12 +813,9 @@ run-O | COMPILE-FAIL tests/run_surface/93_let_guard_alternatives.rs
 run-O | COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
 run-O | COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
 run-O | COMPILE-FAIL tests/run_surface/const_life.rs
-run-O | COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
 run-O | COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
 run-O | COMPILE-FAIL tests/run_surface/union_macro2.rs
-run-O | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
 run-O | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
-run-asserts | COMPILE-FAIL tests/core/19_items_in_fns.rs
 run-asserts | COMPILE-FAIL tests/core/52_format_args.rs
 run-asserts | COMPILE-FAIL tests/core/62_const_in_own_closure.rs
 run-asserts | COMPILE-FAIL tests/core/89_call_by_deref.rs
@@ -1587,8 +825,6 @@ run-asserts | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run-asserts | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run-asserts | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run-asserts | COMPILE-FAIL tests/core/supervisor_imports.rs
-run-asserts | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
-run-asserts | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/for_output.rs
@@ -1597,10 +833,6 @@ run-asserts | COMPILE-FAIL tests/run_bugs/method_for_any_lifetime.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/programs_types.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/tail_projection.rs
-run-asserts | COMPILE-FAIL tests/run_bugs/transmute_check.rs
-run-asserts | COMPILE-FAIL tests/run_bugs/union_niches.rs
-run-asserts | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run-asserts | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run-asserts | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run-asserts | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run-asserts | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1620,12 +852,9 @@ run-asserts | COMPILE-FAIL tests/run_surface/93_let_guard_alternatives.rs
 run-asserts | COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
 run-asserts | COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
 run-asserts | COMPILE-FAIL tests/run_surface/const_life.rs
-run-asserts | COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
 run-asserts | COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
 run-asserts | COMPILE-FAIL tests/run_surface/union_macro2.rs
-run-asserts | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
 run-asserts | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
-run-wasm-O | COMPILE-FAIL tests/core/19_items_in_fns.rs
 run-wasm-O | COMPILE-FAIL tests/core/52_format_args.rs
 run-wasm-O | COMPILE-FAIL tests/core/62_const_in_own_closure.rs
 run-wasm-O | COMPILE-FAIL tests/core/89_call_by_deref.rs
@@ -1635,8 +864,6 @@ run-wasm-O | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run-wasm-O | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run-wasm-O | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run-wasm-O | COMPILE-FAIL tests/core/supervisor_imports.rs
-run-wasm-O | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
-run-wasm-O | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/for_output.rs
@@ -1645,11 +872,7 @@ run-wasm-O | COMPILE-FAIL tests/run_bugs/method_for_any_lifetime.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/programs_types.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/tail_projection.rs
-run-wasm-O | COMPILE-FAIL tests/run_bugs/transmute_check.rs
-run-wasm-O | COMPILE-FAIL tests/run_bugs/union_niches.rs
 run-wasm-O | COMPILE-FAIL tests/run_c/calls_both_ways.rs
-run-wasm-O | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run-wasm-O | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run-wasm-O | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run-wasm-O | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run-wasm-O | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1668,108 +891,19 @@ run-wasm-O | COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/const_life.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/const_pointer_offsets.rs
-run-wasm-O | COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
 run-wasm-O | COMPILE-FAIL tests/run_surface/union_macro2.rs
-run-wasm-O | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
 run-wasm-O | FAIL tests/core/14_numbers.rs exit
-run-wasm-O | FAIL tests/core/18_const_numbers.rs exit
-run-wasm-O | FAIL tests/core/23_int_methods.rs
-run-wasm-O | FAIL tests/core/24_float_methods.rs
-run-wasm-O | FAIL tests/core/34_libm.rs
-run-wasm-O | FAIL tests/core/51_fmt.rs exit
-run-wasm-O | FAIL tests/core/51_nonzero.rs exit
-run-wasm-O | FAIL tests/core/52_more_int.rs
-run-wasm-O | FAIL tests/core/58_float_parse.rs exit
-run-wasm-O | FAIL tests/core/64_wrapping_duration.rs exit
-run-wasm-O | FAIL tests/core/65_c_methods_of_dyn.rs
-run-wasm-O | FAIL tests/core/67_iterator.rs
-run-wasm-O | FAIL tests/core/72_string.rs exit
-run-wasm-O | FAIL tests/core/73_string_text.rs
-run-wasm-O | FAIL tests/core/74_rc.rs
-run-wasm-O | FAIL tests/core/99_nonzero_wide.rs exit
-run-wasm-O | FAIL tests/core/supervisor_fmt.rs exit
 run-wasm-O | FAIL tests/core/supervisor_libm.rs exit
-run-wasm-O | FAIL tests/core/supervisor_num2.rs
 run-wasm-O | FAIL tests/core/supervisor_numbers.rs exit
 run-wasm-O | FAIL tests/core/supervisor_reread.rs exit
-run-wasm-O | FAIL tests/core/supervisor_strings.rs exit
-run-wasm-O | FAIL tests/panic/09_wide_mul.rs
 run-wasm-O | FAIL tests/run/frem.rs exit
-run-wasm-O | FAIL tests/run/operand_known_late.rs exit
-run-wasm-O | FAIL tests/run/wide1.rs
-run-wasm-O | FAIL tests/run/wide2.rs
-run-wasm-O | FAIL tests/run_async/drop_safe.rs
 run-wasm-O | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
-run-wasm-O | FAIL tests/run_bugs/assert_wide.rs exit
-run-wasm-O | FAIL tests/run_bugs/bounds_behind_impls.rs
-run-wasm-O | FAIL tests/run_bugs/discriminant_of_open_types.rs exit
-run-wasm-O | FAIL tests/run_bugs/extern_fat.rs
-run-wasm-O | FAIL tests/run_bugs/formats_with_captured_sizes.rs
-run-wasm-O | FAIL tests/run_bugs/generic_result_to_an_address.rs
-run-wasm-O | FAIL tests/run_bugs/intrinsics_by_body.rs
-run-wasm-O | FAIL tests/run_bugs/late_arms.rs
-run-wasm-O | FAIL tests/run_bugs/late_operands_and_more.rs
-run-wasm-O | FAIL tests/run_bugs/many_bounds_follow.rs
-run-wasm-O | FAIL tests/run_bugs/niche_wide.rs exit
-run-wasm-O | FAIL tests/run_bugs/number_and_untold.rs exit
-run-wasm-O | FAIL tests/run_bugs/numbers_stay_open.rs
-run-wasm-O | FAIL tests/run_bugs/objects_without_dyn.rs
-run-wasm-O | FAIL tests/run_bugs/operand_beside_128_bits.rs exit
-run-wasm-O | FAIL tests/run_bugs/operators_told_late.rs
-run-wasm-O | FAIL tests/run_bugs/ranges_to_map.rs exit
-run-wasm-O | FAIL tests/run_bugs/real_empty_macros.rs
-run-wasm-O | FAIL tests/run_bugs/told_by_second_bound.rs
-run-wasm-O | FAIL tests/run_bugs/transparent.rs exit
-run-wasm-O | FAIL tests/run_bugs/transparent_c.rs
-run-wasm-O | FAIL tests/run_bugs/transparent_enum.rs
-run-wasm-O | FAIL tests/run_bugs/wide_and_never.rs exit
-run-wasm-O | FAIL tests/run_bugs/writes_far_into_locals.rs
-run-wasm-O | FAIL tests/run_gaps/cast_calls.rs exit
-run-wasm-O | FAIL tests/run_gaps/sums_of_later_type.rs exit
-run-wasm-O | FAIL tests/run_gaps/wide_reprs.rs exit
-run-wasm-O | FAIL tests/run_generics/late_operands.rs
-run-wasm-O | FAIL tests/run_generics/left_operand_told_by_right.rs
-run-wasm-O | FAIL tests/run_generics/open_cast.rs
-run-wasm-O | FAIL tests/run_macros/74_cfg_if_value.rs
-run-wasm-O | FAIL tests/run_macros/fields_before_names.rs
-run-wasm-O | FAIL tests/run_opt/black_box.rs
-run-wasm-O | FAIL tests/run_opt/by_value.rs
-run-wasm-O | FAIL tests/run_opt/choices.rs
-run-wasm-O | FAIL tests/run_opt/const_borrow.rs exit
-run-wasm-O | FAIL tests/run_opt/const_fn_wraps.rs exit
-run-wasm-O | FAIL tests/run_opt/const_numbers.rs exit
-run-wasm-O | FAIL tests/run_opt/copies.rs
-run-wasm-O | FAIL tests/run_opt/cpu.rs
-run-wasm-O | FAIL tests/run_opt/fills.rs
-run-wasm-O | FAIL tests/run_opt/known.rs exit
-run-wasm-O | FAIL tests/run_opt/lib_float_const.rs
-run-wasm-O | FAIL tests/run_opt/library_wraps.rs exit
-run-wasm-O | FAIL tests/run_opt/memset.rs
-run-wasm-O | FAIL tests/run_opt/promoted_wraps.rs exit
-run-wasm-O | FAIL tests/run_opt/ranges.rs exit
-run-wasm-O | FAIL tests/run_opt/rings.rs exit
-run-wasm-O | FAIL tests/run_opt/same_number_other_type.rs
-run-wasm-O | FAIL tests/run_opt/sign_of_constant.rs
-run-wasm-O | FAIL tests/run_opt/unchecked.rs
-run-wasm-O | FAIL tests/run_opt/wide_div.rs exit
-run-wasm-O | FAIL tests/run_opt/wide_mul.rs exit
-run-wasm-O | FAIL tests/run_opt/words.rs
-run-wasm-O | FAIL tests/run_surface/80_macros_that_vanish.rs
-run-wasm-O | FAIL tests/run_surface/82_copy_parts.rs
-run-wasm-O | FAIL tests/run_surface/bound_of_item_arguments.rs
-run-wasm-O | FAIL tests/run_surface/branches_of_other_types_2024_valid.rs
-run-wasm-O | FAIL tests/run_surface/branches_of_other_types_valid.rs
-run-wasm-O | FAIL tests/run_surface/const_fns.rs exit
-run-wasm-O | FAIL tests/run_surface/constants_lent.rs
-run-wasm-O | FAIL tests/run_surface/extern_fns_as_closures.rs exit
-run-wasm-O | FAIL tests/run_surface/fields_far_behind.rs exit
-run-wasm-O | FAIL tests/run_surface/pointers_lose_size.rs
-run-wasm-O | FAIL tests/run_surface/repr_simd.rs
+run-wasm-O | ORACLE-PANICS tests/run_bugs/arrays_made_in_place.rs
+run-wasm-O | ORACLE-PANICS tests/run_bugs/closures_of_constants_and_casts.rs
 run-wasm-O | ORACLE-PANICS tests/run_impl_trait/results.rs
 run-wasm-O | ORACLE-PANICS tests/run_surface/const_old_panic.rs
 run-wasm-O | ORACLE-REJECTS tests/run_surface/const_legacy_generics.rs
-split | BAD tests/core/19_items_in_fns.rs
 split | BAD tests/core/52_format_args.rs
 split | BAD tests/core/62_const_in_own_closure.rs
 split | BAD tests/core/89_call_by_deref.rs
@@ -1780,8 +914,6 @@ split | BAD tests/core/99_unsize_bound.rs
 split | BAD tests/core/99_unsized_by_value.rs
 split | BAD tests/core/discriminant_of_no_enum.rs
 split | BAD tests/core/supervisor_imports.rs
-split | BAD tests/run_bugs/arms_lent_on.rs
-split | BAD tests/run_bugs/bounds_of_only_lifetimes_held.rs
 split | BAD tests/run_bugs/enum_of_opaque.rs
 split | BAD tests/run_bugs/fn_of_own_type.rs
 split | BAD tests/run_bugs/for_output.rs
@@ -1793,10 +925,6 @@ split | BAD tests/run_bugs/opaque_without_size_inside.rs
 split | BAD tests/run_bugs/pointer_with_type_not_known_yet.rs
 split | BAD tests/run_bugs/programs_types.rs
 split | BAD tests/run_bugs/tail_projection.rs
-split | BAD tests/run_bugs/transmute_check.rs
-split | BAD tests/run_bugs/union_niches.rs
-split | BAD tests/run_drop/borrowck_parts_ok.rs
-split | BAD tests/run_gaps/alternatives.rs
 split | BAD tests/run_gaps/field_said_by_bound.rs
 split | BAD tests/run_generics/opaque_aliases.rs
 split | BAD tests/run_generics/opaque_consts.rs
@@ -1817,30 +945,14 @@ split | BAD tests/run_surface/93_let_guard_alternatives.rs
 split | BAD tests/run_surface/bound_lifetimes_items.rs
 split | BAD tests/run_surface/clones_that_are_copies.rs
 split | BAD tests/run_surface/const_life.rs
-split | BAD tests/run_surface/fn_value_bound_valid.rs
 split | BAD tests/run_surface/lifetimes_accepted.rs
 split | BAD tests/run_surface/union_macro2.rs
 split | BAD tests/spec_cfg/13_cfg_attr.rs
-split | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
 steady | * by chance another message
 tempfuzz | * WRONG CODE: what `pin!` makes is dropped at the wrong time; `format_args!` and `pin!` by path
 tempfuzz-O | * as tempfuzz
-trees | WORSE bitvec
-trees | WORSE pyo3
-trees | WORSE wasmparser
-trees | WORSE wasmprinter
-uncalled | BAD uncalled, a chain of them, found too late: True, not False
-uncalled | BAD uncalled, a method, found too late: True, not False
-uncalled | BAD uncalled, a name twice, found too late: True, not False
 uncalled | BAD uncalled, an index (derust): (True, False), not (False, True)
 uncalled | BAD uncalled, arithmetic (derust): (True, False), not (False, True)
-uncalled | BAD uncalled, by a macro, found too late: True, not False
-uncalled | BAD uncalled, by a pointer in a constant, by one that nobody calls, found too late: True, not
-uncalled | BAD uncalled, by a pointer, found too late: True, not False
-uncalled | BAD uncalled, from outside, found too late: True, not False
-uncalled | BAD uncalled, nobody calls it, found too late: True, not False
-uncalled | BAD uncalled, the macros of a crate of macros, found too late: 1, not 0
-uncalled | BAD uncalled, with an opaque type, found too late: True, not False
 warnings | * whole texts are compared
 rustc-ui | * 1,970 tests of rustc's tests/ui are worse than with main 473a27655 (#3621, as #3588), cause unknown but for what stands there; the log names only these first ones
 rustc-ui | abi/invalid-call-abi-ctfe: pass -> gap cannot find this name in this scope
@@ -2155,8 +1267,6 @@ rustc-ui | async-await/no-move-across-await-tuple: pass -> gap derust can't comp
 rustc-ui | async-await/recursive-async-impl-trait-type: pass -> gap recursion in an async fn requires boxing
 rustc-ui | attributes/args-checked: pass -> weak unsupported attribute `test_runner`
 rustc-ui | attributes/key-value-expansion-scope: pass -> wrong-accept cannot find macro `in_block` in this scope cannot find macro `in_mod_escape` in the current scope wh
-rustc-ui | borrowck/alias-liveness/escaping-bounds#current: pass -> reject derust can't compile this yet: type (Binder)
-rustc-ui | borrowck/alias-liveness/escaping-bounds#next: pass -> reject derust can't compile this yet: type (Binder)
 rustc-ui | borrowck/borrowck-describe-field-generic-param-owned-box: pass -> gap unsupported: a lang item `drop` of a program
 rustc-ui | cast/ptr-to-trait-obj-add-auto: gap -> wrong-accept E0804
 rustc-ui | cast/ptr-to-trait-obj-different-regions-misc: pass -> gap derust can't compile this yet: type (Binder)
@@ -2206,5 +1316,8 @@ rustc-ui | type-alias-impl-trait/destructure_tait-ice-113594#next: gap -> wrong-
 rustc-ui | type-alias-impl-trait/duplicate-lifetimes-from-rpit-containing-tait2: gap -> wrong-crash exit 70: panicked at src/types.rs:803:47: internal error: entered unreachable code
 rustc-ui | type-alias-impl-trait/future: pass -> gap derust can't compile this yet: type (an alias with parameters)
 rustc-ui | type-alias-impl-trait/issue-89686: pass -> gap derust can't compile this yet: type (an alias with parameters)
+rustc-ui | type/pattern_types/range_patterns_unusable_math: pass -> gap derust can't compile this yet: PatternType in a declaration
+rustc-ui | type/pattern_types/range_patterns_usage: pass -> gap derust can't compile this yet: PatternType in a declaration
 rustc-ui | typeck/issue-116864#current: gap -> wrong-accept E0277
 rustc-ui | typeck/issue-116864#next: gap -> wrong-accept E0277
+rustc-ui | rust-2018/future-proofing-locals: pass -> wrong-accept imports cannot refer to local variables imports cannot refer to type parameters

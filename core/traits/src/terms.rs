@@ -305,6 +305,24 @@ impl<'w> Terms<'w> {
         }
         order.len() as u16
     }
+    /// The same term within so many more binders, none of which binds a lifetime of it.
+    pub fn inwards(&mut self, term: Term, by: u16) -> Term {
+        if by == 0 || self.node(term).outer == 0 {
+            return term;
+        }
+        self.map(term, &mut |terms, t, depth| {
+            let node = terms.node(t);
+            if u16::from(node.outer) <= depth {
+                return Some(t);
+            }
+            match node.kind {
+                Kind::Bound(outwards, i) if outwards >= depth => {
+                    Some(terms.global.make(Kind::Bound(outwards + by, i), &[]))
+                }
+                _ => None,
+            }
+        })
+    }
     /// Puts these in the place of the lifetimes that the binder around `body` binds.
     pub fn open(&mut self, body: Term, with: &[Term]) -> Term {
         self.map(body, &mut |terms, t, depth| {

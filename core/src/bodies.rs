@@ -456,6 +456,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         }
         match o.core {
             crate::opts::CoreTells::Faults => eprint!("{}", crate::door::survey::report(g)),
+            crate::opts::CoreTells::Declared => print!("{}", crate::door::declared::report(g)),
             crate::opts::CoreTells::Counts => eprint!("{}", g.core_tally.told()),
             crate::opts::CoreTells::Nothing => {}
         }

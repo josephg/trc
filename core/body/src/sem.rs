@@ -1587,6 +1587,15 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// The operands of the fields wait in the order in which they were written; `fields` says which each is for.
     pub fn struct_done(&mut self, ty: Ty, variant: u32, fields: &[u32], count: usize, base: Option<Val>) -> Val {
+        if !fields.is_sorted() {
+            // The instruction reads them in the order of the declaration: `S { count: self.count, of: self }` has to
+            // read the first one before.
+            let waits = &self.s.f.waits[self.s.f.waits.len() - fields.len()..];
+            let has = |is: fn(View) -> bool| waits.iter().any(|wait| is(wait.op.view()));
+            if has(|view| matches!(view, View::Copy(_))) && has(|view| matches!(view, View::Move(_))) {
+                self.flush_waits()
+            }
+        }
         let ops = self.unwait_many(fields.len());
         let mut all: Vec<Option<Operand>> = vec![None; count];
         for (op, field) in ops.into_iter().zip(fields) {
@@ -1728,7 +1737,9 @@ impl<W: Door> Check<'_, '_, W> {
         // rustc looks at casts when integers have fallen back.
         let op = match (self.sol.ty.kind(from), self.sol.ty.kind(to)) {
             // `r as *const _` lends on what `r` leads to: a `&mut` is not gone by it.
-            (TyKind::Ref { mutable: true, .. }, TyKind::Ptr { mutable, .. }) if let Is::Place(_) = val.is => {
+            (TyKind::Ref { mutable: true, .. }, TyKind::Ptr { mutable, .. } | TyKind::Ref { mutable, .. })
+                if let Is::Place(_) = val.is =>
+            {
                 let behind = self.deref(val, Fact::None, None).expect("a reference");
                 let how = if mutable { Borrow::Mut } else { Borrow::Shared };
                 let by_ref = self.borrow(behind, how, None);

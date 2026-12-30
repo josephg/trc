@@ -1351,7 +1351,7 @@ pub(super) fn own_lifes(g: &G, q: u32) -> Vec<u32> {
     }
 }
 /// The `<..>` before the parameters at `sig`, if there is one: it may have lifetimes only.
-pub(super) fn own_list(g: &G, sig: u32) -> u32 {
+pub fn own_list(g: &G, sig: u32) -> u32 {
     if !matches!(g.tok(sig - 1), k::GT | k::SHR) {
         return 0;
     }

@@ -46,7 +46,7 @@ mod finish;
 mod flow;
 mod forever;
 mod guards;
-mod index;
+pub mod index;
 mod infer;
 pub mod items;
 mod nodes;

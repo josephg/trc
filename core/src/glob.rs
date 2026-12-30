@@ -188,6 +188,8 @@ pub struct Field {
     pub ty: Ty,
     pub off: Told<u32>,
     pub vis: Vis,
+    /// Where its type stands.
+    pub tok: u32,
 }
 /// What can be said of types that are not known to their end. The order counts: the least of several is what is said of
 /// all together.
@@ -1590,7 +1592,7 @@ impl G {
 crate::zeroed! {
     Module { block veiled bare name tok parent globs open }
     Glob { target vis next }
-    Field { name ty off vis }
+    Field { name ty off vis tok }
     Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh
         b0 nb drop vis asks }
     Variant { name adt disc fields nfields tok kind state dflt open }

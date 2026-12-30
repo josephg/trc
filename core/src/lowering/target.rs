@@ -643,14 +643,16 @@ impl Target for Asked<'_, '_> {
         let fixed = (marks & crate::door::VARIADIC != 0).then_some(params.len() as u32);
         (marks & crate::door::FOREIGN != 0).then_some(ForeignAbi { fixed, by_signature: true, is_method: false })
     }
-    fn constant(&mut self, id: ids::ConstId, args: &[li::Ty], ty: li::Ty) -> Asks<Constants> {
+    fn constant(&mut self, id: ids::ConstId, args: &[li::Ty], ty: li::Ty, in_closure: bool) -> Asks<Constants> {
         let g = self.fx.g;
+        // A closure in the value of a constant asks for others when it runs: they may be made of this one.
+        let is_later = self.fx.cmode && in_closure;
         let c = ConstId::at(id.0);
         let is_static = g.consts[c].kind.is_static();
         if !args.is_empty() {
             let args = g.intern_tuple(&args.iter().map(|ty| back(*ty)).collect::<Vec<_>>());
             crate::ceval::need(g, c);
-            if !self.fx.conc(args) {
+            if is_later || !self.fx.conc(args) {
                 return Ok(Constants::Late(c.bits(), args.bits()));
             }
             let x = &g.kinsts[crate::ceval::inst(g, c, args)];
@@ -662,8 +664,7 @@ impl Target for Asked<'_, '_> {
         if is_static {
             return self.static_(c);
         }
-        // A closure in the value of a constant may name that one: it asks for the value when it runs.
-        if self.fx.incl && self.fx.kclo || crate::ceval::within(g, c) {
+        if is_later || crate::ceval::within(g, c) {
             return Ok(Constants::Late(c.bits(), g.intern_tuple(&[]).bits()));
         }
         crate::ceval::need(g, c);

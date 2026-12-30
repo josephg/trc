@@ -44,8 +44,11 @@ fn all_bodies_are_as_rustc_says() {
     let said = said("check", &["check", "--show", "1000"]);
     let (right, all) = right(&said);
     assert!(all > 200, "only {all} bodies were compared");
-    let missing = said.lines().filter(|l| l.contains("missing ItemHidesVariable")).count() as u32;
-    assert_eq!((right + missing, missing), (all, 1), "{said}");
+    // The files give all names of a body in one scope, so here an item in a block can't hide a variable around it. In
+    // the compiler it does: tests/run_bugs/item_in_block_hides_variable.rs.
+    let hides = "core::programs::missing::item_hides_variable";
+    let is_known = said.lines().filter(|l| *l == hides).count() == 1;
+    assert_eq!((right + 1, is_known), (all, true), "{said}");
 }
 
 #[test]

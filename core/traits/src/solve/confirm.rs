@@ -55,12 +55,12 @@ impl<I: Items> Asker<'_, I> {
         if !self.terms.has(term, ANY) {
             return term;
         }
-        self.terms.map(term, &mut |terms, t, _| {
+        self.terms.map(term, &mut |terms, t, depth| {
             if !terms.has(t, ANY) {
                 return Some(t);
             }
             match terms.kind(t) {
-                Kind::Param(i) | Kind::Named(i) => arguments.get(i as usize).copied(),
+                Kind::Param(i) | Kind::Named(i) => arguments.get(i as usize).map(|&given| terms.inwards(given, depth)),
                 _ => None,
             }
         })

@@ -711,7 +711,12 @@ impl<W: Door> Check<'_, '_, W> {
             self.keep_written(Written::Result(start), from, false);
             ty
         });
-        let body = self.parse_expr(Tight::ANY);
+        // With a result it has a block, and `|| -> T { .. }()` calls the closure itself.
+        let body = if ret.is_some() && self.peek() == Kind::OpenBrace {
+            self.parse_primary()
+        } else {
+            self.parse_expr(Tight::ANY)
+        };
         let params = self.s.nodes.add_params(&params);
         Node::Closure(ClosureNode { is_async, is_move, params, ret, body })
     }

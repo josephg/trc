@@ -47,6 +47,8 @@ pub(super) struct Unfolder<'a, 'g> {
     pub(super) formats: Vec<Format>,
     /// How often a `cfg` has cut something out.
     cuts: u32,
+    /// The text of a declaration: attributes in it say nothing to the reader.
+    in_declaration: bool,
 }
 
 impl<'a, 'g> Unfolder<'a, 'g> {
@@ -67,14 +69,69 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         text.scopes.clear();
         text.toks.reserve(of.len());
         (x.module, x.live) = (whose.module, 0);
-        let mut unfolder =
-            Unfolder { g, x, whose, text, assemblies, marks: Marks::default(), formats: vec![], cuts: 0 };
+        let mut unfolder = Unfolder {
+            g,
+            x,
+            whose,
+            text,
+            assemblies,
+            marks: Marks::default(),
+            formats: vec![],
+            cuts: 0,
+            in_declaration: false,
+        };
         for param in params {
             unfolder.tokens(param, Around::Other)?;
             unfolder.sign(Kind::End, 0);
         }
         std::mem::swap(&mut unfolder.text.toks, &mut unfolder.text.params);
         unfolder.tokens(of, Around::Other)?;
+        Ok(())
+    }
+
+    /// The same for a declaration. Attributes in its lists are gone, with what they cut out, and in `T: Into<U>=V` the
+    /// end of the arguments and the sign are two tokens.
+    pub(super) fn declaration(g: &'g G, module: ModId, of: Range<u32>, text: &mut Text) -> Result<(), NotTaken> {
+        let mut x = X::new(g);
+        (x.module, x.live) = (module, 0);
+        // It has no blocks but those of constants, whose items are found by their own bodies.
+        let whose = Of { body: derust_body::items::BodyId(0), module, open: None, is_const: false };
+        let mut assemblies = vec![];
+        let mut unfolder = Unfolder {
+            g,
+            x: &mut x,
+            whose,
+            text,
+            assemblies: &mut assemblies,
+            marks: Marks::default(),
+            formats: vec![],
+            cuts: 0,
+            in_declaration: true,
+        };
+        // All between such places goes in one piece: a macro may be called by a path.
+        let (mut from, mut q) = (of.start, of.start);
+        while q < of.end {
+            let token = g.tok(q);
+            let in_params = q > of.start && g.tok(q - 1).kind() == k::LP;
+            let behind = match token.kind() {
+                k::HASH if !in_params => {
+                    unfolder.tokens(from..q, Around::Other)?;
+                    g.generic_attrs(q)
+                }
+                k::GE | k::SHREQ => {
+                    unfolder.tokens(from..q, Around::Other)?;
+                    unfolder.sign(if token.kind() == k::GE { Kind::Gt } else { Kind::Shr }, q);
+                    unfolder.sign(Kind::Eq, q);
+                    q + 1
+                }
+                _ => {
+                    q = g.behind_tree(q);
+                    continue;
+                }
+            };
+            (from, q) = (behind, behind);
+        }
+        unfolder.tokens(from..q.min(of.end).max(from), Around::Other)?;
         Ok(())
     }
 
@@ -244,7 +301,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             item = next;
         }
         // Those of an item are the business of who reads that.
-        if g.item_at(item) || g.is_for_lints(q) || g.is_cfg(q) {
+        if self.in_declaration || g.item_at(item) || g.is_for_lints(q) || g.is_cfg(q) {
             return behind;
         }
         self.sign(
@@ -344,6 +401,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             self.format_args(q, args.start + line as u32..args.end, "", line)?;
             return Ok(after);
         }
+        if self.in_declaration && g.tok(q + 1).payload() == 8 {
+            return Err(NotTaken::Lacks(derust_body::problem::Missing::PatternType, q));
+        }
         const ENTERED: &str = "internal error: entered unreachable code";
         match g.tok(q + 1).payload() {
             0 if args.is_empty() => self.panic(q, "explicit panic"),
@@ -358,8 +418,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 if let (0, Some(shown)) = (what, self.shown_alone(args.clone())) {
                     self.path_in_core(q, &["panicking", "panic_display"]);
                     self.sign(Kind::OpenParen, q);
-                    self.sign(Kind::And, q);
-                    self.tokens(shown, Around::Other)?;
+                    self.lent(q, shown)?;
                     self.sign(Kind::CloseParen, q);
                     return Ok(after);
                 }
@@ -408,10 +467,19 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         }
         self.sign(Kind::OpenParen, q);
         if is_entered {
-            self.sign(Kind::And, q);
+            self.lent(q, arg)?;
+        } else {
+            self.tokens(arg, Around::Other)?;
         }
-        self.tokens(arg, Around::Other)?;
         self.sign(Kind::CloseParen, q);
+        Ok(())
+    }
+    /// A reference to all of this expression, as `&(x as i32)`.
+    fn lent(&mut self, q: u32, of: Range<u32>) -> Result<(), NotTaken> {
+        self.sign(Kind::And, q);
+        self.sign(Kind::OpenNone, q);
+        self.tokens(of, Around::Other)?;
+        self.sign(Kind::CloseNone, q);
         Ok(())
     }
     /// The `x` of `"{}", x`.

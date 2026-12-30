@@ -33,6 +33,25 @@ impl<'tcx> Out<'tcx> {
         let p = format!("{}{}", self.tcx.crate_name(d.krate), self.tcx.def_path(d).to_string_no_crate_verbose()).replace(char::is_whitespace, "");
         self.line(format!("D {n} {:016x}{:016x} {p}", a.as_u64(), b.as_u64())); n
     }
+    /// A term as one line, with the names of items: for `declared`.
+    pub fn shown(&self, n: u32) -> String {
+        let (tag, kids) = &self.nodes[n as usize - 1];
+        let (kind, rest) = tag.split_once(' ').unwrap_or((tag, ""));
+        let name = |of: &str| { let n: u32 = of.parse().unwrap(); let d = self.defs.iter().find(|(_, m)| **m == n).unwrap().0; self.tcx.opt_item_name(*d).map_or("?".to_string(), |s| s.to_string()) };
+        let head = match kind {
+            "proj" if name(rest) == "?" => return "opq".into(),
+            "adt" | "foreign" | "fnd" | "proj" | "inh" | "free" | "cu" | "cproj" | "tr" | "ntr" | "host" => format!("{kind} {}", name(rest)),
+            "dt" | "dp" | "da" => { let (of, count) = rest.split_once(':').unwrap(); format!("{kind} {}:{count}", name(of)) }
+            // Whose arguments are others here.
+            "opq" => return "opq".into(),
+            "PT" | "PC" => format!("P {rest}"),
+            _ => tag.clone(),
+        };
+        if kids.is_empty() { return head }
+        let mut parts: Vec<String> = kids.iter().map(|k| self.shown(*k)).collect();
+        if kind == "dyn" { parts[1..].sort() }
+        format!("{head}({})", parts.join(", "))
+    }
     pub fn meet(&mut self, k: char, d: DefId) -> u32 { if self.seen.insert((k, d)) { self.met.push((k, d)) } self.def(d) }
     pub fn mk(&mut self, tag: impl Into<String>, kids: Vec<u32>) -> u32 {
         let key = (tag.into(), kids);

@@ -412,7 +412,13 @@ impl<W: Door> Check<'_, '_, W> {
         }
         // By one bound or object. Of several, `T: A<u8> + A<char>`, only the use tells which is meant.
         let mut by_bound: Option<(Member, Tys)> = None;
+        // Only a parameter has the items of its bounds as its own: for `T::Item` their trait has to be in scope.
+        let is_own = matches!(self.sol.ty.kind(ty), TyKind::Param(_));
+        let scope = self.scope_id();
         for (of, goal) in self.sol.bounds_on(ty) {
+            if !is_own && !self.sol.door.traits_with(scope, name.sym).contains(&of) {
+                continue;
+            }
             let Some(found) = item_named(self.sol.door.trait_(of), name.sym) else {
                 continue;
             };

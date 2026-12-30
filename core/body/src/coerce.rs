@@ -688,6 +688,10 @@ impl<W: Door> Solver<'_, W> {
                 {
                     // Two bounds of one trait, `T: A<u8> + A<char>`: only the arguments tell which is meant. So nothing
                     // but `Self` is taken from them, as in rustc (`collapse_candidates_to_trait_pick`).
+                    // The trait as one in scope knows no more than its bound.
+                    if matches!(c.of, Source::Trait) {
+                        continue;
+                    }
                     if let (Source::Known(one), Some((Source::Known(other), _))) = (before.of, self.takes(c, ty, auto))
                         && self.ty.list(one) != self.ty.list(other)
                     {

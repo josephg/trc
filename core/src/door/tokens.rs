@@ -349,13 +349,14 @@ impl G {
         }
         Some(list)
     }
-    /// The spelling; of a lifetime without its `'`, but for `'_`.
+    /// The spelling; of a lifetime without its `'`, but for `'_` and `'static`.
     pub fn text_for_body(&self, sym: Symbol) -> &str {
         let Some(token) = token_of(sym) else {
             return self.name(sym.0);
         };
         match token.kind() {
             k::LIFE if token.payload() == s::UNDERSCORE => "'_",
+            k::LIFE if self.name(token.payload()) == "static" => "'static",
             k::LIFE => self.name(token.payload()),
             k::INT => self.answers().numbers.get(token.payload(), || token.payload().to_string()),
             _ => {
