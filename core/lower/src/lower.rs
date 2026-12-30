@@ -627,7 +627,7 @@ impl<'a, T: Target> Pass<'a, T> {
         lines.push((position, token));
     }
 
-    fn return_(&mut self, x: Inst, a: Operand) -> Res<()> {
+    pub fn return_(&mut self, x: Inst, a: Operand) -> Res<()> {
         let ret = self.ret.ok_or(Refused::NotAType)?;
         let ty = self.s.rows.row(ret).ty;
         let value = self.operand(a)?;

@@ -15,10 +15,19 @@ use derust_traits::items::CoroutineKind;
 use derust_traits::solve::Own;
 use derust_traits::term::Kind as TermKind;
 
+/// The types of what goes in and out of a coroutine.
+#[derive(Clone, Copy)]
+pub struct Ways {
+    pub kind: CoroutineKind,
+    pub is_movable: bool,
+    pub resume: Ty,
+    pub yields: Ty,
+    pub returns: Ty,
+}
 /// What is known of the coroutine that is read now.
 #[derive(Clone, Copy)]
 pub struct Resting {
-    kind: CoroutineKind,
+    ways: Ways,
     /// What it gives at each call: `Poll<T>` and the like.
     gives: Ty,
     /// The variable with what the last call has brought.
@@ -66,23 +75,70 @@ impl FnCx {
     }
 }
 
-/// `Poll::Ready` and `Poll::Pending`.
+// The variants of `Poll`, `Option` and `CoroutineState`.
 const READY: u32 = 0;
 const PENDING: u32 = 1;
+const NONE: u32 = 0;
+const SOME: u32 = 1;
+const YIELDED: u32 = 0;
+const COMPLETE: u32 = 1;
 
 impl<W: Door> Check<'_, '_, W> {
-    /// The instruction that makes an `async` block, before its text is read. `at`: its token. `returns`: the type of
-    /// its value.
-    pub fn reserve_async(&mut self, at: u32, returns: Ty) -> (ClosureId, Val) {
+    /// What goes in and out of an `async` block whose value has this type.
+    pub fn async_block(&mut self, returns: Ty) -> Ways {
+        let unit = self.sol.ty.plain.unit;
+        Ways {
+            kind: CoroutineKind::Async,
+            is_movable: false,
+            resume: unit,
+            yields: unit,
+            returns,
+        }
+    }
+    /// The same of a `gen` block that gives such values, or an `async gen` one.
+    pub fn gen_block(&mut self, kind: CoroutineKind, yields: Ty) -> Ways {
+        let unit = self.sol.ty.plain.unit;
+        Ways {
+            kind,
+            is_movable: kind == CoroutineKind::Gen,
+            resume: unit,
+            yields,
+            returns: unit,
+        }
+    }
+    /// The type of what it takes with each call, if it takes anything.
+    fn brought_type(&mut self, of: &Ways) -> Option<Ty> {
+        match of.kind {
+            CoroutineKind::Async | CoroutineKind::AsyncGen => {
+                let context = self.lang_type(self.sol.lang.context, &[]);
+                Some(self.sol.ty.make_ref(true, context))
+            }
+            CoroutineKind::Gen => None,
+            CoroutineKind::Coroutine => Some(of.resume),
+        }
+    }
+    /// The type of what each call gives.
+    fn given_type(&mut self, of: &Ways) -> Ty {
+        let lang = self.sol.lang;
+        match of.kind {
+            CoroutineKind::Async => self.lang_type(lang.poll, &[of.returns]),
+            CoroutineKind::Gen => self.lang_type(lang.option, &[of.yields]),
+            CoroutineKind::AsyncGen => {
+                let next = self.lang_type(lang.option, &[of.yields]);
+                self.lang_type(lang.poll, &[next])
+            }
+            CoroutineKind::Coroutine => self.lang_type(lang.coroutine_state, &[of.yields, of.returns]),
+        }
+    }
+    /// The instruction that makes a coroutine, before its text is read. `at`: its token.
+    pub fn reserve_coroutine(&mut self, at: u32, of: &Ways) -> (ClosureId, Val) {
         let id = self.next_closure();
         let unit = self.sol.ty.plain.unit;
         let holds_var = self.sol.ty.var();
-        let (item, ty) = self.new_async(returns, holds_var);
-        let lang = self.sol.lang;
-        let context = self.lang_type(lang.context, &[]);
-        let context = self.sol.ty.make_ref(true, context);
-        let gives = self.lang_type(lang.poll, &[returns]);
-        let params = self.sol.ty.make_tuple(&[context]);
+        let (item, ty) = self.new_coroutine(of, holds_var);
+        let brought = self.brought_type(of);
+        let params = self.sol.ty.make_tuple(brought.as_slice());
+        let ret = self.given_type(of);
         self.sol.s.closures.push(ClosureSig {
             item,
             ty,
@@ -90,7 +146,7 @@ impl<W: Door> Check<'_, '_, W> {
             sig_var: unit,
             holds_var,
             params,
-            ret: gives,
+            ret,
             // Whatever it has taken goes with it.
             kind: Some(ClosureKind::FnOnce),
             mentions: true,
@@ -104,22 +160,23 @@ impl<W: Door> Check<'_, '_, W> {
         (id, self.value(ty, inst))
     }
     /// The type of a coroutine that is not there yet.
-    fn new_async(&mut self, returns: Ty, holds: Ty) -> (ClosureItem, Ty) {
+    fn new_coroutine(&mut self, of: &Ways, holds: Ty) -> (ClosureItem, Ty) {
         let item = self.sol.door.new_coroutine(derust_traits::items::Coroutine {
-            kind: CoroutineKind::Async,
-            is_movable: false,
+            kind: of.kind,
+            is_movable: of.is_movable,
             hidden: Vec::new(),
         });
         self.sol.ty.a.own.push(Own::Coroutine(item));
         let unit = self.sol.ty.plain.unit;
         let mut args = self.args_around();
-        args.extend([unit, unit, unit, returns, holds]);
+        args.extend([unit, of.resume, of.yields, of.returns, holds]);
         (ClosureItem(item.0), self.sol.ty.mk(TermKind::Coroutine(item), &args))
     }
     /// What an `async` closure is, before its text is read.
     pub fn of_async(&mut self) -> OfAsync {
         let (returns, kind, holds) = (self.sol.ty.var(), self.sol.ty.var(), self.sol.ty.var());
-        let (gives, gives_type) = self.new_async(returns, holds);
+        let block = self.async_block(returns);
+        let (gives, gives_type) = self.new_coroutine(&block, holds);
         let item = self.sol.door.closure_at(self.body, self.here()).unwrap_or(ClosureItem(0));
         OfAsync { returns, gives: None, whole: Whole { item, kind, gives, gives_type, holds } }
     }
@@ -228,21 +285,43 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// Its text begins. Gives what is wanted of its value.
-    pub fn begin_async(&mut self, id: ClosureId, first: u32, takes: Takes, returns: Ty) -> Want {
-        let sig = &self.sol.s.closures[id.index()];
-        let (params, gives) = (sig.params, sig.ret);
-        let kind = CoroutineKind::Async;
+    pub fn begin_coroutine(&mut self, id: ClosureId, first: u32, takes: Takes, of: Ways) -> Want {
+        let gives = self.sol.s.closures[id.index()].ret;
+        let brought = self.brought_type(&of);
         self.begin_own(id, first, takes);
-        let context = match self.sol.ty.kind(params) {
-            TyKind::Tuple(tys) => self.sol.ty.item(tys, 0),
-            _ => unreachable!("made with it"),
+        let brought = brought.map(|ty| self.new_local(ty, None));
+        if let Some(brought) = brought {
+            self.begin_life(brought, None);
+        }
+        self.s.f.code.params = brought.is_some().into();
+        let none = |this: &mut Self, ty| this.constant(ty, Const::Tree { variant: NONE, parts: Vec::new() });
+        let ended = match of.kind {
+            CoroutineKind::Async | CoroutineKind::Coroutine => None,
+            CoroutineKind::Gen => Some(none(self, gives)),
+            CoroutineKind::AsyncGen => {
+                let next = self.lang_type(self.sol.lang.option, &[of.yields]);
+                let next = none(self, next);
+                Some(self.ready_with(gives, next))
+            }
         };
-        let brought = self.new_local(context, None);
-        self.begin_life(brought, None);
-        self.s.f.code.params = 1;
-        self.s.f.code.coroutine = Some(Coroutine { kind, is_movable: false });
-        self.s.f.resting = Some(Resting { kind, gives, brought: Some(brought) });
-        self.begin_value(returns)
+        self.s.f.code.coroutine = Some(Coroutine { kind: of.kind, is_movable: of.is_movable, ended });
+        self.s.f.resting = Some(Resting { ways: of, gives, brought });
+        self.begin_value(of.returns)
+    }
+    /// What the first call has brought, of a coroutine that has a parameter for it.
+    pub fn first_brought(&self) -> Option<LocalId> {
+        self.s.f.resting.and_then(|resting| resting.brought)
+    }
+    /// `Poll::Ready` of a constant.
+    fn ready_with(&mut self, ty: Ty, of: Operand) -> Operand {
+        let View::Const(of) = of.view() else {
+            unreachable!("it was just made");
+        };
+        self.constant(ty, Const::Tree { variant: READY, parts: vec![of] })
+    }
+    fn variant_of(&mut self, ty: Ty, variant: u32, op: Operand) -> Operand {
+        let list = self.list(&[op]);
+        self.emit_make(ty, variant, list, 1)
     }
 
     /// Moves a parameter of the fn or closure around into the coroutine that is all of it, to `local`.
@@ -276,12 +355,60 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// What the last call gives, of the value of the whole.
     pub fn completed(&mut self, op: Operand) -> Operand {
-        let Some(Resting { kind, gives, .. }) = self.s.f.resting else {
+        let Some(Resting { ways, gives, .. }) = self.s.f.resting else {
             return op;
         };
-        debug_assert_eq!(kind, CoroutineKind::Async, "no other is read yet");
-        let list = self.list(&[op]);
-        self.emit_make(gives, READY, list, 1)
+        match ways.kind {
+            CoroutineKind::Async => self.variant_of(gives, READY, op),
+            CoroutineKind::Coroutine => self.variant_of(gives, COMPLETE, op),
+            CoroutineKind::Gen | CoroutineKind::AsyncGen => {
+                self.s.f.code.coroutine.and_then(|of| of.ended).expect("they have one")
+            }
+        }
+    }
+    pub fn wanted_of_yield(&mut self) -> Want {
+        match self.s.f.resting {
+            Some(resting) => self.hint(resting.ways.yields),
+            None => Want::None,
+        }
+    }
+    /// `yield val`, whose value is what the next call brings.
+    pub fn yield_(&mut self, val: Option<Val>, at: u32) -> Val {
+        let resting = self.s.f.resting.filter(|resting| resting.ways.kind != CoroutineKind::Async);
+        let Some(Resting { ways, gives, brought }) = resting else {
+            self.error(Wrong::YieldOutside, at);
+            return self.error_val();
+        };
+        let val = match val {
+            Some(val) => val,
+            None => self.unit_val(),
+        };
+        let val = self.fit(val, ways.yields, false);
+        let op = self.use_val(val);
+        let op = match ways.kind {
+            CoroutineKind::AsyncGen => {
+                let next = self.lang_type(self.sol.lang.option, &[ways.yields]);
+                let next = self.variant_of(next, SOME, op);
+                self.variant_of(gives, READY, next)
+            }
+            CoroutineKind::Gen => self.variant_of(gives, SOME, op),
+            _ => self.variant_of(gives, YIELDED, op),
+        };
+        self.wait(op, gives);
+        let behind = self.label();
+        let op = self.unwait();
+        if ways.kind != CoroutineKind::Coroutine {
+            self.rest(op, behind, brought);
+            self.put(behind);
+            return self.unit_val();
+        }
+        let got = self.new_local(ways.resume, None);
+        self.s.loose[got.index()] = true;
+        self.rest(op, behind, Some(got));
+        self.put(behind);
+        self.begin_life(got, None);
+        let place = self.place_id(Pl::of(got));
+        self.value(ways.resume, Operand::moved(place))
     }
 
     /// Gives `op`, rests, and goes on at `to`.
@@ -302,7 +429,9 @@ impl<W: Door> Check<'_, '_, W> {
     /// `val.await`: `match IntoFuture::into_future(val) { mut future => loop { match Future::poll(Pin::new(&mut
     /// future), context) { Ready(value) => break value, Pending => yield } } }`.
     pub fn await_(&mut self, val: Val, at: u32) -> Val {
-        let Some(Resting { kind: CoroutineKind::Async, gives, brought: Some(brought) }) = self.s.f.resting else {
+        let has_context = |of: &Resting| matches!(of.ways.kind, CoroutineKind::Async | CoroutineKind::AsyncGen);
+        let resting = self.s.f.resting.filter(has_context);
+        let Some(Resting { gives, brought: Some(brought), .. }) = resting else {
             self.error(Wrong::AwaitOutsideAsync, at);
             return self.error_val();
         };

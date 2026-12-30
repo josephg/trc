@@ -26,7 +26,7 @@ impl Asked<'_, '_> {
             let row = Clo::unread(g.srcpos(tok(n)), false);
             if closure.coroutine.is_some() {
                 // That it is no closure is asked while the body is written.
-                row.kind.set(CloKind::Async)
+                row.kind.set(kind_of_coroutine(closure))
             }
             let id = g.new_clo(row);
             let ty = g.intern(Tk::Closure(id, params));
@@ -65,12 +65,24 @@ impl Asked<'_, '_> {
             self.captures.insert(self.by_number[n], real.clone());
             if closure.coroutine.is_some() {
                 // `Clo::ret` is what it comes to, not what each call gives.
-                let args = g.itself(ret);
-                ret = match args {
-                    Some(Tk::App(_, args)) => g.list(args)[0],
-                    _ => return Err(Refused::Type),
+                let parts = |ty| match g.itself(ty) {
+                    Some(Tk::App(_, args)) => Ok(g.list(args)),
+                    _ => Err(Refused::Type),
                 };
-                params = t::UNIT;
+                let kind = kind_of_coroutine(closure);
+                ret = match (kind, parts(ret)?) {
+                    (CloKind::AsyncGen, [next]) => parts(*next)?[0],
+                    // What it yields, and what it comes to.
+                    (_, [yields, returns]) => g.intern_tuple(&[*yields, *returns]),
+                    (_, args) => args[0],
+                };
+                params = if kind.is_coroutine() {
+                    let takes = g.tuple_of(params).first().copied().ok_or(Refused::Type)?;
+                    g.intern_tuple(&[t::UNIT, takes])
+                } else {
+                    t::UNIT
+                };
+                g.clos[id].params.set(params);
                 g.clos[id].st.set(real.len() as u32);
                 // The body names `<F as Future>::Output` within other types.
                 g.clos[id].ret.set(ret);
@@ -79,7 +91,7 @@ impl Asked<'_, '_> {
             self.fx.pclos.push(clo::PClo {
                 id,
                 kind: match (closure.coroutine, closure.kind) {
-                    (Some(_), _) => CloKind::Async,
+                    (Some(_), _) => kind_of_coroutine(closure),
                     (None, Some(lc::ClosureKind::Fn)) => CloKind::Fn,
                     (None, Some(lc::ClosureKind::FnMut)) => CloKind::FnMut,
                     _ => CloKind::FnOnce,
@@ -193,5 +205,14 @@ impl Asked<'_, '_> {
             };
         }
         Ok(ty)
+    }
+}
+fn kind_of_coroutine(of: &lc::FnCode) -> CloKind {
+    match of.coroutine.map(|of| (of.kind, of.is_movable)) {
+        Some((CoroutineKind::Gen, _)) => CloKind::Gen,
+        Some((CoroutineKind::AsyncGen, _)) => CloKind::AsyncGen,
+        Some((CoroutineKind::Coroutine, true)) => CloKind::Coroutine,
+        Some((CoroutineKind::Coroutine, false)) => CloKind::StaticCoroutine,
+        Some((CoroutineKind::Async, _)) | None => CloKind::Async,
     }
 }

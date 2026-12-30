@@ -468,6 +468,8 @@ pub struct Coroutine {
     pub kind: CoroutineKind,
     /// It keeps no borrow of itself, so it may be moved while it rests.
     pub is_movable: bool,
+    /// What it gives if it is called again after its end. `None`: that panics.
+    pub ended: Option<Operand>,
 }
 
 /// How often and how a closure may be called, the most freely first.

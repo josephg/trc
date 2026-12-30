@@ -3,7 +3,7 @@
 
 use crate::token::Symbol;
 use crate::types::{AssocId, ClosureItem, Ty};
-use derust_traits::items::Scheme;
+use derust_traits::items::{CoroutineKind, Scheme};
 use derust_traits::solve::Own;
 use derust_traits::term::{Global, Kind as TermKind};
 use std::ops::Range;
@@ -256,8 +256,9 @@ pub struct Body {
     pub toks: Range<u32>,
     pub params: Vec<Param>,
     pub ret: Scheme,
-    /// Of an `async` fn: the type of the value that the future has at its end. `ret` is that of the future.
-    pub returns: Option<Scheme>,
+    /// Of a fn that is all a coroutine: which kind, and the type of the value of an `async` one, or of what the others
+    /// give each time. `ret` is that of the coroutine.
+    pub coroutine: Option<(CoroutineKind, Scheme)>,
     pub env: EnvId,
     /// What its item demands of lifetimes, which `env` leaves out.
     pub outlives: Vec<Scheme>,
@@ -374,6 +375,7 @@ lang! {
         phantom: "core::marker::PhantomData",
         unsafe_cell: "core::cell::UnsafeCell",
         control_flow: "core::ops::control_flow::ControlFlow",
+        coroutine_state: "core::ops::coroutine::CoroutineState",
         poll: "core::task::poll::Poll",
         context: "core::task::wake::Context",
         pin: "core::pin::Pin",

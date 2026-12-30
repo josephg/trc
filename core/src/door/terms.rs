@@ -245,9 +245,20 @@ impl Slots<'_> {
                 let args = g.tuple_of(args);
                 let captured = g.list(x.real.peek()).iter().take(x.st.peek() as usize);
                 let captured = captured.map(|ty| self.part(g.subst(*ty, args))).collect::<Vec<_>>();
-                let returns = self.part(g.subst(x.ret.peek(), args));
+                let kind = x.kind.peek();
+                let (resume, yields, returns) = if kind.is_coroutine() {
+                    let (yields, returns) = g.pair(x.ret.peek());
+                    (g.pair(x.params.peek()).1, yields, returns)
+                } else if kind == CloKind::Async {
+                    (t::UNIT, t::UNIT, x.ret.peek())
+                } else {
+                    (t::UNIT, x.ret.peek(), t::UNIT)
+                };
+                let ways = [resume, yields, returns].map(|ty| self.part(g.subst(ty, args)));
                 let mut l = self.parts(args);
-                l.extend([w.unit(), w.unit(), w.unit(), returns, w.make(Kind::Tuple, &captured)]);
+                l.push(w.unit());
+                l.extend(ways);
+                l.push(w.make(Kind::Tuple, &captured));
                 w.make(Kind::Coroutine(numbers::of_row_of_coroutine(c)), &l)
             }
             Tk::Closure(c, args) => {
