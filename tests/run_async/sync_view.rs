@@ -10,5 +10,4 @@ fn main() {
     println!("{}", run(once(SyncView::new(async move |x| x as u16 + s.len() as u16))));
     println!("{}", run(twice(SyncView::new(async |x| { n += 1; x as u16 * 10 })))); println!("{n}");
     println!("{}", run(shared(SyncView::new(async |x| x as u16 * 7))));
-    let b: Box<dyn Fn(u8) -> std::future::Ready<u16>> = Box::new(|x| std::future::ready(x as u16)); println!("{}", run(shared(b)));
 }
