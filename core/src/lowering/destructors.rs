@@ -1,6 +1,6 @@
 //! Which variables of a constant's body may have something to drop when they are dropped, by the ways that lead there:
 //! after `x = None` there is nothing, whatever the type is. rustc: `check_consts/resolver.rs` with `NeedsDrop`.
-use derust_body::code::{chain_of, Borrow, Code, Const, ConstIx, DropState, FnCode, Inst, LocalId, Op, Operand, View};
+use derust_body::code::{chain_of, BinOp, Borrow, Code, Const, ConstIx, FnCode, Inst, LocalId, Op, Operand, View};
 use derust_body::items::ConstId;
 use derust_body::types::Ty;
 
@@ -8,6 +8,8 @@ pub struct Held<'a> {
     pub code: &'a Code,
     pub f: &'a FnCode,
     pub has_own_drop: &'a dyn Fn(Ty) -> bool,
+    /// May a value of this type have something to drop at all?
+    pub may_type_drop: &'a dyn Fn(Ty) -> bool,
     /// Has the value of this constant something to drop?
     pub constant_drops: &'a dyn Fn(ConstId) -> bool,
 }
@@ -17,8 +19,22 @@ type State = Vec<Known>;
 struct Known {
     /// It may have something to drop.
     drops: bool,
-    /// Somebody may have a `&mut` to it: then even a move leaves something there, for all that rustc knows.
+    /// Somebody may have a `&mut` to it: then even a move leaves something there, for all that rustc knows. It knows
+    /// that only to the end of a basic block: behind a call, a check or a branch it has forgotten it.
     is_lent: bool,
+}
+
+/// Is it the last of a basic block of rustc?
+fn ends_block(inst: &Inst) -> bool {
+    match inst.op {
+        Op::Call | Op::Drop | Op::Bounds | Op::Jump | Op::Unless | Op::Switch | Op::Exit | Op::Un => true,
+        // The others can't fail.
+        Op::Bin => matches!(
+            BinOp::of_byte(inst.flags),
+            Some(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr)
+        ),
+        _ => false,
+    }
 }
 
 impl Held<'_> {
@@ -31,6 +47,10 @@ impl Held<'_> {
         let mut place_of = vec![0; self.f.insts.len()];
         for (n, inst) in run.iter().enumerate() {
             place_of[*inst as usize] = n;
+        }
+        let mut begins = vec![false; run.len() + 1];
+        for label in &self.f.labels {
+            begins[place_of[label.at as usize]] = true
         }
         // Parameters may have anything, all others nothing before they are written.
         let mut first = vec![Known::default(); self.code.locals.len()];
@@ -52,9 +72,13 @@ impl Held<'_> {
                     .collect(),
                 _ => vec![],
             };
+            let is_end = ends_block(inst);
             let next = labels.iter().map(|label| place_of[self.f.labels[*label as usize].at as usize]);
             let goes_on = !matches!(inst.op, Op::Jump | Op::Exit | Op::Return | Op::Unreachable);
             for to in next.chain(goes_on.then_some(n + 1)) {
+                if is_end || begins[to] {
+                    state.iter_mut().for_each(|known| known.is_lent = false)
+                }
                 match &mut before[to] {
                     Some(there) => {
                         let mut is_more = false;
@@ -77,9 +101,8 @@ impl Held<'_> {
         let mut dropped = vec![];
         for (n, number) in run.iter().enumerate() {
             if let Some(state) = &before[n] {
-                self.drops_at(&self.f.insts[*number as usize], |local, is_gone| {
-                    let known = state[local.index()];
-                    if known.drops && (!is_gone || known.is_lent) {
+                self.drops_at(&self.f.insts[*number as usize], |local| {
+                    if state[local.index()].drops {
                         dropped.push((local, *number))
                     }
                 });
@@ -87,16 +110,17 @@ impl Held<'_> {
         }
         dropped
     }
-    /// The whole variables that an instruction drops, and whether each surely is gone by then.
-    fn drops_at(&self, inst: &Inst, mut drops: impl FnMut(LocalId, bool)) {
-        let mut one = |place: derust_body::code::PlaceId, is_gone: bool| {
+    /// The whole variables that an instruction drops. For rustc one that is gone is still dropped, unless it knows that
+    /// nothing was left there.
+    fn drops_at(&self, inst: &Inst, mut drops: impl FnMut(LocalId)) {
+        let mut one = |place: derust_body::code::PlaceId| {
             let place = self.code.places[place.index()];
             if place.len == 0 {
-                drops(place.local, is_gone)
+                drops(place.local)
             }
         };
         let (mut next, count) = match inst.op {
-            Op::Drop => return one(derust_body::code::PlaceId(inst.a), inst.flags == DropState::Empty as u8),
+            Op::Drop => return one(derust_body::code::PlaceId(inst.a)),
             Op::Return => (chain_of(inst.b), usize::MAX),
             Op::Exit => (chain_of(inst.a), inst.n as usize),
             _ => return,
@@ -104,7 +128,7 @@ impl Held<'_> {
         for _ in 0..count {
             let Some(id) = next else { return };
             let node = self.f.drops[id.index()];
-            one(node.place, node.state == DropState::Empty);
+            one(node.place);
             next = node.next;
         }
     }
@@ -129,7 +153,7 @@ impl Held<'_> {
         }
         let is_mut = matches!(Borrow::of_byte(inst.flags), Some(Borrow::Mut | Borrow::TwoPhase | Borrow::RawMut));
         match inst.op {
-            Op::Drop => self.drops_at(inst, |local, _| state[local.index()].drops = false),
+            Op::Drop => self.drops_at(inst, |local| state[local.index()].drops = false),
             // Whoever has it may put anything there.
             Op::Borrow if is_mut => {
                 state[self.code.places[inst.a as usize].local.index()] = Known { drops: true, is_lent: true }
@@ -151,14 +175,17 @@ impl Held<'_> {
                         let parts = &self.code.lists[inst.a as usize..][..inst.b as usize];
                         // What was moved in before is gone by now: then the type of the part tells.
                         parts.iter().any(|part| match part.view() {
-                            View::Move(_) => true,
+                            View::Move(place) => {
+                                let place = self.code.places[place.index()];
+                                place.len > 0 || (self.may_type_drop)(self.code.locals[place.local.index()].ty)
+                            }
                             _ => self.may_drop(*part, state),
                         })
                     }
                     Op::Use | Op::Coerce | Op::Repeat if !matches!(operand.view(), View::Move(_)) => {
                         self.may_drop(operand, state)
                     }
-                    _ => true,
+                    _ => (self.may_type_drop)(inst.ty),
                 }
             }
         }
