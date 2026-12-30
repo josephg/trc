@@ -754,6 +754,50 @@ impl Target for Asked<'_, '_> {
     fn valid_tags(&mut self, from: li::Ty, to: li::Ty) -> Tags {
         self.fx.valid_tags(back(from), back(to))
     }
+    fn without_size(&mut self, ty: li::Ty) -> Asks<Unsized> {
+        let (g, t) = (self.fx.g, back(ty));
+        let align = g.layout(t).align();
+        let drops = g.needs_drop(t);
+        let is_object = g.is_dyn(t);
+        if is_object || g.tail(t) != DYN_TAIL && !drops || matches!(g.itself(t), Some(Tk::Slice(_))) || t == t::STR {
+            let ends = if is_object {
+                let drop = self.fx.mkfnptr(g.intern_tuple(&[t::USIZE, t::UNIT]), t::UNMARKED);
+                Ends::Object { drop: out(drop) }
+            } else {
+                let [each, before] = [intr::PER, intr::FIXED].map(|what| g.about(what.into(), t));
+                let of = match g.itself(t) {
+                    Some(Tk::Slice(element)) => Some(out(element)),
+                    _ => None,
+                };
+                Ends::Elements { each, before, of }
+            };
+            return Ok(Unsized { ends, align, drops, own: None, parts: vec![] });
+        }
+        let (last, last_ty) = g.last_field(t);
+        let fields = g.drop_fields(t);
+        let own = g.adt(t).and_then(|a| Some((a, a.drop.get()?))).map(|(a, im)| {
+            let drop = FnId::of(g.iitems[g.timpls[im].items as usize].def());
+            let args = if g.fns[drop].np == 0 {
+                vec![]
+            } else {
+                let Some(found) = g.select(DROP, t, 0) else {
+                    fail(a.tok, "`Drop` is not implemented for all types of this kind")
+                };
+                g.tuple_of(found.iargs).iter().map(|ty| out(*ty)).collect()
+            };
+            (drop.bits(), args)
+        });
+        let packed = g.packed_to(t);
+        let last_field = LastField {
+            offset: g.field_off(t, last) as u32,
+            ty: out(last_ty),
+            drops: fields.iter().any(|field| field.1 == last),
+            packed: (packed != u8::MAX).then(|| 1 << packed),
+        };
+        let parts = fields.iter().filter(|field| field.1 != last);
+        let parts = parts.map(|field| (g.field_off(t, field.1) as u32, out(field.2))).collect();
+        Ok(Unsized { ends: Ends::Field(last_field), align, drops, own, parts })
+    }
     fn array(&mut self, of: li::Ty, count: u32) -> li::Ty {
         out(self.fx.g.intern(Tk::Array(back(of), Len::of(count))))
     }

@@ -1450,47 +1450,6 @@ impl Fx<'_> {
             self.meta_call(FDROPM, ty, &[p, m], t::UNIT);
         }
     }
-    /// The body of `f`, one of these three, for the type `t`.
-    #[cold]
-    pub fn with_meta(&mut self, f: FnId, t: Ty) {
-        self.retry(|s| s.meta_body(f, t))
-    }
-    fn meta_body(&mut self, f: FnId, t: Ty) {
-        let g = self.g;
-        self.reset();
-        if self.g.dr.peek() {
-            self.drops_on();
-        }
-        self.fast = crate::load::X0;
-        (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
-        self.ret = if f == FDROPM { t::UNIT } else { t::USIZE };
-        self.b.ret = self.ret;
-        self.b.cabi = false;
-        let mut param = || {
-            let l = self.newlocal(t::USIZE, 0);
-            self.b.params.push(l);
-            mk(LOC, l)
-        };
-        let p = if f == FDROPM { param() } else { NOREF };
-        let m = param();
-        let v = match f {
-            FDROPM => {
-                self.drop_body(t, p, m);
-                Unit
-            }
-            _ if g.tail(t) != DYN_TAIL => S(if f == FSIZE {
-                self.size_with(t, m)
-            } else {
-                self.align_with(t, m)
-            }),
-            _ => S(self.dyn_size(f.into(), t, m)),
-        };
-        if !self.dead {
-            let r = self.ret;
-            self.ret_(E::new(r, v));
-        }
-        self.finish();
-    }
     /// The last field of the struct `t` and its type.
     fn dyn_size(&mut self, f: FnId, t: Ty, m: Ref) -> Ref {
         let g = self.g;

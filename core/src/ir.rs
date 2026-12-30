@@ -1731,6 +1731,7 @@ const _: () = {
         (param::HIGH, PM_HI << 30),
         (param::BY_INSTANCE, PM_PTR << 30),
         (OtherNode::FROM, N_FROM),
+        (OtherNode::REST, N_REST),
         (OtherNode::TO, N_TO),
         (told::OPERATOR, pn::OP),
         (told::ADD, pn::ADD),

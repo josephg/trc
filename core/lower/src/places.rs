@@ -232,7 +232,7 @@ impl<T: Target> Pass<'_, T> {
         }
     }
     /// `at`, up to a multiple of `align`.
-    fn round_up(&mut self, at: Ref, align: Ref) -> Ref {
+    pub fn round_up(&mut self, at: Ref, align: Ref) -> Ref {
         let one = self.w.number(1);
         let less = self.minus(align, one);
         let above = self.w.two(Out::WADD, self.k.usize_, at, less);

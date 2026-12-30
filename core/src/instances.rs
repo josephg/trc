@@ -441,7 +441,7 @@ impl<C: Gen> Worker<'_, C> {
                     FCORO => fx.drop_coroutine(t),
                     FSPREAD => fx.spread(l),
                     f if f >= FSHIM => fx.shim(f == FONCE, l),
-                    f => fx.with_meta(f.into(), t),
+                    f => fx.by_tail(f, t),
                 }
                 if *DUMP {
                     fx.b.ir().dump(g, &format!("builtin {}", f.bits()));
