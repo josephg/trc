@@ -1291,7 +1291,14 @@ impl<W: Door> Check<'_, '_, W> {
                     for i in 0..list.count as usize {
                         let slot = first + i;
                         let from = self.position();
-                        let old = self.s.f.waits[slot].op;
+                        let mut old = self.s.f.waits[slot].op;
+                        // A `&mut` that becomes a `&` is lent on and not moved.
+                        if matches!(self.sol.ty.kind(before), TyKind::Ref { mutable: true, .. })
+                            && matches!(self.sol.ty.kind(ty), TyKind::Ref { mutable: false, .. })
+                            && let View::Move(place) = old.view()
+                        {
+                            old = Operand::copy(place)
+                        }
                         let old = Val { fact: list.facts[i], ..self.val(before, Is::Op(old)) };
                         let new = self.adjust(old, adj, ty, false, None);
                         let new = self.use_val(new);

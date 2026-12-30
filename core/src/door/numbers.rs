@@ -137,7 +137,10 @@ pub fn impl_row(id: ids::ImplId) -> ImplRow {
         _ => ImplRow::Derived(AdtId::at(row / 2), TraitId::at(row % 2)),
     }
 }
-/// The library and all other crates count as one: the solver only asks whether something is of this crate.
+/// That of the library, for impls. A body of it that is read once more for a program must not see those of other
+/// crates: with `impl Borrow<BStr> for [u8]` a type may stay open that was told before.
+pub const LIBRARY: ids::CrateId = ids::CrateId(2);
+/// All other crates count as one: the solver only asks whether something is of this crate.
 pub fn crate_number(is_own: bool) -> ids::CrateId {
     ids::CrateId(is_own as u32)
 }

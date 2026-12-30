@@ -475,6 +475,14 @@ impl G {
 }
 
 impl G {
+    /// See `numbers::LIBRARY`.
+    pub(super) fn crate_of_impl(&self, is_own: bool, module: ModId) -> ids::CrateId {
+        if !is_own && self.in_lib(module) {
+            numbers::LIBRARY
+        } else {
+            numbers::crate_number(is_own)
+        }
+    }
     fn make_default(&self, item: Defaults, param: u32) -> Option<Scheme> {
         let (gt, module, me) = match item {
             Defaults::Adt(a) => {
@@ -996,6 +1004,14 @@ impl Door for G {
     }
     fn sees(&self) -> &ids::Crates {
         &self.answers().sees
+    }
+    fn sees_from(&self, body: bi::BodyId) -> &ids::Crates {
+        let (t, module) = (self.answers(), self.entered(body).scope.module);
+        if self.in_lib(module) && self.crate_of(module) != self.root.peek() {
+            &t.library_sees
+        } else {
+            &t.sees
+        }
     }
     fn edition(&self) -> u32 {
         self.answers().edition

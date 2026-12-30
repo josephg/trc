@@ -540,6 +540,10 @@ impl<'a> Graph<'a> {
                 (Proj::Field { .. }, Some(Within::HasDrop)) => {
                     (Use::PartOfDrop, true, self.gone(state, base, None, true))
                 }
+                // `U { a: 1 }` is written as a temporary and its one field.
+                (Proj::Field { .. }, Some(Within::Union)) if self.code.locals[place.local.index()].name.is_none() => {
+                    return;
+                }
                 (Proj::Field { .. }, Some(Within::Union)) => {
                     // If it was moved, a new field is a new value.
                     let gone = self.gone(state, base, None, false);

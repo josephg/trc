@@ -1543,7 +1543,19 @@ impl<'w, W: Door> Check<'w, '_, W> {
                             [m.join.expect("seen above").index()]
                         .changes
                         .push((inst, change)),
-                        Adj { derefs: 1, last: None, .. } if is_ref => {}
+                        Adj { derefs: 1, last: None, .. } if is_ref => {
+                            // BACK: a `&mut` that becomes a `&` is lent on and not moved: its place may be behind a
+                            // reference.
+                            let join = m.join.expect("seen above").0;
+                            for at in &mut self.s.f.code.insts {
+                                if at.op == Op::Join
+                                    && at.a == join
+                                    && let View::Move(place) = Operand::of_bits(at.b).view()
+                                {
+                                    at.b = Operand::copy(place).bits()
+                                }
+                            }
+                        }
                         _ => {
                             // BACK: the same, but a call is needed: they get a label of their own, and the change is
                             // written behind the arms.

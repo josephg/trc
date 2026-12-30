@@ -145,7 +145,8 @@ impl<T, K: Key> VArr<T, K> {
     }
     #[inline]
     pub fn len(&self) -> usize {
-        self.count().load(Acquire)
+        // Who finds the table full has counted its rows for a moment, though it has none.
+        self.count().load(Acquire).min(self.cap)
     }
     #[inline]
     pub fn push(&self, v: T) -> K::New {
@@ -174,6 +175,9 @@ impl<T, K: Key> VArr<T, K> {
     where
         T: Clone,
     {
+        if v.is_empty() {
+            return K::new(self.len());
+        }
         let n = self.count().fetch_add(v.len(), AcqRel);
         if v.len() > self.cap.saturating_sub(n) {
             self.full();

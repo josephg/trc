@@ -60,6 +60,8 @@ pub struct Answers {
     lang: si::Lang,
     body_lang: bi::Lang,
     sees: ids::Crates,
+    /// What a body of the library sees that is read in another crate.
+    library_sees: ids::Crates,
     edition: u32,
     /// Those that the crate has turned on.
     features: HashSet<u32>,
@@ -183,9 +185,10 @@ impl Answers {
             known: Known::tables(),
             lang,
             body_lang,
-            sees: [numbers::crate_number(false), numbers::crate_number(true)]
+            sees: [numbers::crate_number(false), numbers::crate_number(true), numbers::LIBRARY]
                 .into_iter()
                 .collect(),
+            library_sees: [numbers::LIBRARY].into_iter().collect(),
             edition: g.crates.last().and_then(|c| c.edition.parse().ok()).unwrap_or(2021),
             features: g.mac.named.lock().unwrap().iter().copied().collect(),
             special: special.map(|im| trait_id(im.tr)).collect(),
