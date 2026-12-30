@@ -69,6 +69,7 @@ impl<W: Door> Check<'_, '_, W> {
         for (wrong, at) in std::mem::take(&mut self.sol.s.errors) {
             self.error_at(wrong, at)
         }
+        self.check_ranges();
         if self.s.errors.is_empty() {
             let mut exhaust = std::mem::take(&mut self.s.exhaust);
             for Exhaust { pats, arms, ty, is_there, tok, wrong } in exhaust.drain(..) {

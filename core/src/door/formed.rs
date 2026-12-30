@@ -249,7 +249,8 @@ impl Judge<'_> {
         let g = self.g;
         let x = &g.aliases[a];
         self.look(x.tok, |judge| {
-            let (header, ty, _) = declared::read_or_fail(Reader::new(g).of_alias(a));
+            // What is wrong with its text is told where that is read; a constant in it may be one that nobody needs.
+            let Ok(Ok((header, ty, _))) = guard(|| Reader::new(g).of_alias(a)) else { return };
             judge.objects_told(ty, x.tok);
             let w = &g.answers().terms;
             let mut used = vec![];
@@ -268,6 +269,14 @@ impl Judge<'_> {
                 judge.tell(CompileError::new(list + 1, format!("type parameter `{name}` is never used")).with_code(91));
             }
         });
+    }
+    /// What constant parameters are if they are left out must be worked out, whoever leaves them out.
+    fn const_defaults_formed(&mut self, of: Defaults, kinds: &[ParamKind], at: u32) {
+        for (n, _) in (0..).zip(kinds).filter(|(_, kind)| **kind == ParamKind::Const) {
+            self.look(at, |judge| {
+                declared::read_or_fail(Reader::new(judge.g).default_of(of, n));
+            })
+        }
     }
     /// The types of the constant parameters in this list, as the marks of its place say that there are some.
     fn const_params_formed(&mut self, module: ModId, of_trait: Option<TraitId>, lists: [u32; 2]) {
@@ -359,8 +368,12 @@ impl G {
             judge.alias_formed(a)
         }
         // Constants among the parameters of all that has some.
-        for x in self.adts.slice(self.base.adts, self.own_adts().len()) {
-            judge.const_params_formed(x.module, None, [x.gt, 0])
+        for a in self.own_adts() {
+            let x = &self.adts[a];
+            judge.const_params_formed(x.module, None, [x.gt, 0]);
+            if x.gt & GC != 0 {
+                judge.const_defaults_formed(Defaults::Adt(ids::AdtId(a.bits())), &self.kinds_of_type(a), x.gt & !GC);
+            }
         }
         for im in self.impls.all() {
             judge.const_params_formed(im.module, None, [im.gt, 0])

@@ -507,8 +507,22 @@ impl<W: Door> Check<'_, '_, W> {
         let val = self.walk(of, Cx::NONE);
         (self.lent, self.spared) = (None, None);
         self.go(id);
+        if !self.has_name(&val) && !self.sol.ty.has_error(val.ty) {
+            self.error(Wrong::TemporaryRaw, self.first(of))
+        }
         let val = self.borrow(val, if mutable { Borrow::RawMut } else { Borrow::RawConst }, None);
         self.node_done(id, val)
+    }
+    /// Is it a variable, a static or what a pointer leads to, or a part of these, and no temporary?
+    fn has_name(&self, val: &Val) -> bool {
+        match val.is {
+            Is::Op(_) => false,
+            Is::Behind(..) => true,
+            Is::Place(pl) => {
+                let projs = &self.s.out.projs[pl.from as usize..][..pl.len as usize];
+                self.s.out.locals[pl.local.index()].name.is_some() || projs.contains(&Proj::Deref)
+            }
+        }
     }
     fn walk_binary(&mut self, id: NodeId, op: BinOp, sign: u32, lhs: NodeId, rhs: NodeId) -> Val {
         let lhs = self.walk(lhs, Cx::NONE);
@@ -969,11 +983,16 @@ impl<W: Door> Check<'_, '_, W> {
         let outer = self.s.f.diverges;
         self.begin_loop(self.name_at(name), None);
         let mut cond = self.open_cond();
+        self.in_condition(true);
         self.walk_conds(&mut cond, conds);
+        self.in_condition(false);
         self.warn_unreached(block, "block in `if` or `while` expression");
         self.loop_body(block);
         let val = self.end_while(cond, outer);
         self.loop_done(id, val)
+    }
+    fn in_condition(&mut self, is: bool) {
+        self.s.f.breaks.last_mut().expect("the loop has begun").in_condition = is
     }
     fn walk_for(&mut self, id: NodeId, name: Option<u32>, pat: PatId, of: NodeId, block: u32) -> Val {
         let outer = self.s.f.diverges;

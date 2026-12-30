@@ -6,6 +6,7 @@ use crate::door::Door;
 use crate::emit::{Is, Val};
 use crate::items::{AdtId, ConstId, Value};
 use crate::pat::{End, Lit, Pat, PatField, PatId, PatList, PatNode};
+use crate::problem::Wrong;
 use crate::solve::Within;
 use crate::types::{IntTy, Ty, TyKind, Tys};
 use std::collections::BTreeMap;
@@ -139,6 +140,20 @@ struct Column {
 }
 
 impl<W: Door> Check<'_, '_, W> {
+    /// Ranges in patterns begin below their end.
+    pub fn check_ranges(&mut self) {
+        for n in self.s.pats.all() {
+            let PatNode { pat: Pat::Range { from: Some(from), to: Some(to), closed }, ty, tok, .. } = self.s.pats[n] else {
+                continue;
+            };
+            let (Some(from), Some(to)) = (self.number_of_end(from, ty), self.number_of_end(to, ty)) else { continue };
+            if closed && from > to {
+                self.error_at(Wrong::RangeWithoutEnd, tok)
+            } else if !closed && from >= to {
+                self.error_at(Wrong::EmptyRange, tok)
+            }
+        }
+    }
     pub fn is_covered(&mut self, pats: &[PatId], ty: Ty, is_there: bool) -> bool {
         // Without arms the type alone says that there is no value.
         let is_there = is_there || pats.is_empty();

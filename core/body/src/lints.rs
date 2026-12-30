@@ -39,6 +39,8 @@ pub enum Lint {
     OnlyPath {
         drops: bool,
     },
+    /// `let _ = value;`, which ends a value of this type.
+    LetNothing(Ty),
     /// The same of what an operator gives, by its name in the message.
     DroppedResult(&'static str),
 }
@@ -199,6 +201,11 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     pub fn look_at_lints(&mut self) {
+        for n in 0..self.s.lints.found.len() {
+            if let Lint::Dropped { ty, .. } | Lint::LetNothing(ty) = &mut self.s.lints.found[n].0 {
+                *ty = self.sol.ty.resolve(*ty)
+            }
+        }
         for (n, local) in self.s.out.locals.iter().enumerate() {
             let uses = self.s.lints.uses.get(n).copied().unwrap_or_default();
             if let Some(name) = local.name

@@ -197,6 +197,10 @@ wrongs! {
     MethodOfOpenNumber 689 "cannot call a method on an ambiguous numeric type",
     /// A constant names a variable of the body around it.
     VariableInConstant 435 "attempt to use a non-constant value in a constant",
+    BreakInCondition 590 "`break` or `continue` with no label in the condition of a `while` loop",
+    TemporaryRaw 745 "cannot take address of a temporary",
+    RangeWithoutEnd 30 "lower bound for range pattern must be less than or equal to upper bound",
+    EmptyRange 579 "lower bound for range pattern must be less than upper bound",
     UnlabeledInBlock 695 "unlabeled `break` or `continue` inside of a labeled block",
     ContinueOfBlock 696 "`continue` pointing to a labeled block",
     TupleForNamed 769 "a tuple variant or struct is written as one with names, or the other way round",

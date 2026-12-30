@@ -130,6 +130,11 @@ pub struct Pats {
     lists: Vec<PatId>,
 }
 
+impl Pats {
+    pub fn all(&self) -> impl Iterator<Item = PatId> + use<> {
+        (0..self.nodes.len()).map(PatId::new)
+    }
+}
 impl std::ops::Index<PatId> for Pats {
     type Output = PatNode;
     fn index(&self, id: PatId) -> &PatNode {
@@ -672,6 +677,10 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn type_pattern(&mut self, pat: PatId, ty: Ty, of: PatOf) {
         let mut bound = Vec::new();
         self.pat_of = of;
+        // `..` stands for others in a list.
+        if matches!(self.s.pats[pat].pat, Pat::Rest) {
+            self.error_at(Wrong::Syntax, self.s.pats[pat].tok)
+        }
         self.type_pat(pat, ty, None, &mut bound);
         for Bound { tok, local, .. } in bound {
             self.declare(tok, local)

@@ -525,6 +525,7 @@ impl<W: Door> Check<'_, '_, W> {
             next,
             merge,
             what: if next.is_some() { Leaves::Loop } else { Leaves::Block },
+            in_condition: false,
             broken: false,
             way_out: None,
         });
@@ -659,9 +660,12 @@ impl<W: Door> Check<'_, '_, W> {
         }
         if name.is_none()
             && let Some(n) = found
-            && self.s.f.breaks[n..].iter().any(|b| b.what == Leaves::Block)
         {
-            self.error(Wrong::UnlabeledInBlock, at)
+            if self.s.f.breaks[n].in_condition {
+                self.error(Wrong::BreakInCondition, at)
+            } else if self.s.f.breaks[n..].iter().any(|b| b.what == Leaves::Block) {
+                self.error(Wrong::UnlabeledInBlock, at)
+            }
         }
         found
     }

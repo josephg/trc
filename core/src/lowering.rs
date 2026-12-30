@@ -403,6 +403,9 @@ impl<'g> Fx<'g> {
             if let Some(wrong) = wrong {
                 wrong.raise();
             }
+            let here = crate::door::std_calls::Place { env: row.env, place: &|n| core.reader.place(n) };
+            g.look_at_std_calls(&core.code, &here);
+            g.look_at_known_panics(&core.code, here.place);
             g.unstable_callee(&core.code, |n| core.reader.place(n));
             let begins = row.toks.start;
             let private = g.private_type_of_body(&core.code, self.module, begins, |n| core.reader.place(n));
@@ -435,7 +438,7 @@ impl<'g> Fx<'g> {
             &mut own
         };
         let reader = &core.reader;
-        if self.kctx && !self.of_lib() {
+        if (self.kctx || self.cur.is_some_and(|f| g.fns[f].konst)) && !self.of_lib() {
             let errors = self.not_const(&core.code, params, |at| reader.place(at));
             if !errors.is_empty() {
                 return Err(NotTaken::NotConst(errors));
@@ -487,6 +490,7 @@ impl<'g> Fx<'g> {
                 };
                 found(g, at, l::path_statements, msg)
             }
+            Lint::LetNothing(ty) => g.look_at_let_nothing(ty, at),
             Lint::DroppedResult(what) => found(g, at, l::unused_must_use, format!("unused {what} that must be used")),
             Lint::Dropped { ty, of } => {
                 if let Some(msg) = g.unused_value(ty, of) {
