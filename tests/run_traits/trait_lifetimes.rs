@@ -76,7 +76,8 @@ trait Lend<'s, T, const N: usize> {
     type Item<'t, U>
     where
         Self: 't,
-        U: 't;
+        U: 't,
+        T: 's;
     const SIZE: usize = N * 2;
     fn lend<'t, U: Copy>(&'t self, with: &'t U, from: &'s T) -> Self::Item<'t, U>;
 }
@@ -86,7 +87,8 @@ impl<'s, A, T: 's, const N: usize> Lend<'s, T, N> for Pair<A> {
         = (&'t A, U, &'s T, [u8; N])
     where
         Self: 't,
-        U: 't;
+        U: 't,
+        T: 's;
     fn lend<'t, U: Copy>(&'t self, with: &'t U, from: &'s T) -> (&'t A, U, &'s T, [u8; N]) {
         (&self.0, *with, from, [N as u8; N])
     }
