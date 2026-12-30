@@ -282,7 +282,6 @@ impl Lab {
             copy: lang.copy.and_then(|id| lab.items.get(id.0)).map(TraitId),
             future: lang.future.and_then(|id| lab.items.get(id.0)).map(TraitId),
             future_output: lang.future_output.and_then(|id| lab.items.get(id.0)).map(AssocId),
-            future_output: lang.future_output.and_then(|id| lab.items.get(id.0)).map(AssocId),
             dyn_metadata: lang.dyn_metadata.and_then(|id| lab.items.get(id.0)).map(AdtId),
         };
         lab.tables = Tables::new(lab.lang.sized);

@@ -275,7 +275,15 @@ impl Reader<'_> {
                 self.operand(a, lines);
                 self.operand(b, lines);
             }
-            Op::Use | Op::Un | Op::Cast | Op::Coerce | Op::Repeat | Op::Return | Op::Unless | Op::Switch => {
+            Op::Use
+            | Op::Un
+            | Op::Cast
+            | Op::Coerce
+            | Op::Repeat
+            | Op::Return
+            | Op::Yield
+            | Op::Unless
+            | Op::Switch => {
                 if let Some(from) = self.operand(a, lines) {
                     // The same value.
                     if matches!(op, Op::Use | Op::Coerce) {
@@ -412,7 +420,7 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
                 blocks[from].is_dead = blocks[from].lines.is_empty();
                 is_live = false
             }
-            Op::Jump | Op::Exit | Op::Return => is_live = false,
+            Op::Jump | Op::Exit | Op::Return | Op::Yield => is_live = false,
             Op::Unless | Op::Switch => {
                 blocks.push(Block::default());
                 blocks[from].next.push(from + 1)
