@@ -14,6 +14,7 @@ use derust_traits::term::Global;
 use derust_traits_world::ItemNumber;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Default)]
 pub struct Scope {
@@ -52,7 +53,27 @@ pub struct World {
     pub defaults: FxHashMap<(ItemNumber, u32), Scheme>,
     pub edition: u32,
     pub features: FxHashSet<Symbol>,
+    /// How many coroutines bodies have had so far.
+    pub coroutines: AtomicU32,
 }
+/// The number of a coroutine that a body has: from here on, and then so many for each, one of which is its own.
+const OWN_COROUTINES: u32 = 1 << 30;
+static OF_FORM: [items::Coroutine; 8] = {
+    use items::CoroutineKind::{Async, AsyncGen, Coroutine, Gen};
+    const fn form(kind: items::CoroutineKind, is_movable: bool) -> items::Coroutine {
+        items::Coroutine { kind, is_movable, hidden: Vec::new() }
+    }
+    [
+        form(Async, false),
+        form(Async, true),
+        form(Gen, false),
+        form(Gen, true),
+        form(AsyncGen, false),
+        form(AsyncGen, true),
+        form(Coroutine, false),
+        form(Coroutine, true),
+    ]
+};
 impl World {
     pub fn global(&self) -> &Global {
         self.w.terms()
@@ -95,7 +116,10 @@ impl Items for World {
         self.w.signature(id)
     }
     fn coroutine(&self, id: CoroutineId) -> Option<&items::Coroutine> {
-        self.w.coroutine(id)
+        match id.0.checked_sub(OWN_COROUTINES) {
+            Some(own) => Some(&OF_FORM[own as usize % OF_FORM.len()]),
+            None => self.w.coroutine(id),
+        }
     }
     fn impl_(&self, id: ImplId) -> &items::Impl {
         self.w.impl_(id)
@@ -118,6 +142,11 @@ impl Items for World {
 }
 
 impl Door for World {
+    fn new_coroutine(&self, of: items::Coroutine) -> CoroutineId {
+        let form = OF_FORM.iter().position(|form| *form == of).expect("all are there") as u32;
+        let count = self.coroutines.fetch_add(1, Ordering::Relaxed);
+        CoroutineId(OWN_COROUTINES + count * OF_FORM.len() as u32 + form)
+    }
     fn name(&self, from: ScopeId, space: Space, name: Symbol) -> Option<Def> {
         self.up(from).find_map(|scope| scope.names.get(&(space, name)).copied())
     }

@@ -17,6 +17,7 @@ use crate::told::{PathPart, Written};
 use crate::ty_parse::TyParser;
 use crate::types::{AssocId, Ty, Tys};
 use crate::walk::Cx;
+use derust_traits::items::CoroutineKind;
 use derust_traits::term::Kind as TermKind;
 use rustc_hash::FxHashMap;
 
@@ -493,7 +494,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             let first_name = self.names_len() as usize;
             let mut taken = Vec::new();
             // The names of an `async` fn's parameters belong to the block that is all of it.
-            let of_block = item.returns.is_some();
+            let of_block = item.coroutine.is_some();
             let params = std::mem::take(&mut self.s.params);
             let mut patterns = params.split(|tok| tok.kind == Kind::End);
             for param in &item.params {
@@ -530,12 +531,16 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                     None => self.param_pattern(pattern, local, ty),
                 }
             }
-            if let Some(returns) = item.returns {
-                let returns = self.sol.normal(returns.erased);
-                let returns = self.sol.open_opaques(returns);
+            if let Some((kind, ty)) = item.coroutine {
+                let ty = self.sol.normal(ty.erased);
+                let ty = self.sol.open_opaques(ty);
                 self.flush();
-                let all = self.reserve_async(0, returns);
-                self.begin_async(all.0, 0, Takes::AsUsed, returns);
+                let ways = match kind {
+                    CoroutineKind::Async => self.async_block(ty),
+                    _ => self.gen_block(kind, ty),
+                };
+                let all = self.reserve_coroutine(0, &ways);
+                self.begin_coroutine(all.0, 0, Takes::AsUsed, ways);
                 for (outer, ty, name, pattern) in taken {
                     let (mutable, at) = {
                         let outer = &self.s.out.locals[outer.index()];
@@ -722,8 +727,6 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             _ if word_at(tok) == "yeet" || word == "yeet" => Missing::Yeet,
             _ => match word {
                 "try" | "bikeshed" => Missing::TryBlock,
-                "yield" => Missing::Yield,
-                "gen" => Missing::GenBlock,
                 "become" => Missing::Become,
                 "reuse" => Missing::Delegation,
                 "pin" => Missing::Pinned,

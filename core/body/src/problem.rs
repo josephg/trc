@@ -20,16 +20,14 @@ pub enum Missing {
     ConstClosure,
     /// `static || ..`
     StaticClosure,
-    /// `yield x`
-    Yield,
+
     /// `become f(x)`
     Become,
     /// `for<'a> |x| ..`
     ClosureBinder,
     /// `use || ..`
     UseClosure,
-    /// `gen { .. }`
-    GenBlock,
+
     /// `for await x in y`
     ForAwait,
     /// `x.match { .. }`
@@ -196,6 +194,8 @@ wrongs! {
     VariableInConstant 435 "attempt to use a non-constant value in a constant",
     ContinueOfBlock 696 "`continue` pointing to a labeled block",
     TupleForNamed 769 "a tuple variant or struct is written as one with names, or the other way round",
+    CoroutineParams 628 "too many parameters for a coroutine (expected 0 or 1 parameters)",
+    YieldOutside 627 "`yield` can only be used in `#[coroutine]` closures and `gen` blocks",
     AwaitOutsideAsync 728 "`await` is only allowed inside `async` functions and blocks",
     /// The type behind an `impl Trait` is that itself, or has it in it.
     OpaqueOfItself 720 "cannot resolve opaque type",

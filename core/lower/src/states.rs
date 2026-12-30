@@ -9,7 +9,7 @@ use crate::places::{Place, Spot, Value, Way};
 use crate::resting::{Resting, What};
 use crate::rows::{Class, RowId};
 use crate::target::{no, Refused, Target};
-use derust_body::code::{By, FnCode, Inst, InstId, LabelId, Op, Operand, PlaceId, View};
+use derust_body::code::{By, Coroutine, FnCode, Inst, InstId, LabelId, Op, Operand, PlaceId, View};
 use derust_traits::items::CoroutineKind;
 
 /// The number in the state, where it is no place to go on.
@@ -266,11 +266,20 @@ impl<T: Target> Pass<'_, T> {
     }
     /// It is called although it has ended, or a panic went through it.
     fn called_again(&mut self) -> Res<()> {
-        let kind = self.fun.coroutine.ok_or(Refused::NoSuchKind)?.kind;
+        let Coroutine { kind, ended, .. } = self.fun.coroutine.ok_or(Refused::NoSuchKind)?;
         let has_panicked = self.w.new_label();
         self.branch_if(Out::NE, ENDED, has_panicked)?;
-        self.set_number(ENDED)?;
-        self.panics_as(kind, false)?;
+        match ended {
+            // It drops nothing, and has ended then again.
+            Some(gives) => {
+                let first = self.fun.insts[0];
+                self.return_(Inst { op: Op::Return, a: gives.bits(), b: 0, ..first }, gives)?
+            }
+            None => {
+                self.set_number(ENDED)?;
+                self.panics_as(kind, false)?
+            }
+        }
         self.w.bind(has_panicked);
         self.panics_as(kind, true)
     }

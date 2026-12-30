@@ -3,6 +3,7 @@ use super::numbers::ScopeRow;
 use super::*;
 use crate::lex::Token as _;
 use crate::side::{Context, DefinedIn};
+use derust_traits::items::CoroutineKind;
 
 impl G {
     /// What today's definition `x` is for a body.
@@ -32,9 +33,7 @@ impl G {
     /// The number of the body of `f` for the reader, or why this door can't show it.
     pub fn can_enter(&self, f: FnId) -> Result<bi::BodyId, NotShown> {
         let fun = &self.fns[f];
-        if fun.asyn && self.flow_of(fun) != CloKind::Async {
-            return Err(NotShown::GenFn);
-        }
+
         if self.made_body(f).is_some() {
             return Ok(bi::BodyId(f.bits()));
         }
@@ -206,7 +205,7 @@ impl G {
                 toks,
                 params,
                 ret: same(self.term(ty)),
-                returns: None,
+                coroutine: None,
                 env,
                 outlives: vec![],
                 generics,
@@ -242,8 +241,8 @@ impl G {
             Some(terms.make_with_children_of(Kind::Opaque(ids::OpaqueId(of_body.bits())), part))
         })
     }
-    /// The type of the value of an `async` fn, by its result, which is the first of its opaque types: `impl
-    /// Future<Output = T>`.
+    /// The type of the value of an `async` fn, or of the items of a `gen` fn, by its result, which is the first of its
+    /// opaque types: `impl Future<Output = T>`.
     fn value_of_async(&self, own: &[ATyId]) -> Term {
         let future = &self.atys[*own.first().expect("its result is one")];
         let bounds = self.bounds.slice(future.b0, future.nb as usize);
@@ -306,7 +305,14 @@ impl G {
             toks: open..end,
             params,
             ret: same(self.result_in_body(fun, &opaques)),
-            returns: fun.asyn.then(|| same(self.value_of_async(&opaques))),
+            coroutine: fun.asyn.then(|| {
+                let kind = match self.flow_of(fun) {
+                    CloKind::Gen => CoroutineKind::Gen,
+                    CloKind::AsyncGen => CoroutineKind::AsyncGen,
+                    _ => CoroutineKind::Async,
+                };
+                (kind, same(self.value_of_async(&opaques)))
+            }),
             env,
             outlives: vec![],
             generics: bi::Generics {
@@ -370,8 +376,6 @@ fn chain(first: u32, next: impl Fn(u32) -> u32) -> impl Iterator<Item = u32> {
 /// Why the reader isn't shown a body.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum NotShown {
-    /// `gen fn`, `async gen fn`
-    GenFn,
     /// Such items are there for one block only, and the reader asks for names without saying where it is.
     ItemsInInnerBlock,
     /// The patterns of its parameters can't be told apart.

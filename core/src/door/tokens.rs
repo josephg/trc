@@ -36,7 +36,7 @@ pub fn old(sym: Symbol) -> Option<u32> {
 }
 
 /// Other words of today's lexer are names for the reader.
-const WORDS: [(u32, Kind); 39] = [
+const WORDS: [(u32, Kind); 40] = [
     (s::AS, Kind::As),
     (s::BREAK, Kind::Break),
     (s::CONST, Kind::Const),
@@ -74,6 +74,7 @@ const WORDS: [(u32, Kind); 39] = [
     (s::WHILE, Kind::While),
     (s::ASYNC, Kind::Async),
     (s::AWAIT, Kind::Await),
+    (s::YIELD, Kind::Yield),
     (s::EXTERN, Kind::Extern),
     (s::UNDERSCORE, Kind::Underscore),
 ];
@@ -234,6 +235,11 @@ impl G {
             }
             _ => false,
         }
+    }
+    /// Is it `#[coroutine]`?
+    pub fn is_coroutine_mark(&self, q: u32) -> bool {
+        let name = self.tok(q + 2);
+        name.kind() == k::IDENT && self.name(name.payload()) == "coroutine"
     }
     /// Is the attribute at `q` a `cfg`?
     pub fn is_cfg(&self, q: u32) -> bool {

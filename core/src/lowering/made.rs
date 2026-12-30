@@ -232,22 +232,37 @@ impl Fx<'_> {
     /// says why: see `states.rs` of `core/lower`.
     pub fn drop_coroutine(&mut self, t: Ty) {
         let g = self.g;
-        let (row, _) = g.coro(t).expect("it is one");
+        let (row, around) = g.coro(t).expect("it is one");
         let row = &g.clos[row];
         let field = row.st.peek();
         let bytes = g.layout(g.list(row.caps.peek())[field as usize]).size;
         let (offset, bits) = (g.field_off(t, field), 8 * bytes);
         let highest = 1u64 << (bits - 1);
-        let tr = self.lang_tr(G::flow_tr(row.kind.peek()));
+        let kind = row.kind.peek();
+        let tr = self.lang_tr(G::flow_tr(kind));
+        let me = Ty::param(0);
+        let (mut of, mut args) = (vec![t], me);
+        // It looks at nothing that it is given.
+        let pinned = format!("{CORE}::pin::Pin::new_unchecked(&mut *a0)");
+        let context = format!("&mut *{CORE}::ptr::dangling_mut::<{CORE}::task::Context<'_>>()");
+        let call = match kind {
+            CloKind::Gen => format!("{CORE}::iter::Iterator::next(&mut *a0)"),
+            CloKind::AsyncGen => format!("{CORE}::async_iter::AsyncIterator::poll_next({pinned}, {context})"),
+            _ if kind.is_coroutine() => {
+                of.push(g.subst(g.pair(row.params.peek()).1, g.tuple_of(around)));
+                args = g.intern_tuple(&[me, Ty::param(1)]);
+                let nothing = format!("{CORE}::mem::MaybeUninit::uninit().assume_init()");
+                format!("{CORE}::ops::Coroutine::resume({pinned}, {nothing})")
+            }
+            _ => format!("{CORE}::future::Future::poll({pinned}, {context})"),
+        };
         let text = format!(
             "{{ unsafe {{ let number = (a0 as *mut u8).add({offset}) as *mut u{bits}; *number |= {highest}; \
-             {CORE}::mem::forget({CORE}::future::Future::poll({CORE}::pin::Pin::new_unchecked(&mut *a0), \
-             &mut *{CORE}::ptr::dangling_mut::<{CORE}::task::Context<'_>>())); }} }}"
+             {CORE}::mem::forget({call}); }} }}"
         );
-        let me = Ty::param(0);
         let made = Made { params: vec!["a0".into()], text, names: vec![] };
-        let bounds = [Bound { tr: tr.into(), args: me }];
-        self.text_of_made(&[g.ptr_to(me, MPTR)], t::UNIT, &made, (&[t], &bounds))
+        let bounds = [Bound { tr: tr.into(), args }];
+        self.text_of_made(&[g.ptr_to(me, MPTR)], t::UNIT, &made, (&of, &bounds))
     }
     /// The body of trait's fn `f` for whoever has the address of one that is called through a table.
     pub fn thunk(&mut self, f: FnId, params: &[Ty], ret: Ty) {

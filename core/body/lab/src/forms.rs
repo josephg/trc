@@ -60,6 +60,7 @@ pub fn add_body(world: &mut World, text: &str, scope: ScopeId) -> Option<BodyId>
         toks: from as u32..world.toks.len() as u32,
         params: Vec::new(),
         ret: Scheme { erased: unit, written: unit },
+        coroutine: None,
         env: Envs::EMPTY,
         outlives: Vec::new(),
         generics: Generics::default(),

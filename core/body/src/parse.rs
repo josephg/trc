@@ -9,6 +9,7 @@ use crate::nodes::*;
 use crate::problem::{Missing, Wrong};
 use crate::token::Kind;
 use crate::told::Written;
+use derust_traits::items::CoroutineKind;
 
 /// How tight an operator binds.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -222,6 +223,7 @@ impl<W: Door> Check<'_, '_, W> {
         match self.s.tape.kind(name) {
             Kind::Ident if matches!(self.peek(), Kind::OpenParen | Kind::PathSep) => {}
             Kind::Await => return Node::Await { of, name },
+            Kind::Yield => return Node::Yield(Some(of)),
             Kind::Match => {
                 self.error(Missing::PostfixMatch, name);
                 return Node::Field { of, name };
@@ -379,10 +381,27 @@ impl<W: Door> Check<'_, '_, W> {
                 self.next();
                 Node::Continue { name: self.parse_label() }
             }
-            Kind::Async if self.begins_async() => {
-                self.next();
+            _ if let Some(kind) = self.begins_coroutine() => {
+                while matches!(self.peek(), Kind::Async | Kind::Ident | Kind::Reserved) {
+                    self.next()
+                }
                 let is_move = self.eat(Kind::Move);
-                Node::Async { is_move, block: self.parse_block() }
+                Node::Async { kind, is_move, block: self.parse_block() }
+            }
+            Kind::CoroutineMark => {
+                self.next();
+                let is_static = self.eat(Kind::Static);
+                if !matches!(self.peek(), Kind::Or | Kind::OrOr | Kind::Move) {
+                    self.error(Missing::AttributeInBody, first)
+                }
+                match self.parse_closure(false) {
+                    Node::Closure(of) => Node::Coroutine { of, is_static },
+                    other => other,
+                }
+            }
+            Kind::Yield => {
+                self.next();
+                Node::Yield(self.starts_expr().then(|| self.inside(|this| this.parse_expr(Tight::ANY))))
             }
             Kind::Async if self.closure_follows() => {
                 self.next();
@@ -626,10 +645,28 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.written.insert(whose, ty);
         }
     }
-    /// `async {`, `async move {`
-    fn begins_async(&self) -> bool {
-        let ahead = 1 + u32::from(self.peek_at(1) == Kind::Move);
-        self.peek_at(ahead) == Kind::OpenBrace
+    /// `async {`, `gen move {`, `async gen {`
+    fn begins_coroutine(&self) -> Option<CoroutineKind> {
+        let is_async = self.peek() == Kind::Async;
+        let gen_at = u32::from(is_async);
+        let tok = self.s.tape.tok(self.at + gen_at);
+        let is_gen = matches!(tok.kind, Kind::Ident | Kind::Reserved) && self.sol.door.text(tok.sym) == "gen";
+        let ahead = gen_at + u32::from(is_gen);
+        if ahead == 0 {
+            return None;
+        }
+        let is_move = self.peek_at(ahead) == Kind::Move;
+        if self.peek_at(ahead + u32::from(is_move)) != Kind::OpenBrace {
+            return None;
+        }
+        // Until edition 2021 it is a name.
+        let is_gen = is_gen && (is_async || is_move || self.sol.door.edition_at(tok.at) >= 2024);
+        match (is_async, is_gen) {
+            (true, true) => Some(CoroutineKind::AsyncGen),
+            (true, false) => Some(CoroutineKind::Async),
+            (false, true) => Some(CoroutineKind::Gen),
+            (false, false) => None,
+        }
     }
     /// `async |`, `async move |`
     fn closure_follows(&self) -> bool {

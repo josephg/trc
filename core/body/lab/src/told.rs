@@ -43,7 +43,7 @@ fn places_of(code: &Code, inst: &Inst) -> Vec<PlaceId> {
     let Inst { op, n, a, b, .. } = *inst;
     match op {
         Op::Nop | Op::Unreachable | Op::Jump | Op::Exit | Op::Closure => Vec::new(),
-        Op::Use | Op::Un | Op::Cast | Op::Coerce | Op::Repeat | Op::Return | Op::Unless | Op::Switch => {
+        Op::Use | Op::Un | Op::Cast | Op::Coerce | Op::Repeat | Op::Return | Op::Yield | Op::Unless | Op::Switch => {
             of_operand(a).into_iter().collect()
         }
         Op::Bin => of_operand(a).into_iter().chain(of_operand(b)).collect(),
@@ -182,7 +182,7 @@ fn fault(terms: &Terms, code: &Code, id: usize) -> Option<String> {
             }
             // Nor does a call come back that gives a `!`.
             let is_never = kind(terms, inst.ty) == TyKind::Never;
-            if matches!(inst.op, Op::Jump | Op::Exit | Op::Return | Op::Unreachable) || is_never {
+            if matches!(inst.op, Op::Jump | Op::Exit | Op::Return | Op::Yield | Op::Unreachable) || is_never {
                 now = None
             }
         }
