@@ -14,7 +14,6 @@ import sys
 LIST = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "known_faults.txt")
 # What is wrong there differs from run to run, or is told without a name.
 AS_A_WHOLE = {
-    "itself": "toml_parser: `type (Binder)` can't be compiled yet",
     "bigtree": "syn: `type (Binder)` can't be compiled yet",
     "routines": "`no core` can't be compiled yet",
     "full-tables": "by chance: with -j8 a table that has to grow (tylist, insts) crashes, each time another one",

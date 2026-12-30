@@ -684,17 +684,6 @@ impl<'g> Fx<'g> {
                 }
             })
     }
-    /// Fails if `ty`, a field of a type that derives `PartialEq`, can be compared with nothing: rustc finds that in the
-    /// `==` that the derive makes. In an enum references are compared.
-    #[cold]
-    pub fn compared_by_derive(&self, ty: Ty, is_enum: bool, tk: u32) {
-        let tr = self.lang_tr(La::EQ);
-        if !self.implements_any(tr, ty) {
-            let name = format!("{}{}", if is_enum { "&" } else { "" }, self.tn(ty));
-            let e = crate::wording::no_operator(self.g, tk, tr, "==", &name, &[]).unlabelled();
-            self.with_missing_impl(e, tr, ty).raise();
-        }
-    }
     /// `e`, that `ty` can't be compared, with the type of this program that lacks `tr`: `ty`, or what is in that.
     #[cold]
     fn with_missing_impl(&self, e: CompileError, tr: TraitId, ty: Ty) -> CompileError {
@@ -1131,12 +1120,6 @@ impl<'g> Fx<'g> {
             self.nest -= 1;
         }
     }
-    /// The same, asked by itself.
-    #[cold]
-    pub(crate) fn may_implement(&mut self, tr: TraitId, args: Ty) -> bool {
-        self.fuel = FUEL;
-        self.may(tr.into(), args, 0)
-    }
     /// Can `args: tr` be ruled out? Used on bounds of impls that are only considered.
     pub(super) fn may(&mut self, tr: Asks, args: Ty, depth: u32) -> bool {
         if tr.is_trait() {
@@ -1449,71 +1432,10 @@ impl<'g> Fx<'g> {
         }
         true
     }
-    /// Finds a waiting bound for which only one impl is left if each is asked for all its bounds together, and gives it
-    /// the types of that. Was there one?
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn settle_impls(&mut self) -> bool {
-        for i in 0..self.pending.len() {
-            let Ob { tr, args, tk, .. } = self.pending[i];
-            if !tr.is_trait() || self.env.iter().any(|b| b.tr == tr && self.same(b.args, args) != Answer::No) {
-                continue;
-            }
-            let me = self.trself(tr.expect_trait(), args);
-            // For a type that nobody knows no impl is chosen, as with rustc, even if there is only one. Nor for an open
-            // number, whose impls are those of many types: `head` names one of them.
-            if self.is_var(me) || self.open_number(me) {
-                continue;
-            }
-            let fit = self.fitting(tr.expect_trait(), args, Some(tk));
-            if let [im] = fit[..] {
-                if self.told_by_only(&im, args) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
     /// Is `t` a number of which only that is known, or whether it is a float?
     pub(crate) fn open_number(&self, t: Ty) -> bool {
         let t = self.sh(t);
         t.is_local() && mods(t) == 0 && matches!(self.lk(t), Lt::IntVar | Lt::FloatVar)
-    }
-    /// `im` is the only impl that `args` may mean: takes its types. Is more known now?
-    #[cold]
-    pub(super) fn told_by_only(&mut self, im: &TImpl, args: Ty) -> bool {
-        let note = self.note_links();
-        let gv = self.ltl.len() as u32;
-        self.told_by(im, args);
-        self.items_told(im, args, gv);
-        self.end_note(&note)
-    }
-    /// The bounds that wait for an associated type of `args`, for which only `im` is left, with its parameters from
-    /// `gv` on: they get what `im` says.
-    #[cold]
-    fn items_told(&mut self, im: &TImpl, args: Ty, gv: u32) {
-        let g = self.g;
-        for i in 0..self.pending.len() {
-            let Ob { tr, args: a, .. } = self.pending[i];
-            if tr.as_item().is_none() {
-                continue;
-            }
-            let it = tr.expect_item();
-            if !g.atys[it].of.peek().is_trait(im.tr) {
-                continue;
-            }
-            let (a, t) = self.pair(a);
-            let (ta, own) = self.own_split(it, a);
-            if own.is_some() || self.same(ta, args) != Answer::Yes {
-                continue;
-            }
-            let v = g.iitems[(im.items + g.iitem(it.def(), im.tr)) as usize];
-            if v.is_none() || g.is_default(im, g.iitem(it.def(), im.tr)) {
-                continue;
-            }
-            let x = self.inst(v.ty(), gv);
-            self.unify(x, t);
-        }
     }
     /// Makes `args` a type that `im` is for. Do all its bounds hold then, once those on associated types and on
     /// parameters of an `Fn` have said what they can?
@@ -2186,15 +2108,6 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    /// Those that this code can name, and maybe others.
-    #[inline]
-    pub(super) fn named_here(&self, name: u32) -> Named {
-        if self.of_lib() {
-            self.g.named(name)
-        } else {
-            self.g.named_outside(name)
-        }
-    }
     /// `G::second`, if that is known.
     #[cold]
     pub(super) fn second(&self, tr: TraitId, args: Ty) -> Option<u32> {
@@ -2854,45 +2767,6 @@ impl<'g> Fx<'g> {
             _ => NONE,
         }
     }
-    /// Can what a call of `f` requires tell more than one type?
-    pub(super) fn tells(&self, f: &Func) -> bool {
-        let two = |tr: Asks| !tr.is_trait() || self.g.traits[tr.expect_trait()].np > 1;
-        f.of_trait().is_some_and(|tr| two(tr.into()))
-            || self.g.bounds.slice(f.b0, f.nb as usize).iter().any(|b| two(b.tr))
-    }
-    /// What a call of `f` requires of its type arguments at `ltl[gv..]`.
-    #[inline(never)]
-    pub(super) fn oblige_call(&mut self, id: FnId, gv: u32) {
-        let (g, site) = (self.g, self.opat.or(Written::before(self.p)));
-        let f = &g.fns[id];
-        if let Some(tr) = f.of_trait() {
-            let a = self.trref(tr, gv);
-            self.oblige(tr.into(), a, site);
-        }
-        // Those of an inherent impl are of the type that the fn is called on.
-        self.asker = (f.home.is_own() && f.nib != 0).then_some((id.bits(), gv));
-        let mut unmet = vec![];
-        for (k, b) in g.bounds.slice(f.b0, f.nb as usize).iter().enumerate() {
-            if k == f.nib as usize {
-                self.asker = None;
-            }
-            let i = b.args.param_number();
-            let a = if i < t::NPARAM {
-                self.ltl[(gv + i) as usize]
-            } else {
-                self.inst(b.args, gv)
-            };
-            if self.telling {
-                unmet.extend(guard(|| self.oblige(b.tr, a, site)).err().map(|e| (b.tr, e)));
-            } else {
-                self.oblige(b.tr, a, site);
-            }
-        }
-        if !unmet.is_empty() {
-            self.tell_all_unmet(unmet);
-        }
-        self.asker = None;
-    }
     /// Raises the first of the errors `unmet` of one call, and keeps the others that do not follow from one.
     #[cold]
     fn tell_all_unmet(&mut self, unmet: Vec<(Asks, CompileError)>) -> ! {
@@ -2917,13 +2791,6 @@ impl<'g> Fx<'g> {
             self.others.extend(errors.filter(is_plain));
         }
         first.raise()
-    }
-    /// The waiting bounds are to be tried again, whatever they wait for.
-    #[cold]
-    pub(super) fn rewatch(&mut self) {
-        for o in &mut self.pending {
-            o.watch = NONE;
-        }
     }
     /// Retries the waiting bounds whose variable was solved, or `all`, until nothing changes.
     pub(super) fn poll(&mut self, all: bool) {
@@ -3033,14 +2900,6 @@ impl<'g> Fx<'g> {
             Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e, _) | Lt::Ptr(e) | Lt::Dyn(_, e, _) => self.open_after(e, h),
             Lt::Tuple(s) | Lt::App(_, s) => self.telems(s).fold(h, |h, x| self.open_after(x, h)),
             Lt::Opq(..) | Lt::Link(_) => 0,
-        }
-    }
-    /// The head of type `t` is needed but unknown: can bounds tell?
-    #[inline]
-    pub(super) fn learn(&mut self, t: Ty) -> bool {
-        t.is_local() && !self.pending.is_empty() && self.is_var(t) && {
-            self.poll(true);
-            !self.is_var(t) || self.learn_more(t)
         }
     }
     /// Do the bounds of the impl that `x` is of allow type `ty`, as far as that is known?
@@ -3287,16 +3146,5 @@ impl<'g> Fx<'g> {
         if let Some(x) = self.try_proj(it, a, self.p) {
             self.unify(v, x);
         }
-    }
-    /// Does type `t` name an associated type of what a parameter stands for?
-    pub(super) fn asks(&self, t: Ty) -> bool {
-        let g = self.g;
-        g.hasp(t)
-            && match g.kind(t) {
-                Tk::Proj(it, _) => !g.opaque(it),
-                Tk::App(_, a) | Tk::Tuple(a) => g.list(a).iter().any(|i| self.asks(*i)),
-                Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.asks(e),
-                _ => false,
-            }
     }
 }

@@ -190,12 +190,6 @@ impl Fx<'_> {
             .collect();
         format!("{}{}", g.trimmed_path(mkdef(d::TRAIT, tr.bits())), crate::wording::listed(&others))
     }
-    /// Does no bound keep the only impl of `tr` that could be for `me` from being one?
-    pub(super) fn keeps_bounds(&mut self, tr: TraitId, me: Ty) -> bool {
-        let mut lacks = vec![];
-        self.lacks_of_trait(tr, me, &mut lacks);
-        lacks.is_empty()
-    }
     /// What the only impl of `tr` that could be for `me` asks for in vain, each with its place.
     pub(crate) fn requirements(&mut self, tr: TraitId, me: Ty) -> Vec<Labelled> {
         let mut lacks = vec![];

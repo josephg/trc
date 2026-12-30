@@ -14,9 +14,6 @@ impl Words {
     pub fn is_empty(self) -> bool {
         self.0.is_empty()
     }
-    pub fn len(self) -> usize {
-        self.0.len()
-    }
     #[inline(always)]
     pub fn get(self, at: usize) -> u32 {
         self.0[at].load(Relaxed)
@@ -82,5 +79,5 @@ fn what_is_written_is_there() {
     w.room(8, 4)[3].store(4, Relaxed);
     w.set(9, 7);
     assert_eq!((w.part(8, 4).collect(), w.get(12), w.behind(9).get(0)), (vec![0, 7, 0, 4], 0, 7));
-    assert!(Words::default().is_empty() && !w.is_empty() && w.len() == 64);
+    assert!(Words::default().is_empty() && !w.is_empty() && w.0.len() == 64);
 }

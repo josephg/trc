@@ -127,7 +127,7 @@ impl Machine<'_> {
         if f == FSPREAD {
             fx.spread(args);
         } else {
-            fx.with_meta(f, args[0]);
+            fx.by_tail(f, args[0]);
         }
         Code::new(self.g, *fx.b.keep(self.g))
     }

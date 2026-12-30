@@ -247,7 +247,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     // In a crate with specialization `inherit` asks what is missing.
     let special = g.feat(Feature::MinSpecialization);
     if !im.neg && !special {
-        g.alone(|| nothing_missing(g, im, tr, &t, &items));
+        nothing_missing(g, im, tr, &t, &items);
     }
     if !im.neg && !im.part && tr < g.base.traits && g.staged.peek() > g.old.modules {
         if let Some(l) = collect::one_of(g, tr) {
@@ -414,61 +414,57 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
     let &Header { im, tr, ty, np, b0, nb } = own;
     let mut items = vec![Def::NONE; (t.nf + t.nc + t.nt) as usize];
     for &(name, x, _) in g.items(im) {
-        g.alone(|| {
-            let e = g.names.get(Owner::of_trait(tr), name);
-            let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
-            let at = || item_at(g, x);
-            if of_trait.is_none() || dk(of_trait) != dk(x) {
-                let kind = match dk(x) {
-                    d::FN => "method",
-                    d::CONST => "const",
-                    _ => "type",
-                };
-                fail(at(), format!("{kind} `{}` is not a member of trait `{}`", g.name(name), g.name(t.name)));
-            }
-            let new = match dk(of_trait) {
-                d::CONST => true,
-                d::FN => g.fns[FnId::of(of_trait)].inl & collect::NEWFN != 0,
-                _ => false,
+        let e = g.names.get(Owner::of_trait(tr), name);
+        let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
+        let at = || item_at(g, x);
+        if of_trait.is_none() || dk(of_trait) != dk(x) {
+            let kind = match dk(x) {
+                d::FN => "method",
+                d::CONST => "const",
+                _ => "type",
             };
-            if new && collect::older(g, of_trait) {
-                collect::stable(g, of_trait, at());
-            }
-            match dk(x) {
-                d::FN => {
-                    let declared = &g.fns[FnId::of(of_trait)];
-                    if g.feat(Feature::FinalAssociatedFunctions) && collect::is_final(g, declared) {
-                        let name = g.name(name);
-                        fail(
-                            at(),
-                            format!(
-                                "cannot override `{name}` because it already has a `final` definition in the trait"
-                            ),
-                        );
-                    }
-                    let track = declared.track;
-                    let f = g.fns.at(FnId::of(x));
-                    f.track |= track;
-                    (f.self_ty, f.igt, f.b0, f.nb, f.home) = (ty, im.gt, b0, nb as u16, Home::Impl(im.id).into());
+            fail(at(), format!("{kind} `{}` is not a member of trait `{}`", g.name(name), g.name(t.name)));
+        }
+        let new = match dk(of_trait) {
+            d::CONST => true,
+            d::FN => g.fns[FnId::of(of_trait)].inl & collect::NEWFN != 0,
+            _ => false,
+        };
+        if new && collect::older(g, of_trait) {
+            collect::stable(g, of_trait, at());
+        }
+        match dk(x) {
+            d::FN => {
+                let declared = &g.fns[FnId::of(of_trait)];
+                if g.feat(Feature::FinalAssociatedFunctions) && collect::is_final(g, declared) {
+                    let name = g.name(name);
+                    fail(
+                        at(),
+                        format!("cannot override `{name}` because it already has a `final` definition in the trait"),
+                    );
                 }
-                d::CONST => {
-                    let c = g.consts.at(ConstId::of(x));
-                    (c.self_ty, c.igt, c.b0, c.nb, c.home, c.np) = (ty, im.gt, b0, nb, Home::Impl(im.id).into(), np);
-                }
-                _ => {}
+                let track = declared.track;
+                let f = g.fns.at(FnId::of(x));
+                f.track |= track;
+                (f.self_ty, f.igt, f.b0, f.nb, f.home) = (ty, im.gt, b0, nb as u16, Home::Impl(im.id).into());
             }
-            let slot = &mut items[g.iitem(of_trait, tr) as usize];
-            if slot.is_some() {
-                let second = if dk(x) == d::ATYPE {
-                    twice_at(g, im.ty_tok, name)
-                } else {
-                    at()
-                };
-                let twice = format!("duplicate definitions with name `{}`", g.name(name));
-                fail(second, if of_trait.is_some() { twice + ":" } else { twice });
+            d::CONST => {
+                let c = g.consts.at(ConstId::of(x));
+                (c.self_ty, c.igt, c.b0, c.nb, c.home, c.np) = (ty, im.gt, b0, nb, Home::Impl(im.id).into(), np);
             }
-            *slot = x;
-        });
+            _ => {}
+        }
+        let slot = &mut items[g.iitem(of_trait, tr) as usize];
+        if slot.is_some() {
+            let second = if dk(x) == d::ATYPE {
+                twice_at(g, im.ty_tok, name)
+            } else {
+                at()
+            };
+            let twice = format!("duplicate definitions with name `{}`", g.name(name));
+            fail(second, if of_trait.is_some() { twice + ":" } else { twice });
+        }
+        *slot = x;
     }
     items
 }

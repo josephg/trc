@@ -474,10 +474,6 @@ impl Nature {
     pub const fn has_any(self, of: Nature) -> bool {
         self.0 & of.0 != 0
     }
-    #[inline(always)]
-    pub const fn has_all(self, of: Nature) -> bool {
-        self.0 & of.0 == of.0
-    }
 }
 crate::zeroed_by! {
     Nature = Nature::NONE;

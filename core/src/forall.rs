@@ -73,74 +73,6 @@ impl<'g> Fx<'g> {
         let x = self.inst(v.ty(), gv);
         (self.unify(head, a) && self.is_var(x)).then_some((im, gv, x))
     }
-    /// Two traits have a method that is called on an `x`. Is there an impl of this one, `tr`, once all that it and the
-    /// impls below it ask for is taken together? The work is only worth it where there would be an error.
-    #[cold]
-    pub(super) fn has_impl(&mut self, tr: TraitId, x: Ty) -> bool {
-        let n = self.g.traits[tr].np;
-        self.tried(|s| {
-            let gv = s.fresh_on(x, n);
-            let args = s.trref(tr, gv);
-            s.fitting_deep(tr, args, 0).is_none_or(|l| !l.is_empty())
-        })
-    }
-    /// `fitting`, asked anew for each bound of an impl, as deep as `DEEP`; none if not only impls count.
-    fn fitting_deep(&mut self, tr: TraitId, args: Ty, depth: u32) -> Option<Vec<TImpl>> {
-        let g = self.g;
-        let me = self.trself(tr, args);
-        if depth > DEEP
-            || tr <= FN
-            || g.is_auto(tr)
-            || g.traits[tr].lang.is_some()
-            || self.is_var(me)
-            || self.dynamic(me)
-            || matches!(self.lk_any(me), Lt::Opq(..))
-            || self.env.iter().any(|b| b.tr == tr)
-        {
-            return None;
-        }
-        let h = self.head(me);
-        let mut fit = vec![];
-        for h in std::iter::once(h).chain((h != ANY).then_some(ANY)) {
-            let mut l = g.impls_for(tr, h, || self.second(tr, args));
-            while let Some((_, im)) = l.next(g) {
-                if self.tried(|s| s.told_by(&im, args)) && self.tried(|s| s.told_deep(&im, args, depth)) {
-                    fit.push(im);
-                }
-            }
-        }
-        Some(fit)
-    }
-    /// `told_by`, where a bound that only one impl is left for has the types of that before others are asked.
-    fn told_deep(&mut self, im: &TImpl, args: Ty, depth: u32) -> bool {
-        let Some(gv) = self.told_by_head(im, args) else {
-            return false;
-        };
-        if !self.items_say(im, gv) {
-            return false;
-        }
-        let bounds = self.g.bounds.slice(im.b0, im.nb as usize);
-        for b in bounds.iter().filter(|b| b.tr.is_trait()) {
-            let a = self.inst(b.args, gv);
-            if !self.norm(a, false).is_local() {
-                continue;
-            }
-            let Some(fit) = self.fitting_deep(b.tr.expect_trait(), a, depth + 1) else {
-                continue;
-            };
-            match fit[..] {
-                [] => return false,
-                [below] => {
-                    let gv = self.told_by_head(&below, a);
-                    if !gv.is_some_and(|gv| self.items_say(&below, gv)) {
-                        return false;
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.items_say(im, gv) && self.may_hold(im, gv)
-    }
     /// The answer of `f`, whose work on types is undone.
     pub(super) fn tried(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
         let (note, narrow) = (self.links_to_undo(), std::mem::take(&mut self.narrow));
@@ -312,28 +244,6 @@ impl<'g> Fx<'g> {
         let old = open(self);
         self.same(a, b) == Answer::Maybe && self.unify(a, b) && open(self) > old
     }
-    /// `f`, an opaque type, is to become `dyn`: does it say that it has a size?
-    #[cold]
-    pub(super) fn opaque_sized(&self, f: Ty) -> bool {
-        let g = self.g;
-        let it = match self.lk_any(f) {
-            Lt::Opq(it, _) => it,
-            _ if !f.is_local() && mods(f) == 0 => match g.tys[f] {
-                Tk::Proj(it, _) => it,
-                _ => return true,
-            },
-            _ => return true,
-        };
-        if !g.opaque(it) {
-            return true;
-        }
-        let x = &g.atys[it];
-        g.never_relaxed(x.tok + 1)
-            || g.bounds
-                .slice(x.b0, x.nb as usize)
-                .iter()
-                .any(|b| b.tr.is_trait() && (b.tr == g.lang_tr(La::TSIZED) || g.self_sized(b.tr.expect_trait())))
-    }
 }
 
 /// Does the list of an argument end at `t`?
@@ -493,24 +403,5 @@ impl G {
             }
         }
         q
-    }
-    /// Is there no `?Sized` among the bounds that begin at `q`?
-    fn never_relaxed(&self, mut q: u32) -> bool {
-        loop {
-            if self.relaxing(q) {
-                return false;
-            }
-            while !ends(self.tok(q)) && self.tok(q) != k::PLUS {
-                match self.tok(q).kind() {
-                    k::LT => q = self.skip_angles(q),
-                    k::LP | k::LB => q += self.tok(q).payload() + 1,
-                    _ => q += 1,
-                }
-            }
-            if self.tok(q) != k::PLUS {
-                return true;
-            }
-            q += 1;
-        }
     }
 }

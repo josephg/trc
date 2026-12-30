@@ -2,7 +2,7 @@
 //! that asks for none: whether one does is noted where attributes are read anyway, see `attr::lints`, and on the
 //! command line. Only then are the tokens of the program read once more for the levels and for what can be seen in the
 //! text, and `Fx` notes facts about bodies, see `Facts`.
-use crate::ir::{op, Op};
+use crate::ir::Op;
 use crate::lex::Token;
 use crate::{
     glob::*,
@@ -444,117 +444,6 @@ pub struct Facts {
 }
 const READ: u8 = 1;
 impl Facts {
-    pub fn name(&mut self, q: u32, sym: u32) {
-        self.last = (q, sym);
-    }
-    /// The variable with number `i` begins. If its name `sym` is not the last, the program does not name it.
-    pub fn var(&mut self, i: usize, sym: u32) {
-        if self.names.len() <= i {
-            self.names.resize(i + 1, 0);
-        }
-        let (q, n) = std::mem::take(&mut self.last);
-        self.names[i] = if n == sym { q } else { 0 };
-        if self.names[i] != 0 {
-            self.called.push((q, None));
-            self.vars.entry(q).or_insert(0);
-        }
-    }
-    /// Variable `i` is named at `q`.
-    /// `owner`: it is no reference or pointer, so what `*` finds is a part of it.
-    pub fn used(&mut self, g: &G, i: usize, q: u32) {
-        let Some(n) = self.names.get(i).filter(|n| **n != 0) else {
-            return;
-        };
-        self.called.push((q, None));
-        let prev = |mut p: u32| {
-            p -= 1;
-            while g.tok(p).kind() == k::NTO {
-                p -= 1;
-            }
-            g.tok(p)
-        };
-        let mut z = q + 1;
-        while g.tok(z).kind() == k::NTC {
-            z += 1;
-        }
-        let next = g.tok(z);
-        let to = next.kind() == k::EQ && matches!(prev(q).kind(), k::SEMI | k::LC | k::RC | k::FATARROW);
-        *self.vars.entry(*n).or_insert(0) |= if to { 0 } else { READ };
-    }
-    /// An `unsafe` block at `q` begins. Returns what is around it.
-    fn enter(&mut self, q: u32) -> u32 {
-        self.blocks.get_mut().entry(q).or_insert(false);
-        if self.block == 0 {
-            std::mem::replace(&mut self.block, q)
-        } else {
-            self.block
-        }
-    }
-    /// Something needs the `unsafe` block around it. Is there one?
-    pub fn need(&self) -> bool {
-        if self.block != 0 {
-            self.blocks.borrow_mut().insert(self.block, true);
-        }
-        self.block != 0
-    }
-    /// Fn `f` is called, with arguments that end at `q`.
-    pub fn call(&mut self, g: &G, f: FnId, q: u32) {
-        if g.tok(q).kind() == k::RP {
-            let mut name = open(g, q) - 1;
-            if matches!(g.tok(name), k::GT | k::SHR) {
-                name = crate::spans::open_angle(g, name) - 2;
-            }
-            if g.mine(name) && g.tok(name).kind() == k::IDENT && g.tok(name).payload() == g.fns[f].name {
-                self.called.push((name, Some(f)));
-            }
-            if g.fns[f].ret == t::NEVER {
-                self.leaves(g, q);
-            }
-            self.calls.push((f, q));
-        }
-    }
-    /// Node `i` of a pattern is made at `q`.
-    pub fn node(&mut self, i: usize, q: u32) {
-        self.at.truncate(i);
-        self.at.resize(i, 0);
-        self.at.push(q);
-    }
-    pub fn dead_pattern(&mut self, q: u32) {
-        self.idle.push(q);
-    }
-    /// What is at `q` leaves. The arguments of a macro are looked at where they are written. What a procedural macro
-    /// makes itself has the place of its name, a token that is another one and says nothing about what is around.
-    pub fn leaves(&mut self, g: &G, q: u32) {
-        let Some(p) = g.given(q).filter(|p| g.tok(*p) == g.tok(q)) else {
-            return;
-        };
-        self.gone.push(p);
-        self.told |= after(g, p).is_some() || in_format(g, p);
-    }
-    /// The operand of the `return` at `q` never has a value.
-    pub fn outer(&mut self, q: u32) {
-        if !self.told {
-            self.told = true;
-            self.outer.push(q);
-        }
-    }
-    /// A statement begins at `q`; `never`: nothing comes there. Of all that is behind one end only the first is told.
-    pub fn statement(&mut self, g: &G, q: u32, never: bool) {
-        if !never {
-            self.told = false;
-        } else if !self.told && !g.item_at(q) {
-            self.told = true;
-            self.dead.push(q);
-        }
-    }
-    /// The body is done, however often it was read.
-    fn done(&mut self, g: &G) {
-        if in_body(|noted| self.move_to(&mut noted.facts)).is_none() {
-            self.move_to(&mut g.lint.facts.lock().unwrap());
-        }
-        self.names.clear();
-        self.block = 0;
-    }
     fn move_to(&mut self, all: &mut Facts) {
         for (q, x) in self.vars.drain() {
             *all.vars.entry(q).or_insert(0) |= x;
@@ -588,196 +477,6 @@ impl crate::fx::Fx<'_> {
         if self.lnt.is_some() {
             self.fast = 0;
         }
-    }
-    #[cold]
-    pub fn end_facts(&mut self) {
-        if let Some(mut l) = self.lnt.take() {
-            l.done(self.g);
-        }
-    }
-    /// The value of a statement whose `;` was just read is dropped.
-    #[cold]
-    #[inline(never)]
-    pub fn unused_value(&mut self, e: crate::fx::E) {
-        let g = self.g;
-        let z = if g.tok(self.p - 1) == k::SEMI {
-            self.p - 2
-        } else {
-            self.p - 1
-        };
-        let l = self.lnt.as_mut().unwrap();
-        while l.calls.last().is_some_and(|c| c.1 > z) {
-            l.calls.pop();
-        }
-        let f = l.calls.last().filter(|c| c.1 == z).map(|c| c.0);
-        let t = self.norm(e.ty(), true);
-        if t == t::NEVER {
-            return;
-        }
-        let a = begins(g, z);
-        if g.tok(z + 1) == k::SEMI
-            && (a..=z).all(|q| matches!(g.tok(q).kind(), k::IDENT | k::PATH) || g.tok(q) == kw(s::SELF))
-        {
-            let drops = self.nd(t);
-            self.lnt.as_mut().unwrap().paths.push((a, drops));
-        }
-        let what = self
-            .needs_use(t, false)
-            .map(|n| format!("unused {n} that must be used"))
-            .or_else(|| {
-                f.filter(|f| *f >= NBF && crate::collect::fn_attr(g, *f, "must_use").is_some())
-                    .map(|f| format!("unused return value of `{}` that must be used", g.name(g.fns[f].name)))
-            });
-        // An assignment: what is called last gives the value that is assigned.
-        if assigns(g, a, z) {
-            return;
-        }
-        let what = what.or_else(|| {
-            if matches!(g.tok(z).kind(), k::RC) {
-                None
-            } else {
-                operation(g, a, z)
-            }
-            .map(|o| format!("unused {o} that must be used"))
-        });
-        if let Some(m) = what {
-            // What a macro of a library has written stays there: nobody is told of it.
-            let w = g.written(a);
-            if g.mine(w) && !crate::mac::in_prelude(w) {
-                self.lnt.as_mut().unwrap().unused.push((g.srcpos(a), m));
-            }
-        }
-    }
-    /// Is the type `t` one whose values must be used? Says what it is, or what they are if there are several.
-    fn needs_use(&self, t: Ty, many: bool) -> Option<String> {
-        let g = self.g;
-        let s = if many { "s" } else { "" };
-        if let Some(a) = self.adt_of(t) {
-            let known = !t.is_local();
-            if known && g.is_box(t) {
-                return self.needs_use(g.boxed(t), many).map(|n| format!("boxed {n}"));
-            }
-            let args = if let Tk::App(_, p) = if known { g.tys[t] } else { Tk::Prim } {
-                g.list(p)
-            } else {
-                &[]
-            };
-            let a = &g.adts[a];
-            if g.name(a.name) == "Pin" && args.len() == 1 && !g.mine(a.tok) {
-                return self.needs_use(args[0], many).map(|n| format!("pinned {n}"));
-            }
-            let mut q = a.tok;
-            while q > 1 && !matches!(g.tok(q), x if x == kw(s::STRUCT) || x == kw(s::ENUM) || x == crate::lex::UNI) {
-                q -= 1;
-            }
-            crate::collect::item_attr(g, q, "must_use")?;
-            // Nothing can be wrong, and nothing is lost.
-            if let [first, second] = *args {
-                let (value, other) = match g.name(a.name) {
-                    "Result" => (first, second),
-                    "ControlFlow" => (second, first),
-                    _ => (first, t::UNIT),
-                };
-                if self.no_value(other) {
-                    return self.needs_use(value, many);
-                }
-            }
-            return Some(format!("`{}`", g.name(a.name)));
-        }
-        if t.is_local() || mods(t) != 0 {
-            return None;
-        }
-        match g.tys[t] {
-            Tk::Tuple(a) => (0..a.len()).find_map(|i| {
-                self.needs_use(g.list(a)[i as usize], many)
-                    .map(|x| format!("{x} in tuple element {i}"))
-            }),
-            Tk::Array(e, n) if !n.is_zero() => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
-            Tk::Closure(..) if g.coro(t).is_none() => Some(format!("closure{s}")),
-            Tk::Closure(c, _) => {
-                let tr = g.lang_tr(crate::glob::G::flow_tr(g.clos[c].kind.peek())).into();
-                self.trait_to_use(&[Bound { tr, args: t }])
-                    .map(|n| format!("implementer{s} of `{n}`"))
-            }
-            Tk::Proj(it, _) => {
-                let x = g.atys[it].clone();
-                let mut l = g.bounds.slice(x.b0, x.nb as usize).to_vec();
-                g.supers(&mut l);
-                // Not what holds for the associated types of its trait.
-                l.retain(|b| {
-                    b.tr.is_trait() && {
-                        let me = g.trargs(b.tr.expect_trait(), &b.args)[0];
-                        mods(me) == 0 && !matches!(g.itself(me), Some(Tk::Proj(other, _)) if other != it)
-                    }
-                });
-                self.trait_to_use(&l).map(|n| format!("implementer{s} of `{n}`"))
-            }
-            Tk::Dyn(..) => {
-                let b = g.dyn_ref(t, t)?;
-                self.trait_to_use(&[b]).map(|n| format!("`{n}` trait object{s}"))
-            }
-            _ => None,
-        }
-    }
-    /// The first trait in `bounds` that is `#[must_use]`.
-    fn trait_to_use(&self, bounds: &[Bound]) -> Option<&str> {
-        let g = self.g;
-        bounds.iter().filter(|b| b.tr.is_trait()).find_map(|b| {
-            let x = &g.traits[b.tr.expect_trait()];
-            let mut q = x.tok;
-            while q > 1 && g.tok(q) != kw(s::TRAIT) {
-                q -= 1;
-            }
-            crate::collect::item_attr(g, q, "must_use").map(|_| g.name(x.name))
-        })
-    }
-    fn no_value(&self, t: Ty) -> bool {
-        t == t::NEVER
-            || !t.is_local()
-                && mods(t) == 0
-                && matches!(self.g.itself(t), Some(Tk::Enum(a)) if self.g.adts[a].nvariants == 0)
-    }
-    /// `let` with the pattern `pat..eq` and without a type gets a value of type `t`.
-    #[cold]
-    pub fn unit_let(&self, pat: u32, eq: u32, t: Ty) {
-        let g = self.g;
-        let empty = |q: u32| g.tok(q).kind() == k::LP && g.tok(q + 1).kind() == k::RP;
-        if !g.lint.wants(l::unit_bindings)
-            || pat >= X0
-            || empty(pat)
-            || empty(eq + 1) && g.tok(eq + 3) == k::SEMI
-            || self.norm(t, true) != t::UNIT
-        {
-            return;
-        }
-        g.lint.note(g, pat, l::unit_bindings, "binding has unit type `()`".into());
-    }
-    /// The constant whose name is at `q` stands for a pattern, where a name of small letters looks like a variable.
-    #[cold]
-    pub fn constant_as_pattern(&self, q: u32) {
-        let g = self.g;
-        let Some(n) = g.name_at(q) else { return };
-        if g.tok(q - 1) != k::PATH && g.tok(q + 1) != k::PATH && n.chars().any(char::is_lowercase) {
-            g.lint.note(
-                g,
-                q,
-                l::non_upper_case_globals,
-                format!("constant in pattern `{n}` should have an upper case name"),
-            );
-        }
-    }
-    /// An `unsafe` block at the cursor.
-    #[cold]
-    pub fn noted_unsafe(&mut self, want: Ty, dst: crate::fx::Dst) -> crate::fx::E {
-        let old = self.room.lnt.as_mut().unwrap().enter(self.room.p - 1);
-        // Also in an `unsafe fn`, what needs the block says so.
-        let uns = std::mem::replace(&mut self.uns, false);
-        let e = self.block(want, dst);
-        self.uns = uns;
-        if let Some(l) = &mut self.lnt {
-            l.block = old;
-        }
-        e
     }
 }
 /// What was noted while a body was read. It names tokens that macros have made, and these are there only for as long as
@@ -879,14 +578,6 @@ impl Lints {
             self.found.lock().unwrap().push(new);
         }
     }
-    /// The same, with a label for the place.
-    #[cold]
-    pub fn note_labelled(&self, g: &G, q: u32, l: u8, m: String, label: String) {
-        let mut new = Some((q, l, label));
-        in_body(|noted| noted.labels.extend(new.take()));
-        self.labels.lock().unwrap().extend(new);
-        self.note(g, q, l, m);
-    }
     /// The same for a place within a token.
     #[cold]
     pub fn note_placed(&self, new: Placed) {
@@ -901,12 +592,6 @@ impl Lints {
     }
     pub fn wants(&self, l: u8) -> bool {
         self.want >> l & 1 != 0
-    }
-    /// The same, also for a constant that has its value before it is known what is looked for: then, whether anything
-    /// may be.
-    #[cold]
-    pub fn may_want(&self, l: u8) -> bool {
-        self.wants(l) || !self.looked && self.cap != ALLOW && (SEEN[self.no as usize].load(Relaxed) != 0 || self.told)
     }
     fn wanted(&mut self, l: u8, lvl: u8) {
         if lvl < WARN {
@@ -1764,144 +1449,6 @@ pub enum Doubt {
     /// `clone` or `deref` was called for a reference to a reference.
     Doubled,
 }
-impl Doubt {
-    /// Is it told by `settle_advice`?
-    pub fn is_advice(self) -> bool {
-        use Doubt::*;
-        matches!(self, Given | Iterated | Mapped | Pointed | Cast | Doubled)
-    }
-}
-impl crate::fx::Fx<'_> {
-    /// Operation `o` of two constants panics, or it did not fit what is known of its type yet.
-    #[cold]
-    #[inline(never)]
-    pub fn doubt(&mut self, o: Op, ty: Ty, x: i64, y: i64) {
-        let z = self.p - 1;
-        if self.is_known_here(z) {
-            self.sures.push((z, Doubt::Op(o), ty, x, y));
-        }
-    }
-    /// Operation `o` of two constants of 128 bits panics.
-    #[cold]
-    #[inline(never)]
-    pub fn doubt128(&mut self, o: Op, (x, y): (u128, u128), signed: bool) {
-        let z = self.p - 1;
-        if self.is_known_here(z) {
-            let label = self.with_type_of_shift(crate::ir::unfolded128(o, x, y, signed), z);
-            let (l, m) = Self::certain_failure(o);
-            self.g.lint.note_labelled(self.g, z, l, m.into(), label);
-        }
-    }
-    /// The lint and the text for operation `o`.
-    fn certain_failure(o: Op) -> (u8, &'static str) {
-        if matches!(o, op::CHKIDX | op::DIV | op::REM) {
-            (l::unconditional_panic, "this operation will panic at runtime")
-        } else {
-            (l::arithmetic_overflow, "this arithmetic operation will overflow")
-        }
-    }
-    /// Does rustc know the operands of the operation that ends at `z` too? The library allows what it does on purpose,
-    /// and cargo hides the lints of other crates.
-    fn is_known_here(&self, z: u32) -> bool {
-        let g = self.g;
-        // What a call gives, as `size_of`, is not known to rustc here.
-        let called = |q: u32| g.tok(q).kind() == k::LP && matches!(g.tok(q - 1).kind(), k::IDENT | k::GT);
-        self.doubts_here(z) && !(begins(g, z)..z).any(called)
-    }
-    /// Are operations looked at that end at `z`? As in rustc not those of `async` blocks and other coroutines.
-    pub fn doubts_here(&self, z: u32) -> bool {
-        !self.dead && !self.by_ref && (!self.cmode || self.prom) && !self.g.old.making && self.g.mine(z)
-    }
-    /// rustc writes how far is shifted with its type, as `8_i32`. Here that is known only of a literal, at `q`.
-    fn with_type_of_shift(&self, text: String, q: u32) -> String {
-        let g = self.g;
-        if !text.starts_with("attempt to shift") || g.tok(q).kind() != k::INT {
-            return text;
-        }
-        let literal = g.tok_text(g.tok(q));
-        let ty = literal.find(['i', 'u']).map_or("i32", |at| &literal[at..]);
-        text.replace("`, which", &format!("_{ty}`, which"))
-    }
-    /// The types are known now.
-    #[cold]
-    #[inline(never)]
-    pub fn doubts(&mut self) {
-        for (q, o, ty, x, y) in std::mem::take(&mut self.sures) {
-            let o = match o {
-                Doubt::Op(o) => o,
-                Doubt::Null => {
-                    self.null(q, ty);
-                    continue;
-                }
-                _ => {
-                    self.settle_denied(q, o, ty, x, y);
-                    continue;
-                }
-            };
-            let kd = self.kind(self.norm(ty, true));
-            if o != op::CHKIDX && (kd == 0 || crate::ir::fold(o, x, y, kd).is_some()) {
-                continue;
-            }
-            let (l, m) = Self::certain_failure(o);
-            let label = if o == op::CHKIDX {
-                format!("index out of bounds: the length is {y} but the index is {x}")
-            } else {
-                let text = crate::ir::unfolded(o, x, y, kd, &self.tn(ty));
-                self.with_type_of_shift(text, q)
-            };
-            self.g.lint.note_labelled(self.g, q, l, m.into(), label);
-        }
-    }
-}
-impl crate::fx::Fx<'_> {
-    /// The null pointer is dereferenced at `q`, to something of type `ty`. While a cast waits for its type it stands
-    /// for the value: the next reading knows.
-    #[cold]
-    #[inline(never)]
-    pub fn deref_null(&mut self, q: u32, ty: Ty) {
-        if !self.dead && !self.cmode && !self.g.old.making && self.late_types.is_empty() && self.g.mine(q) {
-            self.sures.push((q, Doubt::Null, ty, 0, 0));
-        }
-    }
-    /// The same, when the type is known: nothing is read of what has no size.
-    fn null(&self, q: u32, ty: Ty) {
-        let ty = self.norm(ty, true);
-        if self.conc(ty) && !self.g.hasj(ty) && !self.g.no_size(ty) && self.g.layout(ty).size == 0 {
-            return;
-        }
-        self.g
-            .lint
-            .note(self.g, q, l::deref_nullptr, "dereferencing a null pointer".into());
-    }
-    /// The same in a constant: an address is no number there. Of a constant that stands alone its value says so.
-    #[cold]
-    pub fn address_in_const(&self, a: Ty, b: Ty, q: u32) {
-        if mods(a) == 0 || self.g.deref(a).0 <= MUTREF || !is_int(b) || !self.g.mine(q) {
-            return;
-        }
-        self.g.lint.note(
-            self.g,
-            q,
-            l::ptr_to_integer_transmute_in_consts,
-            "pointers cannot be transmuted to integers during const eval".into(),
-        );
-    }
-    /// A `transmute` from `a` to `b` at `q`.
-    pub fn made_mutable(&self, a: Ty, b: Ty, q: u32) {
-        if mods(a) == 0
-            || mods(b) == 0
-            || self.g.deref(a).0 != REF
-            || self.g.deref(b).0 != MUTREF
-            || self.g.old.making
-            || !self.g.mine(q)
-        {
-            return;
-        }
-        let m = "transmuting &T to &mut T is undefined behavior, even if the reference is unused, consider instead \
-            using an UnsafeCell";
-        self.g.lint.note(self.g, q, l::mutable_transmutes, m.into());
-    }
-}
 /// The names of the traits in `impl A + ?Sized + 'a` at `q`, but not `Sized`, which is always one.
 fn bound_names(g: &G, mut q: u32) -> std::collections::BTreeSet<u32> {
     let mut l = std::collections::BTreeSet::new();
@@ -2068,22 +1615,6 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> NamedThere {
     }
     (f.fields, f.filled, f.methods, f.called)
 }
-/// Is the `return` at `q` an argument of a macro that prints or formats? The rest of that is not reached.
-fn in_format(g: &G, q: u32) -> bool {
-    let mut o = q - 1;
-    while !matches!(g.tok(o).kind(), k::LP | k::LB | k::LC | k::EOF) {
-        o = if matches!(g.tok(o).kind(), k::RP | k::RB | k::RC) {
-            open(g, o)
-        } else {
-            o
-        } - 1;
-    }
-    g.tok(o - 1) == k::BANG
-        && matches!(
-            g.name(g.tok(o - 2).payload()),
-            "print" | "println" | "eprint" | "eprintln" | "format" | "write" | "writeln" | "format_args" | "panic"
-        )
-}
 /// What is never reached because the operand at `q` leaves: the next one, or what they are operands of. `q` is where a
 /// `return` begins or a call ends; only operands in a list are looked at, and only if nothing else is around them.
 fn after(g: &G, q: u32) -> Option<(u32, &'static str)> {
@@ -2235,76 +1766,9 @@ pub fn begins(g: &G, z: u32) -> u32 {
         q -= 1;
     }
 }
-/// Is there a `=` or the like in the statement at `a..=z`, outside of all brackets?
-pub fn assigns(g: &G, a: u32, z: u32) -> bool {
-    let mut q = a;
-    while q <= z {
-        match g.tok(q).kind() {
-            k::EQ..=k::OREQ => return true,
-            k::LP | k::LB | k::LC => q = close(g, q),
-            _ => {}
-        }
-        q += 1;
-    }
-    false
-}
 /// The bracket that the one at `q` closes.
 pub fn open(g: &G, q: u32) -> u32 {
     crate::attr::open_of(g, q)
-}
-/// The expression at `a..=z` only computes something.
-fn operation(g: &G, mut a: u32, z: u32) -> Option<&'static str> {
-    while g.tok(a) == k::HASH && g.tok(a + 1).kind() == k::LB {
-        a = close(g, a + 1) + 1;
-    }
-    let t = g.tok(a);
-    if t.kind() == k::KW && t.payload() != s::SELF && t.payload() != s::TRUE && t.payload() != s::FALSE {
-        return None;
-    }
-    let (mut q, mut due, mut r) = (a, true, None);
-    let mut unary = match t.kind() {
-        k::AND | k::ANDAND => Some("borrow"),
-        k::BANG | k::MINUS => Some("unary operation"),
-        _ => None,
-    };
-    while q <= z {
-        let t = g.tok(q);
-        match t.kind() {
-            k::EQ..=k::OREQ => return None,
-            k::KW if matches!(t.payload(), s::RETURN | s::BREAK | s::MOVE) && r.is_none() => return None,
-            // A cast is not looked at.
-            k::KW if t.payload() == s::AS => {
-                unary = None;
-                due = true;
-                q += 1;
-                continue;
-            }
-            k::OR | k::OROR if due => return None,
-            k::LT if due => {
-                q = angles(g, q);
-                due = false;
-                continue;
-            }
-            k::ANDAND | k::OROR if !due => r = Some("logical operation"),
-            k::EQEQ | k::NE | k::LE | k::GE | k::LT | k::GT if !due && r.is_none() => r = Some("comparison"),
-            k::PLUS | k::MINUS | k::STAR | k::SLASH | k::PCT if !due && r.is_none() => r = Some("arithmetic operation"),
-            k::PATH if g.tok(q + 1) == k::LT => {
-                q = angles(g, q + 1);
-                due = false;
-                continue;
-            }
-            k::LP | k::LB | k::LC | k::NTO if t.payload() != 0 => {
-                q += t.payload() + 1;
-                due = false;
-                continue;
-            }
-            _ => {}
-        }
-        due = !matches!(t.kind(), k::IDENT | k::INT | k::STR | k::RP | k::RB | k::RC | k::ODD | k::BSTR)
-            && !(t.kind() == k::KW);
-        q += 1;
-    }
-    r.or(unary)
 }
 /// `--cfg X` of a name that other options decide: the lint `explicit_builtin_cfgs_in_flags`, an error by default.
 pub fn own_cfg(c: &str, s: &Said) -> Option<String> {

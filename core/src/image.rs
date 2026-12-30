@@ -930,7 +930,6 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
 /// from. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
 /// `passing`: it is only written, and the next image goes to the same place.
 pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passing: bool) -> &'static mut [u8] {
-    assert!(!g.lenient.on, "a library with errors is kept");
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() {

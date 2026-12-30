@@ -154,13 +154,8 @@ impl<'g> Fx<'g> {
         if self.t() != k::SEMI {
             fail(self.p, "expected `;`");
         }
-        // Each parameter must occur, unless the type is not known.
-        let used = if self.g.lenient.on && ty == self.g.wrong_type() {
-            al.np
-        } else {
-            0
-        };
-        for i in used..al.np {
+        // Each parameter must occur.
+        for i in 0..al.np {
             let l: Vec<Ty> = (0..al.np).map(|j| Ty::param(if j == i { al.np } else { j })).collect();
             if self.psc[i as usize].2 == cgen::NO_CONST && self.g.subst(ty, &l) == ty {
                 let mut at = al.gt & !GC;
@@ -276,18 +271,7 @@ impl<'g> Fx<'g> {
             if g.aliases[a].state.peek() == AliasIs::Read {
                 continue;
             }
-            let read = |fx: &mut Self| {
-                fx.reset();
-                (fx.missed, fx.bad) = (1, t::UNIT);
-                (fx.p, fx.module) = (g.aliases[a].tok, g.aliases[a].module);
-                fx.alias_ty(a)
-            };
-            if g.lenient.on {
-                if self.reading(read).is_none() {
-                    g.lose_alias(a);
-                }
-                continue;
-            }
+            let read = |fx: &mut Self| fx.read_first(a);
             let Err(e) = guard(|| read(self)) else { continue };
             if g.old.making
                 || g.aliases[a].state.peek() != AliasIs::Reading
@@ -307,6 +291,13 @@ impl<'g> Fx<'g> {
             g.aliases[a].state.set(AliasIs::NotWellFormed);
         }
         (self.missed, self.bad) = (0, t::UNIT);
+    }
+    /// Alias `a`, which nobody has read yet.
+    pub fn read_first(&mut self, a: AliasId) -> Ty {
+        self.reset();
+        (self.missed, self.bad) = (1, t::UNIT);
+        (self.p, self.module) = (self.g.aliases[a].tok, self.g.aliases[a].module);
+        self.alias_ty(a)
     }
     /// A type of which there can be values.
     #[inline]
@@ -849,10 +840,6 @@ impl<'g> Fx<'g> {
                     _ if t == kw(s::IMPL) => self.impl_ty(start),
                     _ => self.not_found(start, "type"),
                 }
-            }
-            k::ODD if odd::wrongs(t) != 0 => {
-                self.p += odd::wrongs(t);
-                self.g.wrong_type()
             }
             _ => self.mac_ty_said(),
         }

@@ -78,28 +78,6 @@ pub fn is_of_syntax(msg: &str) -> bool {
     begins && !msg.starts_with("expected lifetime parameter in ")
 }
 
-/// All that is not Rust in the blocks of this crate. None if there is such a thing outside of them: rustc reads no
-/// further than that.
-#[cold]
-pub fn broken(g: &G) -> Option<Vec<Broken>> {
-    let mut all: Vec<Broken> = vec![];
-    for cut in cuts_of_program(g) {
-        let (found, last) = look_through(g, cut, Some(vec![]));
-        if last.is_some_and(|e| ends_reading(&e)) {
-            return None;
-        }
-        all.extend(found);
-    }
-    Some(all)
-}
-
-/// Is it in the body of a fn, and not in a constant?
-pub fn is_in_fn(g: &G, broken: &Broken) -> bool {
-    let bodies = crate::around::own_fns(g).map(|f| f.body());
-    let mut bodies = bodies.filter(|open| g.own(*open) && *open < X0 && g.tok(*open).kind() == k::LC);
-    bodies.any(|open| open < broken.from && broken.to <= open + g.tok(open).payload())
-}
-
 fn cuts_of_program(g: &G) -> Vec<&crate::load::Cut> {
     let mut cuts: Vec<_> = g
         .files
@@ -125,43 +103,6 @@ fn look_through(g: &G, c: &crate::load::Cut, broken: Option<Vec<Broken>>) -> (Ve
 }
 
 impl G {
-    /// Skips the statement at `q` that a `cfg` cuts out, and looks at its syntax.
-    #[cold]
-    pub fn cut_stmt(&self, q: u32, end: u32) -> u32 {
-        if self.reads_cut(q) && self.tok(q) != k::SEMI {
-            known(self, || cut(self).statement(q, end));
-        }
-        self.skip_stmt(q, end)
-    }
-    /// Do the attributes before the statement at `q` belong to its first operand, as in `#[cfg(..)] a = b;`? Only
-    /// before a statement that is a single operand they are about all of it.
-    #[cold]
-    pub fn belongs_to_operand(&self, q: u32, end: u32) -> bool {
-        if !self.reads_cut(q) {
-            return false;
-        }
-        // What is no Rust is told by `cut_stmt`.
-        let operand = guard(|| {
-            let mut x = cut(self);
-            let (e, whole) = x.statement(q, end);
-            let is_let = x.is(q, s::LET) || x.is(q + 1, s::LET);
-            !whole && !is_let && {
-                let signs = x.signs(q);
-                let operand = x.operand(signs, false);
-                x.behind_operand(operand) != e
-            }
-        });
-        operand.unwrap_or(false)
-    }
-    /// Skips the match arm at `q` that a `cfg` cuts out, and looks at its syntax.
-    #[cold]
-    pub fn cut_arm(&self, q: u32, end: u32) -> u32 {
-        let behind = self.skip_arm(q, end);
-        if self.reads_cut(q) {
-            known(self, || cut(self).arms(q, behind));
-        }
-        behind
-    }
     /// The element of a list from `q` to `end`, with its comma, that a `cfg` cuts out. It may be a value, a field, a
     /// pattern or a type.
     #[cold]

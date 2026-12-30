@@ -91,7 +91,6 @@ pub enum Kind {
 impl G {
     fn style(&self) -> Style {
         match STYLE.get() {
-            Style::Plain if self.lenient.on => Style::Exact,
             style => style,
         }
     }
@@ -236,7 +235,10 @@ impl G {
     }
     /// Does this name mean more than one item?
     fn is_ambiguous(&self, kind: Kind, name: u32) -> bool {
-        self.lenient.ambiguous.get_or_init(|| ambiguous(self)).contains(&(kind, name))
+        self.explaining
+            .ambiguous
+            .get_or_init(|| ambiguous(self))
+            .contains(&(kind, name))
     }
     /// How the fn `f` of the library is named where one of its bounds is told of: as exactly as needed, and in short.
     /// `me`: the type that it belongs to, as it is written in the head of the impl.

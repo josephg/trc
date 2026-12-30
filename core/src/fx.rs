@@ -4,7 +4,6 @@
 use crate::other_type::OtherType;
 use crate::verify::Step;
 use crate::{
-    crowd::Named,
     glob::*,
     ir::*,
     lex::*,
@@ -60,10 +59,6 @@ pub mod alike;
 pub mod annotations;
 #[path = "arguments.rs"]
 pub mod arguments;
-#[path = "assign.rs"]
-mod assign;
-#[path = "casts.rs"]
-mod casts;
 #[path = "clo.rs"]
 mod clo;
 #[path = "drops.rs"]
@@ -72,8 +67,6 @@ pub mod drops;
 pub mod fmtc;
 #[path = "fxmac.rs"]
 mod fxmac;
-#[path = "miscounted.rs"]
-mod miscounted;
 #[path = "missing.rs"]
 pub mod missing;
 #[path = "names.rs"]
@@ -130,8 +123,6 @@ mod iconst;
 pub mod intrin;
 #[path = "lifetimes.rs"]
 pub mod lifetimes;
-#[path = "migrate.rs"]
-mod migrate;
 #[path = "nearby.rs"]
 mod nearby;
 #[path = "opaque.rs"]
@@ -189,37 +180,6 @@ impl E {
             Done => (7, 0, 0),
         };
         E { t: ty.bits() as u64 | k << 32, w: a as u64 | (b as u64) << 32 }
-    }
-    #[inline(always)]
-    pub fn ty(&self) -> Ty {
-        Ty::of_bits(self.t as u32)
-    }
-    #[inline(always)]
-    pub fn v(&self) -> V {
-        let (a, b) = (self.w as u32, (self.w >> 32) as u32);
-        match self.t >> 32 {
-            0 => Unit,
-            1 => S(a),
-            2 => F(a, b),
-            3 => M(a, b),
-            4 => L(a, b),
-            5 => Var(a),
-            6 => J(a, b),
-            _ => Done,
-        }
-    }
-    /// The same value as of type `ty`.
-    #[inline(always)]
-    pub fn typed(self, ty: Ty) -> E {
-        E { t: self.t >> 32 << 32 | ty.bits() as u64, w: self.w }
-    }
-    #[inline(always)]
-    pub fn set_ty(&mut self, ty: Ty) {
-        self.t = self.t >> 32 << 32 | ty.bits() as u64;
-    }
-    #[inline(always)]
-    pub fn set_v(&mut self, v: V) {
-        *self = E::new(self.ty(), v);
     }
 }
 #[derive(Clone, Copy)]
@@ -374,25 +334,6 @@ struct LoopCx {
     mem: bool,
     never: bool,
     cond: bool, // at the condition of a `while`
-}
-struct Merge {
-    // where the arms so far go
-    out: u32,
-    // whether earlier arms may still be converted
-    back: bool,
-    // all arms are fn items or closures
-    code: bool,
-    ty: Ty,
-    want: Ty,
-    hint: Ty,
-    dst: Dst,
-    slot: u32,
-    any: bool,
-    mem: bool,
-    never: bool, // an arm of type `!`
-
-    /// Its place, see `Fx::widen`; `None`: that is not for this one.
-    at: Option<u32>,
 }
 
 /// `Fx::tagc`: a place with an enum, a local with what tells its variant, whether that is the discriminant, and the
@@ -552,8 +493,6 @@ pub struct Room {
     pub kctx: bool,
     /// What else is wrong in the body, beside the error that is raised.
     pub others: Vec<CompileError>,
-    /// In a lenient go: which parts of the declaration are checked, see `Fx::piece`.
-    pub parts: Option<Box<crate::lenient::Parts>>,
     /// What a `&mut` in a `const fn` is made to.
     lents: Vec<Ref>,
     /// The locals with names in constants and `const fn`s, and where those are.
@@ -939,14 +878,8 @@ pub struct Room {
 }
 
 const NCB: u32 = 11;
-/// In place of a name in `cached`, for a fn: 2 if it is unstable, else 1.
-const UNSTABLE: u32 = NONE - 1;
 /// Of any item.
 const NEWITEM: u32 = NONE - 2;
-/// Is it `const` only with a feature?
-const NEWCONST: u32 = NONE - 3;
-/// In the second word of a queued argument: the first is the address of a value of this (open) type.
-const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
 const FUEL: u32 = 20000;
 /// Which type it is that comes late, by a token.
@@ -963,18 +896,6 @@ pub(crate) enum LateAt {
     Arms(u32),
     /// What this `for` goes over.
     For(u32),
-}
-impl LateAt {
-    fn token(self) -> u32 {
-        match self {
-            LateAt::Cast(at)
-            | LateAt::CastFrom(at)
-            | LateAt::Left(at)
-            | LateAt::Right(at)
-            | LateAt::Arms(at)
-            | LateAt::For(at) => at,
-        }
-    }
 }
 /// A type that comes late.
 #[derive(Clone, Copy)]
@@ -1357,7 +1278,6 @@ impl<'g> Fx<'g> {
                 inner: false,
                 kctx: false,
                 others: vec![],
-                parts: None,
                 puts_off: PutsOff::Nothing,
                 deferred: false,
                 tycache: vec![std::cell::Cell::new((Tk::Prim, t::UNIT)); 768],
@@ -1711,7 +1631,6 @@ impl<'g> Fx<'g> {
     // ------------------------------------------------------------ expressions
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
-        self.far_ends();
         self.b.ltres.clear();
         for i in 0..self.lt.len() {
             let ty = self.norm(Ty::local(i as u32), true);
@@ -1723,11 +1642,6 @@ impl<'g> Fx<'g> {
         if !self.b.gcalls.is_empty() {
             self.settle_calls();
         }
-        if self.dr {
-            self.elab();
-            self.share_ends();
-        }
-        self.verify(Step::Drops);
         if !self.pclos.is_empty() {
             self.finish_closures();
         }
@@ -1742,22 +1656,6 @@ impl<'g> Fx<'g> {
             crate::arrays::arrays(self.g, &mut self.b);
         }
         self.verify(Step::Finished);
-    }
-    #[cold]
-    fn unsolved(&self) {
-        // Unresolved, but does it matter?
-        let bad = |t: Ty| t != Ty::NONE && t.is_local() && self.b.ltres[t.local_number() as usize].is_local();
-
-        if self.b.locals.iter().any(|l| bad(l.ty))
-            || self
-                .b
-                .insts
-                .iter()
-                .any(|i| bad(i.ty) || i.op().has_type_in_b() && bad(Ty::of_bits(i.b)))
-        {
-            let known = self.opent.get() != 0;
-            self.nothing_tells(if known { self.opent.get() } else { self.p }.saturating_sub(1));
-        }
     }
     #[inline(always)]
     fn settle_calls(&mut self) {

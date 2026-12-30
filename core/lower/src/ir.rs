@@ -180,6 +180,8 @@ pub mod left {
     pub const IF_FLAG: u16 = 2;
     /// `extra[b..]` says it for each path.
     pub const PARTS: u16 = 4;
+    /// It may be at an address that is not aligned.
+    pub const UNALIGNED: u16 = 8;
     pub const DEAD: u32 = u32::MAX;
     pub const LIVE: u32 = u32::MAX - 1;
 }
@@ -288,6 +290,9 @@ pub struct Node {
     pub up: u32,
 }
 impl Node {
+    /// The first of a run of values, which is gone where it came out. `at` of the next one, `TO`, is how many there
+    /// are with it.
+    pub const REST: u32 = 32;
     pub const FROM: u32 = 64;
     pub const TO: u32 = 128;
 }

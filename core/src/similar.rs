@@ -44,7 +44,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Derived {
     if is_no_trait && name.contains("::") {
         return Derived::default();
     }
-    let is_first = g.original(tok - 1) != k::PATH;
+    let is_first = g.tok(tok - 1) != k::PATH;
     let mut said = if is_first {
         of_self(g, what, name, tok).unwrap_or_default()
     } else {
@@ -147,8 +147,8 @@ fn alike(g: &G, msg: &str, what: &str, name: &str, tok: u32) -> Option<(String, 
     let mut found: HashMap<&str, Found> = HashMap::new();
     let is_item = |sym: &u32| sym & crate::mac::MACSYM == 0;
     let mut start = tok;
-    if g.original(tok - 1) == k::PATH {
-        while g.original(start - 1) == k::PATH && matches!(g.original(start - 2) & 63, k::IDENT | k::KW) {
+    if g.tok(tok - 1) == k::PATH {
+        while g.tok(start - 1) == k::PATH && matches!(g.tok(start - 2) & 63, k::IDENT | k::KW) {
             start -= 2;
         }
         let module = module_of_path(g, start, tok)?;
@@ -210,10 +210,10 @@ fn item<'a>(g: &'a G, what: &str, sym: u32, def: Def) -> Option<(&'a str, Found)
 /// The module that the path from `start` leads to before `tok`.
 fn module_of_path(g: &G, start: u32, tok: u32) -> Option<ModId> {
     let mut module = importable::module_around(g, tok, false);
-    let mut q = start + (g.original(start) == k::PATH) as u32;
+    let mut q = start + (g.tok(start) == k::PATH) as u32;
     let mut is_first = true;
     while q < tok {
-        let sym = g.original(q) >> 6;
+        let sym = g.tok(q) >> 6;
         module = match sym {
             s::CRATE => g.root.peek(),
             s::SELF => module,
@@ -254,7 +254,7 @@ fn names_around(g: &G, mut module: ModId) -> Vec<u32> {
 
 /// The names that a module has, also from globs.
 pub fn names_of(g: &G, module: ModId) -> Vec<u32> {
-    let names = g.lenient.names_of_modules.get_or_init(|| {
+    let names = g.explaining.names_of_modules.get_or_init(|| {
         let mut all = Names::new();
         g.names.each(|e| {
             let (owner, name) = (e.owner(), e.sym());

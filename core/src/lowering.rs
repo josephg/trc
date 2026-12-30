@@ -9,9 +9,9 @@ use derust_body::problem::Missing;
 use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
-    CallBy as By, Callee, Check, Class, Constants, Convention, Field, ForeignAbi, Form, FormatArg, Intrinsic, Known,
-    Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags, Tail, Target, Tells, Unary,
-    Variant, Wanted,
+    CallBy as By, Callee, Check, Class, Constants, Convention, Ends, Field, ForeignAbi, Form, FormatArg, Glue,
+    Intrinsic, Known, LastField, Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags,
+    Tail, Target, Tells, Unary, Unsized, Variant, Wanted,
 };
 use derust_traits::items::{CoroutineKind, ParamKind};
 use derust_traits::{ids, term::Term};
@@ -25,6 +25,8 @@ mod closures;
 mod constness;
 #[path = "lowering/destructors.rs"]
 mod destructors;
+#[path = "lowering/flatten.rs"]
+mod flatten;
 #[path = "lowering/form.rs"]
 mod form;
 #[path = "lowering/made.rs"]
@@ -214,7 +216,16 @@ impl<'g> Fx<'g> {
             None => g.made_body(f),
         };
         match made {
-            Some(made) => made.tokens(g, open, &mut core.text),
+            // rustc says of what a derive wrote that it stands at the trait's name.
+            Some(made) => made.tokens(
+                g,
+                if fun.code.get() == FnCode::Derived {
+                    g.derive_of(f)
+                } else {
+                    open
+                },
+                &mut core.text,
+            ),
             None => Unfolder::unfold(
                 g,
                 &mut self.x,
@@ -270,7 +281,14 @@ impl<'g> Fx<'g> {
     /// The body with the text `made` that takes and gives these types, and belongs to no item. If there are parameters
     /// in the types, `of` has what stands for them, and which bounds they meet: a type of another body is known to the
     /// reader only so.
-    pub(super) fn text_of_made(&mut self, params: &[Ty], ret: Ty, made: &made::Made, of: (&[Ty], &[Bound])) {
+    pub(super) fn text_of_made(
+        &mut self,
+        params: &[Ty],
+        ret: Ty,
+        made: &made::Made,
+        of: (&[Ty], &[Bound]),
+        at: Option<u32>,
+    ) {
         let g = self.g;
         self.reset();
         (self.inbody, self.gener, self.ret, self.b.ret) = (true, false, ret, ret);
@@ -288,9 +306,9 @@ impl<'g> Fx<'g> {
         self.b.ret = self.ret;
         let done = guard(|| {
             let mut core = self.core();
-            // It stands nowhere. That is for looking at what is around a token.
+            // Most stand nowhere. That is for looking at what is around a token.
             const AT: u32 = 8;
-            made.tokens(g, AT, &mut core.text);
+            made.tokens(g, at.unwrap_or(AT), &mut core.text);
             if let Err(why) = self.written(core, body) {
                 fail(0, format!("internal: a body that derust has made itself, `{}`: {}", made.text, why.words()))
             }
@@ -417,7 +435,7 @@ impl<'g> Fx<'g> {
         let wanted = Wanted {
             code,
             params,
-            ret,
+            ret: Some(ret),
             convention: if self.b.win {
                 Convention::Windows
             } else if self.b.cabi {
@@ -473,6 +491,40 @@ impl<'g> Fx<'g> {
             (self.opqs, self.gener) = (true, true);
         }
         Ok(())
+    }
+    /// The body of `FSIZE`, `FALIGN` or `FDROPM`, which tell the size or alignment of a value of type `ty`, or drop
+    /// it, by what comes with a pointer to it.
+    pub fn by_tail(&mut self, f: FnId, ty: Ty) {
+        let g = self.g;
+        let what = match f {
+            FSIZE => Glue::Size,
+            FALIGN => Glue::Align,
+            _ => Glue::Drop,
+        };
+        self.reset();
+        (self.inbody, self.gener) = (true, false);
+        self.p = 0;
+        self.drops_on();
+        let mut core = self.core();
+        let unwinds = self.unw;
+        let mut asked = Asked {
+            np: 0,
+            fx: self,
+            assemblies: &[],
+            types: crate::door::types::Types::new(g),
+            by_number: vec![],
+            flags: vec![],
+            captures: HashMap::new(),
+            detail: String::new(),
+        };
+        match core.lowerer.glue(&mut asked, what, out(ty), unwinds) {
+            Ok(body) => form::taken(g, &mut self.b, body),
+            Err(why) => fail(0, format!("internal: the {what:?} of `{}`: {why:?}", g.tyname(ty))),
+        }
+        self.core = Some(core);
+        self.ret = self.b.ret;
+        (self.dr, self.dead) = (false, true);
+        self.finish()
     }
     /// `ty` with what its associated types are, but for those of opaque types: see `G::told_in_time`.
     fn with_items(&mut self, ty: Ty) -> Ty {

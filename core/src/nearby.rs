@@ -6,56 +6,6 @@
 use super::*;
 
 impl<'g> Fx<'g> {
-    /// `learn`, after no bound by itself told `t`: maybe one does once all that an impl asks for is taken together.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn learn_more(&mut self, t: Ty) -> bool {
-        while self.is_var(t) {
-            if !self.settle_impls() && !self.settle_nearby() {
-                return false;
-            }
-            self.poll(true);
-        }
-        true
-    }
-    /// Finds a waiting bound for which the crate of this body sees only one impl, and gives it the types of that. Was
-    /// there one?
-    #[cold]
-    pub(super) fn settle_nearby(&mut self) -> bool {
-        let g = self.g;
-        let root = g.crate_of(self.module);
-        // The crate being compiled sees all of them.
-        if root == g.root.peek() {
-            return false;
-        }
-        let mut seen = None;
-        for i in 0..self.pending.len() {
-            let Ob { tr, args, tk, .. } = self.pending[i];
-            // What the fn itself asks for goes before any impl.
-            if !tr.is_trait() || self.env.iter().any(|b| b.tr == tr && self.same(b.args, args) != Answer::No) {
-                continue;
-            }
-            let me = self.trself(tr.expect_trait(), args);
-            if self.is_var(me) || self.open_number(me) {
-                continue;
-            }
-            let mut fit = self.fitting(tr.expect_trait(), args, Some(tk));
-            if fit.len() < 2 {
-                continue;
-            }
-            let seen = seen.get_or_insert_with(|| g.crates_seen_by(root));
-            fit.retain(|im| {
-                let of = g.crate_at(im.tok).root;
-                g.in_lib(of) || seen.contains(&of)
-            });
-            if let [im] = fit[..] {
-                if self.told_by_only(&im, args) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
     /// Does the crate of this body see one of these impls?
     #[cold]
     pub(super) fn sees_any(&self, impls: &[TImpl]) -> bool {

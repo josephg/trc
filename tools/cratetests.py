@@ -9,6 +9,7 @@
         -j N          crates at the same time (4)
         -v            each test that fails, with the end of what it said
         --quick       only the crates that the list marks with `quick`
+        --sample      only those that the scoreboard counts (tools/scores.py)
         --update      writes the results into the list
         --list        like --update, with all crates of tests/realcrates.txt and tests/realtrees.txt: those that
                       have tests come into the list
@@ -41,6 +42,7 @@ import tempfile
 import time
 import tomllib
 import rustversion  # rustc of the version that we follow
+import scores
 
 os.environ.setdefault("DERUST_STRICT", "1")  # a crash that is caught is a crash
 
@@ -645,6 +647,7 @@ def parse():
     parser.add_argument("-j", type=int, default=4)
     parser.add_argument("-v", dest="verbose", action="store_true")
     parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--sample", action="store_true")
     parser.add_argument("--update", action="store_true")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--keep")
@@ -659,6 +662,8 @@ def chosen(args, known):
     crates = all_crates() if args.list else sorted(known)
     if args.quick:
         crates = [x for x in crates if "quick" in known[x]]
+    if args.sample:
+        crates = [x for x in crates if scores.in_sample(x[0])]
     if args.crates:
         crates = [x for x in (all_crates() + crates) if x[0] in args.crates or "-".join(x) in args.crates]
     return list(dict.fromkeys(crates))
@@ -672,10 +677,12 @@ def main():
     column = 2 if args.O else 0
     worse = []
     good = every = unsteady = dropped = empty = 0
+    counted = 0
     try:
         for (name, version), result in zip(crates, run_crates(["-".join(x) for x in crates], args, base)):
             values = [0, 0, 0, 0] if args.target or args.lints is not None else known.get((name, version), [0, 0, 0, 0])
             good, every = good + result.good, every + result.all
+            counted += min(result.good, values[0]) if scores.in_sample(name) else 0
             worse += [f"{name}: {target}: its test program crashes or has no end" for target in result.ends]
             unsteady += len(result.unsteady)
             dropped += bool(result.dropped)
@@ -692,6 +699,9 @@ def main():
     finally:
         if not args.keep:
             shutil.rmtree(base, ignore_errors=True)
+    if not (args.O or args.target or args.lints is not None or args.quick or args.crates or args.list) and sys.platform == "linux":
+        # As many as the list says that pass with rustc: a crate that is not here, or cannot be built, has none that is right.
+        scores.tell(args.compiler, "crate-tests", counted, sum(x[0] for (name, _), x in known.items() if scores.in_sample(name)))
     for line in worse:
         print("WORSE:", line)
     print(f"tests of real crates: {good} of {every} pass, from {len(crates)} crates; {unsteady} tests failed only now and then; {empty} crates have no test that counts, {dropped} were tested without a dependency that is not here")

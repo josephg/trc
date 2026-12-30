@@ -36,30 +36,13 @@ def main():
             bad.append(f"a crash in a lint: {caught.returncode} {caught.stderr[:500]}")
         if os.path.exists(f"{folder}/caught"):
             bad.append("a crash in a lint leaves a program")
-        # Many bodies, so that several threads check them. With errors in types too, those are looked for in a go of its own.
+        # Many bodies, so that several threads check them.
         many = "".join(f"fn f{i}(x: u32) -> u32 {{ x + {i} }}\n" for i in range(20000))
         with open(f"{folder}/many.rs", "w") as f:
             f.write(many + "fn main() {}")
         done = run("crash:a thread beside the first", f"{folder}/many.rs", "-j8", "-o", f"{folder}/many")
         if done.returncode != 70 or not re.search(r"in a thread beside the first, at src/internal.rs:\d+:\d+, build", done.stderr):
             bad.append(f"a crash in another thread: {done.returncode} {done.stderr[:500]}")
-        with open(f"{folder}/b.rs", "w") as f:
-            f.write(many + "struct A(Missing);\nstruct B(Absent);\nfn main() {}")
-        for place in ("lenient", "a thread beside the first"):
-            for form in (["-j1"], ["-j8"], ["-j8", "--error-format=json"]):
-                if place != "lenient" and "-j1" in form:
-                    continue
-                wrong = run(f"crash:{place}", f"{folder}/b.rs", "-o", f"{folder}/b", *form)
-                crash = re.search(rf"the compiler crashed while it looked for other errors: as asked for, in {place}, at src/internal.rs:\d+:\d+, build \d+", wrong.stderr)
-                told = ["Missing" in wrong.stderr, "Absent" in wrong.stderr, bool(crash)]
-                if wrong.returncode != 1 or not all(told):
-                    bad.append(f"a crash beside errors, in {place}, {' '.join(form)}: {wrong.returncode} {told} {wrong.stderr[:500]}")
-        lost = run("crash:uncaught", f"{folder}/b.rs", "-o", f"{folder}/b")
-        if lost.returncode != 1 or lost.stderr.count("caught by nobody, at src/internal.rs:") != 1 or "Missing" not in lost.stderr:
-            bad.append(f"a crash beside errors that nobody catches: {lost.returncode} {lost.stderr[:500]}")
-        full = run("crash:stack", f"{folder}/b.rs", "-o", f"{folder}/b")
-        if full.returncode != 1 or not re.search(r"Missing(.|\n)*other errors: the stack is full, build \d+", full.stderr):
-            bad.append(f"a full stack beside errors: {full.returncode} {full.stderr[:500]}")
     for b in bad:
         print("BAD crash:", b)
     if bad:
