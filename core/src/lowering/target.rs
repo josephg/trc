@@ -631,6 +631,10 @@ impl Target for Asked<'_, '_> {
             _ => By::Once,
         }
     }
+    fn is_async_call(&mut self, method: ids::FnId) -> bool {
+        let of = self.fx.g.fns[self.fx.g.fn_of_number(method)].of_trait();
+        of.is_some_and(|tr| self.fx.g.async_rank(tr).is_some())
+    }
     fn fn_named(&mut self, ty: li::Ty) -> Asks<(Callee, Vec<li::Ty>)> {
         let g = self.fx.g;
         let Some(Tk::FnDef(f, a)) = g.itself(back(ty)) else {

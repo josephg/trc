@@ -466,6 +466,8 @@ pub trait Target {
     fn location(&mut self, token: u32, in_closure: bool) -> Option<u32>;
     /// Which `Fn` trait this method is of.
     fn call_by(&mut self, method: FnId) -> CallBy;
+    /// Whether it is one of the `AsyncFn` traits.
+    fn is_async_call(&mut self, method: FnId) -> bool;
     fn is_mut(&mut self, pointer: Ty) -> bool;
     /// `*const T` or `*mut T`.
     fn is_raw(&mut self, ty: Ty) -> bool;

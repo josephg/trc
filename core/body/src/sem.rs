@@ -1322,7 +1322,7 @@ impl<W: Door> Check<'_, '_, W> {
             let TyKind::Tuple(tys) = self.sol.ty.kind(params) else {
                 return None;
             };
-            let callee = self.call_closure(val, params, Some(kind), span);
+            let callee = self.call_closure(val, params, Some((of, kind)), span);
             let is_async = [lang.async_fn, lang.async_fn_mut, lang.async_fn_once].contains(&of);
             let (out, args) = match kind {
                 _ if !is_async => (self.sol.trait_assoc(lang.fn_once, 0), args),
@@ -1364,12 +1364,20 @@ impl<W: Door> Check<'_, '_, W> {
         return Call { lead: 1, variadic, ..Call::new(To::Callee(callee), params, ret, first) };
     }
 
-    /// Writes how the closure itself is given: by `&`, `&mut` or value, by its kind.
-    fn call_closure(&mut self, val: Val, params: Ty, kind: Option<ClosureKind>, span: (u32, u32)) -> CalleeId {
+    /// Writes how the closure itself is given: by `&`, `&mut` or value, by its kind. `by`: the trait that it is called
+    /// by, and the kind of that.
+    fn call_closure(
+        &mut self,
+        val: Val,
+        params: Ty,
+        by: Option<(TraitId, ClosureKind)>,
+        span: (u32, u32),
+    ) -> CalleeId {
         let closure = self.closure_of(val.ty);
-        let kind = kind.or_else(|| closure.and_then(|id| self.sol.s.closures[id.index()].kind));
+        let kind = by.map(|by| by.1).or_else(|| closure.and_then(|id| self.sol.s.closures[id.index()].kind));
         let lang = self.sol.lang;
         let of = match kind {
+            _ if let Some((of, _)) = by => of,
             Some(ClosureKind::FnMut) => lang.fn_mut,
             Some(ClosureKind::FnOnce) => lang.fn_once,
             _ => lang.fn_,

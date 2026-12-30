@@ -7,6 +7,7 @@ use crate::rows::{Class, Form, Passing, RowId};
 use crate::target::{no, CallBy, ForeignAbi, FormatArg, Refused, Target};
 use derust_body::code::{Callee, FormatRoom, Inst, Operand, View};
 use derust_body::types::Tys;
+use derust_traits::ids::FnId;
 
 /// How a call is written, beside its callee and arguments.
 #[derive(Clone, Copy)]
@@ -69,9 +70,42 @@ impl<T: Target> Pass<'_, T> {
             Callee::Closure { of, args } => {
                 let by = self.t.call_by(of);
                 let value = self.operand(list[0])?;
+                if self.t.is_async_call(of) && !self.is_called_by_itself(value.row()?)? {
+                    return self.call_method(of, args, value, &list[1..], ret);
+                }
                 self.call_value(value, &list[1..], ret, Some((by, args)))
             }
         }
+    }
+    /// Is it a fn, a closure or the like, perhaps behind references?
+    fn is_called_by_itself(&mut self, mut id: RowId) -> Res<bool> {
+        while self.s.rows.row(id).form == Form::Pointer {
+            id = self.s.rows.inner(self.t, id)?;
+        }
+        let row = *self.s.rows.row(id);
+        Ok(matches!(row.form, Form::FnName | Form::FnPointer) || self.t.has_own_call(row.ty))
+    }
+    /// `value(list..)` by a method of an `AsyncFn` trait, which takes the arguments as a tuple. `value` is what it takes
+    /// as `self`.
+    fn call_method(&mut self, of: FnId, args: Tys, value: Value, list: &[Operand], ret: RowId) -> Res<()> {
+        self.argument(value, false)?;
+        let tuple = self.types_of(args).last().ok_or(Refused::CallWithoutArguments)?;
+        let tuple = self.row_of(*tuple)?;
+        let row = *self.s.rows.row(tuple);
+        if row.class != Class::Unit {
+            let at = self.w.new_memory(row.ty);
+            for (n, operand) in (0..).zip(list) {
+                let part = self.operand(*operand)?;
+                self.put_part(tuple, 0, n, (at, 0), part)?;
+            }
+            let value = self.read(Place { spot: Spot::At(at, 0), row: tuple });
+            self.argument(value, false)?;
+        }
+        let callee = self.s.rows.callee(self.t, of)?;
+        let target = self.named(callee, args, ret)?;
+        let inst = self.emit(target, ret, CallAs { flag: callee.how, ..CallAs::PLAIN })?;
+        self.tell_call(inst, callee.told);
+        Ok(())
     }
     /// Instruction `inst` is a call whose place the called fn may tell.
     fn tell_call(&mut self, inst: u32, kind: Option<u32>) {

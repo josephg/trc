@@ -306,6 +306,12 @@ impl G {
                 Some(whole) => self.intern(Tk::Closure(whole, a)),
                 None => t,
             },
+            // A box is called by what is in it.
+            Some(Tk::App(a, l)) if self.is_box(t) => {
+                let mut args = self.list(l).to_vec();
+                args[0] = self.whole_closure(args[0]);
+                self.intern_app(a, &args)
+            }
             _ => t,
         }
     }

@@ -112,6 +112,9 @@ impl<'g> Types<'g> {
             Kind::Closure(id) if let Some(row) = numbers::row_of_closure(id) => {
                 self.closure_of_row(row, &kids[..kids.len() - 3], settle)?
             }
+            Kind::AsyncClosure(id) if let Some(row) = numbers::row_of_closure(ids::ClosureId(id.0)) => {
+                self.closure_of_row(row, &kids[..kids.len() - 4], settle)?
+            }
             Kind::Closure(ids::ClosureId(id)) | Kind::AsyncClosure(ids::AsyncClosureId(id)) => {
                 *self.closures.get(&ids::ClosureId(id)).ok_or(NoType::Closure)?
             }
