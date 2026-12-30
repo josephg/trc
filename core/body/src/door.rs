@@ -10,6 +10,14 @@ use derust_traits::items::{Coroutine, FnItem, Items, Scheme};
 use derust_traits::term::Global;
 use rustc_hash::FxHashSet;
 
+/// See `Door::object_lifetime`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ObjectLifetime {
+    Static,
+    /// This lifetime of the same item.
+    Param(u32),
+}
+
 /// All that a body can ask about things outside of itself, beside what the solver asks for it. Whoever implements it
 /// notes nothing: `Noted` does.
 ///
@@ -59,6 +67,15 @@ pub trait Door: Items {
     /// by whoever implements this. `Err`: this door can't say it yet.
     fn value_in(&self, _from: ScopeId, _is: Unnamed, _text: &mut Text, _ty: Ty) -> Result<Ty, Missing> {
         Err(Missing::ConstantOfType)
+    }
+    /// The lifetime of an object that says none and stands for parameter `param` of this item: `T: 'a` in its bounds.
+    /// Parameter 0 of a trait is `Self`: of its own objects, by its bounds and those of the traits above it.
+    fn object_lifetime(&self, _of: Defaults, _param: u32) -> Option<ObjectLifetime> {
+        None
+    }
+    /// What the `impl Trait` at `at` in the text of a declaration is: a parameter of its fn, or an opaque type.
+    fn impl_trait(&self, _from: ScopeId, _at: u32) -> Option<Ty> {
+        None
     }
     fn alias(&self, id: AliasId) -> &Alias;
     fn inherent_impl(&self, id: ImplId) -> &Inherent;
@@ -384,6 +401,12 @@ impl<'w, W: Door> Noted<'w, W> {
     /// What it asks is noted for the constant, which is a body itself.
     pub fn value_in(&self, from: ScopeId, is: Unnamed, text: &mut Text, ty: Ty) -> Result<Ty, Missing> {
         self.door.value_in(from, is, text, ty)
+    }
+    pub fn object_lifetime(&self, of: Defaults, param: u32) -> Option<ObjectLifetime> {
+        self.door.object_lifetime(of, param)
+    }
+    pub fn impl_trait(&self, from: ScopeId, at: u32) -> Option<Ty> {
+        self.door.impl_trait(from, at)
     }
     pub fn alias(&mut self, id: AliasId) -> &'w Alias {
         self.note(Question::Alias(id));

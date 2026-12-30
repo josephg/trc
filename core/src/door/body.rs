@@ -54,7 +54,14 @@ impl G {
             let Scope { module, names, own, env, .. } = &self.entered(body).scope;
             let outer = |m: &ModId| Some(self.modules[*m].parent).filter(|m| self.modules[*m].block);
             let blocks = std::iter::successors(Some(block), outer).collect();
-            Scope { module: *module, blocks, names: names.clone(), own: *own, env: *env }
+            Scope {
+                module: *module,
+                blocks,
+                names: names.clone(),
+                own: *own,
+                env: *env,
+                impls: vec![],
+            }
         });
         numbers::scope_of_block(block)
     }
@@ -65,6 +72,7 @@ impl G {
                 let made = self.answers().blocks_in_bodies.there(block.bits());
                 made.expect("`scope_of_block` gave this number")
             }
+            ScopeRow::Declaration(row) => self.answers().declarations.get(row),
             ScopeRow::Module(module) => {
                 let made = self.answers().modules.there(module.bits());
                 made.expect("`scope_of_macro` gave this number")
@@ -88,6 +96,7 @@ impl G {
                     names: vec![],
                     own: None,
                     env: None,
+                    impls: vec![],
                 });
                 Some(numbers::scope_of_module(key))
             }
@@ -140,7 +149,14 @@ impl G {
         let around = || self.trait_of_impl_around(module);
         let own_scope = own.of_impl.map(|x| x.0).or(own.of_trait).or_else(around);
         let generics = bi::Generics { kinds: kinds.into(), outer: 0, unnamed: 0, consts: consts.into() };
-        let scope = Scope { module, blocks: vec![], names: known, own: own_scope, env: Some(env) };
+        let scope = Scope {
+            module,
+            blocks: vec![],
+            names: known,
+            own: own_scope,
+            env: Some(env),
+            impls: vec![],
+        };
         self.add_constant(toks, ty, generics, env, own.of_impl.map(header), scope)
     }
     /// For a body that nobody has written, and that belongs to no item: what it takes and gives, and what its names
@@ -163,6 +179,7 @@ impl G {
             names: names.iter().map(known).collect(),
             own: None,
             env: None,
+            impls: vec![],
         };
         let t = self.answers();
         let kinds = vec![ParamKind::Type; count as usize];
@@ -238,7 +255,10 @@ impl G {
         Terms::new(&self.answers().terms).map(ret, &mut |terms, part, _| {
             let Kind::Assoc(id) = terms.kind(part) else { return None };
             let of_body = self.atys[ATyId::at(id.0)].defines.get().filter(|it| own.contains(it))?;
-            Some(terms.make_with_children_of(Kind::Opaque(ids::OpaqueId(of_body.bits())), part))
+            // It gets the types of the fn, and no lifetimes.
+            let is_type = |part: &Term| !terms.kind(*part).is_lifetime();
+            let types: Vec<Term> = terms.children(part).iter().copied().filter(is_type).collect();
+            Some(terms.make(Kind::Opaque(ids::OpaqueId(of_body.bits())), &types))
         })
     }
     /// The type of the value of an `async` fn, or of the items of a `gen` fn, by its result, which is the first of its
@@ -333,7 +353,10 @@ impl G {
         let is_alone = me.is_none();
         let around = || is_alone.then(|| self.trait_of_impl_around(fun.module)).flatten();
         let own = own_impl.map(|im| im.tr).or(fun.of_trait()).or_else(around);
-        Entered { body, scope: Scope { module: fun.module, blocks, names, own, env: Some(env) } }
+        Entered {
+            body,
+            scope: Scope { module: fun.module, blocks, names, own, env: Some(env), impls: vec![] },
+        }
     }
     fn constructor_row(&self, a: AdtId, v: Option<VariantId>) -> bi::Func {
         let own = Door::adt(self, ids::AdtId(a.bits()));
@@ -412,15 +435,17 @@ pub struct Entered {
 }
 /// Where names are looked up in a body, or in a block of it.
 pub struct Scope {
-    module: ModId,
+    pub(super) module: ModId,
     /// The blocks around it that have items, from the inside.
-    blocks: Vec<ModId>,
+    pub(super) blocks: Vec<ModId>,
     /// Parameters and `Self`.
-    names: Vec<(Space, Symbol, BodyDef)>,
+    pub(super) names: Vec<(Space, Symbol, BodyDef)>,
     /// The trait that it is in, or that its impl is of.
-    own: Option<TraitId>,
+    pub(super) own: Option<TraitId>,
     /// What holds for the parameters.
-    env: Option<ids::EnvId>,
+    pub(super) env: Option<ids::EnvId>,
+    /// Of a declaration: what the `impl Trait` at each of these tokens stands for.
+    pub(super) impls: Vec<(u32, Term)>,
 }
 impl Scope {
     fn innermost(&self) -> ModId {
@@ -500,6 +525,10 @@ impl G {
 impl Door for G {
     fn name(&self, from: bi::ScopeId, space: Space, name: Symbol) -> Option<BodyDef> {
         let scope = self.scope(from);
+        if space == Space::Lifetimes {
+            // Only declarations have some, and items none.
+            return scope.names.iter().rev().find(|n| n.0 == space && n.1 == name).map(|n| n.2);
+        }
         let sym = tokens::old(name)?;
         let ns = space as usize;
         // Items of the body hide its parameters.
@@ -881,6 +910,7 @@ impl Door for G {
             names: scope.names.iter().filter(is_plain).copied().collect(),
             own: scope.own,
             env: scope.env.filter(|_| is == bi::Unnamed::Repeat),
+            impls: vec![],
         };
         let module = scope.innermost();
         let t = self.answers();
@@ -895,15 +925,28 @@ impl Door for G {
         let body = self.add_constant(0..0, ty, generics, env, None, scope);
         Ok(self.term(crate::ceval::value_of_text(self, module, body, text, ty)))
     }
+    fn object_lifetime(&self, of: Defaults, param: u32) -> Option<ObjectLifetime> {
+        *self
+            .answers()
+            .object_lifetimes
+            .get((of, param), || self.lifetime_by_bounds(of, param))
+    }
+    fn impl_trait(&self, from: bi::ScopeId, at: u32) -> Option<Term> {
+        let impls = &self.scope(from).impls;
+        impls.iter().find(|(token, _)| *token == at).map(|(_, is)| *is)
+    }
     fn alias(&self, id: ids::AliasId) -> &bi::Alias {
         let x = &self.aliases[AliasId::at(id.0)];
         if x.state.peek() == AliasIs::Unread {
             // A constant asks that is needed before the aliases are read, as the length of an array in a field.
             crate::ceval::Evaluator::new(self).read_first(AliasId::at(id.0));
         }
-        self.answers().aliases.get(id.0, || bi::Alias {
-            ty: same(self.term(x.ty.peek())),
-            generics: self.generics_at(x.module, None, [x.gt, 0]),
+        self.answers().aliases.get(id.0, || {
+            let (header, ty) = declared::read_or_fail(declared::Reader::new(self).of_alias(AliasId::at(id.0)));
+            let consts =
+                bi::const_params(&self.answers().terms, &header.clauses.iter().map(|c| same(*c)).collect::<Vec<_>>());
+            let generics = bi::Generics { kinds: header.kinds.into(), outer: 0, unnamed: 0, consts };
+            bi::Alias { ty: self.as_written(ty), generics }
         })
     }
     fn inherent_impl(&self, id: ids::ImplId) -> &bi::Inherent {
@@ -938,7 +981,7 @@ impl Door for G {
             let kinds = match item {
                 Defaults::Adt(a) => self.kinds_of_type(AdtId::at(a.0)),
                 Defaults::Trait(tr) => self.trait_kinds(TraitId::at(tr.0)).into(),
-                Defaults::Alias(_) => Box::default(),
+                Defaults::Alias(a) => Door::alias(self, a).generics.kinds.clone(),
             };
             if kinds.get(param as usize) == Some(&ParamKind::Lifetime) {
                 return None;

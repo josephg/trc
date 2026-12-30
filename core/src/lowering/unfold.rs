@@ -78,6 +78,49 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         Ok(())
     }
 
+    /// The same for a declaration. Attributes in its lists are gone, with what they cut out, and in `T: Into<U>=V` the
+    /// end of the arguments and the sign are two tokens.
+    pub(super) fn declaration(g: &'g G, module: ModId, of: Range<u32>, text: &mut Text) -> Result<(), NotTaken> {
+        let mut x = X::new(g);
+        (x.module, x.live) = (module, 0);
+        // It has no blocks but those of constants, whose items are found by their own bodies.
+        let whose = Of { body: derust_body::items::BodyId(0), module, open: None, is_const: false };
+        let mut assemblies = vec![];
+        let mut unfolder = Unfolder {
+            g,
+            x: &mut x,
+            whose,
+            text,
+            assemblies: &mut assemblies,
+            marks: Marks::default(),
+            formats: vec![],
+            cuts: 0,
+        };
+        let mut q = of.start;
+        while q < of.end {
+            let token = g.tok(q);
+            q = match token.kind() {
+                k::HASH if unfolder.last() != Some(Kind::OpenParen) => g.generic_attrs(q),
+                k::GE | k::SHREQ => {
+                    unfolder.sign(if token.kind() == k::GE { Kind::Gt } else { Kind::Shr }, q);
+                    unfolder.sign(Kind::Eq, q);
+                    q + 1
+                }
+                k::MACID if mac::is_bracket(g.tok(q + 2)) => {
+                    let end = g.behind_tree(q + 2);
+                    unfolder.tokens(q..end, Around::Other)?;
+                    end
+                }
+                _ => {
+                    let end = g.behind_tree(q);
+                    unfolder.tokens(q..end, Around::Other)?;
+                    end
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn push(&mut self, kind: Kind, sym: Symbol, at: u32) {
         self.text.toks.push(Tok { kind, mark: NO_MARK, at, sym });
     }

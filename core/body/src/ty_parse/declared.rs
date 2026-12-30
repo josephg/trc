@@ -1,0 +1,669 @@
+//! What a declaration says: signatures and bounds as they are written, with their lifetimes. rustc: `fn_sig`,
+//! `explicit_predicates_of`.
+//!
+//! A bound may name an associated type that another one tells of, before or behind it: `T: Add<T::Rest>, T: Split`. So
+//! what can't be read yet waits until the others are, and is an error only if nothing more is found.
+use super::*;
+
+/// What a declaration demands of its parameters.
+#[derive(Clone, Default, Debug)]
+pub struct Demands {
+    /// `T: Trait`, `<T as Trait>::Item == U`, `T: 'a`, `'a: 'b`, each with a `for<..>` around it if it needs one.
+    pub clauses: Vec<Ty>,
+    /// What is said to be perhaps without a size: `?Sized`.
+    pub relaxed: Vec<Ty>,
+}
+
+/// Reads one declaration after the other.
+pub struct Declarations<'w, W> {
+    sol: Solver<'w, W>,
+    tape: Tape,
+}
+/// Where a declaration stands and what is around it.
+pub struct Around<'a> {
+    /// Where its names are looked up.
+    pub scope: ScopeId,
+    /// In an impl of a trait: that trait for its type, as it is written.
+    pub own_trait: Option<(TraitId, Ty)>,
+    /// The bounds of the impl or trait that it is in.
+    pub known: &'a [Ty],
+}
+impl<'w, W: Door> Declarations<'w, W> {
+    pub fn new(door: &'w W) -> Self {
+        let mut sol = Solver::new(door);
+        sol.note(false);
+        Declarations { sol, tape: Tape::default() }
+    }
+    /// Takes the tokens of the next one.
+    pub fn begin(&mut self, text: &mut Text) -> &Tape {
+        self.tape.clear();
+        std::mem::swap(&mut self.tape.toks, &mut text.toks);
+        std::mem::swap(&mut self.tape.expansions, &mut text.expansions);
+        std::mem::swap(&mut self.tape.scopes, &mut text.scopes);
+        self.tape.index(0);
+        &self.tape
+    }
+    pub fn tape(&self) -> &Tape {
+        &self.tape
+    }
+    /// The place among these tokens of the one that stands at `at` in the text, or their end. What macros have made
+    /// among them stands elsewhere.
+    pub fn place_of(&self, at: u32) -> usize {
+        let place = self.tape.toks.iter().position(|tok| tok.at == at && tok.kind != Kind::End);
+        place.unwrap_or(self.tape.toks.len() - 1)
+    }
+    /// Reads from token `at` on. `Err`: what is wrong or missing, and where in the text.
+    pub fn read<T>(
+        &mut self,
+        around: &Around<'_>,
+        at: usize,
+        read: impl FnOnce(&mut TyParser<'_, 'w, W>) -> Res<T>,
+    ) -> Result<T, (Problem, u32)> {
+        self.sol.begin(around.scope, derust_traits::env::Envs::EMPTY, around.own_trait);
+        let mut parser = TyParser::new(&mut self.sol, around.scope, &self.tape, at as u32).declaring(around.known);
+        let result = read(&mut parser);
+        let at = parser.at.min(self.tape.toks.len().saturating_sub(2));
+        result.map_err(|problem| (problem, self.tape.toks[at].at))
+    }
+}
+
+/// The parameters in the list `<..>` that begins at token `at`, in the order in which they stand there, and the place
+/// behind it.
+pub fn listed_params(tape: &Tape, at: usize) -> (Vec<(ParamKind, Symbol)>, usize) {
+    let mut params = Vec::new();
+    // How many `<` are open within the list.
+    let (mut at, mut depth, mut is_next) = (at + 1, 0, true);
+    loop {
+        let tok = tape.tok(at as u32);
+        if std::mem::take(&mut is_next) {
+            match tok.kind {
+                Kind::Lifetime => params.push((ParamKind::Lifetime, tok.sym)),
+                Kind::Const => params.push((ParamKind::Const, tape.tok(at as u32 + 1).sym)),
+                Kind::Ident => params.push((ParamKind::Type, tok.sym)),
+                Kind::Pound => {
+                    // An attribute stands before it.
+                    at = tape.close(at as u32 + 1) as usize + 1;
+                    is_next = true;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        match tok.kind {
+            Kind::Lt => depth += 1,
+            Kind::Shl => depth += 2,
+            Kind::Gt | Kind::Ge => depth -= 1,
+            Kind::Shr | Kind::ShrEq => depth -= 2,
+            Kind::Comma if depth == 0 => is_next = true,
+            Kind::End => return (params, at),
+            kind if kind.is_open() => at = tape.close(at as u32) as usize,
+            _ => {}
+        }
+        at += 1;
+        if depth < 0 {
+            return (params, at);
+        }
+    }
+}
+
+/// What stands on the left of a `:`.
+#[derive(Clone, Copy)]
+enum Subject {
+    /// `Self`, or a parameter in the list where it is declared.
+    Known(Ty),
+    /// It is read at this token, within the `for<..>` before it.
+    At(usize),
+}
+/// One bound of a list, that is still to be read at `at`.
+#[derive(Clone)]
+struct Due {
+    subject: Subject,
+    /// The lifetimes of the `for<..>` before the subject.
+    names: Vec<Symbol>,
+    at: usize,
+}
+
+impl<W: Door> TyParser<'_, '_, W> {
+    /// For a declaration: what it says stands as it is written, and what `T::Name` means is told by `known` bounds.
+    pub fn declaring(self, known: &[Ty]) -> Self {
+        TyParser { is_written: Some(0), in_declaration: true, assumed: known.to_vec(), ..self }
+    }
+    /// The bounds in the list `<..>` that begins at `list` and in the `where` at `where_`, and those on `Self` behind
+    /// the `:` at `supers`.
+    pub fn demands(&mut self, supers: Option<(Ty, usize)>, list: Option<usize>, where_: Option<usize>) -> Res<Demands> {
+        let mut demands = Demands::default();
+        let mut due = Vec::new();
+        if let Some((me, at)) = supers {
+            self.at = at;
+            self.bounds_from_here(Subject::Known(me), &[], &mut due)
+        }
+        if let Some(at) = list {
+            self.at = at;
+            self.bounds_of_list(&mut demands, &mut due)?
+        }
+        if let Some(at) = where_ {
+            self.at = at;
+            self.expect(Kind::Where)?;
+            self.bounds_of_where(&mut due)?
+        }
+        self.all_of(due, demands)
+    }
+    /// The bounds that can be read before it is known what `Self` is.
+    pub fn demands_so_far(&mut self, list: Option<usize>, where_: Option<usize>) -> Res<Vec<Ty>> {
+        let (mut demands, mut due) = (Demands::default(), Vec::new());
+        if let Some(at) = list {
+            self.at = at;
+            self.bounds_of_list(&mut demands, &mut due)?
+        }
+        if let Some(at) = where_ {
+            self.at = at;
+            self.expect(Kind::Where)?;
+            self.bounds_of_where(&mut due)?
+        }
+        let mut found = Vec::new();
+        for _ in 0..due.len() {
+            let before = found.len();
+            due.retain(|one| {
+                let mut new = Demands::default();
+                let is_read = self.one_bound(one, &mut new).is_ok();
+                if is_read {
+                    self.assumed.extend_from_slice(&new.clauses);
+                    found.append(&mut new.clauses)
+                }
+                !is_read
+            });
+            if found.len() == before {
+                break;
+            }
+        }
+        Ok(found)
+    }
+    fn all_of(&mut self, mut due: Vec<Due>, mut demands: Demands) -> Res<Demands> {
+        while !due.is_empty() {
+            let mut waiting = Vec::new();
+            let mut why = None;
+            let count = due.len();
+            for one in due {
+                let before = demands.clauses.len();
+                match self.one_bound(&one, &mut demands) {
+                    Ok(()) => self.assumed.extend_from_slice(&demands.clauses[before..]),
+                    Err(problem) => {
+                        demands.clauses.truncate(before);
+                        why.get_or_insert((problem, self.at));
+                        waiting.push(one)
+                    }
+                }
+            }
+            match why {
+                Some((problem, at)) if waiting.len() == count => {
+                    self.at = at;
+                    return Err(problem);
+                }
+                _ => due = waiting,
+            }
+        }
+        Ok(demands)
+    }
+    /// `<'a: 'b, T: A + B = C, const N: usize = 1>`
+    fn bounds_of_list(&mut self, demands: &mut Demands, due: &mut Vec<Due>) -> Res<()> {
+        if !self.open_angle() {
+            return Err(self.unexpected());
+        }
+        while !self.at_close_angle() {
+            while self.eat(Kind::Pound) {
+                self.at = self.tape.close(self.at as u32) as usize + 1
+            }
+            if self.eat(Kind::Const) {
+                let name = self.tape.toks[self.at];
+                self.at += 1;
+                self.expect(Kind::Colon)?;
+                let ty = self.ty()?;
+                let Some(Def::ConstParam(n)) = self.ask(Space::Values, name) else {
+                    return Err(Wrong::NoSuchName.into());
+                };
+                let param = self.sol.ty.mk(TermKind::Param(n), &[]);
+                demands.clauses.push(self.sol.ty.mk(TermKind::ConstHasType, &[param, ty]));
+                if self.eat(Kind::Eq) {
+                    self.at = self.end_of_constant(Unnamed::Argument)
+                }
+            } else {
+                let subject = if self.peek() == Kind::Lifetime {
+                    self.lifetime()
+                } else {
+                    let name = self.tape.toks[self.at];
+                    self.expect(Kind::Ident)?;
+                    let Some(Def::Param(n)) = self.ask(Space::Types, name) else {
+                        return Err(Wrong::NoSuchName.into());
+                    };
+                    self.sol.ty.mk(TermKind::Param(n), &[])
+                };
+                if self.eat(Kind::Colon) {
+                    self.bounds_from_here(Subject::Known(subject), &[], due)
+                }
+                if self.eat(Kind::Eq) {
+                    self.skip_one()
+                }
+            }
+            if !self.eat(Kind::Comma) {
+                break;
+            }
+        }
+        self.close_angle()
+    }
+    /// `for<'a> T: A<'a> + B, 'a: 'b`
+    fn bounds_of_where(&mut self, due: &mut Vec<Due>) -> Res<()> {
+        while !matches!(self.peek(), Kind::OpenBrace | Kind::Semi | Kind::Eq | Kind::End) {
+            let names = self.for_lifetimes()?;
+            let subject = self.at;
+            self.at = if self.peek() == Kind::Lifetime {
+                self.at + 1
+            } else {
+                self.tape.type_end(self.at as u32) as usize
+            };
+            self.expect(Kind::Colon)?;
+            self.bounds_from_here(Subject::At(subject), &names, due);
+            if !self.eat(Kind::Comma) {
+                break;
+            }
+        }
+        Ok(())
+    }
+    /// Notes where each bound of the list here begins, and goes behind it.
+    fn bounds_from_here(&mut self, subject: Subject, names: &[Symbol], due: &mut Vec<Due>) {
+        while !matches!(self.peek(), Kind::Comma | Kind::Eq | Kind::OpenBrace | Kind::Semi | Kind::Where | Kind::End)
+            && !self.at_close_angle()
+        {
+            due.push(Due { subject, names: names.to_vec(), at: self.at });
+            self.skip_one();
+            if !self.eat(Kind::Plus) {
+                break;
+            }
+        }
+    }
+    /// Goes behind what begins here, a bound or a type in a list: to the next `,`, `+` or `=`, or to the end of all.
+    pub(super) fn skip_one(&mut self) {
+        let mut depth = 0;
+        loop {
+            let (more, less) = match self.peek() {
+                Kind::Lt => (1, 0),
+                Kind::Shl => (2, 0),
+                Kind::Gt => (0, 1),
+                Kind::Shr => (0, 2 - i32::from(self.half)),
+                Kind::Comma | Kind::Plus | Kind::Eq | Kind::OpenBrace | Kind::Semi | Kind::Where if depth == 0 => {
+                    return
+                }
+                Kind::End => return,
+                kind if kind.is_close() => return,
+                kind if kind.is_open() => {
+                    self.at = self.tape.close(self.at as u32) as usize;
+                    (0, 0)
+                }
+                _ => (0, 0),
+            };
+            if less > depth {
+                // The end of the list around it, which may be the second half of `>>`.
+                self.half |= depth == 1;
+                return;
+            }
+            depth += more - less;
+            self.half = false;
+            self.at += 1;
+        }
+    }
+
+    /// Reads one bound, for which it goes to its place.
+    fn one_bound(&mut self, due: &Due, demands: &mut Demands) -> Res<()> {
+        self.half = false;
+        self.binders.clear();
+        self.at = due.at;
+        let paren = self.eat(Kind::OpenParen);
+        // `T: ?Sized`, `T: const A`, `T: [const] A`
+        let is_relaxed = self.eat(Kind::Question);
+        self.eat(Kind::Const);
+        if self.peek() == Kind::OpenBracket && self.peek_at(1) == Kind::Const {
+            self.at += 3
+        }
+        if self.peek() == Kind::Use {
+            // What an opaque type captures is no demand.
+            return Ok(());
+        }
+        let is_negative = self.eat(Kind::Not);
+        let of_lifetime = self.peek() == Kind::Lifetime;
+        let mut names = due.names.clone();
+        if !of_lifetime {
+            names.extend(self.for_lifetimes()?)
+        }
+        // Both `for<..>`, that of the predicate and that of the bound, are one, as with rustc.
+        self.binders.push(Binder::new(names));
+        let subject = self.subject(due.subject)?;
+        if of_lifetime {
+            let shorter = self.lifetime();
+            let is_lifetime = self.sol.ty.a.terms.kind(subject).is_lifetime();
+            let kind = if is_lifetime {
+                TermKind::Outlives
+            } else {
+                TermKind::TypeOutlives
+            };
+            let goal = self.sol.ty.mk(kind, &[subject, shorter]);
+            demands.clauses.push(self.in_for(goal));
+            return Ok(());
+        }
+        if is_relaxed {
+            demands.relaxed.push(subject);
+            return Ok(());
+        }
+        let first = demands.clauses.len();
+        self.trait_bound(subject, is_negative, &mut demands.clauses)?;
+        for goal in &mut demands.clauses[first..] {
+            *goal = self.in_for(*goal)
+        }
+        if paren {
+            self.expect(Kind::CloseParen)?
+        }
+        Ok(())
+    }
+    /// The subject of a bound; the cursor stays.
+    fn subject(&mut self, subject: Subject) -> Res<Ty> {
+        match subject {
+            Subject::Known(ty) => Ok(ty),
+            Subject::At(at) => {
+                let here = std::mem::replace(&mut self.at, at);
+                let half = std::mem::take(&mut self.half);
+                let ty = if self.peek() == Kind::Lifetime {
+                    self.lifetime()
+                } else {
+                    let ty = self.ty()?;
+                    self.expect(Kind::Colon)?;
+                    ty
+                };
+                (self.at, self.half) = (here, half);
+                Ok(ty)
+            }
+        }
+    }
+    /// `Trait<A, Name = B, Other: Bound>` on `subject`: the goals, still without their `for<..>`.
+    fn trait_bound(&mut self, subject: Ty, is_negative: bool, out: &mut Vec<Ty>) -> Res<()> {
+        let (of, args, assocs) = self.trait_ref(Some(subject))?;
+        let kind = if is_negative {
+            TermKind::NotTrait(of)
+        } else {
+            TermKind::Trait(of)
+        };
+        out.push(self.sol.ty.mk(kind, &args));
+        for (assoc, args, is) in assocs {
+            let named = self.sol.ty.mk(TermKind::Assoc(assoc), &args);
+            out.push(self.sol.ty.mk(TermKind::Equal, &[named, is]))
+        }
+        for (assoc, args, at) in std::mem::take(&mut self.of_assocs) {
+            // `Trait<Name: A + B>`
+            let named = self.sol.ty.mk(TermKind::Assoc(assoc), &args);
+            let (here, half) = (self.at, self.half);
+            (self.at, self.half) = (at, false);
+            loop {
+                if self.peek() == Kind::Lifetime {
+                    let shorter = self.lifetime();
+                    out.push(self.sol.ty.mk(TermKind::TypeOutlives, &[named, shorter]))
+                } else if self.eat(Kind::Question) {
+                    self.skip_one()
+                } else {
+                    self.trait_bound(named, false, out)?
+                }
+                if !self.eat(Kind::Plus) || !self.may_begin_bound() && self.peek() != Kind::Question {
+                    break;
+                }
+            }
+            (self.at, self.half) = (here, half);
+        }
+        Ok(())
+    }
+    /// `impl A + B` in a declaration: a parameter without a name if it stands in those of a fn, else what the door
+    /// says.
+    pub(super) fn impl_trait(&mut self) -> Res<Ty> {
+        let at = self.tape.toks[self.at].at;
+        let is = self.sol.door.impl_trait(self.scope, at).ok_or(Missing::ImplTrait)?;
+        self.at += 1;
+        self.impls.push((is, self.at));
+        loop {
+            self.skip_one();
+            if !self.eat(Kind::Plus) {
+                break;
+            }
+        }
+        Ok(is)
+    }
+    /// The bounds of the parameters without a name that `signature` has met.
+    pub fn demands_of_unnamed(&mut self) -> Res<Demands> {
+        let mut due = Vec::new();
+        for (is, at) in std::mem::take(&mut self.impls) {
+            if matches!(self.sol.ty.a.terms.kind(is), TermKind::Param(_)) {
+                self.at = at;
+                self.bounds_from_here(Subject::Known(is), &[], &mut due)
+            }
+        }
+        self.all_of(due, Demands::default())
+    }
+    /// `ty::name` by the bounds that are known by now, in which lifetimes are as they are written.
+    pub(super) fn assoc_assumed(&mut self, ty: Ty, name: Symbol) -> Option<(AssocId, Tys)> {
+        let own = self.sol.own_trait.map(|(_, goal)| goal);
+        let of_type = self.sol.ty.a.declared_facts(ty).into_iter().map(|declared| declared.fact);
+        let goals: Vec<Ty> = self.assumed.iter().copied().chain(own).chain(of_type).collect();
+        for goal in goals {
+            let ts = &self.sol.ty.a.terms;
+            let TermKind::Trait(of) = ts.kind(ts.inside_for(goal)) else {
+                continue;
+            };
+            let args = ts.children(ts.inside_for(goal)).to_vec();
+            if args[0] != ty {
+                continue;
+            }
+            let Some((assoc, pattern)) = self.sol.door.assoc_named(of, name) else {
+                continue;
+            };
+            let args = self.sol.ty.make_list(&args);
+            if self.sol.door.trait_of(assoc) == Some(of) {
+                return Some((assoc, args));
+            }
+            let goal = self.sol.plain_inst(pattern, args);
+            return Some((assoc, self.sol.ty.kids(goal)));
+        }
+        None
+    }
+    /// The goal with a `for<..>` of the lifetimes that it names, counted in their order in it.
+    fn in_for(&mut self, goal: Ty) -> Ty {
+        let mut goals = [goal];
+        match self.sol.ty.a.terms.in_order(&mut goals) {
+            0 => goals[0],
+            count => self.sol.ty.mk(TermKind::ForAll(count), &goals),
+        }
+    }
+
+    /// The type of an impl without a trait. Each lifetime that is left out in a header is bound by a binder around all
+    /// of it, and the caller gives it a name. How many there are comes with it.
+    pub fn header_type(&mut self) -> Res<(Ty, u16)> {
+        self.binders.push(Binder { elides: Elides::New, ..Binder::new(Vec::new()) });
+        let ty = self.ty()?;
+        Ok((ty, self.binders[0].names.len() as u16))
+    }
+    /// The type of an impl of a trait, which is next, and the goal that the impl proves; the trait stands at `at`. The
+    /// lifetimes that are left out count in the order of the text, in which the trait comes first.
+    pub fn header_of_trait(&mut self, at: usize) -> Res<(Ty, (TraitId, Ty), u16)> {
+        let (me, of_me) = self.header_type()?;
+        self.at = at;
+        let is_negative = self.eat(Kind::Not);
+        if self.peek() == Kind::Const || self.peek() == Kind::OpenBracket {
+            self.at = at + 1
+        }
+        let (of, args, _) = self.trait_ref(Some(me))?;
+        let kind = if is_negative {
+            TermKind::NotTrait(of)
+        } else {
+            TermKind::Trait(of)
+        };
+        let goal = self.sol.ty.mk(kind, &args);
+        let count = self.binders[0].names.len() as u16;
+        let of_trait = count - of_me;
+        let place = |n: u16| if n < of_me { of_trait + n } else { n - of_me };
+        let with: Vec<Ty> = (0..count).map(|n| self.sol.ty.mk(TermKind::Bound(0, place(n)), &[])).collect();
+        let ts = &mut self.sol.ty.a.terms;
+        Ok((ts.open(me, &with), (of, ts.open(goal, &with)), count))
+    }
+
+    /// A fn from its `(` on, as a pointer to it. `late`: the lifetimes of its own list that each call may choose anew,
+    /// see `late_lifetimes`. `me`: `Self`.
+    pub fn signature(&mut self, header: FnHeader, late: Vec<Symbol>, me: Option<Ty>) -> Res<Ty> {
+        self.binders.clear();
+        self.binders.push(Binder { elides: Elides::New, ..Binder::new(late) });
+        self.expect(Kind::OpenParen)?;
+        let mut tys = Vec::new();
+        // What is left out in the result is the lifetime with which `self` is lent, if it is lent once.
+        let mut of_self = None;
+        let mut header = header;
+        while self.peek() != Kind::CloseParen {
+            while self.eat(Kind::Pound) {
+                self.at = self.tape.close(self.at as u32) as usize + 1
+            }
+            if self.eat(Kind::DotDotDot) {
+                header.variadic = true;
+                break;
+            }
+            let ty = match me.filter(|_| tys.is_empty()) {
+                Some(me) => self.receiver(me)?,
+                None => None,
+            };
+            match ty {
+                Some(ty) => {
+                    let ts = &self.sol.ty.a.terms;
+                    of_self = match (&self.binders[0].inputs[..], ts.kind(ty)) {
+                        ([only], _) => Some(Elides::Input(Some(*only))),
+                        ([], TermKind::Ref(_)) => Some(Elides::SelfLent(ts.child(ty, 0))),
+                        _ => None,
+                    };
+                    tys.push(ty)
+                }
+                None => {
+                    self.behind_pattern();
+                    if self.eat(Kind::DotDotDot) {
+                        header.variadic = true;
+                        break;
+                    }
+                    tys.push(self.ty()?)
+                }
+            }
+            if !self.eat(Kind::Comma) {
+                break;
+            }
+        }
+        self.expect(Kind::CloseParen)?;
+        self.binders[0].end_of_params();
+        if let Some(of_self) = of_self {
+            self.binders[0].elides = of_self
+        }
+        tys.push(self.result()?);
+        let count = self.end_binder(&mut tys);
+        Ok(self.sol.ty.mk(TermKind::FnPointer(header, count), &tys))
+    }
+    /// `self`, `&'a mut self`, `mut self: Rc<Self>`, if the first parameter is one of these.
+    fn receiver(&mut self, me: Ty) -> Res<Option<Ty>> {
+        let from = self.at;
+        let is_lent = self.eat(Kind::And);
+        let lifetime = is_lent.then(|| {
+            if self.peek() == Kind::Lifetime {
+                Some(self.at)
+            } else {
+                None
+            }
+        });
+        if lifetime.flatten().is_some() {
+            self.at += 1
+        }
+        let mutable = self.eat(Kind::Mut);
+        if !self.eat(Kind::SelfValue) || self.peek() == Kind::PathSep {
+            self.at = from;
+            return Ok(None);
+        }
+        let behind = self.at;
+        if is_lent {
+            self.at = lifetime.flatten().unwrap_or(behind);
+            let lifetime = self.lifetime();
+            self.at = behind;
+            return Ok(Some(self.sol.ty.mk(TermKind::Ref(mutability(mutable)), &[lifetime, me])));
+        }
+        if self.eat(Kind::Colon) {
+            return self.ty().map(Some);
+        }
+        Ok(Some(me))
+    }
+    /// Goes behind the pattern of a parameter and its `:`. Before 2018 a trait could leave out both.
+    fn behind_pattern(&mut self) {
+        let mut at = self.at as u32;
+        loop {
+            at = match self.tape.kind(at) {
+                Kind::Colon => {
+                    self.at = at as usize + 1;
+                    return;
+                }
+                Kind::Comma | Kind::CloseParen | Kind::End => return,
+                Kind::Lt => self.tape.angle_end(at),
+                kind if kind.is_open() => self.tape.close(at) + 1,
+                _ => at + 1,
+            }
+        }
+    }
+    /// Of the lifetimes in the list `<..>` of a fn, those that each call may choose: they stand in no bound, and in the
+    /// parameters if they are in the result. rustc: `is_late_bound_map`. `ends`: behind the list, behind the
+    /// parameters, and where the `where` or the body begins.
+    pub fn late_lifetimes(tape: &Tape, list: usize, ends: [usize; 3]) -> Vec<Symbol> {
+        let [list_end, params_end, result_end] = ends;
+        let names_it = |from: usize, to: usize, name: Symbol| {
+            tape.toks[from..to]
+                .iter()
+                .any(|tok| tok.kind == Kind::Lifetime && tok.sym == name)
+        };
+        // Of `impl A<'a> + 'b` in the parameters, which is a bound.
+        let is_impl = |at: &usize| tape.toks[*at].kind == Kind::Impl;
+        let ends_impl = |at: usize| {
+            let (mut at, mut depth) = (at, 0);
+            while at < params_end {
+                match tape.toks[at].kind {
+                    Kind::Lt => depth += 1,
+                    Kind::Shl => depth += 2,
+                    Kind::Gt => depth -= 1,
+                    Kind::Shr => depth -= 2,
+                    Kind::Comma if depth <= 0 => return at,
+                    kind if kind.is_open() => at = tape.close(at as u32) as usize,
+                    _ => {}
+                }
+                at += 1
+            }
+            params_end
+        };
+        let impls: Vec<(usize, usize)> = (list_end..params_end).filter(is_impl).map(|at| (at, ends_impl(at))).collect();
+        let in_impl = |name: Symbol| impls.iter().any(|(from, to)| names_it(*from, *to, name));
+        let mut late = Vec::new();
+        let mut at = list + 1;
+        while at < list_end {
+            if tape.toks[at].kind == Kind::Pound {
+                at = tape.close(at as u32 + 1) as usize + 1;
+                continue;
+            }
+            if tape.toks[at].kind != Kind::Lifetime {
+                break;
+            }
+            let name = tape.toks[at].sym;
+            let in_bound = tape.toks[at + 1].kind == Kind::Colon && tape.toks[at + 2].kind == Kind::Lifetime
+                || names_it(list, at, name)
+                || names_it(at + 1, list_end, name)
+                || names_it(result_end, tape.toks.len(), name)
+                || in_impl(name);
+            let only_in_result = names_it(params_end, result_end, name) && !names_it(list_end, params_end, name);
+            if !in_bound && !only_in_result {
+                late.push(name)
+            }
+            while at < list_end && tape.toks[at].kind != Kind::Comma {
+                at += 1
+            }
+            at += 1
+        }
+        late
+    }
+}

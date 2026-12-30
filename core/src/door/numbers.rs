@@ -3,13 +3,15 @@
 use super::*;
 
 const _: () = assert!(crate::shared::ITEMS <= 1 << MARK);
-const MARK: u32 = 30;
+const MARK: u32 = 29;
 
 /// Where names are looked up.
 pub enum ScopeRow {
     Body(bi::BodyId),
     /// A block with items, by the module of these.
     Block(ModId),
+    /// The text of a declaration, by its place in `Answers::declarations`.
+    Declaration(u32),
     /// What a `macro` has written, by its module or that of the items which it has named itself.
     Module(ModId),
 }
@@ -18,11 +20,15 @@ pub fn scope_row(id: bi::ScopeId) -> ScopeRow {
     match mark {
         2 => ScopeRow::Block(ModId::at(row)),
         3 => ScopeRow::Module(ModId::at(row)),
+        4 => ScopeRow::Declaration(row),
         _ => ScopeRow::Body(bi::BodyId(id.0)),
     }
 }
 pub fn scope_of_block(block: ModId) -> bi::ScopeId {
     bi::ScopeId(marked(2, block.bits()))
+}
+pub fn scope_of_declaration(row: u32) -> bi::ScopeId {
+    bi::ScopeId(marked(4, row))
 }
 pub fn scope_of_module(module: ModId) -> bi::ScopeId {
     bi::ScopeId(marked(3, module.bits()))

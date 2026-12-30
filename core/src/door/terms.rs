@@ -199,6 +199,8 @@ impl Slots<'_> {
                 w.make(Kind::Opaque(ids::OpaqueId(it.bits())), &l)
             }
             Tk::Proj(it, args) => {
+                // Which of them are bound is not told: today's types of one fn pointer say it differently, by the way
+                // they were made.
                 self.next += if g.is_hidden(it) {
                     g.hidden_slots(it)
                 } else {

@@ -7,7 +7,7 @@
 use crate::glob::*;
 use crate::lex::{k, kw, s};
 use derust_body::code::AskLater;
-use derust_body::door::{Defaults, Door};
+use derust_body::door::{Defaults, Door, ObjectLifetime};
 use derust_body::items::{self as bi, Def as BodyDef, Head, Member, ModuleId, Space};
 use derust_body::token::{LiteralRead, Symbol, Tok};
 use derust_traits::env::Envs;
@@ -27,7 +27,10 @@ use table::{Found, Table};
 
 #[path = "door/body.rs"]
 mod body;
+use body::Scope;
 pub use body::{Around, Constant, NotShown};
+#[path = "door/declared.rs"]
+pub mod declared;
 #[path = "door/numbers.rs"]
 mod numbers;
 #[path = "door/opaque.rs"]
@@ -93,6 +96,7 @@ pub struct Answers {
     body_traits: Table<bi::Trait>,
     consts: Table<bi::Const>,
     aliases: Table<bi::Alias>,
+    object_lifetimes: Found<(Defaults, u32), Option<ObjectLifetime>>,
     inherent_impls: Found<ids::ImplId, bi::Inherent>,
     inherent: Found<(Head, Symbol), Vec<Member>>,
     defaults: Found<(Defaults, u32), Option<Scheme>>,
@@ -100,6 +104,8 @@ pub struct Answers {
     bodies: Table<body::Entered>,
     /// The expressions of constants, in the order in which they came.
     constants: table::Row<body::Entered>,
+    /// Where the names of declarations are looked up while these are read.
+    declarations: table::Row<body::Scope>,
     /// By the module of the block.
     blocks_in_bodies: Table<body::Scope>,
     modules: Table<body::Scope>,
@@ -216,9 +222,11 @@ impl Answers {
             inherent_impls: Found::new(),
             inherent: Found::new(),
             defaults: Found::new(),
+            object_lifetimes: Found::new(),
             in_scope: Found::new(),
             bodies: Table::new(),
             constants: table::Row::new(),
+            declarations: table::Row::new(),
             blocks_in_bodies: Table::new(),
             modules: Table::new(),
             hidden: Table::new(),

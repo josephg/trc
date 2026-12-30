@@ -1,6 +1,6 @@
 //! Types as a body writes them. Signatures come from the tables.
 
-use crate::door::{Defaults, Door};
+use crate::door::{Defaults, Door, ObjectLifetime};
 use crate::index::Tape;
 use crate::items::{Def, Generics, ParamKind, ScopeId, Space, TraitId, Unnamed};
 use crate::problem::{Missing, Problem, Wrong};
@@ -9,6 +9,10 @@ use crate::token::{Kind, Literal, Symbol, Text, Tok};
 use crate::types::{mutability, AssocId, IntTy, Ty, TyKind, Tys};
 use derust_traits::items::Scheme;
 use derust_traits::term::{FnHeader, Kind as TermKind};
+
+#[path = "ty_parse/declared.rs"]
+mod declared;
+pub use declared::{listed_params, Around, Declarations, Demands};
 
 pub struct TyParser<'a, 'w, W> {
     pub sol: &'a mut Solver<'w, W>,
@@ -23,12 +27,22 @@ pub struct TyParser<'a, 'w, W> {
     /// Lifetimes that a `for<..>` or a `fn` type around this has named, innermost last; and those left out in a `fn`
     /// type.
     binders: Vec<Binder>,
-    /// The lifetime of the reference that was just read, for the object behind it.
-    near: Option<(usize, Ty)>,
+    /// The lifetime of an object here that says none: that of the reference around it, or what the parameter says for
+    /// which it stands. rustc: `ObjectLifetimeDefault`.
+    near: Option<Ty>,
     /// A variable for each thing that was left out, in order.
     pub holes: Vec<Ty>,
     /// The type is read as it is written: how many of the holes it has met. See `written`.
     is_written: Option<usize>,
+    /// See `declaring`.
+    in_declaration: bool,
+    /// In a declaration: the bounds that are known by now, as they are written.
+    assumed: Vec<Ty>,
+    /// Of `Trait<Name: Bound>` that was just read: the associated type, the arguments of its trait, and where its
+    /// bounds begin.
+    of_assocs: Vec<(AssocId, Vec<Ty>, usize)>,
+    /// Each `impl Trait` of a declaration, and where its bounds begin.
+    impls: Vec<(Ty, usize)>,
 }
 
 type Res<T> = Result<T, Problem>;
@@ -50,6 +64,8 @@ enum Elides {
     New,
     /// In the result: the only one in the parameters.
     Input(Option<u16>),
+    /// In the result of a method: that with which `self` is lent, which has a name.
+    SelfLent(Ty),
 }
 impl Binder {
     fn new(names: Vec<Symbol>) -> Self {
@@ -76,6 +92,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             near: None,
             holes: Vec::new(),
             is_written: None,
+            in_declaration: false,
+            assumed: Vec::new(),
+            of_assocs: Vec::new(),
+            impls: Vec::new(),
         }
     }
     /// Gives a type as it is written: with the lifetimes that have a name, and with associated types and aliases as
@@ -187,6 +207,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             return erased;
         }
         let left_out = name.is_none_or(|n| self.sol.door.text(n) == "'_");
+        if left_out && let Some(lifetime) = self.of_self() {
+            return lifetime;
+        }
         let found = if left_out {
             self.elided()
         } else {
@@ -209,6 +232,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             None => erased,
         }
     }
+    /// See `Elides::SelfLent`.
+    fn of_self(&self) -> Option<Ty> {
+        let says = |binder: &&Binder| !matches!(binder.elides, Elides::Around);
+        match self.binders.iter().rev().find(says)?.elides {
+            Elides::SelfLent(lifetime) => Some(lifetime),
+            _ => None,
+        }
+    }
     /// The binder that says what a lifetime is that is left out here, how far outwards it is, and which of its
     /// lifetimes that is.
     fn elided(&mut self) -> Option<(u16, u16)> {
@@ -217,6 +248,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             .find(|(_, binder)| !matches!(binder.elides, Elides::Around))?;
         let which = match binder.elides {
             Elides::Input(only) => only?,
+            Elides::SelfLent(_) => return None,
             Elides::New | Elides::Around => {
                 binder.names.push(Symbol(u32::MAX));
                 let new = binder.names.len() as u16 - 1;
@@ -286,6 +318,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             Kind::Fn | Kind::Unsafe | Kind::Extern => self.fn_ptr(Vec::new()),
             Kind::Dyn => self.dyn_ty(),
+            Kind::Impl if self.in_declaration => self.impl_trait(),
             Kind::Lt | Kind::Shl => {
                 self.open_angle();
                 let self_ty = self.ty()?;
@@ -313,14 +346,29 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let life = self.lifetime();
         let mutable = self.eat(Kind::Mut);
         // `&'a (dyn Trait)` lives for `'a`, too.
-        let brackets = (self.at..).take_while(|at| self.tape.toks[*at].kind == Kind::OpenParen).count();
-        self.near = Some((self.at + brackets, life));
-        let to = self.ty()?;
+        let to = self.ty_near(Some(life))?;
         let ty = self.sol.ty.mk(TermKind::Ref(mutability(mutable)), &[life, to]);
         Ok(match outer {
             Some(life) => self.sol.ty.mk(TermKind::Ref(mutability(false)), &[life, ty]),
             None => ty,
         })
+    }
+
+    /// A type in which objects have this lifetime if they say none.
+    fn ty_near(&mut self, near: Option<Ty>) -> Res<Ty> {
+        let around = std::mem::replace(&mut self.near, near);
+        let ty = self.ty();
+        self.near = around;
+        ty
+    }
+    /// Argument `n` of an item, of which those before it are known.
+    fn arg_ty(&mut self, of: Defaults, n: usize, args: &[Ty]) -> Res<Ty> {
+        let near = match self.sol.door.object_lifetime(of, n as u32) {
+            Some(ObjectLifetime::Static) => Some(self.sol.ty.mk(TermKind::Static, &[])),
+            Some(ObjectLifetime::Param(n)) => args.get(n as usize).copied(),
+            None => None,
+        };
+        self.ty_near(near)
     }
 
     /// `(A, B)`, or `(A)`, which is `A`.
@@ -348,21 +396,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     }
     /// `dyn Trait<..> + Send + 'a`; until edition 2021 the `dyn` may be missing.
     fn dyn_ty(&mut self) -> Res<Ty> {
-        let near = self.near.filter(|(at, _)| *at == self.at).map(|(_, lifetime)| lifetime);
         self.eat(Kind::Dyn);
         let mut parts = Vec::new();
         let mut autos = Vec::new();
-        let mut lifetime = near.unwrap_or(self.sol.ty.plain.erased);
+        let mut lifetime = None;
         loop {
             let paren = self.eat(Kind::OpenParen);
             if self.peek() == Kind::Lifetime {
-                let is_named = self.sol.door.text(self.tape.toks[self.at].sym) != "'_";
-                lifetime = self.sol.ty.plain.erased;
-                if is_named {
-                    lifetime = self.lifetime()
-                } else {
-                    self.at += 1
-                }
+                lifetime = Some(self.lifetime())
             } else {
                 let names = self.for_lifetimes()?;
                 self.binders.push(Binder::new(names));
@@ -376,6 +417,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 }
                 let count = self.end_binder(&mut all);
                 let (of, mut args, mut assocs) = read?;
+                // Whatever order they are written in, it is one type.
+                assocs.sort_by_key(|assoc| assoc.0);
                 let mut all = all.into_iter();
                 args.iter_mut().zip(&mut all).for_each(|(to, ty)| *to = ty);
                 assocs.iter_mut().zip(&mut all).for_each(|(assoc, ty)| assoc.2 = ty);
@@ -412,12 +455,45 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
         });
         autos.dedup();
+        let lifetime = match lifetime {
+            Some(lifetime) => lifetime,
+            None => self.lifetime_of_object(&parts),
+        };
         let mut kids = vec![lifetime];
         kids.extend(parts);
         kids.extend(autos);
         Ok(self.sol.ty.mk(TermKind::Dyn, &kids))
     }
 
+    /// The lifetime of an object that says none: what its trait demands, or what is around it says.
+    fn lifetime_of_object(&mut self, parts: &[Ty]) -> Ty {
+        if !self.sol.door.binds_lifetimes() {
+            return self.sol.ty.plain.erased;
+        }
+        if let Some(main) = parts.first()
+            && let TermKind::DynTrait(of, _) = self.sol.ty.a.terms.kind(*main)
+        {
+            match self.sol.door.object_lifetime(Defaults::Trait(of), 0) {
+                Some(ObjectLifetime::Static) if self.is_written.is_some() => {
+                    return self.sol.ty.mk(TermKind::Static, &[]);
+                }
+                Some(ObjectLifetime::Static) => return self.sol.ty.plain.erased,
+                // One that a binder has bound says nothing here, as with rustc. The arguments are without `Self`.
+                Some(ObjectLifetime::Param(n)) => {
+                    let lifetime = self.sol.ty.a.terms.child(*main, n as usize - 1);
+                    if !matches!(self.sol.ty.a.terms.kind(lifetime), TermKind::Bound(..) | TermKind::Erased) {
+                        return lifetime;
+                    }
+                }
+                None => {}
+            }
+        }
+        match self.near {
+            Some(near) => near,
+            None if self.in_declaration => self.sol.ty.mk(TermKind::Static, &[]),
+            None => self.sol.ty.plain.erased,
+        }
+    }
     /// `<T>` or `<T as Trait<..>>`, with the brackets.
     #[allow(clippy::type_complexity)]
     pub fn qualified(&mut self) -> Res<(Ty, Option<(TraitId, Vec<Ty>)>)> {
@@ -478,7 +554,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     variadic = true;
                     break;
                 }
-                tys.push(self.ty()?);
+                tys.push(self.ty_near(None)?);
                 if !self.eat(Kind::Comma) {
                     break;
                 }
@@ -710,14 +786,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             Some(Def::Adt(adt)) => {
                 let generics = &self.sol.adt(adt).generics;
-                let args = self.generic_args(generics, 0)?;
+                let args = self.args_of(Some(Defaults::Adt(adt)), generics, 0)?;
                 let args = self.fill_up(Defaults::Adt(adt), generics, args, 0)?;
                 let ty = self.sol.ty.mk(TermKind::Adt(adt), &args);
                 self.assoc_after(ty)
             }
             Some(Def::Alias(d)) => {
                 let alias = self.sol.door.alias(d);
-                let args = self.generic_args(&alias.generics, 0)?;
+                let args = self.args_of(Some(Defaults::Alias(d)), &alias.generics, 0)?;
                 let args = self.fill_up(Defaults::Alias(d), &alias.generics, args, 0)?;
                 let ty = self.declared(alias.ty, &args);
                 self.assoc_after(ty)
@@ -752,6 +828,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     }
     /// The associated type of this name, and the arguments of its trait.
     fn assoc_named(&mut self, ty: Ty, name: Symbol) -> Option<(AssocId, Tys)> {
+        if self.in_declaration {
+            return self.assoc_assumed(ty, name);
+        }
         let ty = if self.is_written.is_some() {
             self.sol.ty.a.terms.erase(ty)
         } else {
@@ -775,9 +854,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
 
     fn assoc(&mut self, of: TraitId, args: &[Ty], name: Symbol) -> Res<Ty> {
         let (assoc, pattern) = self.sol.door.assoc_named(of, name).ok_or(Wrong::NoSuchAssocType)?;
-        let args = self.sol.ty.make_list(args);
-        let goal = self.sol.plain_inst(pattern, args);
-        self.assoc_with(assoc, self.sol.ty.kids(goal))
+        let args = self.args_of_owner(of, assoc, pattern, args);
+        let args = self.sol.ty.make_list(&args);
+        self.assoc_with(assoc, args)
     }
     /// The type itself. `args`: those of the trait. Its own parameters follow: lifetimes, and what is written.
     pub fn assoc_with(&mut self, assoc: AssocId, args: Tys) -> Res<Ty> {
@@ -786,8 +865,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let written = self.generic_args(&own, all.len())?;
         all.extend(written);
         while all.len() < own.kinds.len() {
-            let var = self.hole(own.kinds[all.len()]);
-            all.push(var);
+            let left_out = match own.kinds[all.len()] {
+                ParamKind::Lifetime if self.is_written.is_some() => self.lifetime_left_out(),
+                kind => self.hole(kind),
+            };
+            all.push(left_out);
         }
         let args = self.sol.ty.make_list(&all);
         Ok(self.associated(assoc, args))
@@ -795,13 +877,17 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
 
     /// `<A, B>` or `::<A, B>`, if it is there, for the parameters from `from` on: with a place for each lifetime.
     pub fn generic_args(&mut self, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
+        self.args_of(None, generics, from)
+    }
+    /// `of`: the item, if objects among its arguments may have a lifetime by its bounds.
+    fn args_of(&mut self, of: Option<Defaults>, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
         // `size_of::<A>()`: within the brackets stand types, for which defaults count.
         let in_expr = std::mem::take(&mut self.in_expr);
-        let args = self.args_in_brackets(generics, from);
+        let args = self.args_in_brackets(of, generics, from);
         self.in_expr = in_expr;
         args
     }
-    fn args_in_brackets(&mut self, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
+    fn args_in_brackets(&mut self, of: Option<Defaults>, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
         let kinds = &generics.kinds[from.min(generics.kinds.len())..generics.kinds.len() - generics.unnamed];
         let mut args = Vec::new();
         if self.peek() == Kind::PathSep && matches!(self.peek_at(1), Kind::Lt | Kind::Shl) {
@@ -824,7 +910,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let arg = if kinds.get(args.len()) == Some(&ParamKind::Const) {
                     self.constant(generics.const_type(from + args.len()), Unnamed::Argument)?
                 } else {
-                    self.ty()?
+                    match of {
+                        Some(of) => self.arg_ty(of, args.len(), &args)?,
+                        None => self.ty_near(None)?,
+                    }
                 };
                 args.push(arg);
             }
@@ -885,7 +974,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 binder.elides = Elides::New
             }
             while self.peek() != Kind::CloseParen {
-                params.push(self.ty()?);
+                params.push(self.ty_near(None)?);
                 if !self.eat(Kind::Comma) {
                     break;
                 }
@@ -899,12 +988,23 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             let output = self.sol.trait_assoc(self.sol.lang.fn_once, 0);
             assocs.push((output, args.clone(), ret));
         } else if self.open_angle() {
-            let mut named = Vec::new();
+            let (mut named, mut bounded) = (Vec::new(), Vec::new());
             while !self.at_close_angle() {
-                if self.peek() == Kind::Ident && self.peek_at(1) == Kind::Eq {
-                    let name = self.ident()?;
-                    self.at += 1;
-                    named.push((name, self.ty()?));
+                let behind_name = self.behind_assoc_name();
+                if self.tape.kind(behind_name as u32) == Kind::Colon && self.in_declaration {
+                    let name = (self.ident()?, self.at);
+                    self.at = behind_name + 1;
+                    bounded.push((name, self.at));
+                    loop {
+                        self.skip_one();
+                        if !self.eat(Kind::Plus) {
+                            break;
+                        }
+                    }
+                } else if self.tape.kind(behind_name as u32) == Kind::Eq {
+                    let name = (self.ident()?, self.at);
+                    self.at = behind_name + 1;
+                    named.push((name, self.ty_near(None)?));
                 } else if self.peek() == Kind::Lifetime {
                     let life = self.lifetime();
                     if generics.kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
@@ -917,7 +1017,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     args.push(if generics.kinds.get(args.len()) == Some(&ParamKind::Const) {
                         self.constant(generics.const_type(args.len()), Unnamed::Argument)?
                     } else {
-                        self.ty()?
+                        self.arg_ty(Defaults::Trait(of), args.len(), &args)?
                     });
                 }
                 if !self.eat(Kind::Comma) {
@@ -927,14 +1027,67 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             self.close_angle()?;
             args = self.fill_up(Defaults::Trait(of), generics, args, 0)?;
             for (name, ty) in named {
-                let (assoc, pattern) = self.sol.door.assoc_named(of, name).ok_or(Wrong::NoSuchAssocType)?;
-                let list = self.sol.ty.make_list(&args);
-                let goal = self.sol.plain_inst(pattern, list);
-                assocs.push((assoc, self.sol.ty.a.terms.children(goal).to_vec(), ty));
+                let (assoc, args) = self.assoc_of_trait(of, &args, name)?;
+                assocs.push((assoc, args, ty));
+            }
+            for (name, at) in bounded {
+                let (assoc, args) = self.assoc_of_trait(of, &args, name)?;
+                self.of_assocs.push((assoc, args, at));
             }
         }
         let args = self.fill_up(Defaults::Trait(of), generics, args, 0)?;
         Ok((of, args, assocs))
+    }
+
+    /// The arguments of the trait that declares `assoc`, which is `of` or one above it, for those of `of`. `pattern`:
+    /// see `Noted::assoc_named`.
+    fn args_of_owner(&mut self, of: TraitId, assoc: AssocId, pattern: Ty, args: &[Ty]) -> Vec<Ty> {
+        // What traits above get has its lifetimes erased.
+        if self.sol.door.trait_of(assoc) == Some(of) {
+            return args.to_vec();
+        }
+        let list = self.sol.ty.make_list(args);
+        let goal = self.sol.plain_inst(pattern, list);
+        self.sol.ty.a.terms.children(goal).to_vec()
+    }
+    /// Behind `Name` or `Name<..>` in a list of arguments, if a name is next.
+    fn behind_assoc_name(&self) -> usize {
+        match (self.peek(), self.peek_at(1)) {
+            (Kind::Ident, Kind::Lt) => {
+                let end = self.tape.angle_end(self.at as u32 + 1) as usize;
+                // The end of the list around it may be the second half of the last token: `Into<Option<u8>>=V`.
+                let depth: i32 = (self.at + 1..end)
+                    .map(|at| match self.tape.kind(at as u32) {
+                        Kind::Lt => 1,
+                        Kind::Shl => 2,
+                        Kind::Gt => -1,
+                        Kind::Shr => -2,
+                        _ => 0,
+                    })
+                    .sum();
+                if depth == 0 {
+                    end
+                } else {
+                    self.at
+                }
+            }
+            (Kind::Ident, _) => self.at + 1,
+            _ => self.at,
+        }
+    }
+    /// The associated type that a list of arguments for the trait `of` names, and its arguments: those of the trait
+    /// that has it, then its own, which stand at the place behind the name.
+    fn assoc_of_trait(&mut self, of: TraitId, args: &[Ty], (name, at): (Symbol, usize)) -> Res<(AssocId, Vec<Ty>)> {
+        let (assoc, pattern) = self.sol.door.assoc_named(of, name).ok_or(Wrong::NoSuchAssocType)?;
+        let mut all = self.args_of_owner(of, assoc, pattern, args);
+        if self.tape.kind(at as u32) == Kind::Lt {
+            let here = (std::mem::replace(&mut self.at, at), std::mem::take(&mut self.half));
+            let own = self.sol.door.assoc_generics(assoc, all.len());
+            let own = self.generic_args(&own, all.len());
+            (self.at, self.half) = here;
+            all.extend(own?);
+        }
+        Ok((assoc, all))
     }
 
     pub fn kind(&self, ty: Ty) -> TyKind {

@@ -35,6 +35,12 @@ pub(super) mod made;
 mod target;
 #[path = "lowering/unfold.rs"]
 mod unfold;
+
+/// The text of a declaration for the reader of types, with its macros expanded. `None`: one of them can't be.
+pub fn text_of_declaration(g: &G, module: ModId, of: std::ops::Range<u32>) -> Option<derust_body::token::Text> {
+    let mut text = Default::default();
+    unfold::Unfolder::declaration(g, module, of, &mut text).ok().map(|()| text)
+}
 use unfold::{Of, Unfolder};
 
 type Asks<X> = Result<X, Refused>;
