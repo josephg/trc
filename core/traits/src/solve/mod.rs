@@ -88,6 +88,9 @@ pub struct Settings {
     pub limit: u16,
     /// Steps allowed, against searches without end.
     pub fuel: u64,
+    /// Lifetimes in the types of the question were erased, also those that each call of a closure chooses: that they
+    /// fit has been checked in the body that has them, so an erased one is any.
+    pub erased_is_any: bool,
     /// Look at what the crate sees even for goals without variables. The answer then is good for that crate only.
     pub strict_view: bool,
     /// For tests: do not use what is known already.
@@ -106,6 +109,7 @@ impl Default for Settings {
             limit: 512,
             fuel: 1_000_000,
             strict_view: false,
+            erased_is_any: false,
             use_known: true,
             cut_bounds: true,
             without: None,

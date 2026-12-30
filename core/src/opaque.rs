@@ -13,11 +13,11 @@ pub const AGAIN: &str = "unsupported: fns whose results are opaque types without
 
 /// Tells what the associated types are in impl `im` that stand for `impl Trait` in results of the trait's fns, once
 /// all signatures are known.
-pub fn given_by_fns(g: &G, id: TImplId) {
+pub fn given_by_fns(g: &G, id: TImplId) -> bool {
     let im = &g.timpls[id];
     let t = g.traits[im.tr];
     if im.neg || !t.t0.run(t.nt).any(|i| g.atys[i].name == s::IMPL) {
-        return;
+        return false;
     }
     let slot = |it: ATyId| (im.items + t.nf + t.nc + it.behind(t.t0)) as usize;
     for k in 0..t.nf {
@@ -64,7 +64,12 @@ pub fn given_by_fns(g: &G, id: TImplId) {
                         }
                         let l2 = g.tuple_of(b.args);
                         if g.hasj(l2[1]) {
-                            let a = g.subst(l2[0], &l);
+                            // Not by way of the impl: its row would be made, and stay, before all of its items are told.
+                            let told = |x: &Ty| if *x == p { v } else { g.subst(*x, &l) };
+                            let a = match g.trargs(g.trait_of(b.tr.expect_item()), &l2[0]) {
+                                [me] => told(me),
+                                of => g.intern_tuple(&of.iter().map(told).collect::<Vec<_>>()),
+                            };
                             let v = g.settled_within(g.intern(Tk::Proj(b.tr.expect_item(), a)), &within);
                             todo.push((l2[1], v));
                         }
@@ -98,6 +103,7 @@ pub fn given_by_fns(g: &G, id: TImplId) {
             q += 1;
         }
     }
+    true
 }
 /// Does fn `f` define the opaque type of an alias?
 pub fn defines(g: &G, f: FnId) -> bool {
@@ -392,7 +398,7 @@ impl G {
         }
     }
     /// Is an opaque type a part of the name of `t`?
-    pub(super) fn names_opaque_type(&self, t: Ty) -> bool {
+    pub fn names_opaque_type(&self, t: Ty) -> bool {
         let mut first = vec![];
         self.opaques_in(t, 0, &mut |_| true, &mut first);
         !first.is_empty()
@@ -433,11 +439,6 @@ impl G {
             | Tk::Proj(_, e) => self.clo_in(e, from),
             _ => false,
         }
-    }
-    /// The opaque types that const `c` defines.
-    #[cold]
-    pub fn const_defs(&self, c: ConstId) -> Vec<ATyId> {
-        self.kdefs.lock().unwrap().iter().filter(|x| x.0 == c).map(|x| x.1).collect()
     }
     /// Is what opaque type `it` is told by a constant, and stays when a library is written? A number is not evaluated
     /// again, others are. Closures get other numbers then.

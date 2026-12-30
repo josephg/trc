@@ -652,11 +652,6 @@ pub struct AType {
     pub alias: Maybe<AliasId>,
 }
 impl AType {
-    /// Has it types or constants as parameters, and are there bounds on them? See `Fx::own_where`.
-    #[inline]
-    pub fn asks_of_own(&self) -> bool {
-        self.np != 0 && self.nw != 0
-    }
     /// Of an opaque type: the one before it in the result of the same fn.
     #[inline]
     pub fn before(&self) -> Option<ATyId> {
@@ -1366,6 +1361,8 @@ pub struct G {
     pub ready: Told<u8>,
     /// Have the signatures of all fns been read? Before that a constant reads those that it needs, see `early_sig`.
     pub sigs: Told<bool>,
+    /// Has some impl a type for `impl Trait` in a fn of its trait? The answers from before that was known don't count.
+    pub has_unnamed: Told<bool>,
     /// The optimiser may look behind opaque types of libraries while bodies are still checked: no code of theirs gets
     /// to one of this crate, see `main::seen`.
     pub seen: std::sync::atomic::AtomicBool,

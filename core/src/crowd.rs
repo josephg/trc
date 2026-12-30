@@ -186,39 +186,6 @@ impl G {
         self.impl_links.row(id).put(first);
         self.names.list(tr, head, n + 1, to_id);
     }
-    /// The impls of `tr` for types of kind `h`; if they are very many, only those that fit `second`, which gives a kind
-    /// (see there) if it is known.
-    #[inline]
-    pub fn impls_for(&self, tr: TraitId, h: u32, second: impl FnOnce() -> Option<u32>) -> Impls {
-        let (n, first) = self.names.listed(tr, HEAD | h);
-        if n > self.crowds.limits.1 && self.ready.peek() >= 3 {
-            if let Some(k) = second() {
-                return self.some_impls(tr, h, k);
-            }
-        }
-        Impls { next: self.seen_impl(first), some: None }
-    }
-    #[cold]
-    #[inline(never)]
-    fn some_impls(&self, tr: TraitId, h: u32, k: u32) -> Impls {
-        let all = self.sorted_impls();
-        let of = |k: u32| between(all, (tr, h, k), (tr, h, k + 1)).map(|x| TImplId::at(x.1));
-        let mut l: Vec<TImplId> = of(k).collect();
-        if k != ANY {
-            l.extend(of(ANY));
-        }
-        // These came later.
-        if self.reveals.load(std::sync::atomic::Ordering::Relaxed) && crate::fail::shown() {
-            l.extend(self.own_timpls().filter(|i| {
-                let im = &self.timpls[*i];
-                im.shown && im.tr == tr && self.head(self.trargs(tr, &im.args)[0]) == h
-            }));
-        }
-        if k != ANY || self.reveals.load(std::sync::atomic::Ordering::Relaxed) {
-            l.sort_unstable();
-        }
-        Impls { next: None, some: Some(l) }
-    }
     fn sorted_impls(&self) -> &Layers<(TraitId, u32, u32)> {
         self.crowds.impls.get_or_init(|| {
             let from = self.crowds.old_impls.as_ref().map_or(0, |o| o.1);

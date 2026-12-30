@@ -45,6 +45,8 @@ mod params;
 pub mod rows;
 #[path = "door/said.rs"]
 mod said;
+#[path = "door/search.rs"]
+mod search;
 #[path = "door/solver.rs"]
 mod solver;
 #[path = "door/survey.rs"]
@@ -287,11 +289,11 @@ fn item_at(g: &G, path: &str) -> Option<u32> {
 /// The answers at each stage of the declarations: what is told while they are read, for a constant that one of them
 /// needs, is not all that there is. The last ones are for the bodies.
 #[derive(Default)]
-pub struct Doors([std::sync::OnceLock<Option<Box<Answers>>>; 5]);
+pub struct Doors([std::sync::OnceLock<Option<Box<Answers>>>; 6]);
 
 impl G {
     fn door_now(&self) -> &std::sync::OnceLock<Option<Box<Answers>>> {
-        &self.doors.0[self.ready.peek() as usize + self.sigs.peek() as usize]
+        &self.doors.0[self.ready.peek() as usize + self.sigs.peek() as usize + self.has_unnamed.peek() as usize]
     }
     /// Can the new parts work for this crate at all?
     pub fn has_door(&self) -> bool {

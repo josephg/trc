@@ -44,6 +44,8 @@ impl<I: Items> Asker<'_, I> {
         match kinds {
             (Param(_) | Assoc(_) | Unevaluated(_) | Error | TypeVar(_) | ConstVar(_), _) => true,
             (_, TypeVar(_) | ConstVar(_) | Error) => true,
+            // When code is made it stands for the type behind it.
+            (Opaque(_), _) if self.mode == Mode::Code => true,
             (Primitive(p), IntVar(_)) => p.is_integer(),
             (Primitive(p), FloatVar(_)) => p.is_float(),
             (a, b) => a == b && self.all_fit(pattern, term, |x, y| self.may_fit_in(x, y, patience)),
@@ -93,7 +95,9 @@ impl<I: Items> Asker<'_, I> {
     }
     /// `patterns` and `terms` are what is compared, `pattern` and `term` the whole that they are of.
     fn fit(&self, params: &[ParamKind], pattern: Term, term: Term, patterns: &[Term], terms: &[Term]) -> Fit {
-        let is_odd = self.terms.has(pattern, Flags::ASSOC.or(Flags::ERROR)) || self.terms.has(term, Flags::ERROR);
+        // What stands for another type is replaced before it is compared, and when code is made opaque types are, too.
+        let replaced = if self.mode == Mode::Code { Flags::ASSOC.or(Flags::OPAQUE) } else { Flags::ASSOC };
+        let is_odd = self.terms.has(pattern, replaced.or(Flags::ERROR)) || self.terms.has(term, Flags::ERROR);
         if is_odd || self.relates_lifetimes() || self.mode == Mode::Overlap {
             return Fit::Unify;
         }

@@ -517,8 +517,10 @@ impl<I: Items> Asker<'_, I> {
             return Projected::Rigid;
         }
         // An item left out is an error, which fits everything, so that no second one is reported.
-        let is_missing = assoc.is_type && item.value.is_none() && !an_impl.is_for_unsized;
-        if item.value.is_none() && !is_missing {
+        let by_default = if item.value.is_none() { self.items.given_by_default_fn(id) } else { None };
+        let is_missing = assoc.is_type && item.value.is_none() && !an_impl.is_for_unsized && by_default.is_none();
+        let value = item.value.or(by_default.flatten());
+        if value.is_none() && !is_missing {
             if self.mode == Mode::Overlap {
                 return Projected::Ambiguous;
             }
@@ -542,7 +544,7 @@ impl<I: Items> Asker<'_, I> {
             goals.push(p.with(never));
             return Projected::Is(value, goals);
         }
-        let value = match item.value {
+        let value = match value {
             Some(value) => self.instantiate(value, &arguments),
             None => self.terms.make(Kind::Error, &[]),
         };

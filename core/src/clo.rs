@@ -2,7 +2,6 @@
 //! inference table with the enclosing fn. What it captures, and how, is read off the finished IR; only then is the
 //! closure value built. See docs/design/closures.md.
 use super::*;
-use crate::lex::Token;
 
 /// A closure of the fn being checked. Its types may still be inferred.
 pub struct PClo {
@@ -96,14 +95,6 @@ impl Fx<'_> {
     }
 
     // ------------------------------------------------------------ fn values
-
-    /// Has the crate that is read, which may be another one, this feature?
-    pub fn has_feat(&self, f: Feature) -> bool {
-        match crate::image::away() {
-            None => self.g.feat(f),
-            Some(m) => self.g.crates.iter().any(|c| c.root == m && c.feats.has(f)),
-        }
-    }
 
     // ------------------------------------------------------------ arguments
 

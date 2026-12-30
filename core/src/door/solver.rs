@@ -336,6 +336,10 @@ impl si::Items for G {
             }
         }))
     }
+    fn given_by_default_fn(&self, id: ids::AssocId) -> Option<Option<Scheme>> {
+        let it = ATyId::at(id.0);
+        (self.atys[it].name == s::IMPL).then(|| self.default_of_assoc(it))
+    }
     fn resting(&self, id: ids::CoroutineId) -> Option<&[Scheme]> {
         match numbers::row_of_coroutine(id) {
             Some(_) => si::Items::coroutine(self, id).map(|coroutine| &coroutine.hidden[..]),
@@ -411,10 +415,7 @@ impl si::Items for G {
                     if inherited.is_some() {
                         continue;
                     }
-                    // In the words of the trait, whose arguments it gets.
-                    let default = self.atys[it].hid.get();
-                    let default = default.map(|ty| same(self.numbered(self.term(ty), self.assoc_kinds(it))));
-                    default.or_else(|| self.default_of_unnamed(it))
+                    self.default_of_assoc(it).or_else(|| self.default_of_unnamed(it))
                 };
                 l.push((ids::AssocId(it.bits()), si::AssocValue { value, is_final, is_own }));
             }
@@ -530,5 +531,12 @@ impl si::Items for G {
             },
             _ => format!("{item:?}"),
         }
+    }
+}
+impl G {
+    /// In the words of the trait, whose arguments it gets.
+    fn default_of_assoc(&self, it: ATyId) -> Option<Scheme> {
+        let default = self.atys[it].hid.get();
+        default.map(|ty| same(self.numbered(self.term(ty), self.assoc_kinds(it))))
     }
 }

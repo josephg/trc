@@ -178,7 +178,7 @@ impl G {
                         continue;
                     }
                     let parts = self.held(tr, me, env).into_iter();
-                    let part = parts.into_iter().find(|part| !self.follows(tr.into(), *part, env, 0));
+                    let part = parts.into_iter().find(|part| !self.follows(tr.into(), *part, env));
                     let is_derived = tr <= CLONE && matches!(self.tys[me.base()], Tk::App(..));
                     steps.extend(part.map(|_| {
                         if is_derived {
@@ -222,10 +222,7 @@ impl G {
             if im.tr != tr.expect_trait() || im.part {
                 continue;
             }
-            let mut with = vec![Ty::NONE; im.np as usize];
-            if !self.matr(im.args, args, &mut with, im.rlx) {
-                continue;
-            }
+            let Some(with) = self.args_of_impl(i, args, false) else { continue };
             if self.not_recommended(im) {
                 return Some(None);
             }
@@ -237,7 +234,7 @@ impl G {
             if found.is_some() || im.neg || with.contains(&Ty::NONE) {
                 return Some(None);
             }
-            let fails = |b: &Bound| b.tr.is_trait() && !self.hasj(b.args) && !self.follows(b.tr, b.args, env, 0);
+            let fails = |b: &Bound| b.tr.is_trait() && !self.hasj(b.args) && !self.follows(b.tr, b.args, env);
             found = Some(
                 bounds
                     .iter()
@@ -299,7 +296,7 @@ impl G {
                 let fields = self.fields.slice(adt.f0, adt.nf as usize);
                 let needed = fields
                     .iter()
-                    .any(|field| !self.follows(tr.into(), self.subst(field.ty, &args), env, 0));
+                    .any(|field| !self.follows(tr.into(), self.subst(field.ty, &args), env));
                 if derives && needed {
                     args
                 } else {
@@ -368,7 +365,7 @@ pub fn borrowed_instead(g: &G, site: Written, why: &mut Innermost, env: &[Bound]
         } else {
             g.intern_tuple(&args)
         };
-        g.follows(asked.tr.into(), args, env, 0)
+        g.follows(asked.tr.into(), args, env)
     };
     let sign = if holds_as(REF) {
         "&"

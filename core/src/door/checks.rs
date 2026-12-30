@@ -16,6 +16,13 @@ impl G {
         let t = self.answers();
         Within { env: t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said))), kinds }
     }
+    /// With these bounds of today's rows, for whoever has no text.
+    pub fn within_bounds(&self, bounds: &[Bound]) -> Within {
+        let kinds: Box<[_]> = vec![ParamKind::Type; t::params() as usize].into();
+        let mut said = vec![];
+        self.clauses(bounds, &kinds, &mut said);
+        self.within(said, kinds)
+    }
     /// Nothing is known here.
     pub fn within_nothing(&self) -> Within {
         self.within(vec![], Box::default())

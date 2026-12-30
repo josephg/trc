@@ -1,6 +1,6 @@
 //! What associated types and opaque types (`impl Trait`) are, by impls, by bounds in scope, or by the compiler's own
 //! rules.
-use crate::{glob::*, lex::*};
+use crate::glob::*;
 
 impl G {
     /// Is that a type of a trait like `Pointee`, which does not wait for impls?
@@ -26,33 +26,6 @@ impl G {
         l.extend((0..x.np).map(|i| Ty::param(np + i)));
         ImplItem::of_ty(self.subst(default, &l))
     }
-    /// Where impl `im` gives the associated type `it` of its trait.
-    #[cold]
-    pub fn given_at(&self, im: &TImpl, it: ATyId) -> u32 {
-        let (x, t) = (&self.atys[it], &self.traits[im.tr]);
-        if x.name == s::IMPL {
-            let f = self
-                .fn_around(t, x)
-                .map_or(Def::NONE, |f| self.iitems[(im.items + f.behind(t.f0)) as usize].def());
-            return if f.is_some() { self.fns[FnId::of(f)].sig } else { im.tok };
-        }
-        let mut q = im.tok;
-        while self.tok(q).kind() != k::LC {
-            q += 1;
-        }
-        let end = q + self.tok(q).payload();
-        while q < end && (self.tok(q) != kw(s::TYPE) || self.tok(q + 1) != tok(k::IDENT, x.name)) {
-            q += 1;
-        }
-        if q == end {
-            return im.tok;
-        }
-        q += 2;
-        while q < end && self.tok(q) != k::EQ && self.tok(q) != k::SEMI {
-            q += 1;
-        }
-        q + 1
-    }
     /// What `try_proj` or `reveal` has found `p` to be, a `Tk::Proj`.
     #[inline]
     fn projected(&self, p: Ty) -> Option<Ty> {
@@ -71,111 +44,29 @@ impl G {
             return Some(self.known(r));
         }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        let (tr, whole) = (self.trait_of(it), args);
-        let args = self.own_split(it, args).0;
         if DEPTH.get() > self.deep() {
-            self.too_deep(tr, args);
+            self.too_deep(self.trait_of(it), self.own_split(it, args).0);
         }
-        if it == OUTPUT {
-            let (f, a) = self.pair(args);
-            if let Some((_, q, r)) = self.callable(f) {
-                if q != a {
-                    return None;
-                }
-                self.keep_projected(p, r);
-                return Some(self.known(r));
-            }
-        }
-        if let Some(gives) = self.called_async(tr, args) {
+        // An `async` closure has two bodies, and this says which future is meant: that of a call by reference, or by value.
+        let (tr, of) = (self.trait_of(it), self.own_split(it, args).0);
+        if let Some(gives) = self.called_async(tr, of) {
             let is_value = self.traits[tr].is(La::ASYNC_ONCE) && it != self.traits[tr].t0;
-            let r = if is_value {
+            let is = if is_value {
                 self.try_proj(self.traits[self.lang_trait(La::FUTURE)?].t0, gives)?
             } else {
                 gives
             };
-            self.keep_projected(p, r);
-            return Some(self.known(r));
-        }
-        if self.virt(tr, args) {
-            let r = self.dyn_bounds(self.trargs(tr, &args)[0]).iter().find_map(|b| {
-                if b.tr == Asks::item(it) {
-                    let (a, t) = self.pair(b.args);
-                    (a == args).then_some(t)
-                } else {
-                    None
-                }
-            })?;
-            self.keep_projected(p, r);
-            return Some(self.known(r));
-        }
-        if let Some(l) = self.innate(tr) {
-            let r = self.innate_type(l, args);
-            self.keep_projected(p, r);
-            return Some(self.known(r));
+            self.keep_projected(p, is);
+            return Some(self.known(is));
         }
         let level = Nest::on(&DEPTH);
-        if let Some((c, a)) = self.flows(tr, args) {
-            let x = &self.clos[c];
-            let r = self.subst(self.flow_ty(x.kind.peek(), x.ret.peek(), tr, it), self.tuple_of(a));
-            drop(level);
-            self.keep_projected(p, r);
-            return Some(self.known(r));
-        }
-        let s = self.select(tr, args, 0);
+        let is = self.given_type(p)?;
         drop(level);
-        let s = s?;
-        let (v, iargs) = self.slot(&s, self.iitem(it.def(), tr));
-        // An impl whose types are yet to be read: it stays as it is until then.
-        if v.is_none() && self.ready.peek() == 1 {
-            return Some(p);
+        // It is not noted if a part of it stays as it is.
+        if self.ready.peek() > 1 || !self.hasj(is) {
+            self.keep_projected(p, is);
         }
-        if v.is_none() {
-            self.no_type(it, &self.timpls[s.im])
-        }
-        let level = Nest::on(&DEPTH);
-        let Some(Tk::Tuple(a)) = self.itself(iargs) else {
-            unreachable!()
-        };
-        let l = self.list(a);
-        let r = if whole == args {
-            self.subst(v.ty(), l)
-        } else {
-            self.subst(v.ty(), &[l, self.tuple_of(self.own_split(it, whole).1)].concat())
-        };
-        drop(level);
-        // Nor is it noted if a part of it stays as it is.
-        if self.ready.peek() != 1 || !self.hasj(r) {
-            self.keep_projected(p, r);
-        }
-        Some(self.known(r))
-    }
-    /// `im` does not say what `it` is: it is missing, or was asked for too early.
-    #[cold]
-    pub fn no_type(&self, it: ATyId, im: &TImpl) -> ! {
-        let (x, t) = (&self.atys[it], &self.traits[im.tr]);
-        let hidden = x.name == crate::lex::s::IMPL;
-        let mut q = im.tok;
-        while !matches!(self.tok(q).kind(), k::LC | k::EOF) {
-            q += 1;
-        }
-        let says = (q..q + self.tok(q).payload())
-            .any(|i| self.tok(i) == kw(crate::lex::s::TYPE) && self.tok(i + 1) == tok(k::IDENT, x.name));
-        // The `impl` in the result of a fn: that is missing.
-        let gone = (0..t.nf)
-            .find(|k| hidden && self.iitems[(im.items + k) as usize].is_none() && !self.fns[t.f0.nth(*k)].has_body())
-            .map(|k| self.fns[t.f0.nth(k)].name);
-        let gone = if hidden {
-            gone
-        } else {
-            (im.par.is_none() && !says).then_some(x.name)
-        };
-        fail(
-            im.tok,
-            match gone {
-                Some(n) => format!("not all trait items implemented, missing: `{}`", self.name(n)),
-                None => "unsupported: a constant used in an associated type depends on that type".into(),
-            },
-        )
+        Some(self.known(is))
     }
     #[inline]
     /// The opaque type that the body of a trait's fn defines, for the associated type `it` that an `impl` in its result
@@ -451,408 +342,17 @@ impl G {
         }
         let list = |a: List| self.list(a).iter().any(|t| self.unread(*t));
         match self.kind(t) {
-            Tk::Closure(c, a) => self.clos[c].kind.peek() == CloKind::Unread || self.unread(a),
+            Tk::Closure(c, a) => {
+                let (kind, real) = (self.clos[c].kind.peek(), self.clos[c].real.peek());
+                // One of a block has at least the field with its state, once it is written.
+                kind == CloKind::Unread || kind.is_block() && real.is_empty() || self.unread(a)
+            }
             Tk::App(_, a) | Tk::Tuple(a) => list(a),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => {
                 self.unread(e)
             }
             _ => false,
         }
-    }
-    /// Binds the parameters that only bounds settle, see `settled`; false if a bound does not hold. `env`: bounds in
-    /// scope.
-    #[cold]
-    pub fn bind_rest(&self, l: &[Bound], b: &mut [Ty], rlx: u64, env: &[Bound], depth: u32) -> bool {
-        while b.contains(&Ty::NONE) {
-            let n = b.iter().filter(|x| **x == Ty::NONE).count();
-            for x in l {
-                if !x.tr.is_trait() {
-                    let (a, t) = self.pair(x.args);
-                    if !self.mentions(a, &|i| b[i as usize] == Ty::NONE) {
-                        let Some(r) =
-                            self.output_of(x.tr.expect_item(), self.led_in(self.subst(a, b), env, depth), env)
-                        else {
-                            return false;
-                        };
-                        let r = if self.hasj(r) && depth < 32 {
-                            self.led(r, env, depth)
-                        } else {
-                            r
-                        };
-                        if !self.matr(t, r, b, rlx) {
-                            return false;
-                        }
-                    }
-                }
-            }
-            if n == b.iter().filter(|x| **x == Ty::NONE).count() {
-                return false;
-            }
-        }
-        true
-    }
-    /// How `f`, a type with parameters, can be called with the arguments `l`, and what it returns. What a closure is
-    /// must be known by now.
-    #[cold]
-    pub fn called_with(&self, f: Ty, l: Ty) -> Option<(CallBy, Ty)> {
-        if f.is_local() || self.unread(f) {
-            return None;
-        }
-        self.callable(f).filter(|x| x.1 == l).map(|x| (x.0, x.2))
-    }
-    /// The associated type `it` of `a` if that is a closure or a future, which have no impl.
-    #[cold]
-    fn body_gives(&self, it: ATyId, a: Ty) -> Option<Ty> {
-        if it == OUTPUT {
-            let (f, l) = self.pair(a);
-            return self.called_with(f, l).map(|x| x.1);
-        }
-        if a.is_local() || !self.hasc(a) || self.unread(a) || self.flows(self.trait_of(it), a).is_none() {
-            return None;
-        }
-        self.try_proj(it, a)
-    }
-    /// The associated type `it` of `a`: what `env` tells or an impl. Of a type with parameters it may stay as it is.
-    pub fn output_of(&self, it: ATyId, a: Ty, env: &[Bound]) -> Option<Ty> {
-        let told = env
-            .iter()
-            .filter(|e| e.tr == Asks::item(it))
-            .map(|e| self.pair(e.args))
-            .find(|e| e.0 == a);
-        if let Some((_, t)) = told {
-            return Some(t);
-        }
-        if a.is_local() {
-            return None;
-        }
-        if self.hasp(a) {
-            if let Some(t) = self.body_gives(it, a) {
-                return Some(t);
-            }
-        }
-        if self.hasp(a) {
-            return Some(self.told(self.intern(Tk::Proj(it, a)), env));
-        }
-        self.try_proj(it, a)
-    }
-    /// The associated type `it` of `a` if that is an `impl Iterator<Item = u8>`, which says so.
-    #[cold]
-    fn opaque_says(&self, it: ATyId, a: Ty) -> Option<Ty> {
-        let me = self.trargs(self.trait_of(it), &a)[0];
-        let Tk::Proj(o, own) = self.kind(me) else {
-            return None;
-        };
-        if mods(me) != 0 || !self.opaque(o) {
-            return None;
-        }
-        let (x, own) = (&self.atys[o], self.tuple_of(own));
-        // The bounds are about the opaque type, not about what it is.
-        let old = show(false);
-        let r = self
-            .bounds
-            .slice(x.b0, x.nb as usize)
-            .iter()
-            .filter(|b| b.tr == Asks::item(it))
-            .map(|b| self.pair(self.subst(b.args, own)))
-            .find(|b| b.0 == a)
-            .map(|b| b.1);
-        show(old);
-        r
-    }
-    /// `t` with the associated types in it replaced of which `of` tells what they are.
-    pub fn with_items(&self, mut t: Ty, of: &dyn Fn(ATyId, Ty) -> Option<Ty>) -> Ty {
-        for _ in 0..8 {
-            let Some((from, to)) = self.item_in(t, of) else { break };
-            t = self.swap(t, from, to);
-        }
-        t
-    }
-    /// One of those, and what it is.
-    fn item_in(&self, t: Ty, of: &dyn Fn(ATyId, Ty) -> Option<Ty>) -> Option<(Ty, Ty)> {
-        let t = t.base();
-        if t.is_local() || !self.hasj(t) {
-            return None;
-        }
-        match self.tys[t] {
-            Tk::Proj(it, a) => of(it, a).filter(|x| *x != t).map(|x| (t, x)).or_else(|| self.item_in(a, of)),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnDef(_, e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => {
-                self.item_in(e, of)
-            }
-            Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().find_map(|x| self.item_in(*x, of)),
-            _ => None,
-        }
-    }
-    /// `t` with the associated types replaced that the bounds of others tell: with `trait Filter { type Future: Try<Ok
-    /// = Self::Extract>; .. }` `<T::Future as Try>::Ok` is `T::Extract`.
-    pub fn told_by_items(&self, t: Ty) -> Ty {
-        self.with_items(t, &|it, a| self.item_gives(it, a))
-    }
-    /// `t` with those replaced that `env` and the impls that fit tell, as in the bound `G: FnOnce(F::Output) -> U`.
-    #[cold]
-    pub fn led_in(&self, t: Ty, env: &[Bound], depth: u32) -> Ty {
-        if !self.hasj(t) {
-            return t;
-        }
-        if depth > 16 {
-            self.cut_short();
-            return t;
-        }
-        self.with_items(self.told(t, env), &|it, a| self.type_by_impl(it, a, env, depth + 1).map(|t| self.told(t, env)))
-    }
-    /// The associated type `it` of `a` if that is one of a trait whose bounds there say it.
-    fn item_gives(&self, it: ATyId, a: Ty) -> Option<Ty> {
-        if self.opaque(it) {
-            return None;
-        }
-        let me = self.trargs(self.trait_of(it), &a)[0];
-        let (0, Tk::Proj(of, whole)) = (mods(me), self.kind(me)) else {
-            return None;
-        };
-        if self.opaque(of) {
-            return None;
-        }
-        let x = &self.atys[of];
-        let (args, own) = self.own_split(of, whole);
-        let mut l = self.trargs(self.trait_of(of), &args).to_vec();
-        if own != t::UNIT {
-            l.extend(self.tuple_of(own));
-        }
-        self.bounds
-            .slice(x.b0, x.nb as usize)
-            .iter()
-            .filter(|b| b.tr == Asks::item(it))
-            .map(|b| self.pair(self.subst(b.args, &l)))
-            .find(|b| b.0 == a)
-            .map(|b| b.1)
-    }
-    /// The associated type `it` of `a`, which has parameters in it, if the only impl that fits gives it.
-    #[cold]
-    pub fn type_by_impl(&self, it: ATyId, a: Ty, env: &[Bound], depth: u32) -> Option<Ty> {
-        // An opaque type is no associated one.
-        if self.opaque(it) {
-            return None;
-        }
-        if a.is_local() {
-            return None;
-        }
-        let (a, own) = self.own_split(it, a);
-        if own == t::UNIT {
-            if let Some(t) = self.body_gives(it, a) {
-                return Some(t);
-            }
-        }
-        if own == t::UNIT {
-            if let Some(t) = self.opaque_says(it, a).or_else(|| self.item_gives(it, a)) {
-                return Some(t);
-            }
-        }
-        self.asked_once(Goal::Is(it, a, own), env, depth, || self.type_by_impl_of(it, a, own, env, depth))
-    }
-    /// The last part of `type_by_impl`: `it` of `a` with the arguments `own`, by the impls.
-    fn type_by_impl_of(&self, it: ATyId, a: Ty, own: Ty, env: &[Bound], depth: u32) -> Option<Ty> {
-        let tr = self.trait_of(it);
-        // `<M::Data as Yokeable>::Output`
-        let mut within = a;
-        for _ in 0..16 {
-            let Tk::Proj(i, x) = self.kind(within) else {
-                break;
-            };
-            if mods(within) != 0 {
-                break;
-            }
-            within = if !self.opaque(i) {
-                let Some(t) = self.type_by_impl(i, x, env, depth + 1) else {
-                    break;
-                };
-                t
-            } else if shown() {
-                self.reveal(i, x)
-            } else {
-                break;
-            };
-        }
-        if within != a && own == t::UNIT {
-            if let Some(t) = self.body_gives(it, within) {
-                return Some(t);
-            }
-        }
-        let a = within;
-        let mut chosen: Option<Chosen> = None;
-        for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
-            let mut l = self.impls_for(tr, h, || Some(self.second(tr, a)));
-            while let Some((c, im)) = l.next(self) {
-                let mut b = vec![Ty::NONE; im.np as usize];
-                if chosen.is_some_and(|x| x.im == c) || !self.matr(im.args, a, &mut b, im.rlx) {
-                    continue;
-                }
-                let l = self.bounds.slice(im.b0, im.nb as usize);
-                if im.par.is_some() {
-                    return None;
-                }
-                // Of impls only one holds for a type.
-                if !self.bind_rest(l, &mut b, im.rlx, env, depth)
-                    || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth))
-                {
-                    continue;
-                }
-                if chosen.is_some() {
-                    return None;
-                }
-                chosen = Some(Chosen { im: c, iargs: self.intern_tuple(&b), args: a });
-            }
-        }
-        let r = chosen?;
-        let k = self.iitem(it.def(), tr);
-        let (v, iargs) = self.slot(&r, k);
-        (v.is_some() && !self.is_default(&self.timpls[r.im], k)).then(|| {
-            self.subst(v.ty(), &[self.tuple_of(iargs), if own == t::UNIT { &[] } else { self.tuple_of(own) }].concat())
-        })
-    }
-    /// `t` with the associated types replaced that `env` tells: `S::Stack: List<Item = u8>`.
-    #[cold]
-    pub fn told(&self, mut t: Ty, env: &[Bound]) -> Ty {
-        for _ in 0..8 {
-            let old = t;
-            for b in env.iter().filter(|b| b.tr.as_item().is_some() && !b.args.is_local()) {
-                let l = self.tuple_of(b.args);
-                t = self.swap(t, self.intern(Tk::Proj(b.tr.expect_item(), l[0])), l[1]);
-            }
-            if t == old || !self.hasj(t) {
-                break;
-            }
-        }
-        t
-    }
-    /// Do the bounds of associated type `it` of `whole` in its trait, or what these are bounds on in turn, say `args:
-    /// tr`?
-    #[cold]
-    pub fn item_says(&self, it: ATyId, whole: Ty, tr: TraitId, args: Ty) -> bool {
-        let x = &self.atys[it];
-        // An `impl Trait` is in no trait: its arguments are the parameters of the fn, and its bounds are about itself,
-        // not about what it is.
-        let opaque = self.opaque(it);
-        let l = if opaque {
-            if whole == t::UNIT {
-                vec![]
-            } else {
-                self.tuple_of(whole).to_vec()
-            }
-        } else {
-            let (a, own) = self.own_split(it, whole);
-            let mut l = self.trargs(self.trait_of(it), &a).to_vec();
-            if own != t::UNIT {
-                l.extend(self.tuple_of(own));
-            }
-            l
-        };
-        let old = if opaque { show(false) } else { shown() };
-        let mut said = self
-            .bounds
-            .slice(x.b0, x.nb as usize)
-            .iter()
-            .filter(|b| b.tr.is_trait())
-            .map(|b| Bound { tr: b.tr, args: self.subst(b.args, &l) })
-            .collect();
-        self.supers(&mut said);
-        show(old);
-        said.contains(&Bound { tr: tr.into(), args })
-    }
-    /// What associated type `t`, which has parameters in it, is by `env` and the impls that fit.
-    #[cold]
-    fn led(&self, mut t: Ty, env: &[Bound], depth: u32) -> Ty {
-        for depth in depth..32 {
-            t = self.told(t, env);
-            let (0, Tk::Proj(it, a)) = (mods(t), self.kind(t)) else {
-                break;
-            };
-            let Some(y) = self.type_by_impl(it, a, env, depth + 1) else {
-                break;
-            };
-            t = y;
-            if depth == 31 {
-                self.cut_short();
-            }
-        }
-        t
-    }
-    /// Is associated type `x`, which has parameters in it, `t` by `env` and the impls that fit?
-    #[cold]
-    pub fn leads_to(&self, mut x: Ty, t: Ty, env: &[Bound], depth: u32) -> bool {
-        for depth in depth..32 {
-            let (0, Tk::Proj(it, a)) = (mods(x), self.kind(x)) else {
-                return false;
-            };
-            let Some(y) = self.type_by_impl(it, a, env, depth + 1) else {
-                return false;
-            };
-            x = if y == t { y } else { self.told(y, env) };
-            if x == t {
-                return true;
-            }
-        }
-        false
-    }
-    /// The associated type of such a trait for type `t` without parameters: of `Pointee` the metadata, of
-    /// `DiscriminantKind` the type of the discriminant.
-    #[cold]
-    pub fn innate_type(&self, la: La, t: Ty) -> Ty {
-        if la == La::DISCR {
-            return self
-                .adt(t)
-                .filter(|a| a.is_enum())
-                .map_or(t::U8, |a| a.int_type().unwrap_or(t::ISIZE));
-        }
-        if !self.no_size(t) {
-            return t::UNIT;
-        }
-        let t = self.end_of(t);
-        if !self.is_dyn(t) {
-            return t::USIZE;
-        }
-        let m = self.lang_adt(La::DYNMETA);
-        if m.row() == 0 {
-            fail(0, "unsupported: the metadata of a trait object: core has no `DynMetadata`");
-        }
-        self.intern_app(m, &[t])
-    }
-    /// The same for the associated type `t`, also by what is above the traits in `l`, or do they say which type it is?
-    #[cold]
-    pub fn proj_size(&self, t: Ty, l: &[Bound]) -> bool {
-        let Some(Tk::Proj(it, _)) = self.itself(t) else {
-            return false;
-        };
-        let mut l = l.to_vec();
-        self.supers(&mut l);
-        // `trait A: Deref<Target: Sized>`
-        for i in 0..l.len() {
-            let Bound { tr, args } = l[i];
-            if !tr.is_trait() {
-                continue;
-            }
-            let x = self.traits[tr.expect_trait()];
-            l.extend(
-                self.bounds
-                    .slice(x.b0.nth(x.ns), (x.na - x.ns) as usize)
-                    .iter()
-                    .map(|s| Bound { tr: s.tr, args: self.subst(s.args, self.trargs(tr.expect_trait(), &args)) }),
-            );
-        }
-        self.asks_size(t, &l)
-            || l.iter()
-                .any(|b| b.tr == Asks::item(it) && self.bound_without_size(t, b).is_none())
-    }
-    /// The type that bound `b` says the associated type `t` is, if that has no size: `str` for `T: Deref<Target =
-    /// str>`.
-    #[cold]
-    pub fn bound_without_size(&self, t: Ty, b: &Bound) -> Option<Ty> {
-        let Some(Tk::Proj(it, of)) = self.itself(t) else {
-            return None;
-        };
-        if b.tr != Asks::item(it) || b.args.is_local() {
-            return None;
-        }
-        let args = self.tuple_of(b.args);
-        (args[0] == of && self.no_size(args[1])).then_some(args[1])
     }
     /// The trait that a coroutine of such a kind has of itself.
     pub fn flow_tr(kind: CloKind) -> La {
@@ -888,19 +388,6 @@ impl G {
         (of == l && (arg == Ty::NONE || self.subst(self.pair(x.params.peek()).1, self.tuple_of(a)) == arg)
             || of == La::ITERATOR && l == La::FUSED)
             .then_some((c, a))
-    }
-    /// The associated type `it` of trait `tr` for one of `kind` with `Clo::ret`.
-    pub fn flow_ty(&self, kind: CloKind, ret: Ty, tr: TraitId, it: ATyId) -> Ty {
-        if !kind.is_coroutine() {
-            ret
-        } else {
-            let (y, r) = self.pair(ret);
-            if it == self.traits[tr].t0 {
-                y
-            } else {
-                r
-            }
-        }
     }
     /// Is it an associated type that may have no size?
     #[inline]

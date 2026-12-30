@@ -38,13 +38,6 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    /// Enters the scope of a const, with the cursor after its name.
-    /// Forgets the code that blocks in a constant's type left: local 0 is to be its value.
-    pub fn no_code(&mut self) {
-        if !self.b.locals.is_empty() || !self.b.insts.is_empty() {
-            self.b.clear();
-        }
-    }
     /// The library is made without checks for overflow, as that which comes with rustc, whatever the program is made
     /// with. Those of its fns and closures that have `#[rustc_inherit_overflow_checks]`, such as `pow` and `+` as a
     /// method, do as the program does. Is it missing before the item whose name is before `q`?

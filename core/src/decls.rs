@@ -460,9 +460,11 @@ pub fn signatures(g: &G, lib: bool) {
     }
     g.sigs.put(true);
     if traits {
+        let mut has_unnamed = false;
         for i in g.own_timpls().take_while(|i| *i < first_derived) {
-            fx::opaque::given_by_fns(g, i);
+            has_unnamed |= fx::opaque::given_by_fns(g, i);
         }
+        g.has_unnamed.put(has_unnamed);
     }
     if g.aliased.load(Relaxed) || !g.definers.lock().unwrap().is_empty() {
         fx::opaque::link(g);
@@ -739,7 +741,7 @@ fn check_impls(g: &G) {
 }
 
 /// Drop, `Copy`, unions and coercions. Whether types meet the bounds of what they are made of is not asked yet.
-fn check_types(g: &G, traits: bool) {
+fn check_types(g: &G, _traits: bool) {
     if g.packed.load(Relaxed) {
         for a in own_adts(g).iter().filter(|a| a.repr & attr::PACKED != 0 && a.tail != t::UNIT) {
             packed_tail(g, a);
@@ -747,14 +749,6 @@ fn check_types(g: &G, traits: bool) {
     }
     if g.mayd.peek() {
         drop_bounds(g);
-    }
-    if traits && !inside() {
-        for i in g.own_timpls() {
-            let im = &g.timpls[i];
-            if im.nb != 0 {
-                placed(im.tok, || g.no_cycle(im));
-            }
-        }
     }
     // Those of std are right.
     if g.lang[La::COERCE as usize].peek() != 0 && !g.old.making {
