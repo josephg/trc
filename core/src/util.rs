@@ -321,46 +321,7 @@ impl<T, K: Key> Index<K> for VArr<T, K> {
         unsafe { &*self.ptr.add(i) }
     }
 }
-/// Finds entries of a list by a key, the last one first, where the list grows and shrinks only at its end: each entry
-/// knows the one before it in the same bucket. The list itself is the caller's.
-#[derive(Default)]
-pub struct Buckets {
-    /// Of each bucket the last entry + 1.
-    last: Vec<u32>,
-    /// Of each entry its key, mixed, and the entry + 1 before it in its bucket.
-    before: Vec<(u32, u32)>,
-}
-impl Buckets {
-    /// The number of buckets is a power of two, at least 256.
-    #[inline]
-    fn bucket(&self, mixed: u32) -> usize {
-        (mixed >> (32 - self.last.len().trailing_zeros())) as usize
-    }
-    pub fn truncate(&mut self, n: usize) {
-        while self.before.len() > n {
-            let (mixed, before) = self.before.pop().unwrap();
-            let of = self.bucket(mixed);
-            self.last[of] = before;
-        }
-    }
-}
 
-/// For `N` lists of notes about instructions, from which those about instruction `n` and later are taken out time and
-/// again: how much of each list need not be looked at, as it was before that only about earlier ones.
-pub struct Settled<const N: usize> {
-    /// The first so many notes of each list are about instructions below the first number.
-    marks: Vec<(u32, [u32; N])>,
-}
-impl<const N: usize> Default for Settled<N> {
-    fn default() -> Self {
-        Settled { marks: vec![] }
-    }
-}
-impl<const N: usize> Settled<N> {
-    pub fn clear(&mut self) {
-        self.marks.clear();
-    }
-}
 
 /// Something that is told once, by whoever finds it out. Until then it is what it was made with.
 #[derive(Default)]

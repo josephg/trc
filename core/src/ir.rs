@@ -469,13 +469,8 @@ pub struct Far {
     /// How they all end, and the locals with what they give.
     pub end: Option<Inst>,
     pub gives: Option<u32>,
-    /// Each drop: entry of `Sch`, the number of the one after it or `NONE`, the instruction before which it was asked
-    /// for.
-    pub drops: Vec<(crate::fx::drops::Sch, u32, u32)>,
     /// Instructions that jump to a drop.
     pub jumps: Vec<(u32, u32)>,
-    /// What was due last, the lowest first, with the number of its drop.
-    pub last: Vec<(crate::fx::drops::Sch, u32)>,
 }
 /// A way out of a body or a loop: its drops are the instructions from `start` to `end`, where it jumps or returns.
 #[derive(Clone, Copy)]

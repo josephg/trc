@@ -321,7 +321,7 @@ impl<'g> Rows<'g> {
         let g = self.g;
         let (header, ty, said) = read_or_fail(self.reader.of_alias(a));
         let (kinds, at) = (&header.kinds, g.aliases[a].tok);
-        let w = &g.answers().terms;
+        let _w = &g.answers().terms;
         self.enter_said(&said, &header.clauses, kinds, at);
         self.ty(ty, kinds, at)
     }

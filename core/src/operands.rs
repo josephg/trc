@@ -4,13 +4,6 @@ use crate::marks::Extent;
 
 
 
-/// The right operand of an operator that is of another type than the left one: where it begins, and the type that it
-/// should have.
-#[derive(Clone, Copy)]
-pub struct Misfit {
-    pub at: u32,
-    pub wanted: Ty,
-}
 
 
 

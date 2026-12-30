@@ -29,7 +29,7 @@ impl<'g> Fx<'g> {
             call_e: self.room.b.ncalls,
             last_mod: 0,
             loopid: 0,
-            depth: self.room.loopstack.len() as u8,
+            depth: 0,
             flags,
             starts: Starts::UNASKED,
             gap: [0],

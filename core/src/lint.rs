@@ -2,7 +2,6 @@
 //! that asks for none: whether one does is noted where attributes are read anyway, see `attr::lints`, and on the
 //! command line. Only then are the tokens of the program read once more for the levels and for what can be seen in the
 //! text, and `Fx` notes facts about bodies, see `Facts`.
-use crate::ir::Op;
 use crate::lex::Token;
 use crate::{
     glob::*,
@@ -436,11 +435,7 @@ pub struct Facts {
     /// A union is made by a field of this name, and has others.
     pub filled: Vec<(u32, u32)>,
     pub at: Vec<u32>,
-    pub arms: Vec<crate::fx::exh::Arm>,
-    pub matches: Vec<crate::fx::exh::Arms>,
     idle: Vec<u32>,
-    /// What is only allowed in `unsafe`, with the types that decide what it does.
-    pub risks: Vec<crate::fx::fallen::Risk>,
 }
 const READ: u8 = 1;
 impl Facts {
@@ -473,10 +468,6 @@ impl crate::fx::Fx<'_> {
         } else {
             None
         };
-        // All variables then go through `slow_var`.
-        if self.lnt.is_some() {
-            self.fast = 0;
-        }
     }
 }
 /// What was noted while a body was read. It names tokens that macros have made, and these are there only for as long as
@@ -1417,37 +1408,6 @@ fn asked(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
                 }),
         );
     }
-}
-/// In place of an operation: see `deref_null`.
-/// What `Fx::sures` has noted, to be told if it is wrong once the types are known.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Doubt {
-    /// This operation of two constants.
-    Op(Op),
-    /// The null pointer is followed.
-    Null,
-    /// What rustc denies, see denied.rs.
-    Undropped,
-    NoEnum,
-    Counted,
-    Zero,
-    Lock,
-    ToMut,
-    ToNull,
-    /// A comparison with a number, for those who ask, see `limits`.
-    Useless,
-    /// What rustc only warns of, see advice.rs. An argument is dropped or forgotten.
-    Given,
-    /// A `for` loop iterates over it.
-    Iterated,
-    /// A closure for `map` gives nothing.
-    Mapped,
-    /// A method was called for a value that nothing holds, which gives a pointer into it.
-    Pointed,
-    /// `x as T`.
-    Cast,
-    /// `clone` or `deref` was called for a reference to a reference.
-    Doubled,
 }
 /// The names of the traits in `impl A + ?Sized + 'a` at `q`, but not `Sized`, which is always one.
 fn bound_names(g: &G, mut q: u32) -> std::collections::BTreeSet<u32> {

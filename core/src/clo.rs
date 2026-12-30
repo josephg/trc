@@ -3,7 +3,6 @@
 //! closure value built. See docs/design/closures.md.
 use super::*;
 use crate::lex::Token;
-use crate::util::Settled;
 
 /// A closure of the fn being checked. Its types may still be inferred.
 pub struct PClo {
@@ -20,71 +19,6 @@ pub struct PClo {
     pub why: [(u32, u8); 2], // why it is not `Fn`, and not `FnMut`: the first use, and how
     pub once: bool,          // it was made where only `FnOnce` is asked for: so it is no more, whatever its body does
 }
-/// Notes taken while the body of a closure is compiled.
-#[derive(Default)]
-pub struct Notes {
-    /// Accesses to variables of enclosing bodies: (instruction with the variable's address, variable).
-    roots: Vec<(u32, u32)>,
-    /// Uses that the IR does not show: (address, offset, use, type of the place).
-    uses: Vec<(Ref, u32, u8, Ty)>,
-    /// References whose use as a value is among those.
-    taken: Vec<u32>,
-    /// Reads that move nothing, whatever the type.
-    peeks: Vec<u32>,
-    /// The last of the instructions that `Fx::round` has made for the address of a field that is an object.
-    ends: Vec<u32>,
-    /// With drops, whose order this decides: all accesses to variables, as in `roots`, also those that were not kept.
-    order: Vec<(u32, u32)>,
-    /// Loads of the pointer of a box, whose type this is.
-    boxes: Vec<(u32, Ty)>,
-    /// Loads of a `&mut` of this type that is lent as a `&` or `*const`.
-    lent: Vec<(u32, Ty)>,
-    /// The same as `boxes` where the pointer is copied, as it is one that may be fat by instance: from where.
-    copied: Vec<(Ref, u32, Ty)>,
-    /// Where the accesses in `roots` are written, and `PClo::why`.
-    at: Vec<u32>,
-    why: [(u32, u8); 2],
-    /// What the rules since 2021 would change: see migrate.rs.
-    changes: u8,
-    /// For `trim`, of the lists in the order there.
-    settled: Settled<8>,
-}
-/// `size` bytes at `off` from node `node`.
-#[derive(Clone, Copy, PartialEq)]
-struct Place {
-    node: u32,
-    off: u32,
-    size: u64,
-    ty: Ty,
-}
-/// A captured place: its value, or a reference to it. `reborrow`: the value is a reference, of which only the target is
-/// borrowed. `bx`: it is the pointer in a box of that type.
-#[derive(Clone, Copy)]
-struct Item {
-    var: u32,
-    at: Place,
-    val: bool,
-    mode: u8,
-    reborrow: bool,
-    bx: Ty,
-}
-struct Use {
-    acc: u32,
-    it: Item,
-}
-type Addr = (u32, u32, u32);
-/// Buffers of `captures`, kept from closure to closure.
-#[derive(Default)]
-pub struct Scratch {
-    im: Vec<Addr>,
-    lm: Vec<Addr>,
-    nset: Vec<u8>,
-    peek: Vec<bool>,
-    taken: Vec<bool>,
-    uses: Vec<Use>,
-    of: Vec<u32>,
-}
-
 impl Fx<'_> {
     /// Publishes the closures of the fn, now that all types are known.
     #[inline(never)]

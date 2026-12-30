@@ -503,7 +503,7 @@ impl<'g> Fx<'g> {
         }
         form::taken(g, &mut self.b, &mut done.bodies[0]);
         // Its drops are decided.
-        (self.dr, self.dead) = (false, true);
+        self.dead = true;
         if self.names_opaque_types() {
             // What it is, is known when the fn that defines it is read: until then this body is like a generic one.
             (self.opqs, self.gener) = (true, true);
@@ -542,7 +542,7 @@ impl<'g> Fx<'g> {
         }
         self.core = Some(core);
         self.ret = self.b.ret;
-        (self.dr, self.dead) = (false, true);
+        self.dead = true;
         self.finish()
     }
     /// `ty` with what its associated types are, but for those of opaque types: see `G::told_in_time`.
