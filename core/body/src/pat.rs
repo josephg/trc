@@ -865,6 +865,12 @@ impl<W: Door> Check<'_, '_, W> {
                 if is_read && !self.in_unsafe {
                     self.error_at(Wrong::NeedsUnsafe, self.s.pats[sub].tok)
                 }
+                if is_read {
+                    self.s.lints.needs_unsafe()
+                }
+            }
+            if rest {
+                self.error_at(Wrong::RestOfUnion, tok)
             }
         }
         if named {

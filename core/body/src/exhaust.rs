@@ -140,6 +140,44 @@ struct Column {
 }
 
 impl<W: Door> Check<'_, '_, W> {
+    /// A constant in a pattern is compared part by part: its types must have the `==` that is derived. rustc:
+    /// `const_to_pat`.
+    pub fn check_constants(&mut self) {
+        for n in self.s.pats.all() {
+            let PatNode { pat: Pat::Const(id, args), ty, tok, .. } = self.s.pats[n] else { continue };
+            let ty = self.sol.ty.resolve(ty);
+            let is_simple = !matches!(self.sol.ty.kind(ty), TyKind::Adt(..) | TyKind::Tuple(_) | TyKind::Array(..))
+                && !matches!(self.sol.ty.kind(ty), TyKind::Slice(_) | TyKind::Ref { .. } | TyKind::FnPtr(_));
+            if is_simple {
+                continue;
+            }
+            if let Some(value) = self.value_of(id, args)
+                && let Some(wrong) = self.not_structural(ty, &value)
+            {
+                self.error_at(wrong, tok)
+            }
+        }
+        self.sol.s.fresh.clear()
+    }
+    fn not_structural(&mut self, ty: Ty, value: &Value) -> Option<Wrong> {
+        let ty = self.sol.ty.shallow(ty);
+        match (self.sol.ty.kind(ty), value) {
+            (TyKind::FnPtr(_), _) => Some(Wrong::PointerInPattern),
+            (TyKind::Adt(adt, _), _) if !self.sol.door.is_structural(adt) => Some(Wrong::NotStructural),
+            (TyKind::Adt(..) | TyKind::Tuple(_) | TyKind::Ref { .. }, Value::One(parts)) => {
+                let types = self.fields(ty, 0);
+                types.into_iter().zip(parts).find_map(|(ty, part)| self.not_structural(ty, part))
+            }
+            (TyKind::Adt(..), Value::Variant(n, parts)) => {
+                let types = self.fields(ty, *n);
+                types.into_iter().zip(parts).find_map(|(ty, part)| self.not_structural(ty, part))
+            }
+            (TyKind::Array(of, _) | TyKind::Slice(of), Value::Elements(parts)) => {
+                parts.first().and_then(|part| self.not_structural(of, part))
+            }
+            _ => None,
+        }
+    }
     /// Ranges in patterns begin below their end.
     pub fn check_ranges(&mut self) {
         for n in self.s.pats.all() {

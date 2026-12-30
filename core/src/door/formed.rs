@@ -43,6 +43,54 @@ impl Judge<'_> {
         let is_header = |q: &u32| !matches!(tok(*q).kind(), k::LC | k::SEMI | k::EOF);
         (at..).take_while(is_header).any(|q| tok(q) == kw(s::FOR) && tok(q + 1) == k::LT)
     }
+    /// `?Sized` is said of the item's own parameters, which are those from `outer` on.
+    fn relaxed_formed(&mut self, header: &declared::Header, outer: usize, at: u32) {
+        let w = &self.g.answers().terms;
+        let is_own = |ty: &Term| matches!(w.kind(*ty), Kind::Param(n) if n as usize >= outer);
+        if self.g.feature("more_maybe_bounds") || header.relaxed.iter().all(is_own) {
+            return;
+        }
+        self.tell(CompileError::new(at, "this relaxed bound is not permitted here"));
+    }
+    /// The parameters of a fn without a body are names and no patterns.
+    fn params_named(&mut self, fun: &Func) {
+        let g = self.g;
+        if fun.has_body() {
+            return;
+        }
+        for pattern in g.param_patterns(fun.sig).unwrap_or_default() {
+            let is_mut = g.tok(pattern.start) == kw(s::MUT);
+            let is_name = pattern.len() == 1 + usize::from(is_mut);
+            if is_name && is_mut {
+                let msg = "patterns aren't allowed in functions without bodies";
+                crate::fx::denied::found(g, pattern.start, crate::lint::l::patterns_in_fns_without_body, msg);
+            } else if !is_name && g.tok(pattern.end - 1) != kw(s::SELF) {
+                let msg = "patterns aren't allowed in functions without bodies";
+                self.tell(CompileError::new(pattern.start, msg).with_code(642));
+            }
+        }
+    }
+    /// `extern "rust-call" fn f(self, all: (A, B))`
+    fn takes_tuple(&mut self, fun: &Func, pointer: Term) {
+        let g = self.g;
+        let w = &g.answers().terms;
+        let Kind::FnPointer(header, _) = w.kind(pointer) else { return };
+        if header.abi != w.text("rust-call") {
+            return;
+        }
+        let mut parts = self.parts_of_pointer(pointer);
+        parts.pop();
+        let msg = "functions with the \"rust-call\" ABI must take a single non-self tuple argument";
+        let (Some(last), true) = (parts.last(), parts.len() == 1 + usize::from(fun.has_self)) else {
+            return self.tell(CompileError::new(fun.sig - 1, msg));
+        };
+        if let Some(tuple) = g.lang_trait(La::TUPLE) {
+            let goal = w.make(Kind::Trait(ids::TraitId(tuple.bits())), &[*last]);
+            if self.fails(goal).is_some() {
+                self.tell(CompileError::new(fun.sig - 1, msg).with_code(277));
+            }
+        }
+    }
     /// The type at `at` must have a size.
     fn demand_sized(&mut self, ty: Term, at: u32) {
         let goal = self.g.is_sized(ty);
@@ -57,6 +105,7 @@ impl Judge<'_> {
             g.sized_params(&header.kinds, g.relaxed_type(a), &mut said);
             judge.assume(&header.kinds, said);
             judge.clauses_formed(&header.clauses, x.tok);
+            judge.relaxed_formed(header, 0, x.tok);
             let last = fields.len().wrapping_sub(1);
             for (i, (ty, row)) in fields.iter().zip(g.fields.slice(x.f0, x.nf as usize)).enumerate() {
                 let ty = g.as_written(*ty).erased;
@@ -91,6 +140,14 @@ impl Judge<'_> {
             let own: Vec<Term> =
                 read.header.clauses.iter().filter(|clause| !around.contains(clause)).copied().collect();
             judge.clauses_formed(&own, fun.sig - 1);
+            let outer = match (fun.of_trait(), fun.imp.get()) {
+                (Some(tr), _) => g.header_of_trait(tr).kinds.len(),
+                (None, Some(id)) => g.header_of_impl(id).kinds.len(),
+                (None, None) => 0,
+            };
+            judge.relaxed_formed(&read.header, outer, fun.sig - 1);
+            judge.params_named(fun);
+            judge.takes_tuple(fun, read.pointer);
             for (i, ty) in judge.parts_of_pointer(read.pointer).into_iter().enumerate() {
                 // An `impl Trait` in a trait is looked at where an impl gives it.
                 if judge.has_unnamed(ty) {
@@ -135,6 +192,7 @@ impl Judge<'_> {
             said.push(g.as_written(header.of.expect("a trait has one").1));
             judge.assume(&header.kinds, said);
             judge.clauses_formed(&header.clauses, x.tok);
+            judge.relaxed_formed(header, 1, x.tok);
         });
         for it in x.t0.run(x.nt).filter(|it| g.atys[*it].name != s::IMPL) {
             self.look(g.atys[it].tok, |judge| judge.item_formed(tr, it));

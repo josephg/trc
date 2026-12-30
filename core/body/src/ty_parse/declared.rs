@@ -16,6 +16,8 @@ pub struct Demands {
     /// Those of `clauses` that a bound says of an associated type of its trait: `T: Trait<Name: Bound>`. Said of the
     /// `Self` of a trait, they hold wherever that trait does.
     pub implied: Vec<Ty>,
+    /// The type of which `use<..>` said last what it captures.
+    captures: Option<Ty>,
 }
 
 /// Reads one declaration after the other.
@@ -480,9 +482,31 @@ impl<W: Door> TyParser<'_, '_, W> {
         self.modifiers();
         if self.peek() == Kind::Use {
             // What an opaque type captures is no demand.
+            if let Subject::Known(ty) = due.subject
+                && demands.captures.replace(ty) == Some(ty)
+            {
+                return Err(Wrong::CapturesTwice.into());
+            }
+            self.at += 1;
+            let mut names = Vec::new();
+            if self.eat(Kind::Lt) {
+                while !self.at_close_angle() && self.peek() != Kind::End {
+                    if matches!(self.peek(), Kind::Ident | Kind::Lifetime) {
+                        let name = self.tape.toks[self.at].sym;
+                        if names.contains(&name) {
+                            return Err(Wrong::CapturedNameTwice.into());
+                        }
+                        names.push(name)
+                    }
+                    self.at += 1
+                }
+            }
             return Ok(());
         }
         let is_negative = self.eat(Kind::Not);
+        if is_negative && !self.sol.door.has_named_feature(self.scope, "negative_bounds") {
+            return Err(Wrong::NegativeBound.into());
+        }
         let of_lifetime = self.peek() == Kind::Lifetime;
         let mut names = due.names.clone();
         if !of_lifetime {

@@ -70,6 +70,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.error_at(wrong, at)
         }
         self.check_ranges();
+        self.check_constants();
         if self.s.errors.is_empty() {
             let mut exhaust = std::mem::take(&mut self.s.exhaust);
             for Exhaust { pats, arms, ty, is_there, tok, wrong } in exhaust.drain(..) {

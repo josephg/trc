@@ -93,7 +93,8 @@ macro_rules! wrongs {
             pub fn code(self) -> Option<u16> {
                 match self {
                     Wrong::Syntax | Wrong::BindingMode => None,
-                    $(Wrong::$name => Some($code),)*
+                    // 0: rustc has none.
+                    $(Wrong::$name => Some($code).filter(|code| *code != 0),)*
                 }
             }
             /// In plain words, without the names and types that it is about.
@@ -197,6 +198,13 @@ wrongs! {
     MethodOfOpenNumber 689 "cannot call a method on an ambiguous numeric type",
     /// A constant names a variable of the body around it.
     VariableInConstant 435 "attempt to use a non-constant value in a constant",
+    NotStructural 0 "constant of non-structural type in a pattern",
+    PointerInPattern 0 "function pointers and raw pointers not derived from integers in patterns behave unpredictably and should not be relied upon",
+    RestOfUnion 0 "`..` cannot be used in union patterns",
+    NegativeBound 0 "negative bounds are not supported",
+    ArgsBehindConstraint 0 "generic arguments must come before the first constraint",
+    CapturesTwice 0 "duplicate `use<...>` precise capturing syntax",
+    CapturedNameTwice 0 "cannot capture parameter twice",
     BreakInCondition 590 "`break` or `continue` with no label in the condition of a `while` loop",
     TemporaryRaw 745 "cannot take address of a temporary",
     RangeWithoutEnd 30 "lower bound for range pattern must be less than or equal to upper bound",

@@ -648,11 +648,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let mut names = Vec::new();
         if self.eat(Kind::For) {
             self.expect(Kind::Lt)?;
-            while matches!(self.peek(), Kind::Lifetime | Kind::Comma) {
-                if self.peek() == Kind::Lifetime {
-                    names.push(self.tape.toks[self.at].sym)
-                }
+            while self.peek() == Kind::Lifetime {
+                names.push(self.tape.toks[self.at].sym);
                 self.at += 1;
+                if !self.eat(Kind::Comma) {
+                    break;
+                }
             }
             self.close_angle()?;
         }
@@ -1148,6 +1149,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                         args.push(life)
                     }
                 } else {
+                    if !named.is_empty() || !bounded.is_empty() {
+                        return Err(Wrong::ArgsBehindConstraint.into());
+                    }
                     while generics.kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
                         args.push(self.lifetime_left_out())
                     }

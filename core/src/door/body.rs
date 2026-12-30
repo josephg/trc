@@ -1082,6 +1082,20 @@ impl Door for G {
     fn may_call_drop(&self, body: bi::BodyId) -> bool {
         self.in_lib(self.scope(Door::body(self, body).scope).module)
     }
+    fn is_structural(&self, id: ids::AdtId) -> bool {
+        let a = AdtId::at(id.0);
+        // What this compiler derives has no impl of the mark.
+        let bit = crate::builtin::DERIVES.iter().position(|(_, lang)| *lang == La::EQ);
+        if bit.is_some_and(|bit| self.adts[a].der >> bit & 1 != 0) {
+            return true;
+        }
+        let mark = self.lang_trait(La::STRUCTEQ);
+        mark.is_none_or(|tr| {
+            let args = (0..self.adts[a].np).map(Ty::param).collect::<Vec<_>>();
+            let ty = if args.is_empty() { self.adts[a].ty } else { self.intern_app(a, &args) };
+            !self.is_refused(&self.within_type(a), tr, ty)
+        })
+    }
     fn lacks_features_of(&self, body: bi::BodyId, id: ids::FnId) -> bool {
         let FnRow::Fn(callee) = self.fn_row(id) else { return false };
         let caller = match body_row(body) {

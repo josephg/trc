@@ -56,7 +56,7 @@ pub struct OfItem {
 }
 
 impl Header {
-    fn add(&mut self, Demands { clauses, relaxed, implied }: Demands) {
+    fn add(&mut self, Demands { clauses, relaxed, implied, .. }: Demands) {
         self.clauses.extend(clauses);
         self.relaxed.extend(relaxed);
         self.implied.extend(implied);
