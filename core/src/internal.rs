@@ -22,7 +22,6 @@ pub fn forget() {
     for list in [&CRASHES, &UNDECIDED] {
         list.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
-    crate::crash::forget();
 }
 /// From now on a crash takes the place of no error.
 pub fn errors_are_known() {
@@ -105,22 +104,7 @@ pub fn try_out(place: &str) {
     if std::env::var("DERUST_STRICT").is_ok_and(|asked| asked.strip_prefix("crash:") == Some(place)) {
         let _ = crate::fail::guard(|| panic!("as asked for, in {place}"));
     }
-    if place == "lenient" && std::env::var("DERUST_STRICT").is_ok_and(|asked| asked == "crash:uncaught") {
-        panic!("as asked for, caught by nobody");
-    }
-    if place == "lenient" && std::env::var("DERUST_STRICT").is_ok_and(|asked| asked == "crash:stack") {
-        fill_stack(&[0; 64]);
-    }
 }
-#[inline(never)]
-fn fill_stack(below: &[u64; 64]) -> u64 {
-    let own = std::hint::black_box(*below);
-    if own[0] != 0 {
-        return 0;
-    }
-    fill_stack(&own) + own[1]
-}
-
 /// The compiler could not find something out, and errors that are known go before that. It is told behind them. What
 /// `guard` has made of a crash is known already, with its place.
 #[cold]

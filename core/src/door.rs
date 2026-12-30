@@ -103,8 +103,15 @@ pub struct Answers {
     hidden: Table<Scheme>,
     /// What bodies have asked that hangs on such types.
     later: Mutex<Vec<AskLater>>,
-    /// The number of the next closure; 0 is none. Nothing that is written hangs on which one gets which.
+    /// The number of the next closure or coroutine; 0 is none. Nothing that is written hangs on which one gets which.
     closures: AtomicU32,
+    /// Those of bodies that are read here, and what they keep while they rest, told when their body has been read.
+    coroutines: Table<si::Coroutine>,
+    /// Those of other crates, by row.
+    foreign_coroutines: Table<si::Coroutine>,
+    resting: Table<Vec<Scheme>>,
+    /// Those that keep others, with the place in the text where each begins.
+    nested: Mutex<Vec<(ids::CoroutineId, u32)>>,
 }
 
 const PRIMITIVES: [(Ty, Primitive); 20] = [
@@ -154,6 +161,7 @@ impl Answers {
             sized: g.lang_trait(La::TSIZED).map(trait_id),
             copy: Some(trait_id(COPY)),
             future: g.lang_trait(La::FUTURE).map(trait_id),
+            future_output: g.lang_trait(La::FUTURE).map(|tr| ids::AssocId(g.traits[tr].t0.bits())),
             dyn_metadata: Some(g.lang[La::DYNMETA as usize].peek()).filter(|n| *n != 0).map(ids::AdtId),
         };
         let special = g
@@ -210,6 +218,10 @@ impl Answers {
             hidden: Table::new(),
             later: Mutex::default(),
             closures: AtomicU32::new(1),
+            nested: Mutex::default(),
+            resting: Table::new(),
+            coroutines: Table::new(),
+            foreign_coroutines: Table::new(),
         })
     }
 }

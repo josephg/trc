@@ -9,11 +9,11 @@ use derust_body::problem::Missing;
 use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
-    CallBy as By, Callee, Check, Class, Constants, Convention, Field, ForeignAbi, Form, FormatArg, Intrinsic, Known,
-    Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags, Tail, Target, Tells, Unary,
-    Variant, Wanted,
+    CallBy as By, Callee, Check, Class, Constants, Convention, Ends, Field, ForeignAbi, Form, FormatArg, Glue,
+    Intrinsic, Known, LastField, Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags,
+    Tail, Target, Tells, Unary, Unsized, Variant, Wanted,
 };
-use derust_traits::items::ParamKind;
+use derust_traits::items::{CoroutineKind, ParamKind};
 use derust_traits::{ids, term::Term};
 use std::collections::HashMap;
 
@@ -435,7 +435,7 @@ impl<'g> Fx<'g> {
         let wanted = Wanted {
             code,
             params,
-            ret,
+            ret: Some(ret),
             convention: if self.b.win {
                 Convention::Windows
             } else if self.b.cabi {
@@ -465,6 +465,11 @@ impl<'g> Fx<'g> {
         let done = lowerer
             .lower(&mut asked, wanted)
             .map_err(|why| (why, std::mem::take(&mut asked.detail)))?;
+        if code.fns.iter().any(|f| f.coroutine.is_some()) {
+            asked
+                .add_kept(code, done.resting)
+                .map_err(|why| (why, std::mem::take(&mut asked.detail)))?
+        }
         let (g, flags) = (asked.fx.g, std::mem::take(&mut asked.flags));
         // Of its closures, too, if something in it hangs on flags of the program.
         let asks = self.b.lib & (crate::pre::DEPENDS | crate::pre::ASKS);
@@ -486,6 +491,40 @@ impl<'g> Fx<'g> {
             (self.opqs, self.gener) = (true, true);
         }
         Ok(())
+    }
+    /// The body of `FSIZE`, `FALIGN` or `FDROPM`, which tell the size or alignment of a value of type `ty`, or drop
+    /// it, by what comes with a pointer to it.
+    pub fn by_tail(&mut self, f: FnId, ty: Ty) {
+        let g = self.g;
+        let what = match f {
+            FSIZE => Glue::Size,
+            FALIGN => Glue::Align,
+            _ => Glue::Drop,
+        };
+        self.reset();
+        (self.inbody, self.gener) = (true, false);
+        self.p = 0;
+        self.drops_on();
+        let mut core = self.core();
+        let unwinds = self.unw;
+        let mut asked = Asked {
+            np: 0,
+            fx: self,
+            assemblies: &[],
+            types: crate::door::types::Types::new(g),
+            by_number: vec![],
+            flags: vec![],
+            captures: HashMap::new(),
+            detail: String::new(),
+        };
+        match core.lowerer.glue(&mut asked, what, out(ty), unwinds) {
+            Ok(body) => form::taken(g, &mut self.b, body),
+            Err(why) => fail(0, format!("internal: the {what:?} of `{}`: {why:?}", g.tyname(ty))),
+        }
+        self.core = Some(core);
+        self.ret = self.b.ret;
+        (self.dr, self.dead) = (false, true);
+        self.finish()
     }
     /// `ty` with what its associated types are, but for those of opaque types: see `G::told_in_time`.
     fn with_items(&mut self, ty: Ty) -> Ty {

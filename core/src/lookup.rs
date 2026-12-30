@@ -80,12 +80,16 @@ impl G {
     }
     /// The fn `core::m::name`.
     pub fn core_fn_at(&self, m: &str, name: &str) -> Option<FnId> {
-        let m = self.names.get(self.core.peek().first, self.syms.find(m)?).ty;
-        let f = if dk(m) == d::MOD {
-            self.names.get(ModId::of(m), self.syms.find(name)?).val
-        } else {
-            Def::NONE
-        };
+        self.core_item(&[m], name)
+    }
+    /// The fn of core with this name in the module that `path` leads to.
+    pub fn core_item(&self, path: &[&str], name: &str) -> Option<FnId> {
+        let mut module = self.core.peek().first;
+        for step in path {
+            let next = self.names.get(module, self.syms.find(step)?).ty;
+            module = (dk(next) == d::MOD).then(|| ModId::of(next))?;
+        }
+        let f = self.names.get(module, self.syms.find(name)?).val;
         (dk(f) == d::FN).then(|| FnId::of(f))
     }
     pub fn is_visible(&self, vis: ModId, mut from: ModId) -> bool {
@@ -101,11 +105,6 @@ impl G {
     #[inline]
     pub fn sees(&self, vis: ModId, from: ModId) -> bool {
         self.open(vis) || vis == from || self.is_visible(vis, from)
-    }
-    /// Can module `from` see what has `vis`, without a look at more than that, and is its type no secret either?
-    #[inline]
-    pub fn sees_all(&self, vis: Vis, from: ModId) -> bool {
-        !vis.leaks() && (self.open(vis.module()) || vis.module() == from)
     }
     /// Is what is visible in `vis` so in the whole crate?
     #[inline]

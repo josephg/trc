@@ -25,6 +25,28 @@ pub(super) struct ClosureParts {
 fn async_closure_captures(children: &[Term]) -> Term {
     children[children.len() - 2]
 }
+/// The last children of an `async` closure's type.
+struct AsyncClosureParts {
+    /// How it may be called by the traits `AsyncFn`.
+    kind: Term,
+    signature: Term,
+    /// How it may be called by the traits `Fn`, and what it gives then, as a tuple.
+    whole: Term,
+}
+fn async_closure_parts(children: &[Term]) -> AsyncClosureParts {
+    let [.., kind, signature, _, whole] = *children else {
+        unreachable!("an async closure has four parts")
+    };
+    AsyncClosureParts { kind, signature, whole }
+}
+/// Which coroutine an `async` closure gives.
+#[derive(Clone, Copy, PartialEq)]
+enum Gives {
+    /// That of a call by reference.
+    Lent,
+    /// That of the `Fn` traits, and of a call by value.
+    Whole,
+}
 
 pub(super) fn closure_parts(children: &[Term]) -> ClosureParts {
     let [.., kind, signature, captures] = *children else {
@@ -171,7 +193,6 @@ impl<I: Items> Asker<'_, I> {
             Kind::Tuple | Kind::Pattern(_) => return self.if_all_have(id, children),
             Kind::Closure(_) => closure_parts(children).captures,
             Kind::AsyncClosure(_) => async_closure_captures(children),
-            Kind::Coroutine(_) if self.is_own_coroutine(me) => return BuiltIn::Unknown,
             _ => return nothing(),
         };
         let captures = self.shallow(captures);
@@ -206,14 +227,19 @@ impl<I: Items> Asker<'_, I> {
                 self.rules == Rules::New
             }
             Kind::AsyncClosure(_) => {
-                self.gap(Gap::AsyncClosure);
-                return BuiltIn::Unknown;
+                let whole = self.shallow(async_closure_parts(children).whole);
+                match self.closure_kind(self.terms.child(whole, 0)) {
+                    None if wanted != ClosureKind::FnOnce => return BuiltIn::Unknown,
+                    Some(is) if is > wanted => return nothing(),
+                    _ => {}
+                }
+                false
             }
             _ => return nothing(),
         };
-        let Some(Callable { input, output }) = self.callable(me) else {
+        let Some(Callable { input, output }) = self.callable(me, Gives::Whole) else {
             // The signature of a closure may still be open.
-            return if matches!(kind, Kind::Closure(_)) {
+            return if matches!(kind, Kind::Closure(_) | Kind::AsyncClosure(_)) {
                 BuiltIn::Unknown
             } else {
                 nothing()
@@ -235,12 +261,19 @@ impl<I: Items> Asker<'_, I> {
                 }
             }
             Kind::AsyncClosure(_) => {
-                self.gap(Gap::AsyncClosure);
-                return BuiltIn::Unknown;
+                match self.closure_kind(async_closure_parts(children).kind) {
+                    None if wanted != ClosureKind::FnOnce => return BuiltIn::Unknown,
+                    Some(is) if is > wanted => return nothing(),
+                    _ => {}
+                }
+                let Some(Callable { input, .. }) = self.callable(me, Gives::Lent) else {
+                    return BuiltIn::Unknown;
+                };
+                return one(Candidate::built_in(vec![(self.terms.child(goal, 1), input)], vec![]));
             }
             _ => return nothing(),
         }
-        let Some(Callable { input, output }) = self.callable(me) else {
+        let Some(Callable { input, output }) = self.callable(me, Gives::Whole) else {
             return nothing();
         };
         let future = self.items.lang().future.expect("the trait `Future`");
@@ -248,9 +281,9 @@ impl<I: Items> Asker<'_, I> {
         one(Candidate::built_in(vec![(self.terms.child(goal, 1), input)], goals))
     }
     /// How a function, function pointer or closure can be called, with some lifetimes for its own.
-    fn callable(&mut self, me: Term) -> Option<Callable> {
+    fn callable(&mut self, me: Term, gives: Gives) -> Option<Callable> {
         let children = self.children_of(me);
-        let is_closure = matches!(self.terms.kind(me), Kind::Closure(_));
+        let is_closure = matches!(self.terms.kind(me), Kind::Closure(_) | Kind::AsyncClosure(_));
         let signature = match self.terms.kind(me) {
             Kind::Function(id) => {
                 let Some(function) = self.items.signature(id) else {
@@ -264,6 +297,7 @@ impl<I: Items> Asker<'_, I> {
             }
             Kind::FnPointer(..) => me,
             Kind::Closure(_) => self.shallow(closure_parts(&children).signature),
+            Kind::AsyncClosure(_) => self.shallow(async_closure_parts(&children).signature),
             _ => return None,
         };
         let Kind::FnPointer(header, lifetimes) = self.terms.kind(signature) else {
@@ -275,6 +309,11 @@ impl<I: Items> Asker<'_, I> {
         let some = self.some_lifetimes(lifetimes);
         let types: Vec<Term> = self.children_of(signature).iter().map(|&t| self.terms.open(t, &some)).collect();
         let (&output, inputs) = types.split_last()?;
+        let mut output = output;
+        if gives == Gives::Whole && matches!(self.terms.kind(me), Kind::AsyncClosure(_)) {
+            let whole = self.shallow(async_closure_parts(&children).whole);
+            output = self.terms.child(whole, 1);
+        }
         // A closure's signature has them as a tuple already.
         let input = if is_closure {
             inputs[0]
@@ -418,10 +457,24 @@ impl<I: Items> Asker<'_, I> {
         let kind = self.terms.kind(me);
         let is = |value| Projected::Is(value, vec![]);
         match lang {
-            Some(LangAssoc::FnOnceOutput) => {
-                let Some(Callable { input, output }) = self.callable(me) else {
+            Some(
+                what @ (LangAssoc::FnOnceOutput
+                | LangAssoc::CallOnceFuture
+                | LangAssoc::CallRefFuture
+                | LangAssoc::AsyncFnOutput),
+            ) => {
+                let gives = if what == LangAssoc::CallRefFuture {
+                    Gives::Lent
+                } else {
+                    Gives::Whole
+                };
+                let Some(Callable { input, mut output }) = self.callable(me, gives) else {
                     return Projected::Ambiguous;
                 };
+                if what == LangAssoc::AsyncFnOutput {
+                    let of_future = self.items.lang().future_output.expect("`Future::Output`");
+                    output = self.terms.make(Kind::Assoc(of_future), &[output]);
+                }
                 let mut goals = vec![];
                 let input = self.normalize(input, p, &mut goals);
                 if !self.unify(input, self.terms.child(goal, 1)) {
@@ -430,6 +483,7 @@ impl<I: Items> Asker<'_, I> {
                 if let How::Goals { goals: more, .. } = &by.how {
                     goals.extend(more.iter().map(|&goal| p.nested(goal)));
                 }
+                let output = self.normalize(output, p, &mut goals);
                 Projected::Is(output, goals)
             }
             Some(LangAssoc::FutureOutput | LangAssoc::CoroutineReturn) => is(coroutine_parts(&children).returns),

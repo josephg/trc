@@ -194,11 +194,11 @@ impl<'w, W: Items> Infer<'w, W> {
             TyKind::Adt(adt, tys) => self.with(TermKind::Adt(adt), tys),
             TyKind::Param(n) => self.mk(TermKind::Param(n), &[]),
             TyKind::FnDef(id, tys) => self.with(TermKind::Function(id), tys),
-            TyKind::Closure(d, tys) => self.with(TermKind::Closure(d), tys),
+            TyKind::Coroutine(d, tys) => self.with(TermKind::Coroutine(d), tys),
             TyKind::Assoc(assoc, tys) => self.with(TermKind::Assoc(assoc), tys),
             TyKind::Opaque(d, tys) => self.with(TermKind::Opaque(d), tys),
             TyKind::Error => self.plain.error,
-            TyKind::FnPtr(_) | TyKind::Dyn(..) | TyKind::Var(_) | TyKind::Other => {
+            TyKind::Closure(..) | TyKind::FnPtr(_) | TyKind::Dyn(..) | TyKind::Var(_) | TyKind::Other => {
                 unreachable!("made where all of it is known")
             }
         }

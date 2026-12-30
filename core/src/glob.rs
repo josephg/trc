@@ -512,10 +512,6 @@ pub const ODD: u8 = 4;
 /// In `G::patsym`: a name of our core that leads to types that need drop.
 pub const DROPS: u8 = 128;
 impl Func {
-    /// How many parameters it has behind the first `skip`. One whose signature is wrong has none, not even a `self`.
-    pub fn params_behind(&self, skip: u32) -> u32 {
-        self.params.len().saturating_sub(skip)
-    }
     /// Is it in no impl for a type, but free or in a trait?
     pub fn has_no_type(&self) -> bool {
         self.self_ty == Ty::NONE
@@ -750,10 +746,10 @@ pub struct Clo {
     // how many of those before it are in the same closure, or in none like it: a part of its name
     pub sibling: Told<u32>,
 
+    /// Of an `async` closure: the one that stands for it if it is called by value, or by the traits `Fn`.
+    pub whole: Told<Option<CloId>>,
     /// Of an `async` closure: does its future refer to what it holds?
     pub lends: Told<bool>,
-    /// Of such a future: that closure, for which there is room behind the fields (`G::room`).
-    pub lent: Told<Option<CloId>>,
 }
 impl Clo {
     /// A closure at `tok` of the source, of which nothing else is known yet.
@@ -774,13 +770,9 @@ impl Clo {
             up: Told::new(None),
             asy: false,
             sibling: Told::new(0),
+            whole: Told::new(None),
             lends: Told::new(false),
-            lent: Told::new(None),
         }
-    }
-    /// Is it one of the two that are bound to each other, an `async` closure or its future?
-    pub fn is_lending(&self) -> bool {
-        self.lends.peek() || self.lent.peek().is_some()
     }
 }
 /// What a row of `G::clos` is. The order counts: closures, blocks, coroutines.
@@ -918,8 +910,6 @@ impl Holds {
     pub const CELL: Holds = Holds(1);
     /// Something that needs drop.
     pub const DROP: Holds = Holds(2);
-    /// What is not known yet may hold both.
-    pub const ANYTHING: Holds = Holds(3);
     pub fn bits(self) -> u8 {
         self.0
     }
@@ -1138,7 +1128,7 @@ pub struct G {
     pub rt: bool,
 
     /// The second go over a crate with an error in a declaration.
-    pub lenient: crate::lenient::Lenient,
+    pub explaining: crate::explaining::Explaining,
 
     // ---- The text: tokens, symbols, macros.
     /// Not that of any other `G` of this process, unlike the address of `toks`: for what a thread keeps from one call
@@ -1607,7 +1597,7 @@ crate::zeroed! {
     Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np has_self sized cabi win vari
         unsaf asyn inner konst track anon opaques intr inl imp gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-    Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
+    Clo { tok st caps inner at real kind params ret kept konst up asy within sibling whole lends }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }

@@ -3,6 +3,7 @@
 use crate::check::{Check, Late, LateCopy, Sides};
 use crate::code::*;
 use crate::coerce::Adj;
+use crate::coroutine::Resting;
 use crate::door::Door;
 use crate::drops::Piece;
 use crate::facts::Adjust;
@@ -249,6 +250,27 @@ pub struct Merge {
     pub facts: Vec<ExprFact>,
 }
 
+/// How a closure takes the variables around it that it names.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Takes {
+    #[default]
+    AsUsed,
+    /// `move`
+    ByValue,
+    /// Of the block that is all of an `async move` closure: by value if it uses up one of them. Else it refers to what
+    /// the closure holds.
+    ByValueIfAny,
+}
+impl Takes {
+    pub fn of(is_move: bool) -> Takes {
+        if is_move {
+            Takes::ByValue
+        } else {
+            Takes::AsUsed
+        }
+    }
+}
+
 /// The function or closure that is written now.
 #[derive(Default)]
 pub struct FnCx {
@@ -287,7 +309,11 @@ pub struct FnCx {
     pub has: Qualities,
     pub mentions: Vec<LocalId>,
     pub outer_paths: Vec<(LocalId, PathId)>,
-    pub is_move: bool,
+    pub takes: Takes,
+    /// What it takes by value whatever is done with it: the parameters of an `async` fn or closure.
+    pub params: Vec<LocalId>,
+    /// If it is a coroutine.
+    pub resting: Option<Resting>,
 }
 
 impl FnCx {
@@ -322,7 +348,9 @@ impl FnCx {
             has,
             mentions,
             outer_paths,
-            is_move,
+            takes,
+            params,
+            resting,
         } = self;
         code.clear();
         waits.clear();
@@ -340,9 +368,11 @@ impl FnCx {
         (*forever, *has) = (None, Qualities::default());
         mentions.clear();
         outer_paths.clear();
-        (*id, *parent, *live, *diverges, *moving, *is_move) = (ClosureId(0), ClosureId(0), false, false, false, false);
+        params.clear();
+        (*id, *parent, *live, *diverges, *moving) = (ClosureId(0), ClosureId(0), false, false, false);
+        *takes = Takes::AsUsed;
         (*flushed, *flushed_drops, *last_label) = (0, 0, 0);
-        (*ret, *ret_merge) = (None, None);
+        (*ret, *ret_merge, *resting) = (None, None, None);
     }
 }
 
@@ -1341,6 +1371,12 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.s.f.labels[label.index()].used = true;
         self.event(What::Edge(label))
     }
+    /// The instruction that was just written goes to a label that is in the same scope.
+    pub fn goes_to(&mut self, label: LabelId) {
+        if self.s.f.live {
+            self.edge(label)
+        }
+    }
     /// Goes there from the same scope, or out of scopes, whose values are dropped on the way.
     pub fn goto(&mut self, label: LabelId) {
         if !self.s.f.live {
@@ -1435,6 +1471,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             let has = self.value_has(op);
             self.s.f.has = self.s.f.has.and(has);
         }
+        let op = self.completed(op);
         let inst = Inst { a: op.bits(), b: 0, ..Inst::of(Op::Return, self.sol.ty.plain.never) };
         self.emit(inst);
         self.s.f.live = false;

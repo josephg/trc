@@ -76,7 +76,7 @@ impl<'g> Fx<'g> {
         }
         let old = self.binds.len();
         let fns = is_fn_trait(tr)
-            || matches!(self.t().kind(), k::LP | k::LT) && self.async_fns(tr)
+            || matches!(self.t().kind(), k::LP | k::LT) && self.g.async_rank(tr).is_some()
             || self.t().kind() == k::LP && self.has_feat(Feature::UnboxedClosures);
         if self.trees.on && !(self.at_lt(0) && self.peek(1).kind() == k::LIFE) {
             self.said_left_out(self.g.traits[tr].lt);

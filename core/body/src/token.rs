@@ -68,6 +68,8 @@ macro_rules! kinds {
             End,
             /// A word that no item or variable may have, and that begins nothing the reader knows: `abstract`, `do`.
             Reserved,
+            /// `#[coroutine]`, the only attribute that says what an expression is.
+            CoroutineMark,
             $($word,)* $($sign,)*
         }
         const WORDS: &[(&str, Kind)] = &[$(($text, Kind::$word)),*];
@@ -82,7 +84,7 @@ kinds! {
         False "false" Fn "fn" For "for" If "if" Impl "impl" In "in" Let "let" Loop "loop" Match "match" Mod "mod"
         Move "move" Mut "mut" Pub "pub" Ref "ref" Return "return" SelfValue "self" SelfType "Self" Static "static"
         Struct "struct" Super "super" Trait "trait" True "true" Type "type" Unsafe "unsafe" Use "use" Where "where"
-        While "while" Async "async" Await "await" Extern "extern" Underscore "_";
+        While "while" Async "async" Await "await" Extern "extern" Yield "yield" Underscore "_";
     signs:
         DotDotEq "..=" DotDotDot "..." ShlEq "<<=" ShrEq ">>="
         DotDot ".." PathSep "::" Arrow "->" FatArrow "=>" AndAnd "&&" OrOr "||" EqEq "==" Ne "!=" Le "<=" Ge ">="

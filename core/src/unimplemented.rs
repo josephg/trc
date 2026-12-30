@@ -128,17 +128,6 @@ impl G {
 }
 
 impl G {
-    /// The first line and the label where type `me` does not implement `tr`, if that has words of its own.
-    pub fn own_words_for(&self, tr: TraitId, me: &str) -> Option<(String, String)> {
-        let of = &self.traits[tr];
-        if let Some(words) = self.words_of(of) {
-            let with_type = |text: &str| text.replace("{0}", me).replace("{1}", me);
-            return Some((with_type(words.message), with_type(words.label)));
-        }
-        let message = self.own_words(of, "message")?;
-        let label = self.own_words(of, "label").unwrap_or_default();
-        Some((filled(self, of, &message, me, &[]), filled(self, of, &label, me, &[])))
-    }
     fn words_of(&self, t: &Trait) -> Option<&'static Words> {
         let name = self.name(t.name);
         WORDS.iter().find(|words| words.of == name).filter(|_| self.in_lib(t.module))

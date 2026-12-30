@@ -10,10 +10,11 @@ use crate::guards::{GuardCopy, Row};
 use crate::items::*;
 use crate::pat::{Pat, PatId, PatOf, When};
 use crate::problem::{Missing, Wrong};
-use crate::solve::{ClosureSig, Tri};
+use crate::solve::{ClosureSig, OfAsync, Tri};
 use crate::token::{Kind, Tok};
 use crate::told::{Level, Tell, Written};
 use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
+use derust_traits::ids::AsyncClosureId;
 use derust_traits::term::{Flags, Kind as TermKind, Primitive};
 
 /// A condition with its ways out: each label, and how much was scheduled there since the condition began.
@@ -87,6 +88,8 @@ pub struct Expected {
     /// The parameters are types that only something else will tell.
     is_open: bool,
     ret: Option<Ty>,
+    /// Of an `async` closure: what its future comes to.
+    returns: Option<Ty>,
 }
 impl Expected {
     fn tell_kind(&mut self, kind: ClosureKind) {
@@ -725,7 +728,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     // Closures.
 
-    fn next_closure(&mut self) -> ClosureId {
+    pub fn next_closure(&mut self) -> ClosureId {
         if self.sol.s.closures.is_empty() {
             // The body itself has number 0.
             self.add_no_closure(self.sol.ty.plain.unit, 0);
@@ -747,6 +750,7 @@ impl<W: Door> Check<'_, '_, W> {
             mentions: false,
             tok,
             has: Qualities::default(),
+            of_async: None,
         });
     }
 
@@ -787,14 +791,13 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// The instruction that makes a closure, before its text is read. The cursor is at it, or at brackets around it.
-    pub fn reserve_closure(&mut self) -> (ClosureId, Val) {
+    pub fn reserve_closure(&mut self, is_async: bool) -> (ClosureId, Val) {
         let id = self.next_closure();
         let mut at = self.at;
         while matches!(self.s.tape.kind(at), Kind::OpenNone | Kind::OpenParen) {
             at += 1
         }
         let at = self.s.tape.tok(at).at;
-        let body = self.sol.door.body(self.body);
         let item = self.sol.door.closure_at(self.body, at);
         let item = item.unwrap_or_else(|| {
             self.error(Missing::ClosureOutOfTable, self.at);
@@ -802,21 +805,16 @@ impl<W: Door> Check<'_, '_, W> {
         });
         let (kind_var, sig_var, holds_var) = (self.sol.ty.var(), self.sol.ty.var(), self.sol.ty.var());
         let (params, ret) = (self.sol.ty.var(), self.sol.ty.var());
-        let mut args: Vec<Ty> = body
-            .generics
-            .kinds
-            .iter()
-            .enumerate()
-            .map(|(n, k)| {
-                if *k == ParamKind::Lifetime {
-                    self.sol.ty.plain.erased
-                } else {
-                    self.sol.ty.mk(TermKind::Param(n as u32), &[])
-                }
-            })
-            .collect();
+        let mut args = self.args_around();
         args.extend([kind_var, sig_var, holds_var]);
-        let ty = self.sol.ty.mk(TermKind::Closure(item), &args);
+        let of_async = is_async.then(|| self.of_async());
+        let ty = match of_async {
+            Some(OfAsync { whole, .. }) => {
+                args.push(self.sol.ty.make_tuple(&[whole.kind, whole.gives_type]));
+                self.sol.ty.mk(TermKind::AsyncClosure(AsyncClosureId(item.0)), &args)
+            }
+            None => self.sol.ty.mk(TermKind::Closure(item), &args),
+        };
         self.sol.s.closures.push(ClosureSig {
             item,
             ty,
@@ -829,6 +827,7 @@ impl<W: Door> Check<'_, '_, W> {
             mentions: true,
             tok: self.here(),
             has: Qualities::default(),
+            of_async,
         });
         self.s.done.push(None);
         let inst = self.emit_closure(ty, id);
@@ -836,10 +835,22 @@ impl<W: Door> Check<'_, '_, W> {
         (id, self.value(ty, inst))
     }
 
+    /// The parameters of the item, as they stand first in the type of each closure.
+    pub fn args_around(&mut self) -> Vec<Ty> {
+        let kinds = &self.sol.door.body(self.body).generics.kinds;
+        let param = |(n, kind): (usize, &ParamKind)| match kind {
+            ParamKind::Lifetime => self.sol.ty.plain.erased,
+            _ => self.sol.ty.mk(TermKind::Param(n as u32), &[]),
+        };
+        kinds.iter().enumerate().map(param).collect()
+    }
+
     /// What is asked of a closure before it is read. rustc: `deduce_closure_signature`. Lifetimes that a `for` around
     /// it binds are bound in it.
-    fn expected_sig(&mut self, want: Want) -> Expected {
+    fn expected_sig(&mut self, want: Want, is_async: bool) -> Expected {
         let mut found = Expected::default();
+        // `<F as AsyncFnOnce<..>>::Output`
+        let comes_to = is_async.then(|| self.sol.trait_assoc(self.sol.lang.async_fn_once, 1));
         let (Want::Is(ty) | Want::Cast(ty) | Want::Unsized(ty)) = want else {
             return found;
         };
@@ -861,7 +872,7 @@ impl<W: Door> Check<'_, '_, W> {
                             let mut kids = vec![ty];
                             kids.extend_from_slice(self.sol.ty.a.terms.children(part));
                             let args = self.sol.ty.make_list(&kids);
-                            self.tell_expected(&mut found, d, args, count)
+                            self.tell_expected(&mut found, d, args, count, is_async)
                         }
                         TermKind::DynAssoc(d, _) if self.is_fn_output(d) => {
                             found.ret = self.sol.ty.a.terms.children(part).last().copied()
@@ -886,19 +897,20 @@ impl<W: Door> Check<'_, '_, W> {
                     let names_itself = |args: Ty| self.sol.ty.mentions(args, ty);
                     match ts.kind(inner) {
                         TermKind::Trait(d) if ts.children(inner)[1..].iter().any(|arg| names_itself(*arg)) => {
-                            let kind = self.fn_kind(d);
+                            let kind = self.fn_kind(d, is_async);
                             if let Some(kind) = kind {
                                 found.tell_kind(kind)
                             }
                         }
                         TermKind::Trait(d) => {
                             let args = self.sol.ty.kids(inner);
-                            self.tell_expected(&mut found, d, args, count)
+                            self.tell_expected(&mut found, d, args, count, is_async)
                         }
                         TermKind::Equal => {
                             let (alias, value) = (ts.child(inner, 0), ts.child(inner, 1));
                             let TermKind::Assoc(d) = ts.kind(alias) else { continue };
-                            if !self.is_fn_output(d) {
+                            let is_value = Some(d) == comes_to;
+                            if !self.is_fn_output(d) && !is_value {
                                 continue;
                             }
                             let args = ts.child(alias, 1);
@@ -908,7 +920,11 @@ impl<W: Door> Check<'_, '_, W> {
                             if found.params.is_none() {
                                 (found.count, found.params) = (count, self.tuple_parts(args))
                             }
-                            found.ret = Some(value);
+                            if is_value {
+                                found.returns = Some(value)
+                            } else {
+                                found.ret = Some(value)
+                            }
                         }
                         _ => {}
                     }
@@ -920,13 +936,13 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// What the bound `of`, with these arguments, says of a closure: it is a trait of fns, or one of those stands above
     /// it.
-    fn tell_expected(&mut self, found: &mut Expected, of: TraitId, args: Tys, count: u16) {
-        if let Some(kind) = self.fn_kind(of) {
+    fn tell_expected(&mut self, found: &mut Expected, of: TraitId, args: Tys, count: u16, is_async: bool) {
+        if let Some(kind) = self.fn_kind(of, is_async) {
             let params = self.sol.ty.item(args, 1);
             return found.tell(kind, count, self.tuple_parts(params), self.is_open_tuple(params));
         }
         for (above, pattern) in &self.sol.trait_(of).supers {
-            if let Some(kind) = self.fn_kind(*above) {
+            if let Some(kind) = self.fn_kind(*above, is_async) {
                 let goal = self.sol.plain_inst(*pattern, args);
                 let goal = self.sol.normal(goal);
                 self.flush();
@@ -935,17 +951,16 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
     }
-    fn fn_kind(&self, of: TraitId) -> Option<ClosureKind> {
+    /// `is_async`: for an `async` closure, which may also be asked for by traits of its own.
+    fn fn_kind(&self, of: TraitId, is_async: bool) -> Option<ClosureKind> {
         let lang = self.sol.lang;
-        if of == lang.fn_ {
-            Some(ClosureKind::Fn)
-        } else if of == lang.fn_mut {
-            Some(ClosureKind::FnMut)
-        } else if of == lang.fn_once {
-            Some(ClosureKind::FnOnce)
-        } else {
-            None
-        }
+        let all = [
+            (lang.fn_, lang.async_fn, ClosureKind::Fn),
+            (lang.fn_mut, lang.async_fn_mut, ClosureKind::FnMut),
+            (lang.fn_once, lang.async_fn_once, ClosureKind::FnOnce),
+        ];
+        let found = all.into_iter().find(|(plain, own, _)| of == *plain || is_async && of == *own);
+        found.map(|(.., kind)| kind)
     }
     fn is_fn_output(&self, of: AssocId) -> bool {
         self.sol.door.trait_of(of) == Some(self.sol.lang.fn_once)
@@ -963,21 +978,41 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     pub fn begin_closure(&mut self, id: ClosureId, first: u32, is_move: bool, want: Want) {
-        let expected = self.expected_sig(want);
+        let of_async = self.sol.s.closures[id.index()].of_async;
+        let mut expected = self.expected_sig(want, of_async.is_some());
+        if let Some(of_async) = of_async {
+            // What the traits `Fn` give is the coroutine of the second closure.
+            expected.ret = None;
+            if let Some(returns) = expected.returns {
+                self.sol.ty.try_unify(of_async.returns, returns);
+            }
+        }
         if let Some(kind) = expected.kind {
             self.closure_kind(id, kind)
         }
         self.s.expected.push(expected);
+        self.begin_own(id, first, Takes::of(is_move));
+    }
+    /// From here on instructions are those of this closure.
+    pub fn begin_own(&mut self, id: ClosureId, first: u32, takes: Takes) {
         let live = self.s.f.live;
         let mut f = self.s.new_fn(id);
-        (f.live, f.is_move) = (live, is_move);
+        (f.live, f.takes) = (live, takes);
         f.code.begins = self.place_of(first);
         self.s.outer.push(std::mem::replace(&mut self.s.f, f));
         self.s.closure_names.push(self.names_len());
         self.open_scope();
     }
-    /// The parameters are read. Gives what is wanted of the body.
-    pub fn closure_params(&mut self, id: ClosureId, pats: &[PatId], tys: &[Option<Ty>], ret: Option<Ty>) -> Want {
+    /// The parameters are read. Gives what is wanted of the body. `binds`: whether the patterns belong to the closure
+    /// itself, and not to an `async` block in it.
+    pub fn closure_params(
+        &mut self,
+        id: ClosureId,
+        pats: &[PatId],
+        tys: &[Option<Ty>],
+        ret: Option<Ty>,
+        binds: bool,
+    ) -> Want {
         let expected = self.s.expected.pop().expect("it was begun");
         // An associated type that it names may be known here.
         let expected = Expected {
@@ -1047,11 +1082,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.f.code.params = all.len() as u32;
         let mut plain = Vec::new();
         for (&pat, &ty) in pats.iter().zip(&all) {
-            if let Pat::Bind { by_ref: None, sub: None, .. } = self.s.pats[pat].pat {
-                self.type_pattern(pat, ty, PatOf::Other);
-                let Pat::Bind { local, .. } = self.s.pats[pat].pat else {
-                    unreachable!("it was one")
-                };
+            if binds && let Some(local) = self.plain_param(pat, ty) {
                 plain.push((pat, local, ty, true));
             } else {
                 let local = self.new_local(ty, None);
@@ -1065,11 +1096,26 @@ impl<W: Door> Check<'_, '_, W> {
             if self.sol.drops(ty) != Tri::No {
                 self.schedule(local, true, None)
             }
-            if !is_plain {
+            if !is_plain && binds {
                 let val = self.val(ty, Is::Place(Pl::of(local)));
                 self.bind_sure(pat, val, PatOf::Other);
             }
         }
+        self.begin_value(ret)
+    }
+    /// The variable of a pattern that is no more than a name.
+    pub fn plain_param(&mut self, pat: PatId, ty: Ty) -> Option<LocalId> {
+        let Pat::Bind { by_ref: None, sub: None, .. } = self.s.pats[pat].pat else {
+            return None;
+        };
+        self.type_pattern(pat, ty, PatOf::Other);
+        let Pat::Bind { local, .. } = self.s.pats[pat].pat else {
+            unreachable!("it was one")
+        };
+        Some(local)
+    }
+    /// The value of a closure, of type `ret`, is read next. Gives what is wanted of it.
+    pub fn begin_value(&mut self, ret: Ty) -> Want {
         self.flush();
         self.s.f.ret = Some(ret);
         let ret = self.settle_if_open(ret);
@@ -1105,7 +1151,10 @@ impl<W: Door> Check<'_, '_, W> {
         let c = &mut self.sol.s.closures[id.index()];
         c.kind = Some(kind);
         let var = c.kind_var;
-        // The solver knows the kinds by these types, as rustc does.
+        self.write_kind(var, kind)
+    }
+    /// The solver knows the kinds by these types, as rustc does.
+    pub fn write_kind(&mut self, var: Ty, kind: ClosureKind) {
         let as_type = match kind {
             ClosureKind::Fn => Primitive::I8,
             ClosureKind::FnMut => Primitive::I16,

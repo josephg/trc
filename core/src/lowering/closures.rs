@@ -23,7 +23,12 @@ impl Asked<'_, '_> {
             }
             let flags = self.flags_of_closure(tok(n));
             self.flags.push(flags);
-            let id = g.new_clo(Clo::unread(g.srcpos(tok(n)), false));
+            let row = Clo::unread(g.srcpos(tok(n)), false);
+            if closure.coroutine.is_some() {
+                // That it is no closure is asked while the body is written.
+                row.kind.set(kind_of_coroutine(closure))
+            }
+            let id = g.new_clo(row);
             let ty = g.intern(Tk::Closure(id, params));
             self.by_number.push(ty);
             rows.push(Some(id));
@@ -33,6 +38,11 @@ impl Asked<'_, '_> {
             for inner in outer.insts.iter().filter(|i| i.op == lc::Op::Closure) {
                 let inner = rows[inner.a as usize - 1].ok_or(Refused::NoSuchValue)?;
                 g.clos[inner].up.set(rows[n - 1]);
+            }
+        }
+        for (n, closure) in code.fns.iter().enumerate().skip(1) {
+            if let (Some(whole), Some(id)) = (closure.whole, rows[n - 1]) {
+                g.clos[id].whole.set(rows[whole.closure.index() - 1])
             }
         }
         for (n, closure) in code.fns.iter().enumerate().skip(1) {
@@ -50,14 +60,40 @@ impl Asked<'_, '_> {
             for term in &closure.signature {
                 signature.push(self.type_of(*term)?);
             }
-            let ret = signature.pop().ok_or(Refused::NoSuchValue)?;
-            let params = self.listed(signature);
+            let mut ret = signature.pop().ok_or(Refused::NoSuchValue)?;
+            let mut params = self.listed(signature);
             self.captures.insert(self.by_number[n], real.clone());
+            if closure.coroutine.is_some() {
+                // `Clo::ret` is what it comes to, not what each call gives.
+                let parts = |ty| match g.itself(ty) {
+                    Some(Tk::App(_, args)) => Ok(g.list(args)),
+                    _ => Err(Refused::Type),
+                };
+                let kind = kind_of_coroutine(closure);
+                ret = match (kind, parts(ret)?) {
+                    (CloKind::AsyncGen, [next]) => parts(*next)?[0],
+                    // What it yields, and what it comes to.
+                    (_, [yields, returns]) => g.intern_tuple(&[*yields, *returns]),
+                    (_, args) => args[0],
+                };
+                params = if kind.is_coroutine() {
+                    let takes = g.tuple_of(params).first().copied().ok_or(Refused::Type)?;
+                    g.intern_tuple(&[t::UNIT, takes])
+                } else {
+                    t::UNIT
+                };
+                g.clos[id].params.set(params);
+                g.clos[id].st.set(real.len() as u32);
+                // The body names `<F as Future>::Output` within other types.
+                g.clos[id].ret.set(ret);
+                real.push(t::U8.nth(derust_lower::number_kind(closure.rests.len()).into()));
+            }
             self.fx.pclos.push(clo::PClo {
                 id,
-                kind: match closure.kind {
-                    Some(lc::ClosureKind::Fn) => CloKind::Fn,
-                    Some(lc::ClosureKind::FnMut) => CloKind::FnMut,
+                kind: match (closure.coroutine, closure.kind) {
+                    (Some(_), _) => kind_of_coroutine(closure),
+                    (None, Some(lc::ClosureKind::Fn)) => CloKind::Fn,
+                    (None, Some(lc::ClosureKind::FnMut)) => CloKind::FnMut,
                     _ => CloKind::FnOnce,
                 },
                 params,
@@ -66,11 +102,41 @@ impl Asked<'_, '_> {
                 real,
                 tok: tok(n),
                 at: vec![],
-                lends: clo::Lends::No,
+                lends: closure.whole.is_some_and(|whole| whole.lends),
                 body: Body::default(),
                 why: [(NONE, 0); 2],
                 once: false,
             });
+        }
+        Ok(())
+    }
+    /// What the coroutines of `code` keep, now that this is known: `flags` more bytes each.
+    pub(super) fn add_kept(&mut self, code: &lc::Code, resting: &[(derust_lower::resting::Resting, u32)]) -> Asks<()> {
+        let g = self.fx.g;
+        let own = code
+            .fns
+            .iter()
+            .zip(resting)
+            .enumerate()
+            .skip(1)
+            .filter(|(_, (f, _))| !f.is_constant);
+        for (at, (_, (closure, (resting, flags)))) in own.enumerate() {
+            if closure.coroutine.is_none() {
+                continue;
+            }
+            let (mut types, mut only_in, mut terms) = (vec![], vec![], vec![]);
+            for kept in &resting.kept {
+                types.push(self.type_of(kept.ty)?);
+                only_in.push(kept.only_in.unwrap_or(NONE));
+                terms.push(kept.ty);
+            }
+            types.resize(types.len() + *flags as usize, t::BOOL);
+            only_in.resize(types.len(), NONE);
+            let row = &mut self.fx.pclos[at];
+            row.caps.extend(&types);
+            row.real.extend(&types);
+            row.at = only_in;
+            g.tell_resting(closure.closure.ok_or(Refused::NoSuchValue)?, &terms, row.tok);
         }
         Ok(())
     }
@@ -92,6 +158,10 @@ impl Asked<'_, '_> {
             return Ok(());
         }
         self.fx.hidt.clear();
+        // Who reads it once more, for certain arguments, has closures of his own: the types are those of the first.
+        if self.fx.made_for.is_some() {
+            return Ok(());
+        }
         for (id, term) in &code.hidden {
             let ty = self.type_of(*term)?;
             let it = ATyId::at(id.0);
@@ -135,5 +205,14 @@ impl Asked<'_, '_> {
             };
         }
         Ok(ty)
+    }
+}
+fn kind_of_coroutine(of: &lc::FnCode) -> CloKind {
+    match of.coroutine.map(|of| (of.kind, of.is_movable)) {
+        Some((CoroutineKind::Gen, _)) => CloKind::Gen,
+        Some((CoroutineKind::AsyncGen, _)) => CloKind::AsyncGen,
+        Some((CoroutineKind::Coroutine, true)) => CloKind::Coroutine,
+        Some((CoroutineKind::Coroutine, false)) => CloKind::StaticCoroutine,
+        Some((CoroutineKind::Async, _)) | None => CloKind::Async,
     }
 }

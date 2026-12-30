@@ -158,7 +158,7 @@ impl Fx<'_> {
         }
         let text = format!("no variant named `{name}` found for enum `{}`", self.open_name(ty));
         let error = CompileError::new(q, text).with_code(599);
-        self.with_similar_variant(ty, q, true, error).raise()
+        error.raise()
     }
     /// Is the path from `start` a generic argument alone?
     fn is_argument(&self, start: u32) -> bool {
@@ -302,7 +302,7 @@ impl Fx<'_> {
                 let code = code_of(what, of_types.is_some());
                 let e = CompileError::new(q, msg).with_code(code);
                 if code == 423 {
-                    self.among_types(e, of_types, q, q + 1).raise()
+                    e.raise()
                 }
                 e.raise()
             }
@@ -332,7 +332,7 @@ impl Fx<'_> {
                 let code = code_of(what, of_types.is_some());
                 let e = CompileError::new(q, format!("cannot find {what} `{name}` in {place}")).with_code(code);
                 if code == 423 {
-                    self.among_types(e, of_types, self.path_begin(q), q + 1).raise()
+                    e.raise()
                 }
                 e.raise()
             }
@@ -363,8 +363,7 @@ impl Fx<'_> {
             if of.is_some_and(|of| of.is_enum()) {
                 let ty = owner.ty();
                 let text = format!("no variant named `{name}` found for enum `{}`", self.open_name(ty));
-                self.with_similar_variant(ty, q, true, CompileError::new(q, text).with_code(599))
-                    .raise()
+                CompileError::new(q, text).with_code(599).raise()
             }
         }
         if what == "type" {
@@ -400,13 +399,7 @@ impl Fx<'_> {
             CompileError::new(q, text).label(format!("{sort} not found in `{of}`"))
         };
         let error = error.with_code(599);
-        let is_arm = g.tok(q + 1).kind() == k::LC && {
-            let behind = g.tok(q + 2 + g.tok(q + 1).payload());
-            matches!(behind, k::FATARROW | k::EQ | k::OR) || behind == kw(s::IF)
-        };
-        let in_pattern = is_arm || what.contains("pattern") || what.contains("tuple variant");
-        let error = self.with_similar_variant(ty, q, in_pattern, error);
-        self.with_similar_item(ty, q, error).raise()
+        error.raise()
     }
     /// The name of a type without arguments, as `Vec<_>`.
     fn open_name(&self, ty: Ty) -> String {
@@ -496,29 +489,6 @@ impl Fx<'_> {
             q -= 1;
         }
         false
-    }
-    /// Fails: nothing tells a type that is open at `q`. rustc names the variable that has it, or the trait whose fn is
-    /// called without one.
-    #[cold]
-    pub(super) fn nothing_tells(&self, q: u32) -> ! {
-        let g = self.g;
-        if g.tok(q).kind() == k::RP && g.tok(crate::attr::open_of(g, q) - 1).kind() == k::IDENT {
-            let name = crate::attr::open_of(g, q) - 1;
-            let start = crate::spans::path_start(g, name);
-            let mut owner = if start < name {
-                self.first_of_path(start)
-            } else {
-                Def::NONE
-            };
-            for p in (start + 2..name).step_by(2) {
-                owner = self.step_into(owner, g.tok(p).payload());
-            }
-            if dk(owner) == d::TRAIT {
-                let msg = "cannot call associated function on trait without specifying the corresponding `impl` type";
-                CompileError::new(start, msg).with_code(790).raise();
-            }
-        }
-        fail(crate::spans::untyped_let(g, q).unwrap_or(q), "type annotations needed")
     }
 }
 

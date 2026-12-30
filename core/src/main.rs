@@ -111,6 +111,7 @@ mod dump;
 mod edits;
 mod elf;
 mod enter;
+mod explaining;
 mod fail;
 mod features;
 mod fields;
@@ -135,7 +136,6 @@ mod known;
 mod labels;
 mod layout;
 mod layouts;
-mod lenient;
 mod lex;
 mod life;
 mod limits;
@@ -285,8 +285,8 @@ fn main() {
                 eprintln!("error: {}", error.msg);
                 return 101;
             }
-            // A crash beside errors that are known, which nobody caught either.
-            internal::tell(crash::tell_known() as i32)
+            // A crash that nobody caught either.
+            internal::tell(0)
         });
     std::process::exit(code);
 }

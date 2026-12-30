@@ -488,7 +488,7 @@ impl<W: Door> Check<'_, '_, W> {
             | Kind::Pub => !matches!(next, Kind::Or | Kind::OrOr),
             Kind::Const | Kind::Unsafe => !matches!(next, Kind::OpenBrace | Kind::Or | Kind::OrOr | Kind::Move),
             Kind::Extern => true,
-            Kind::Async => next == Kind::Fn,
+            Kind::Async => matches!(next, Kind::Fn | Kind::Unsafe | Kind::Extern),
             Kind::Ident | Kind::Reserved => {
                 let word = self.text_here();
                 next == Kind::Ident && matches!(word, "union" | "macro")

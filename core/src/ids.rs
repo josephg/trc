@@ -533,10 +533,6 @@ impl Entry {
         self.words[1].store(e.ty.bits() as u64 | (e.tvis.bits() as u64) << 32, Relaxed);
         self.words[2].store(e.val.bits() as u64 | (e.vvis.bits() as u64) << 32, Relaxed);
     }
-    #[inline]
-    pub fn get(&self, ns: usize) -> Def {
-        def_of(self.words[1 + ns].load(Relaxed))
-    }
     pub fn put(&self, ns: usize, x: u32) {
         self.words[1 + ns].store(x as u64, Release);
     }

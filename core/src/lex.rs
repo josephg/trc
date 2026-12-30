@@ -47,10 +47,6 @@ pub mod odd {
     /// What `<-` and `...` are for macros, see `G::glued`.
     pub const LEFT_ARROW: u32 = tok(k::ODD, (1 << 26) - 1);
     pub const DOT3: u32 = tok(k::ODD, (1 << 26) - 2);
-    /// The first of `n` tokens that stand for a type or bound of which nothing is known, see lenient.rs.
-    pub const fn wrong(n: u32) -> u32 {
-        tok(k::ODD, 5 + n)
-    }
     /// The number of such tokens from `t` on, or 0 if it is none.
     pub const fn wrongs(t: u32) -> u32 {
         if t & 63 == k::ODD && t > ANYTHING {

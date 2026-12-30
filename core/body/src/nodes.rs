@@ -4,6 +4,7 @@
 use crate::code::BinOp;
 use crate::pat::PatId;
 use crate::types::Ty;
+use derust_traits::items::CoroutineKind;
 
 id_or_none!(NodeId);
 
@@ -32,6 +33,7 @@ pub type ClosureParam = (PatId, Option<Ty>);
 
 #[derive(Clone, Copy)]
 pub struct ClosureNode {
+    pub is_async: bool,
     pub is_move: bool,
     pub params: ParamList,
     pub ret: Option<Ty>,
@@ -180,6 +182,23 @@ pub enum Node {
         name: Option<u32>,
     },
     Closure(ClosureNode),
+    /// `async move { .. }`, `gen { .. }`, `async gen { .. }`
+    Async {
+        kind: CoroutineKind,
+        is_move: bool,
+        block: u32,
+    },
+    /// `#[coroutine] static |x| ..`
+    Coroutine {
+        of: ClosureNode,
+        is_static: bool,
+    },
+    Yield(Option<NodeId>),
+    /// `of.await`
+    Await {
+        of: NodeId,
+        name: u32,
+    },
     /// `const { .. }`, with the block.
     ConstBlock(NodeId),
     /// `base`: `..base`.

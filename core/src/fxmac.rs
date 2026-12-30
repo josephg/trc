@@ -15,50 +15,6 @@ impl<'g> Fx<'g> {
     // body gets a symbol of its own, one per name and context. All else in here works with symbols, and tokens from the
     // source keep theirs.
 
-    /// The variable (+ 1) that the identifier `sym` at `q` stands for, or 0.
-    #[inline(always)]
-    pub(super) fn var_at(&self, q: u32, sym: u32) -> u32 {
-        if q < crate::load::X0 {
-            self.scope[sym as usize]
-        } else {
-            self.scope_x(q)
-        }
-    }
-    /// The same if it is in an expansion. If its macro was defined in this fn, it sees
-    /// the variables that were in scope there.
-    #[inline(never)]
-    fn scope_x(&self, q: u32) -> u32 {
-        let g = self.g;
-        let (sym, mut w) = (g.tok(q).payload(), g.ctx(q));
-        let mut at = self.undo.len();
-        loop {
-            let id = match w {
-                // One that only a format string names is new here, and there is no variable of that name.
-                None => Some(sym).filter(|sym| (*sym as usize) < g.nsym.peek()),
-                Some(w) => self.hy.get(&(sym, w)).copied(),
-            };
-            if let Some(id) = id {
-                let v = match self.undo[at..].iter().find(|u| u.0 == id) {
-                    Some(u) => u.1,
-                    None => self.scope[id as usize],
-                };
-                if v != 0 {
-                    return v;
-                }
-            }
-            let Some(c) = w else { return 0 };
-            let outer = g.ctx(c.0);
-            if sym as usize >= g.nsym.peek() && outer.is_none() {
-                return 0;
-            }
-            let Some(number) = self.x.local_of(c) else { return 0 };
-            // A constant in what the macro made is compiled for itself: it sees no variables of the fn around it.
-            if let Some(m) = self.x.locals.get(number as usize) {
-                at = at.min(m.undo as usize);
-            }
-            w = outer;
-        }
-    }
     #[inline(never)]
     pub(super) fn reset_mac(&mut self) {
         self.x.reset();

@@ -88,7 +88,7 @@ pub fn each(endless: Endless, code: &Code, f: &FnCode, mut step: impl FnMut(Step
             tell_step(code, &taken, tell, &mut |s| step(s, spot_of(s, tok)))
         }
         let inst = &f.insts[i as usize];
-        inst_steps(code, inst, &taken, &mut |s| {
+        inst_steps(code, f, inst, &taken, &mut |s| {
             let spot = match inst.op {
                 Op::Closure => Spot::Text(code.fns[inst.a as usize].begins),
                 _ => spot_of(s, tok),
@@ -173,7 +173,7 @@ fn do_(code: &Code, how: How, id: PlaceId) -> Step {
     Step::Do { how, place: code.places[id.index()], way: Some(id) }
 }
 
-fn inst_steps(code: &Code, inst: &Inst, taken: &[(PlaceId, How)], step: &mut impl FnMut(Step)) {
+fn inst_steps(code: &Code, f: &FnCode, inst: &Inst, taken: &[(PlaceId, How)], step: &mut impl FnMut(Step)) {
     let Inst { op, flags, n, a, b, .. } = *inst;
     if op == Op::Bounds {
         step(do_(code, How::Read, PlaceId(a)))
@@ -206,6 +206,11 @@ fn inst_steps(code: &Code, inst: &Inst, taken: &[(PlaceId, How)], step: &mut imp
         Op::Drop => step(do_(code, How::Drop, PlaceId(a))),
         Op::Jump => {
             step(Step::Jump(LabelId(a)));
+            step(Step::Stop)
+        }
+        // What is there while it rests is there afterwards: whoever drops it never comes back.
+        Op::Yield => {
+            step(Step::Jump(f.rests[b as usize].to));
             step(Step::Stop)
         }
         Op::Exit => {

@@ -160,7 +160,8 @@ fn found(terms: &Global, calls: &[(ClosureId, InstId)], code: &Code) -> Vec<Foun
     let endless = Endless { never: terms.primitive(Primitive::Never), calls };
     let mut faults = Vec::new();
     let mut wrong = Vec::new();
-    for f in 0..code.fns.len() {
+    // What has the instructions of another one was looked at with that.
+    for f in (0..code.fns.len()).filter(|f| code.fns[*f].like.is_none()) {
         let before = faults.len();
         gone::check(terms, endless, code, f, &mut faults);
         if faults.len() > before {

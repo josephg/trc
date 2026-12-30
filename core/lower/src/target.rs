@@ -7,7 +7,7 @@ use derust_body::code::{ClosureId, Code};
 use derust_body::items::{ConstId, FnId};
 use derust_body::token::Symbol;
 use derust_body::types::Ty as Term;
-use derust_traits::items::ParamKind;
+use derust_traits::items::{CoroutineKind, ParamKind};
 
 /// Why a body gets no instructions here. Each kind has a name, so that the list can only get shorter. It says no more,
 /// as every step gives one of these or what it made, and that has to fit into two registers.
@@ -200,6 +200,34 @@ pub struct ForeignAbi {
     pub by_signature: bool,
     /// Of a trait, with a `self`.
     pub is_method: bool,
+}
+/// What is known of a type without a size.
+pub struct Unsized {
+    pub ends: Ends,
+    /// The alignment, as far as it is known.
+    pub align: u32,
+    /// Does anything in it need a drop, as far as that is known?
+    pub drops: bool,
+    /// The number of its own `drop`, and its type arguments.
+    pub own: Option<(u32, Vec<Ty>)>,
+    /// The fields that need a drop, but for the last one, with their offsets.
+    pub parts: Vec<(u32, Ty)>,
+}
+pub enum Ends {
+    /// It is one: a table comes with it. `drop`: the type of the fn there that drops it.
+    Object { drop: Ty },
+    /// In a slice or text, whose length comes with it: so many bytes for each element, and `before` in front of them.
+    /// `of`: what the elements are, if it is a slice itself.
+    Elements { each: i64, before: i64, of: Option<Ty> },
+    /// It is a struct, whose last field has to be asked.
+    Field(LastField),
+}
+pub struct LastField {
+    pub offset: u32,
+    pub ty: Ty,
+    pub drops: bool,
+    /// Fields of the struct are aligned to no more than this.
+    pub packed: Option<u32>,
 }
 /// Who calls a fn, and how.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -455,6 +483,8 @@ pub trait Target {
     fn float(&mut self, text: Symbol, ty: Ty) -> Asked<u128>;
     /// The number of the fn that does this.
     fn soft(&mut self, what: Soft) -> Asked<u32>;
+    /// The number of the fn that says that a coroutine is called although it has ended, or a panic went through it.
+    fn resumed(&mut self, kind: CoroutineKind, has_panicked: bool) -> Asked<u32>;
     /// An object with the bytes of this literal, and how many. `None`: a reference to an array, which says its length
     /// itself.
     fn text(&mut self, text: Symbol) -> Asked<(u32, Option<u32>)>;
@@ -470,6 +500,7 @@ pub trait Target {
     fn may_transmute(&mut self, from: Ty, to: Ty) -> Asked<()>;
     /// What says of which variant an enum is that a `transmute` makes of a value of type `from`.
     fn valid_tags(&mut self, from: Ty, to: Ty) -> Tags;
+    fn without_size(&mut self, ty: Ty) -> Asked<Unsized>;
     fn array(&mut self, of: Ty, count: u32) -> Ty;
     fn tuple(&mut self, of: &[Ty]) -> Ty;
     /// What `fmt::Arguments` consists of for this text: an object, and the arguments; without any, the object is the

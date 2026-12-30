@@ -63,13 +63,6 @@ fn is_same(wanted: &str, found: &str) -> bool {
         || found == "{integer}" && is_number(wanted) && !wanted.starts_with('f')
         || found == "{float}" && is_number(wanted) && wanted.starts_with('f')
 }
-/// Is a `found` taken where a `wanted` is due?
-pub fn coerces(wanted: &str, found: &str) -> bool {
-    let through = |wanted: &str, found: &str| is_same(wanted, found) || derefs_to(found, wanted);
-    is_same(wanted, found)
-        || matches!((behind_reference(wanted), behind_reference(found)), (Some(a), Some(b)) if through(a, b))
-        || matches!((behind_reference(wanted), found.strip_prefix("&mut ")), (Some(a), Some(b)) if through(a, b))
-}
 /// The arguments of `name<..>`.
 fn args_of<'a>(ty: &'a str, name: &str) -> Option<Vec<&'a str>> {
     let list = ty.strip_prefix(name)?.strip_prefix('<')?.strip_suffix('>')?;

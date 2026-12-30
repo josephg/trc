@@ -4,7 +4,6 @@
 //! What the operands mean stands beside each row. How an instruction looks is in `ir.rs`: `ty`, `a`, `b`, `x`, and more
 //! words in `extra`.
 use crate::ir::{Inst, Ref, NARGS, NOREF};
-use crate::lex::k;
 
 /// Which of its words are values, each a `Ref`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -334,28 +333,6 @@ impl Op {
     pub fn ends(self) -> bool {
         matches!(self.row().does, Does::Returns | Does::Stops) || self == JMP
     }
-    /// The operator that is written as token `t`, with two operands. Without a check it is `wraps()`.
-    pub fn of_token(t: u32) -> Op {
-        match t {
-            k::STAR => MUL,
-            k::SLASH => DIV,
-            k::PCT => REM,
-            k::PLUS => ADD,
-            k::MINUS => SUB,
-            k::SHL => SHL,
-            k::SHR => SHR,
-            k::AND => AND,
-            k::XOR => XOR,
-            k::OR => OR,
-            k::EQEQ => EQ,
-            k::NE => NE,
-            k::LT => LT,
-            k::GT => GT,
-            k::LE => LE,
-            k::GE => GE,
-            _ => unreachable!("token {t} is no operator"),
-        }
-    }
     /// Is `b` a type?
     #[inline]
     pub fn has_type_in_b(self) -> bool {
@@ -375,19 +352,6 @@ impl Op {
             GT => LE,
             LE => GT,
             GE => LT,
-            _ => unreachable!("{self:?} compares nothing"),
-        }
-    }
-    /// The one that says the same with the sides changed.
-    #[inline]
-    pub fn mirrored(self) -> Op {
-        match self {
-            EQ => EQ,
-            NE => NE,
-            LT => GT,
-            GT => LT,
-            LE => GE,
-            GE => LE,
             _ => unreachable!("{self:?} compares nothing"),
         }
     }

@@ -1,10 +1,7 @@
 //! Closures and calls of values. A closure's body is compiled where it stands, into a `Body` of its own that shares the
 //! inference table with the enclosing fn. What it captures, and how, is read off the finished IR; only then is the
 //! closure value built. See docs/design/closures.md.
-use super::{
-    lifetimes::{slot, Slot, BOUND, STATIC},
-    *,
-};
+use super::*;
 use crate::lex::Token;
 use crate::util::Settled;
 
@@ -18,25 +15,11 @@ pub struct PClo {
     pub real: Vec<Ty>, // see `Clo::real`; of `CORO` these and then `Clo::inner`
     pub tok: u32,
     pub at: Vec<u32>, // see `Clo::at`
-    pub lends: Lends,
+    pub lends: bool,  // see `Clo::lends`
     pub body: Body,
     pub why: [(u32, u8); 2], // why it is not `Fn`, and not `FnMut`: the first use, and how
     pub once: bool,          // it was made where only `FnOnce` is asked for: so it is no more, whatever its body does
 }
-/// Does the future of an `async` closure refer to what the closure holds?
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Lends {
-    No,
-    /// By a `&mut`: the closure is no `FnMut`, but a call leaves it where it is.
-    Reborrowed,
-    /// The future has to keep a closure that is called by value.
-    Kept,
-    /// Of the future: it keeps this closure.
-    Keeps(CloId),
-}
-/// How a place is used, strongest last.
-pub(super) const READ: u8 = 0;
-pub(super) const WRITE: u8 = 1;
 pub(super) const MOVE_: u8 = 2;
 /// Notes taken while the body of a closure is compiled.
 #[derive(Default)]
@@ -267,7 +250,7 @@ impl Fx<'_> {
     /// Is it an `async` closure of this body whose future refers to it? That is no `FnMut`.
     pub(super) fn lending(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        !t.is_local() && self.own_closure(t).is_some_and(|c| c.lends != Lends::No)
+        !t.is_local() && self.own_closure(t).is_some_and(|c| c.lends)
     }
     #[inline(never)]
     pub(super) fn fn_sel(&mut self, tr: TraitId, me: Ty, args: Ty) -> Pick {
@@ -289,7 +272,7 @@ impl Fx<'_> {
         } {
             return Pick::No;
         }
-        if tr != FNONCE && (!self.lend_ok && self.lending(x) || self.is_once(x)) {
+        if tr != FNONCE && (self.lending(x) || self.is_once(x)) {
             return Pick::No;
         }
         let want = self.pair(args).1;
@@ -300,162 +283,6 @@ impl Fx<'_> {
     }
 
     // ------------------------------------------------------------ fn values
-    /// Is a value of this type a fn item, or a closure that captures nothing?
-    pub(super) fn is_code(&self, t: Ty) -> bool {
-        let t = self.sh(t);
-        match self.lk_any(t) {
-            Lt::FnDef(..) => true,
-            Lt::Link(_) => !t.is_local() && mods(t) == 0 && self.own_closure(t).is_some_and(|c| c.caps.is_empty()),
-            _ => false,
-        }
-    }
-    /// `want`: the type that the pointer is to have. If nothing says that, it matters which lifetimes it binds.
-    fn reify_as(&mut self, e: E, want: Ty) -> E {
-        let (mut mark, told) = (t::UNMARKED, want == Ty::NONE);
-        let (_, p, r) = self.callable(e.ty()).unwrap();
-        // What a struct of one field makes may have no size.
-        if self.unsized_(r) {
-            self.no_size(r, self.p - 1);
-        }
-        let mut l = self.elems(p);
-        l.push(r);
-        if let Lt::FnDef(fi, _) = self.lk_any(e.ty()) {
-            if told {
-                mark = self.sig_mark(fi);
-            }
-            let f = &self.g.fns[fi];
-            if f.intr != 0
-                && self.g.in_core(f.module)
-                && !self.g.in_core(self.module)
-                && (Some(f.module) == self.g.intrm.peek() || f.intr == intr::TRANSMUTE)
-            {
-                self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name)));
-            }
-            if self.g.feat(Feature::RustcAttrs) && self.g.forced.lock().unwrap().contains(&f.sig) {
-                self.err("cannot coerce functions which must be inlined to function pointers");
-            }
-            if self.g.feat(Feature::Splat) && self.g.splat(f, false) != NONE {
-                self.err("unsupported: a pointer to a fn with `rustc_splat`");
-            }
-            let n = l.len() + self.g.fn_marks(f)
-                - if f.feat && self.g.has_features(fi, self.cur) {
-                    2
-                } else {
-                    0
-                };
-            l.resize(n, t::CABI);
-        } else if told {
-            mark = self.closure_mark(self.sh(e.ty()));
-        }
-        let l = self.tuple(&l);
-        let ptr = self.mkfnptr(l, mark);
-        E::new(ptr, S(self.raw(op::FNADDR, Mode::NONE, t::USIZE, 0, self.sh(e.ty()).bits())))
-    }
-    /// The mark of a pointer to a closure, as `sig_mark` for a fn: the lifetimes that are left out in the types it
-    /// gives its parameters, as in `|x: &u8|`.
-    #[cold]
-    fn closure_mark(&mut self, t: Ty) -> Ty {
-        let g = self.g;
-        let mut p = self.clo_of(t).tok;
-        while g.tok(p).kind() == k::KW {
-            p += 1;
-        }
-        if g.tok(p) != k::OR {
-            return t::UNMARKED;
-        }
-        p += 1;
-        let (mut marks, mut n) = (vec![], 0);
-        for param in 0.. {
-            while !matches!(g.tok(p).kind(), k::COLON | k::COMMA | k::OR | k::OROR | k::EOF) {
-                p += if matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
-                    g.tok(p).payload() + 1
-                } else {
-                    1
-                };
-            }
-            if g.tok(p) == k::COLON {
-                // One that is named belongs to the fn around it: such a type is not read here, and stays without marks.
-                let l = self.known_at(p + 1).map_or(vec![], |x| x.l);
-                for (place, x) in l.iter().enumerate() {
-                    match slot(*x) {
-                        // Each that is left out is one of its own.
-                        Slot::Region(x) if x != STATIC && x < BOUND => {
-                            marks.push((param, place as u32, n));
-                            n += 1;
-                        }
-                        Slot::Region(_) => {}
-                        // How many places a `_` has is not known, and so not which ones come behind it.
-                        _ => break,
-                    }
-                }
-                p = g.skip_ty(p + 1);
-            }
-            if g.tok(p) != k::COMMA || g.tok(p + 1) == k::OR {
-                break;
-            }
-            p += 1;
-        }
-        g.mkmark(&mut marks)
-    }
-    /// `e`, of type `f`, does not have type `w`: is it a fn item or closure for a fn pointer?
-    #[cold]
-    pub(super) fn coerce_fn(&mut self, e: E, w: Ty, f: Ty) -> E {
-        if let Lt::FnPtr(a, _) = self.lk_any(w) {
-            let r = if self.is_code(f) { self.reify_as(e, w) } else { e };
-            if let Lt::FnPtr(b, mark) = self.lk_any(r.ty()) {
-                // Safe ones go where unsafe ones may be.
-                let (a, mut b) = (self.elems(a), self.elems(b));
-                let ty = if marks(&b).1 & 2 == 0 && marks(&a).1 == marks(&b).1 + 2 {
-                    b.extend([t::CABI; 2]);
-                    let b = self.tuple(&b);
-                    self.mkfnptr(b, mark)
-                } else {
-                    r.ty()
-                };
-                self.must(w, ty);
-                // Only now it may show that what a struct of one field makes has no size.
-                let to = a[marks(&a).0];
-                if self.unsized_(to) {
-                    self.no_size(to, self.p - 1);
-                }
-                return r.typed(w);
-            }
-        }
-        if self.env.iter().any(|b| !b.tr.is_trait()) && self.at_field_end() && self.said_same(w, f) {
-            let L(p, o) = self.temp(e).v() else { return e };
-            return E::new(w, L(p, o));
-        }
-        self.must(w, f);
-        e
-    }
-    /// Is a field the last that was read? The value of a body is looked at with the cursor behind the first token of
-    /// it.
-    fn at_field_end(&self) -> bool {
-        let g = self.g;
-        let mut q = self.p;
-        if q == self.tail {
-            while !matches!(g.tok(q).kind(), k::RC | k::SEMI | k::EOF) {
-                q += if matches!(g.tok(q).kind(), k::LP | k::LB | k::LC) {
-                    g.tok(q).payload()
-                } else {
-                    0
-                } + 1;
-            }
-        }
-        g.tok(q - 2) == k::DOT || g.tok(q - 1).kind() == k::RC && g.tok(q - 3) == k::DOT
-    }
-    /// Does a bound say of an associated type that it is `w`, and the only impl that it is `f`? `where Back:
-    /// Backend<Layout = T>`. Only a field is asked
-    /// that: its type was read where nobody knew of the bound.
-    fn said_same(&self, w: Ty, f: Ty) -> bool {
-        self.env.iter().filter(|b| !b.tr.is_trait() && !b.args.is_local()).any(|b| {
-            let (a, t) = self.g.pair(b.args);
-            t == w
-                && !Ty::any_local([a, f])
-                && !self.g.hasp(a)
-                && self.g.type_by_impl(b.tr.expect_item(), a, &[], 0) == Some(f)
-        })
-    }
     /// The left operand of an operator turns out to be of a type that has it by an impl, `&i32` say: then the body is
     /// read once more, as for `late_cast`.
     #[cold]
@@ -650,225 +477,10 @@ impl Fx<'_> {
         let t = self.sh(t);
         !t.is_local() && self.own_closure(t).is_some_and(|c| c.once)
     }
-    /// `return` in a closure: how the value travels depends on its type, which may have become known only now, or not
-    /// yet.
-    #[inline(never)]
-    pub(super) fn clo_ret(&mut self, e: E) {
-        let rt = self.sh(self.ret);
-        match self.cls(rt) {
-            Cls::Agg if self.regs(rt) => {
-                let room = self.coro.room;
-                let d = if room.p != NOREF && e.v() == M(room.p, 0) {
-                    room
-                } else {
-                    let d = self.memlocal(rt);
-                    self.put(d, e);
-                    d
-                };
-                self.exit_to(0);
-                self.u(d.p);
-                let p = self.b.sret;
-                self.u(p);
-                self.raw(op::RETG, Mode::NONE, rt, d.p, p);
-            }
-            Cls::Agg => {
-                let d = Dst { p: self.b.sret, off: 0 };
-                self.put(d, e);
-                if self.far() && self.to_far(Inst::new(op::RET, t::UNIT, NOREF, NOREF)) {
-                    self.ghost = false;
-                    return;
-                }
-                self.exit_to(0);
-                self.raw(op::RET, Mode::NONE, t::UNIT, NOREF, NOREF);
-            }
-            _ => {
-                let e = self.rv(e);
-                let (a, b) = match e.v() {
-                    S(a) => (a, NOREF),
-                    F(a, b) => (a, b),
-                    _ => (NOREF, NOREF),
-                };
-                self.exit_to(0);
-                if a != NOREF {
-                    self.u(a);
-                }
-                if b != NOREF {
-                    self.u(b);
-                }
-                self.raw(op::RET, Mode::NONE, t::UNIT, a, b);
-            }
-        }
-        (self.dead, self.ghost) = (true, false);
-    }
-    /// The address `r` of a place of type `ty` was taken, by a reference of kind `m`.
-    #[cold]
-    pub(super) fn note_ref(&mut self, v: V, m: u32, ty: Ty) {
-        if let S(r) | F(r, _) = v {
-            self.note(r, 0, if m == MUTREF { WRITE } else { READ }, ty, r);
-        }
-    }
-    fn is_raw(&self, t: Ty) -> bool {
-        let t = self.sh(t);
-        mods(t) != 0 && self.der(t).0 > MUTREF
-    }
-    /// `e` is a raw pointer that is followed, or a reference that `transmute` makes another of: what it points to,
-    /// maybe as another type, is no place in a variable that is captured. That is only what its address was taken of.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn raw_value(&mut self, e: E) -> E {
-        let S(p) = e.v() else { return e };
-        let own = match rk(p) {
-            TMP => {
-                let i = &self.b.insts[ri(p)];
-                matches!(i.op(), op::CALL | op::CALLG) || i.op() == op::LOAD && self.is_raw(i.ty)
-            }
-            LOC => self.is_raw(self.b.locals[ri(p)].ty),
-            _ => true,
-        };
-        if own {
-            return e;
-        }
-        let z = self.imm(0);
-        E::new(e.ty(), S(self.e2(op::OR, t::USIZE, p, z)))
-    }
-    /// The place at `r + off` is used, by means of the reference `by`.
-    fn note(&mut self, r: Ref, off: u32, mode: u8, ty: Ty, by: Ref) {
-        if self.incl {
-            self.notes.uses.push((r, off, mode, ty));
-            if rk(by) == TMP {
-                self.notes.taken.push(ri(by) as u32);
-            }
-        }
-    }
-    /// A reference that was taken to read at `r` is one to change it with.
-    #[cold]
-    pub(super) fn note_changed(&mut self, r: Ref) {
-        for u in &mut self.notes.uses {
-            if u.0 == r && u.2 == READ {
-                u.2 = WRITE;
-            }
-        }
-    }
-    /// The value `e` is used, even if nothing comes of it.
-    #[cold]
-    pub(super) fn note_value(&mut self, e: E) {
-        // A value with a `drop` always goes somewhere.
-        if self.dr && self.nd(e.ty()) {
-            return;
-        }
-        self.note_moved(e);
-    }
-    fn note_moved(&mut self, e: E) {
-        match e.v() {
-            L(p, o) => self.note(p, o, MOVE_, e.ty(), NOREF),
-            S(q) | F(q, _) => {
-                let t = self.sh(e.ty());
-                if mods(t) == 0 {
-                    return;
-                }
-                // A reference that was read here, maybe into a local; one that was made here has its note.
-                let q = if rk(q) == LOC {
-                    self.b
-                        .insts
-                        .iter()
-                        .rev()
-                        .find(|x| x.op() == op::SET && x.a == ri(q) as u32)
-                        .map_or(q, |x| x.b)
-                } else {
-                    q
-                };
-                let m = self.der(t).0;
-                if m <= MUTREF
-                    && rk(q) == TMP
-                    && self.b.insts[ri(q)].op() == op::LOAD
-                    && mods(self.b.insts[ri(q)].ty) != 0
-                {
-                    self.note(q, 0, if m == MUTREF { WRITE } else { READ }, Ty::NONE, NOREF);
-                }
-            }
-            _ => {}
-        }
-    }
-    /// Instruction `r`, or the last one, reads without moving.
-    #[cold]
-    pub(super) fn peek_at(&mut self, r: Option<Ref>) {
-        let i = match r {
-            Some(r) if rk(r) == TMP => ri(r) as u32,
-            _ => self.pos().wrapping_sub(1),
-        };
-        self.notes.peeks.push(i);
-    }
-    /// Instruction `r` gives the address of a field whose place depends on the object that it is.
-    #[cold]
-    pub(super) fn note_end(&mut self, r: Ref) {
-        if self.incl && rk(r) == TMP {
-            self.notes.ends.push(ri(r) as u32);
-        }
-    }
-    /// The reference `e` that a closure has captured is lent on as `kind`, before it becomes another one: by what a
-    /// closure reads its captures get their types and it its traits.
-    #[cold]
-    pub(super) fn lent_before(&mut self, e: E, kind: u32) -> E {
-        let was = self.sh(e.ty());
-        let (held, to) = self.der(was);
-        let from = self.pos();
-        let e = self.rv(e.typed(self.ptr_to(to, kind)));
-        if held != kind {
-            let insts = self.room.b.insts[from as usize..].iter().zip(from..);
-            let loads = insts.filter(|(i, _)| i.op() == op::LOAD && mods(i.ty) != 0);
-            self.room.notes.lent.extend(loads.map(|(_, at)| (at, was)));
-        }
-        e
-    }
-    fn note_copied(&mut self, v: V, t: Ty) {
-        if let L(p, o) | M(p, o) = v {
-            if rk(p) == TMP {
-                self.notes.copied.push((p, o, t));
-            }
-        }
-    }
-    /// The value `v`, or one that is about to be copied from there, is the pointer of a box of type `t`.
-    #[cold]
-    pub(super) fn note_unboxed(&mut self, v: V, t: Ty) {
-        if let S(q) | F(q, _) = v {
-            self.note_box(q, t);
-        } else {
-            self.note_copied(v, t);
-        }
-    }
-    /// The last instruction loads the pointer of a box of type `t`.
-    #[cold]
-    pub(super) fn note_box(&mut self, r: Ref, t: Ty) {
-        if rk(r) == TMP {
-            self.notes.boxes.push((ri(r) as u32, t));
-        }
-    }
 
     // ------------------------------------------------------------ captures
 
     // ------------------------------------------------------------ end of the enclosing fn
-    /// Notes a call of `simd_*` for `check_simds`. The cursor is behind it.
-    #[cold]
-    pub(super) fn note_simd(&mut self, fun: &Func, gv: u32) {
-        let g = self.g;
-        // rustc looks at them when it makes code, and for a constant it makes none.
-        if self.cur.is_none() || !g.name(fun.name).starts_with("simd_") {
-            return;
-        }
-        // Back to the parentheses, and in front of these to the name.
-        let end = self.p - 1;
-        let mut q = end - 1;
-        while g.tok(q).kind() != k::LP || q + g.tok(q).payload() != end {
-            q -= 1;
-        }
-        let name = (q.saturating_sub(64)..q)
-            .rev()
-            .find(|q| g.tok(*q) == tok(k::IDENT, fun.name))
-            .unwrap_or(q);
-        self.room
-            .simds
-            .push((fun.name, self.room.ltl[gv as usize..][..fun.np as usize].to_vec(), name));
-    }
     /// Publishes the closures of the fn, now that all types are known.
     #[inline(never)]
     pub(super) fn finish_closures(&mut self) {
@@ -915,10 +527,7 @@ impl Fx<'_> {
                 x.inner.set(g.add_list(&real[x.st.peek() as usize..]));
                 x.at.set(g.states.extend(&c.at));
             }
-            x.lends.set(c.lends == Lends::Kept);
-            if let Lends::Keeps(closure) = c.lends {
-                x.lent.set(Some(closure));
-            }
+            x.lends.set(c.lends);
             x.caps.set(caps0);
             x.params.set(params);
             x.ret.set(ret);
@@ -936,7 +545,6 @@ impl Fx<'_> {
             std::mem::swap(&mut self.b, &mut c.body);
             self.b.ltres = std::mem::take(&mut c.body.ltres);
             self.p = c.tok;
-            self.unsolved();
             self.settle_calls();
             self.b.settle(g);
             if !self.b.arrs.is_empty() {

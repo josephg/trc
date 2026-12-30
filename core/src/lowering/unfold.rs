@@ -247,7 +247,14 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         if g.item_at(item) || g.is_for_lints(q) || g.is_cfg(q) {
             return behind;
         }
-        self.sign(Kind::Pound, q);
+        self.sign(
+            if g.is_coroutine_mark(q) {
+                Kind::CoroutineMark
+            } else {
+                Kind::Pound
+            },
+            q,
+        );
         behind
     }
     /// What a macro got as `$x:expr` or the like, in the invisible brackets at `q`.

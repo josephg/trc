@@ -6,7 +6,9 @@ use crate::order::Order;
 use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
 use crate::pointers::Access;
+use crate::resting::Resting;
 use crate::rows::{Class, Form, Passing, RowId, Rows, Tail, Tells};
+use crate::states::States;
 use crate::target::{no, Convention, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
@@ -24,6 +26,8 @@ pub struct Lowerer<S: Shape> {
     room: Room,
     bodies: Vec<Body<S>>,
     known: Option<Known>,
+    /// By fn, if it is a coroutine: what it keeps, and how many flags.
+    resting: Vec<(Resting, u32)>,
     /// How many fns were written twice, and in how many blocks had to be moved.
     pub twice: usize,
     pub moved: usize,
@@ -50,12 +54,16 @@ pub(crate) struct State {
     pub arg_types: Vec<Ty>,
     /// By fn: which constant a `const { .. }` is, and its arguments, see `Target::evaluate`.
     pub blocks: Vec<Option<(u32, u32)>>,
+    pub states: States,
 }
 
 /// What has been made of a body.
 pub struct Lowered<'a, S: Shape> {
     /// The body, then its closures. Whoever takes a list out may leave another one there, for its memory.
     pub bodies: &'a mut [Body<S>],
+    /// What each keeps while it rests, if it is a coroutine. In its type these fields follow the captures and the
+    /// number: what is kept, then so many flags of a byte each.
+    pub resting: &'a [(Resting, u32)],
 }
 
 /// The body that is asked for.
@@ -64,7 +72,8 @@ pub struct Wanted<'a> {
     pub code: &'a Code,
     /// The parameters of its item.
     pub params: &'a [ParamKind],
-    pub ret: Term,
+    /// What the body itself gives.
+    pub ret: Option<Term>,
     /// Of the body itself; closures are always called as Rust does.
     pub convention: Convention,
     pub unwinds: bool,
@@ -86,6 +95,7 @@ impl<S: Shape> Default for Lowerer<S> {
             s: State::default(),
             room: Room::default(),
             bodies: Vec::new(),
+            resting: Vec::new(),
             known: None,
             twice: 0,
             moved: 0,
@@ -104,6 +114,11 @@ impl<S: Shape> Lowerer<S> {
             self.bodies.resize_with(count, Body::default);
         }
         target.begin(wanted.code, wanted.params)?;
+        self.resting.clear();
+        self.resting.extend(wanted.code.fns.iter().enumerate().map(|(n, fun)| {
+            let resting = fun.coroutine.map(|_| Resting::of(wanted.code, ClosureId::new(n)));
+            (resting.unwrap_or_default(), 0)
+        }));
         self.s.blocks.clear();
         self.s.blocks.resize(count, None);
         // What `const { .. }` is comes before the fns that name it, which stand before it.
@@ -132,22 +147,23 @@ impl<S: Shape> Lowerer<S> {
                 self.s.blocks[n] = Some(target.evaluate(ty, &mut self.bodies[n])?);
             }
         }
-        Ok(Lowered { bodies: &mut self.bodies[..count] })
+        Ok(Lowered { bodies: &mut self.bodies[..count], resting: &self.resting })
     }
-    fn function(
-        &mut self,
-        target: &mut impl Target<Shape = S>,
-        wanted: Wanted,
+    fn pass<'a, T: Target<Shape = S>>(
+        &'a mut self,
+        target: &'a mut T,
+        wanted: Wanted<'a>,
         n: usize,
         careful: bool,
-    ) -> Res<Changed> {
+    ) -> Pass<'a, T> {
         let known = self.known.get_or_insert_with(|| target.known());
         let fun = &wanted.code.fns[n];
-        let mut pass = Pass {
+        Pass {
             w: Writer::new(&mut self.bodies[n], &mut self.room, known.unit, known.floats, wanted.unwinds),
             code: wanted.code,
             fun,
             id: ClosureId::new(n),
+            owner: fun.like.unwrap_or(ClosureId::new(n)),
             convention: if n == 0 { wanted.convention } else { Convention::Rust },
             ret: None,
             ret_at: None,
@@ -168,13 +184,55 @@ impl<S: Shape> Lowerer<S> {
             keeps_dead_branches: wanted.keeps_dead_branches,
             notes_lines: wanted.notes_lines,
             is_constant: false,
+            resting: &self.resting[n].0,
             t: target,
             s: &mut self.s,
             k: known,
+        }
+    }
+    /// Has `write` write a body that has no code to go by.
+    pub(crate) fn alone<T: Target<Shape = S>>(
+        &mut self,
+        target: &mut T,
+        unwinds: bool,
+        write: impl FnOnce(&mut Pass<T>) -> Res<()>,
+    ) -> Res<&mut Body<S>> {
+        let code = Code { fns: vec![FnCode::default()], ..Code::default() };
+        self.s.rows.begin(&[]);
+        if self.bodies.is_empty() {
+            self.bodies.push(Body::default());
+        }
+        if self.resting.is_empty() {
+            self.resting.resize_with(1, Default::default);
+        }
+        let wanted = Wanted {
+            code: &code,
+            params: &[],
+            ret: None,
+            convention: Convention::Rust,
+            unwinds,
+            checks_pointers: false,
+            names_constants: false,
+            keeps_dead_branches: false,
+            is_initializer: false,
+            notes_lines: false,
         };
-        let ret = fun.signature.last().copied().unwrap_or(wanted.ret);
+        write(&mut self.pass(target, wanted, 0, false))?;
+        Ok(&mut self.bodies[0])
+    }
+    fn function(
+        &mut self,
+        target: &mut impl Target<Shape = S>,
+        wanted: Wanted,
+        n: usize,
+        careful: bool,
+    ) -> Res<Changed> {
+        let fun = &wanted.code.fns[n];
+        let mut pass = self.pass(target, wanted, n, careful);
+        let ret = fun.signature.last().copied().or(wanted.ret).ok_or(Refused::NotAType)?;
         pass.run(ret, if n == 0 { wanted.is_initializer } else { fun.is_constant })?;
         let changed = pass.changed;
+        self.resting[n].1 = self.s.states.flags.len() as u32;
         self.moved += self.s.order.moved as usize;
         Ok(changed)
     }
@@ -190,6 +248,8 @@ pub(crate) struct Pass<'a, T: Target> {
     pub code: &'a Code,
     pub fun: &'a FnCode,
     pub id: ClosureId,
+    /// The fn whose locals it has: mostly itself.
+    pub owner: ClosureId,
     pub convention: Convention,
     pub ret: Option<RowId>,
     /// Where the result goes, if that is an address.
@@ -217,6 +277,8 @@ pub(crate) struct Pass<'a, T: Target> {
     pub checks_pointers: bool,
     /// What is written is the value of a constant: numbers that do not fit are cut off.
     pub is_constant: bool,
+    /// What it keeps, if it is a coroutine.
+    pub resting: &'a Resting,
     pub t: &'a mut T,
     pub names_constants: bool,
     pub keeps_dead_branches: bool,
@@ -243,6 +305,10 @@ impl<'a, T: Target> Pass<'a, T> {
             self.begin_params(ret)?;
         }
         self.find_captures()?;
+        self.s.states.flags.clear();
+        if self.fun.coroutine.is_some() {
+            self.find_kept()?
+        }
         self.entry = self.w.position();
         self.find_flags()?;
         if self.s.order.run.is_empty() {
@@ -254,6 +320,9 @@ impl<'a, T: Target> Pass<'a, T> {
             self.required()?
         }
         self.place_labels()?;
+        if self.fun.coroutine.is_some() {
+            self.begin_states()?
+        }
         for place in 0..self.s.order.run.len() as u32 {
             let inst = self.s.order.run[place as usize];
             (self.here, self.inst) = (place, inst);
@@ -267,9 +336,15 @@ impl<'a, T: Target> Pass<'a, T> {
                 self.note_line();
             }
             self.step(self.fun.insts[inst as usize])?;
+            if !self.resting.kept.is_empty() {
+                self.keep_result()?
+            }
             self.go_on();
         }
         self.end_loops(u32::MAX);
+        if self.fun.coroutine.is_some() && self.w.dead {
+            self.write_drops()?
+        }
         if self.w.dead {
             Ok(())
         } else {
@@ -283,7 +358,7 @@ impl<'a, T: Target> Pass<'a, T> {
         if self.id != ClosureId(0) {
             // What it holds comes first, by address.
             let env = self.w.new_local(self.k.usize_, 0);
-            if !self.fun.captures.is_empty() {
+            if !self.fun.captures.is_empty() || self.fun.coroutine.is_some() {
                 let ty = self.t.closure(self.id);
                 let row = self.s.rows.of_ty(self.t, ty)?;
                 self.env = Some((Ref::local(env), row));
@@ -301,7 +376,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 self.w.new_memory(row.ty)
             });
         }
-        let first = match self.id {
+        let first = match self.owner {
             ClosureId(0) => 0,
             id => self.code.locals.iter().position(|local| local.owner == id).unwrap_or(0),
         };
@@ -311,7 +386,7 @@ impl<'a, T: Target> Pass<'a, T> {
         }
         // All of them are there from the start, so none goes to memory before the last one has its registers.
         for n in params {
-            let Home { spot, row, in_memory } = self.s.homes[n];
+            let Home { spot, row, in_memory, .. } = self.s.homes[n];
             if in_memory && let (Some(spot @ Spot::Registers(_)), Some(row)) = (spot, row) {
                 let value = self.read(Place { spot, row });
                 self.s.homes[n].spot = None;
@@ -366,7 +441,7 @@ impl<'a, T: Target> Pass<'a, T> {
             }
         };
         let home = &mut self.s.homes[n];
-        (home.row, home.spot) = (Some(id), Some(spot));
+        (home.row, home.spot, home.has_begun) = (Some(id), Some(spot), true);
         Ok(())
     }
 
@@ -398,7 +473,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 let place = self.code.places[x.a as usize];
                 let n = place.local.index();
                 // Its first use: nothing has its address yet.
-                let is_new = place.len == 0 && self.is_own(n) && self.s.homes[n].spot.is_none();
+                let is_new = place.len == 0 && self.is_own(n) && !self.s.homes[n].has_begun;
                 if is_new && let Spot::At(at, offset) = self.begin_local(n)?.spot {
                     return Ok((at, offset));
                 }
@@ -526,6 +601,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 self.w.two(Out::CHKIDX, self.k.usize_, index, length);
                 self.tell(told::INDEX);
             }
+            Op::Store if !self.resting.in_captures.is_empty() && self.is_in_place(x)? => {}
             Op::Store => {
                 let value = self.operand(b)?;
                 self.store(PlaceId(x.a), value)?;
@@ -567,7 +643,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 self.w.branch(false, condition, label);
             }
             Op::Switch => self.switch(x, a)?,
-            Op::Return => self.return_(x, a)?,
+            Op::Return | Op::Yield => self.return_(x, a)?,
             Op::Unreachable => self.w.trap_never(),
         }
         Ok(())
@@ -592,14 +668,14 @@ impl<'a, T: Target> Pass<'a, T> {
         lines.push((position, token));
     }
 
-    fn return_(&mut self, x: Inst, a: Operand) -> Res<()> {
+    pub fn return_(&mut self, x: Inst, a: Operand) -> Res<()> {
         let ret = self.ret.ok_or(Refused::NotAType)?;
         let ty = self.s.rows.row(ret).ty;
         let value = self.operand(a)?;
         // It is read before the drops, which may free what it is in.
         if let Some(at) = self.ret_at {
             self.write(Place { spot: Spot::At(at, 0), row: ret }, Value { row: Some(ret), ..value })?;
-            self.leave(chain_of(x.b), usize::MAX)?;
+            self.leave_all(x)?;
             let w = &mut self.w;
             match w.b.result_at {
                 Some(to) if to != at => {
@@ -620,7 +696,7 @@ impl<'a, T: Target> Pass<'a, T> {
             _ => (Ref::NONE, Ref::NONE),
         };
         self.w.goes_to_argument(first, 0);
-        self.leave(chain_of(x.b), usize::MAX)?;
+        self.leave_all(x)?;
         let w = &mut self.w;
         for r in [first, second] {
             if r != Ref::NONE {
@@ -630,6 +706,13 @@ impl<'a, T: Target> Pass<'a, T> {
         w.raw(Out::RET, 0, self.k.unit, first.0, second.0);
         w.dead = true;
         Ok(())
+    }
+
+    fn leave_all(&mut self, x: Inst) -> Res<()> {
+        if x.op == Op::Return {
+            self.leave(chain_of(x.b), usize::MAX)?
+        }
+        self.end_call(x)
     }
 
     // Values that consist of others.
@@ -756,6 +839,11 @@ impl<'a, T: Target> Pass<'a, T> {
                 self.write(Place { spot: Spot::At(to, 0), row: part.row }, value)?;
             }
         }
+        let made = &self.code.fns[id.index()];
+        if made.coroutine.is_some() {
+            let base = self.w.address(at, offset);
+            self.set_to_begin(ty, base, made)
+        }
         self.gives(Way::Memory(at, offset), row);
         Ok(())
     }
@@ -779,6 +867,14 @@ impl<'a, T: Target> Pass<'a, T> {
         self.gives(way, id);
         Ok(())
     }
+    /// A word of a pointer as one of a number of 128 bits.
+    fn as_long(&mut self, word: Ref) -> Ref {
+        if self.k.pointer_bits == 64 || self.w.known(word).is_some() {
+            word
+        } else {
+            self.w.one(Out::CAST, self.k.ints[3], word, self.k.usize_.0)
+        }
+    }
     /// An operator on two scalars, or on what has no content.
     pub fn operate(&mut self, op: Out, left: Value, right: Value) -> Res<Way> {
         let id = left.row()?;
@@ -793,6 +889,7 @@ impl<'a, T: Target> Pass<'a, T> {
         }
         // By address, then by what comes with it.
         if let (Way::Two(at, tail), Way::Two(other, other_tail)) = (left.way, right.way) {
+            let [tail, at, other_tail, other] = [tail, at, other_tail, other].map(|r| self.as_long(r));
             return Ok(Way::One(self.compare(op, (tail, at), (other_tail, other), false)));
         }
         let (left, right) = (self.one(left)?, self.one(right)?);

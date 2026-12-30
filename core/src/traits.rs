@@ -2,7 +2,7 @@
 //! `auto`.
 use crate::fail::Unmet;
 use crate::unmet::Step;
-use crate::{attr, glob::*, lex::*, util::*};
+use crate::{attr, glob::*, util::*};
 
 thread_local!(static GOALS: std::cell::RefCell<Goals> = const { std::cell::RefCell::new(Goals { l: vec![],
     low: usize::MAX, n: 0 }) });
@@ -856,6 +856,8 @@ impl G {
                 Some((k, p, _)) => k >= fn_rank(tr) && p == a,
                 None => self.sel(tr.expect_trait(), args, depth).im.is_some() || self.by_opaque(tr, args),
             }
+        } else if self.called_async(tr.expect_trait(), args).is_some() {
+            true
         } else {
             self.sel(tr.expect_trait(), args, depth).im.is_some() || self.by_opaque(tr, args)
         }
@@ -1185,27 +1187,6 @@ impl G {
         }
         true
     }
-    /// Does fn `f` say `PointeeSized` of a type parameter? `?Sized` asks for something whose size a pointer tells.
-    #[cold]
-    pub fn any_pointee(&self, f: &Func) -> bool {
-        let said = |mut q: u32, end: u32| {
-            while q < end && !(end == u32::MAX && matches!(self.tok(q).kind(), k::LC | k::SEMI | k::EOF)) {
-                if self.tok(q) == tok(k::IDENT, crate::lex::s::POINTEE_SIZED) {
-                    return true;
-                }
-                q += 1;
-            }
-            false
-        };
-        let of = f.of_trait().map_or(0, |t| self.traits[t].tok);
-        [f.igt, f.gt].iter().any(|q| {
-            *q != 0 && {
-                let q = q & !GC;
-                said(q, self.skip_angles(q))
-            }
-        }) || f.sig != 0 && said(f.sig + self.tok(f.sig).payload() + 1, u32::MAX)
-            || of != 0 && said(of, u32::MAX)
-    }
     /// Does one of these bounds say that `t` is `Sized`?
     #[cold]
     pub fn asks_size(&self, t: Ty, l: &[Bound]) -> bool {
@@ -1294,6 +1275,10 @@ impl G {
         }
         if is_fn_trait(tr) && self.callable(l[0]).is_some() {
             return (FSPREAD.into(), self.intern_tuple(&[l[0], l[1], fn_rank(tr).tag()]));
+        }
+        if let Some(by) = self.async_rank(tr).filter(|_| self.called_async(tr, ta).is_some()) {
+            // By reference its own coroutine is wanted, and not that of the traits `Fn`.
+            return (FSPREAD.into(), self.intern_tuple(&[l[0], l[1], by.tag(), t::UNIT]));
         }
         let Some(s) = self.select(tr, ta, 0) else {
             if self.virt(tr, ta) || t.is(La::TRANSMUTE) {

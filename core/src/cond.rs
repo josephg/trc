@@ -262,42 +262,6 @@ impl Fx<'_> {
             ),
         )
     }
-    /// A constant calls `fun` with the generic arguments at `gv`.
-    #[cold]
-    pub(super) fn ccall(&mut self, fun: &Func, gv: u32) {
-        let g = self.g;
-        if self.past() || self.of_lib() || !g.own(self.p) {
-            return;
-        }
-        let always = self.cur.is_none();
-        if let Some(tr) = fun.of_trait() {
-            if !fun.home.is_impl() {
-                let l = self.ltl[gv as usize..(gv + g.traits[tr].np) as usize].to_vec();
-                let args = if l.len() == 1 { l[0] } else { self.tuple(&l) };
-                if !self.cholds(always, tr.into(), args, 0) {
-                    self.cunmet(always, tr, args, self.p - 1);
-                }
-            }
-        }
-        if fun.derived() {
-            return;
-        }
-        let mut l = self.cmarks(fn_head(g, fun));
-        if fun.home.is_own() && fun.igt != 0 && fun.module >= g.root.peek() {
-            let q = fun.igt & !GC;
-            l.extend(self.cmarks((q, end(g, q))));
-        }
-        for (a, b) in l {
-            if !b.tr.is_trait() {
-                continue;
-            }
-            let t = self.inst(b.args, gv);
-            if !self.cholds(a | always, b.tr, t, 0) {
-                let t = self.nz(t);
-                self.cunmet(a | always, b.tr.expect_trait(), t, crate::spans::argument(self.g, self.p - 1, Some(b.tr)));
-            }
-        }
-    }
     /// A `const` impl needs `const` ones of the supertraits and for its associated types, where the trait says so.
     #[cold]
     pub(super) fn cimpl(&mut self, id: TImplId, im: &TImpl) {

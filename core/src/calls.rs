@@ -50,7 +50,6 @@ const FOREIGN: [&str; 27] = [
     "win64-unwind",
     "efiapi",
 ];
-pub const NOCALL: &str = "functions with the \"custom\" ABI cannot be called";
 /// `extern ".." `, of the marks `m`.
 pub fn abi_text(m: u8) -> String {
     if m & 1 == 0 {
@@ -150,12 +149,6 @@ impl G {
     pub fn custom(m: usize) -> bool {
         m >> 3 == ABIS.len() - 1
     }
-    /// For a call of `f`. Only one without parameters may be of this kind.
-    pub fn no_custom(&self, f: &Func, p: u32) {
-        if f.params.len() == 0 && f.unsaf && f.ret == t::UNIT && Self::custom(self.fn_marks(f)) {
-            fail(p, NOCALL);
-        }
-    }
     /// The same for the one at `p`, behind `extern`.
     #[inline]
     pub fn is_win(&self, p: u32) -> bool {
@@ -214,24 +207,6 @@ impl G {
             t.kind() == k::STR && str_bytes(self.lit(t.payload()), 0) == b"rust-call"[..]
         })
     }
-    /// `#[rustc_legacy_const_generics(..)]` of the fn with signature `q`: which arguments of a call are its constants.
-    #[cold]
-    #[inline(never)]
-    pub fn legacy(&self, mut q: u32) -> Option<Vec<usize>> {
-        while !matches!(self.tok(q).kind(), k::RC | k::SEMI) && q > 0 {
-            if self.tok(q).kind() == k::IDENT && self.name(self.tok(q).payload()) == "rustc_legacy_const_generics" {
-                let mut l = vec![];
-                for q in q + 2..q + 1 + self.tok(q + 1).payload() {
-                    if self.tok(q) != k::COMMA {
-                        l.push(self.tok(q).payload() as usize);
-                    }
-                }
-                return Some(l);
-            }
-            q -= 1;
-        }
-        None
-    }
     /// Is `t`, or what it refers to, a fn or a pointer to one by the convention of C, which has the `Fn` traits all the
     /// same?
     pub fn is_c(&self, t: Ty) -> bool {
@@ -271,6 +246,9 @@ impl G {
                 Some((CallBy::Fn, self.plist(&l), self.subst(f.ret, a)))
             }
             Tk::Closure(c, _) if self.clos[c].kind.peek().is_block() => None,
+            Tk::Closure(c, a) if let Some(whole) = self.clos[c].whole.get() => {
+                self.callable(self.intern(Tk::Closure(whole, a)))
+            }
             Tk::Closure(c, a) => {
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
@@ -279,6 +257,56 @@ impl G {
             Tk::Dyn(..) => self.dyn_call(t),
             Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
             _ => None,
+        }
+    }
+    /// Is it `AsyncFnOnce`, `AsyncFnMut` or `AsyncFn`?
+    pub fn async_rank(&self, tr: TraitId) -> Option<CallBy> {
+        match self.traits[tr].lang.get()? {
+            La::ASYNC_ONCE => Some(CallBy::FnOnce),
+            La::ASYNC_MUT => Some(CallBy::FnMut),
+            La::ASYNC_FN => Some(CallBy::Fn),
+            _ => None,
+        }
+    }
+    /// How a value of type `t` has the traits `AsyncFn` without an impl, as fns and closures do whose result is a
+    /// future: by which of them, what it takes, and what it gives if it is called by a trait of this rank.
+    pub fn async_callable(&self, t: Ty, by: CallBy) -> Option<(CallBy, Ty, Ty)> {
+        if mods(t) != 0 {
+            return None;
+        }
+        match self.tys[t] {
+            Tk::Closure(c, a) if self.clos[c].whole.get().is_some() && by != CallBy::FnOnce => {
+                let (c, a) = (&self.clos[c], self.tuple_of(a));
+                Some((c.kind.peek().call()?, self.subst(c.params.peek(), a), self.subst(c.ret.peek(), a)))
+            }
+            Tk::Closure(c, _) if self.clos[c].whole.get().is_some() => {
+                let (_, takes, gives) = self.callable(t)?;
+                Some((self.clos[c].kind.peek().call()?, takes, gives))
+            }
+            Tk::Closure(..) | Tk::FnDef(..) | Tk::FnPtr(..) => {
+                let (is, takes, gives) = self.callable(t)?;
+                self.holds(self.lang_trait(La::FUTURE)?.into(), gives, 0)
+                    .then_some((is, takes, gives))
+            }
+            _ => None,
+        }
+    }
+    /// What a call by trait `tr` gives, one of the `AsyncFn` traits, if `args`, a type and what it takes, have that
+    /// without an impl.
+    pub fn called_async(&self, tr: TraitId, args: Ty) -> Option<Ty> {
+        let by = self.async_rank(tr)?;
+        let (t, takes) = self.pair(args);
+        let (is, own, gives) = self.async_callable(t, by)?;
+        (is >= by && own == takes).then_some(gives)
+    }
+    /// The type that a value of type `t` is taken for if it is called by value or by a trait `Fn`: see `Clo::whole`.
+    pub fn whole_closure(&self, t: Ty) -> Ty {
+        match self.itself(t) {
+            Some(Tk::Closure(c, a)) if mods(t) == 0 => match self.clos[c].whole.get() {
+                Some(whole) => self.intern(Tk::Closure(whole, a)),
+                None => t,
+            },
+            _ => t,
         }
     }
     /// The method that stands between the call of a value of type `t`, by the trait `by`, and the fn that this value is
@@ -320,18 +348,10 @@ impl G {
     pub fn lends(&self, t: Ty) -> bool {
         mods(t) == 0
             && match self.tys[t] {
-                Tk::Closure(c, _) => self.clos[c].is_lending(),
+                Tk::Closure(c, _) => self.clos[c].lends.peek(),
                 Tk::App(..) => self.is_box(t) && self.lends(self.boxed(t)),
                 _ => false,
             }
-    }
-    /// The closure that future `t` may have to keep, and where: behind the address where it was when it was called.
-    pub fn room(&self, t: Ty) -> Option<(Ty, u32)> {
-        let (c, Tk::Closure(_, a)) = (self.coro(t)?.0, self.tys[t]) else {
-            unreachable!()
-        };
-        let t = self.intern(Tk::Closure(self.clos[c].lent.get()?, a));
-        Some((t, up(self.pw as u64, self.layout(t).lg) as u32))
     }
     /// The type of the first parameter of `f`, which has one, `self` for example. A fn whose signature cannot be read
     /// has
@@ -339,25 +359,6 @@ impl G {
     #[inline]
     pub fn first_param(&self, f: &Func) -> Ty {
         self.list(f.params).first().copied().unwrap_or(t::PARAM0.with_pointer(REF))
-    }
-    /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
-    #[inline]
-    pub fn by(&self, f: &Func) -> u32 {
-        let t = self.first_param(f);
-        if mods(t) == 0 || t == f.self_ty {
-            0
-        } else {
-            self.deref(t).0
-        }
-    }
-    /// Is the type of `self` other than `Self`, `&Self` and `&mut Self`?
-    pub fn odd_self(&self, f: &Func) -> bool {
-        let t = self.first_param(f);
-        t != f.self_ty
-            && (mods(t) == 0 || {
-                let (k, i) = self.deref(t);
-                k > MUTREF || i != f.self_ty
-            })
     }
     /// Is `t` the type of an async block? Its number and arguments.
     pub fn coro(&self, t: Ty) -> Option<(CloId, Ty)> {

@@ -804,7 +804,7 @@ fn no_holes(g: &G) {
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp gives
         abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-        Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
+        Clo { tok st caps inner at real kind params ret kept konst up asy within sibling whole lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
@@ -930,7 +930,6 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
 /// from. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
 /// `passing`: it is only written, and the next image goes to the same place.
 pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passing: bool) -> &'static mut [u8] {
-    assert!(!g.lenient.on, "a library with errors is kept");
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() {

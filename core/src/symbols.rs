@@ -332,11 +332,6 @@ impl<'a> Writer<'a> {
                 self.ty(l[0], &NOTHING);
                 self.put(">");
             }
-            FBEGIN | FEND => {
-                self.put("<");
-                self.ty(l[0], &NOTHING);
-                self.put(" as core::future::Future>::poll");
-            }
             _ => self.put("compiler_builtins"),
         }
     }

@@ -30,6 +30,10 @@ impl Fx<'_> {
         let no = |what: &str| Some((at, Some(15), format!("cannot call {what} in {place}")));
         match inst.op {
             lc::Op::Format if inst.n > 0 => no("non-const formatting macro"),
+            lc::Op::Closure if code.fns[inst.a as usize].coroutine.is_some() => {
+                let may = self.g.feature("const_async_blocks");
+                (!may).then(|| (at, Some(658), format!("`async` blocks are not allowed in {place}")))
+            }
             lc::Op::Call if inst.flags == lc::Inst::OF_PATTERN => {
                 let lc::Callee::Fn { args, .. } = code.callees[inst.b as usize] else {
                     return None;

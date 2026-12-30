@@ -99,7 +99,9 @@ pub enum Kind {
     Function(FnId),
     /// Of the arguments of what it stands in, then its kind, signature and captures.
     Closure(ClosureId),
-    /// Like `Closure`, with one more at the end.
+    /// Like `Closure`; what its signature gives is the coroutine that refers to what the closure holds. One more at the
+    /// end is for the `Fn` traits and a call by value: a tuple of how it may be called by these, written as a kind, and
+    /// of the coroutine that they give, which has taken all with it.
     AsyncClosure(AsyncClosureId),
     /// Of the arguments of what it stands in, then its kind, what `resume` takes, what it yields and returns, captures.
     Coroutine(CoroutineId),
@@ -504,6 +506,10 @@ impl Global {
     }
 
     #[inline]
+    /// Whether it names a lifetime of a binder that stands outside of it.
+    pub fn is_open(&self, term: Term) -> bool {
+        self.node(term).outer > 0
+    }
     pub(crate) fn node(&self, term: Term) -> &Node {
         self.nodes.get_of(term.bits, term.generation)
     }

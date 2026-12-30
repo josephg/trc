@@ -75,40 +75,36 @@ pub fn unions(g: &G, fx: &mut fx::Fx) {
             Tk::Tuple(a) => g.list(a).iter().all(|i| fits(g, fx, *i)),
             Tk::Array(e, _) => fits(g, fx, e),
             Tk::App(a, ..) if g.is_lang(a, La::MANUALLY) => true,
-            Tk::Struct(_) if g.lenient.on && t == g.wrong_type() => true,
             _ => fx.builtin(COPY, t) == Answer::Yes,
         }
     }
     for i in g.own_adts() {
-        fx.alone(|fx| {
-            let a = &g.adts[i];
-            if a.repr & attr::UNION == 0 {
-                return;
+        let a = &g.adts[i];
+        if a.repr & attr::UNION == 0 {
+            continue;
+        }
+        if a.nf == 0 {
+            fail(a.tok - 1, "unions cannot have zero fields");
+        }
+        fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
+        for (n, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
+            let t = fx.nz(f.ty);
+            if !fits(g, fx, t) {
+                let wrapped = "or be wrapped in `ManuallyDrop<...>` to be used in a union";
+                let (name, _) = attr::field_at(g, a, n as u32);
+                CompileError::new(name, format!("field must implement `Copy` {wrapped}")).raise();
             }
-            if a.nf == 0 {
-                fail(a.tok - 1, "unions cannot have zero fields");
-            }
-            fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-            for (n, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
-                let t = fx.nz(f.ty);
-                if !fits(g, fx, t) {
-                    let wrapped = "or be wrapped in `ManuallyDrop<...>` to be used in a union";
-                    let (name, _) = attr::field_at(g, a, n as u32);
-                    g.fault(CompileError::new(name, format!("field must implement `Copy` {wrapped}")));
-                    break;
-                }
-            }
-            // What `derive(Clone)` makes for a union is a copy.
-            if a.derive & 3 == 1 << CLONE.bits() {
-                let l = params(a.np);
-                fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE.into(), args: *t }).collect::<Vec<_>>());
-                fx.demand(
-                    COPY.into(),
-                    if a.np == 0 { a.ty } else { g.intern_app(i, &l) },
-                    attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE),
-                );
-            }
-        });
+        }
+        // What `derive(Clone)` makes for a union is a copy.
+        if a.derive & 3 == 1 << CLONE.bits() {
+            let l = params(a.np);
+            fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE.into(), args: *t }).collect::<Vec<_>>());
+            fx.demand(
+                COPY.into(),
+                if a.np == 0 { a.ty } else { g.intern_app(i, &l) },
+                attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE),
+            );
+        }
     }
 }
 
@@ -116,56 +112,54 @@ pub fn unions(g: &G, fx: &mut fx::Fx) {
 pub fn occur_lifetimes(g: &G) {
     use lex::k;
     for a in g.adts.slice(g.base.adts, g.own_adts().len()) {
-        g.alone(|| {
-            if a.lt == 0 || !g.mine(a.tok) {
-                return;
-            }
-            let head = a.lt..g.skip_angles(a.lt);
-            let mut open = head.end;
-            while !matches!(g.tok(open).kind(), k::LC | k::LP | k::SEMI) {
-                open += if g.tok(open) == lex::kw(lex::s::WHERE) {
-                    // Before a body in braces or, of a struct with none, before the `;`.
-                    bounds_length(g, open)
-                } else {
-                    1
+        if a.lt == 0 || !g.mine(a.tok) {
+            continue;
+        }
+        let head = a.lt..g.skip_angles(a.lt);
+        let mut open = head.end;
+        while !matches!(g.tok(open).kind(), k::LC | k::LP | k::SEMI) {
+            open += if g.tok(open) == lex::kw(lex::s::WHERE) {
+                // Before a body in braces or, of a struct with none, before the `;`.
+                bounds_length(g, open)
+            } else {
+                1
+            };
+        }
+        let end = if g.tok(open).kind() == k::SEMI {
+            open
+        } else {
+            open + g.tok(open).payload()
+        };
+        // The `where` of a tuple struct is behind its fields.
+        let behind = if g.tok(open).kind() == k::LP && g.tok(end + 1) == lex::kw(lex::s::WHERE) {
+            end + 1..end + 1 + bounds_length(g, end + 1)
+        } else {
+            0..0
+        };
+        let mut first = true;
+        for q in head.start + 1..head.end {
+            let t = g.tok(q);
+            if t.kind() == k::LIFE && first {
+                let in_body = (open..end).any(|p| g.tok(p) == t || g.tok(p).kind() == k::MACID);
+                // One that is not declared is told instead, by life.rs.
+                let other = || {
+                    (open..end).any(|p| {
+                        g.tok(p).kind() == k::LIFE
+                            && !matches!(g.tok(p).payload(), lex::s::STATIC | lex::s::UNDERSCORE)
+                            && !(a.lt..open).any(|q| g.tok(q) == g.tok(p))
+                    }) && !(open..end).any(|p| g.tok(p) == lex::kw(lex::s::FOR))
                 };
-            }
-            let end = if g.tok(open).kind() == k::SEMI {
-                open
-            } else {
-                open + g.tok(open).payload()
-            };
-            // The `where` of a tuple struct is behind its fields.
-            let behind = if g.tok(open).kind() == k::LP && g.tok(end + 1) == lex::kw(lex::s::WHERE) {
-                end + 1..end + 1 + bounds_length(g, end + 1)
-            } else {
-                0..0
-            };
-            let mut first = true;
-            for q in head.start + 1..head.end {
-                let t = g.tok(q);
-                if t.kind() == k::LIFE && first {
-                    let in_body = (open..end).any(|p| g.tok(p) == t || g.tok(p).kind() == k::MACID);
-                    // One that is not declared is told instead, by life.rs.
-                    let other = || {
-                        (open..end).any(|p| {
-                            g.tok(p).kind() == k::LIFE
-                                && !matches!(g.tok(p).payload(), lex::s::STATIC | lex::s::UNDERSCORE)
-                                && !(a.lt..open).any(|q| g.tok(q) == g.tok(p))
-                        }) && !(open..end).any(|p| g.tok(p) == lex::kw(lex::s::FOR))
-                    };
-                    let projects = (open..end).any(|p| g.tok(p) == k::PATH);
-                    if !in_body
-                        && !told_by_bounds(g, t, q + 1..open, projects)
-                        && !told_by_bounds(g, t, behind.clone(), projects)
-                        && !other()
-                    {
-                        fail(q, format!("lifetime parameter `'{}` is never used", g.name(t.payload())));
-                    }
+                let projects = (open..end).any(|p| g.tok(p) == k::PATH);
+                if !in_body
+                    && !told_by_bounds(g, t, q + 1..open, projects)
+                    && !told_by_bounds(g, t, behind.clone(), projects)
+                    && !other()
+                {
+                    fail(q, format!("lifetime parameter `'{}` is never used", g.name(t.payload())));
                 }
-                first = t == k::COMMA || t.kind() == k::RB;
             }
-        });
+            first = t == k::COMMA || t.kind() == k::RB;
+        }
     }
 }
 /// How many tokens the `where` at `from` has, up to the `{` of a body or the `;`.
@@ -408,25 +402,21 @@ fn stricter_drop(g: &G, fx: &fx::Fx, a: &Adt, im: &TImpl, tr: Asks, args: Ty) ->
 
 pub fn drop_bounds(g: &G, fx: &mut fx::Fx) {
     for i in g.own_adts() {
-        fx.alone(|fx| {
-            let a = &g.adts[i];
-            // A lenient go has told of the fields by now, see `copy_fields`.
-            if !g.lenient.on
-                && a.derive >> COPY.bits() & 1 != 0
-                && g.nd(if a.np == 0 {
-                    a.ty
-                } else {
-                    g.intern_app(i, &params(a.np))
-                }) == Answer::Yes
-            {
-                crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
-            }
-            if let Some(im) = a.drop.get() {
-                let im = &g.timpls[im];
-                same_bounds(g, fx, a, im);
-                same_sizes(g, i, im);
-            }
-        });
+        let a = &g.adts[i];
+        if a.derive >> COPY.bits() & 1 != 0
+            && g.nd(if a.np == 0 {
+                a.ty
+            } else {
+                g.intern_app(i, &params(a.np))
+            }) == Answer::Yes
+        {
+            crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
+        }
+        if let Some(im) = a.drop.get() {
+            let im = &g.timpls[im];
+            same_bounds(g, fx, a, im);
+            same_sizes(g, i, im);
+        }
     }
 }
 
@@ -533,7 +523,7 @@ fn same_discs<T: PartialEq + Copy>(g: &G, a: &Adt, all: &[T], shown: impl Fn(T) 
     }
     let mut first = same.remove(0);
     first.more.get_or_insert_default().next = same;
-    g.fault(first);
+    first.raise();
 }
 
 /// The same for discriminants of 128 bits, which must also differ in what tells them apart.

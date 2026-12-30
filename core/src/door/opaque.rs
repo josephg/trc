@@ -10,6 +10,58 @@ impl G {
             self.answers().hidden.get(id.0, || same(*ty));
         }
     }
+    /// The same of a coroutine: what it keeps while it rests.
+    pub fn tell_resting(&self, id: ids::ClosureId, types: &[Term], at: u32) {
+        let answers = self.answers();
+        answers.resting.get(id.0, || types.iter().map(|ty| same(*ty)).collect());
+        let mut inner = vec![];
+        types.iter().for_each(|ty| self.coroutines_in(*ty, &mut inner));
+        if !inner.is_empty()
+            || types
+                .iter()
+                .any(|ty| answers.terms.has(*ty, derust_traits::term::Flags::OPAQUE))
+        {
+            answers.nested.lock().unwrap().push((ids::CoroutineId(id.0), at))
+        }
+    }
+    /// The coroutines that a value of this type has in it, and not behind a pointer or in a struct.
+    fn coroutines_in(&self, ty: Term, out: &mut Vec<ids::CoroutineId>) {
+        let terms = &self.answers().terms;
+        match terms.kind(ty) {
+            Kind::Coroutine(id) => out.push(id),
+            // Those of other crates know nothing of this one.
+            Kind::Opaque(id) if ATyId::at(id.0) >= self.base.atys => {
+                if let Some(hidden) = self.hidden_behind(id) {
+                    self.coroutines_in(hidden.erased, out)
+                }
+            }
+            Kind::Tuple => terms.children(ty).iter().for_each(|part| self.coroutines_in(*part, out)),
+            Kind::Array => self.coroutines_in(terms.children(ty)[0], out),
+            _ => {}
+        }
+    }
+    /// A coroutine that keeps itself, or one that keeps it, has no size.
+    fn no_endless_coroutines(&self) {
+        let mut nested = std::mem::take(&mut *self.answers().nested.lock().unwrap());
+        nested.sort_by_key(|(_, at)| *at);
+        for (first, at) in nested {
+            let (mut todo, mut seen) = (vec![first], vec![]);
+            while let Some(id) = todo.pop() {
+                let mut inner = vec![];
+                for kept in self.answers().resting.there(id.0).into_iter().flatten() {
+                    self.coroutines_in(kept.erased, &mut inner)
+                }
+                if inner.contains(&first) {
+                    CompileError::new(at, "recursion in an async fn requires boxing")
+                        .with_code(733)
+                        .raise()
+                }
+                inner.retain(|id| !seen.contains(id));
+                seen.extend(&inner);
+                todo.append(&mut inner)
+            }
+        }
+    }
     pub(super) fn hidden_behind(&self, id: ids::OpaqueId) -> Option<Scheme> {
         if let Some(told) = self.answers().hidden.there(id.0) {
             return Some(*told);
@@ -33,6 +85,13 @@ impl G {
         }
         showing(true, || self.known(ty))
     }
+    /// The same for an opaque type itself, of which somebody has to know more than its bounds say.
+    pub fn told_at_once(&self, ty: Ty) -> Ty {
+        match self.itself(ty) {
+            Some(Tk::Proj(it, _)) if mods(ty) == 0 && self.opaque(it) => showing(true, || self.known(ty)),
+            _ => ty,
+        }
+    }
     /// For when all bodies are read.
     pub fn ask_later(&self, questions: &[AskLater]) {
         if !questions.is_empty() {
@@ -44,6 +103,7 @@ impl G {
         let Some(answers) = self.door_now().get().and_then(|door| door.as_deref()) else {
             return;
         };
+        self.no_endless_coroutines();
         let mut questions = std::mem::take(&mut *answers.later.lock().unwrap());
         // Threads have told them in any order.
         questions.sort_by_key(|question| question.at);

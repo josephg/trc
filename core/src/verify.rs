@@ -271,7 +271,7 @@ impl crate::fx::Fx<'_> {
     #[inline]
     pub fn verify(&self, step: Step) {
         // One that is only read to find more errors has parts left out, and never becomes code.
-        if *ON && !self.telling && !self.g.lenient.on {
+        if *ON && !self.telling {
             verify(self.g, &self.b.ir(), step, false);
         }
     }
@@ -1052,7 +1052,7 @@ mod tests {
             new(op::SET, t::USIZE, HELD, n),
             new(op::NOP, t::UNIT, 0, 0),
             new(op::LABEL, t::UNIT, HEAD, 0),
-            Inst { uses: 1, ..new(op::GT, t::USIZE, n, mk(IMM, 0)) }.for_branch(),
+            for_branch(Inst { uses: 1, ..new(op::GT, t::USIZE, n, mk(IMM, 0)) }),
             new(op::BRF, t::UNIT, tmp(TEST), OUT),
             Inst { uses: 1, ..new(op::SUB, t::USIZE, n, mk(IMM, 1)) },
             new(op::SET, t::USIZE, N, tmp(MINUS)),
@@ -1106,6 +1106,11 @@ mod tests {
             Rule::Places => b.at.reverse(),
             Rule::Due => b.nodes[0].up = 0,
         }
+    }
+    /// The branch behind it takes its value.
+    fn for_branch(mut inst: Inst) -> Inst {
+        inst.set_goes(crate::ir::Goes::Branch);
+        inst
     }
     #[test]
     fn a_sound_body_breaks_none() {
