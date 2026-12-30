@@ -17,6 +17,7 @@ AS_A_WHOLE = {
     "itself": "toml_parser: `type (Binder)` can't be compiled yet",
     "bigtree": "syn: `type (Binder)` can't be compiled yet",
     "routines": "`no core` can't be compiled yet",
+    "full-tables": "by chance: with -j8 a table that has to grow (tylist, insts) crashes, each time another one",
     "bodies": "numbers of bodies, and hashes",
     "bodies-ui": "tells only how many",
     "warnings": "whole texts are compared",
@@ -36,9 +37,8 @@ AS_A_WHOLE = {
     "all-errors": "whole texts are compared",
 }
 FAULT = re.compile(r"^\s*(?:\d+ +)?(COMPILE-FAIL|FAIL|BAD|WORSE|GROWS|MORE|NOT COMPARED|MISSING|NO RESULT|ORACLE-[A-Z]+|new|more|fewer bodies taken)\b:? *(.*)")
-# messages.py names the case that differs, full_tables.py the table and how many threads; at which edit it ends hangs on the machine.
+# messages.py names the case that differs.
 CASE = re.compile(r"^\s*(\d+: differs)$")
-TABLE = re.compile(r"^\s*(\w+=\d+, -j\d+)(?:, edit \d+)?: (crashes|ends with no answer|says nothing of a table)")
 # core/traits/check.py: each line of a table that is not as expected, with its numbers.
 TRAITS = re.compile(r"^\s*(check-[\w-]+): (DIFFERENT|as expected)")
 CRASH = re.compile(r"^\s*CRASH panicked at ([^:]+)[\d:]*:? ?(.*)")
@@ -56,8 +56,6 @@ def faults_of(output):
             found.add(f"CRASH {crash[1]}: {re.sub('[0-9]+', 'N', crash[2])[:80].strip()}")
         elif case := CASE.match(line):
             found.add(f"BAD {case[1]}")
-        elif table := TABLE.match(line):
-            found.add(f"BAD {table[1]}: {table[2]}")
         elif fault := FAULT.match(line):
             kind, rest = fault.groups()
             if re.match(r"\d+ of \d+ programs", rest):

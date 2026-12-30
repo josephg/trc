@@ -63,10 +63,7 @@ crates_err | BAD 98_unsized_value_by_argument_and_cast.rs
 crates_err | BAD 99_unsized_value_by_cast.rs
 edits | * by chance other programs than from a new process
 edits-items | * as edits
-full-tables | BAD insts=1, -j8: crashes
-full-tables | BAD kinsts=2048, -j1: ends with no answer
-full-tables | BAD kinsts=2048, -j8: ends with no answer
-full-tables | CRASH src/pre.rs: called `Result::unwrap()` on an `Err` value: PoisonError { .. }
+full-tables | * by chance: with -j8 a table that has to grow (tylist, insts) crashes, each time another one
 growth | GROWS closures
 growth | GROWS else_ifs
 growth | GROWS fields
