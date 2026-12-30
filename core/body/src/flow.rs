@@ -963,7 +963,8 @@ impl<W: Door> Check<'_, '_, W> {
             let params = self.sol.ty.item(args, 1);
             return found.tell(kind, count, self.tuple_parts(params), self.is_open_tuple(params));
         }
-        for (above, pattern) in &self.sol.trait_(of).supers {
+        let row = self.sol.trait_(of);
+        for (above, pattern) in row.supers_for.iter().chain(&row.supers) {
             if let Some(kind) = self.fn_kind(*above, is_async) {
                 let goal = self.sol.plain_inst(*pattern, args);
                 let goal = self.sol.normal(goal);
@@ -1092,9 +1093,12 @@ impl<W: Door> Check<'_, '_, W> {
                 // What is written may tell the bound its type, before the body is read. A mismatch is found with that.
                 if let Some(expected) = expected {
                     let open = self.sol.ty.a.terms.open(expected, &erased);
-                    self.sol.ty.try_unify(ret, open);
+                    // `|x: &str| -> &str` for a bound that binds the lifetime: the result has just that.
+                    let is_it = self.sol.ty.try_unify(ret, open);
+                    (if is_it { expected } else { ret }, ret)
+                } else {
+                    (ret, ret)
                 }
-                (ret, ret)
             }
             (None, Some(ret)) => (ret, self.sol.ty.a.terms.open(ret, &erased)),
             _ => (own_ret, own_ret),

@@ -535,6 +535,7 @@ fn fill(
             consts: Vec::new(),
             assocs: Vec::new(),
             supers: Vec::new(),
+            supers_for: Vec::new(),
         };
         for (i, of) in ds.into_iter().enumerate() {
             let name = symbols.intern(&words[5 + 3 * i]);
