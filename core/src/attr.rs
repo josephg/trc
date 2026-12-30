@@ -168,6 +168,38 @@ const KNOWN: &[&str] = &[
     "test_runner",
     "compiler_builtins",
 ];
+/// The usual ones, each of which has a place in `itemattrs.rs` or here.
+const USUAL: &[&str] = &[
+    "cold",
+    "derive",
+    "deprecated",
+    "export_name",
+    "global_allocator",
+    "ignore",
+    "inline",
+    "link",
+    "link_name",
+    "link_section",
+    "macro_export",
+    "macro_use",
+    "must_use",
+    "naked",
+    "no_link",
+    "no_mangle",
+    "non_exhaustive",
+    "panic_handler",
+    "path",
+    "repr",
+    "should_panic",
+    "target_feature",
+    "test",
+    "track_caller",
+    "used",
+];
+/// Is this one of the language, and not of a tool or macro?
+pub fn is_of_language(name: &str) -> bool {
+    [USUAL, IGNORED, KNOWN].iter().any(|names| names.contains(&name)) || name.starts_with("rustc_")
+}
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what
 /// they allow is an error.
 const FEATURES: &[&str] =

@@ -199,6 +199,8 @@ wrongs! {
     MethodOfOpenNumber 689 "cannot call a method on an ambiguous numeric type",
     /// A constant names a variable of the body around it.
     VariableInConstant 435 "attempt to use a non-constant value in a constant",
+    OrInChain 0 "`||` operators are not supported in let chain conditions",
+    ChainBefore2024 0 "let chains are only allowed in Rust 2024 or later",
     /// A constant without a name computes with a parameter of the item around it.
     GenericInConst 0 "generic parameters may not be used in const operations",
     NotStructural 0 "constant of non-structural type in a pattern",
@@ -207,6 +209,11 @@ wrongs! {
     NegativeBound 0 "negative bounds are not supported",
     ArgsBehindConstraint 0 "generic arguments must come before the first constraint",
     CapturesTwice 0 "duplicate `use<...>` precise capturing syntax",
+    CapturesInParentheses 0 "precise capturing lists may not be parenthesized",
+    CapturesInArgument 0 "`use<...>` precise capturing syntax not allowed in argument-position `impl Trait`",
+    CapturesLeaveOut 0 "`impl Trait` must mention all type parameters in scope in `use<...>`",
+    NoSuchCaptured 800 "cannot find type or const parameter in this scope",
+    AmbiguousRange 0 "the range pattern here has ambiguous interpretation",
     CapturedNameTwice 0 "cannot capture parameter twice",
     BreakInCondition 590 "`break` or `continue` with no label in the condition of a `while` loop",
     TemporaryRaw 745 "cannot take address of a temporary",

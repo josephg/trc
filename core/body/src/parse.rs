@@ -273,20 +273,35 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn parse_conds_here(&mut self) -> NodeList {
         let list = self.s.nodes.begin_list();
+        let begin = self.at;
+        let (mut count, mut has_let) = (0, false);
         loop {
             let first = self.at;
             let node = if self.eat(Kind::Let) {
+                has_let = true;
                 let pat = self.inside(|this| this.read_pattern());
                 self.expect(Kind::Eq);
                 let of = self.parse_expr(Tight::And.above());
                 self.add(Node::Let { pat, of }, first)
             } else {
-                self.parse_expr(Tight::ANY)
+                let node = self.parse_expr(Tight::ANY);
+                let is_in_parentheses = || self.s.tape.close(first) + 1 == self.at;
+                if self.peek() == Kind::AndAnd
+                    && matches!(self.s.nodes[node].node, Node::Logic { and: false, .. })
+                    && !(self.s.tape.kind(first) == Kind::OpenParen && is_in_parentheses())
+                {
+                    self.error(Wrong::OrInChain, first)
+                }
+                node
             };
             self.s.nodes.put_in_list(node);
+            count += 1;
             if !self.eat(Kind::AndAnd) {
                 break;
             }
+        }
+        if has_let && count > 1 && self.sol.door.edition_at(self.s.tape.tok(begin).at) < 2024 {
+            self.error(Wrong::ChainBefore2024, begin)
         }
         self.s.nodes.end_list(list)
     }

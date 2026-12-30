@@ -263,7 +263,15 @@ impl<W: Door> Check<'_, '_, W> {
             Kind::And | Kind::AndAnd => {
                 self.next();
                 let mutable = self.eat(Kind::Mut);
+                let is_group = matches!(self.peek(), Kind::OpenParen | Kind::OpenNone);
                 let sub = self.read_one();
+                // One number is a range, too.
+                if !is_group
+                    && matches!(self.s.pats[sub].pat, Pat::Range { .. })
+                    && (start..self.at).any(|at| is_range(self.s.tape.kind(at)))
+                {
+                    self.error(Wrong::AmbiguousRange, start)
+                }
                 let one = self.pat_node(Pat::Ref { mutable, sub }, start);
                 if tok.kind == Kind::And {
                     return one;

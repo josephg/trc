@@ -305,6 +305,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         while let Some(next) = g.behind_attribute(item) {
             item = next;
         }
+        if !self.in_declaration && g.tok(q + 1).kind() != k::BANG && !g.old.making {
+            self.belongs(q, item);
+        }
         // Those of an item are the business of who reads that.
         if self.in_declaration || g.item_at(item) || g.is_for_lints(q) || g.is_cfg(q) {
             return behind;
@@ -318,6 +321,19 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             q,
         );
         behind
+    }
+    /// The attributes from `q` on stand before the token at `behind`: that must be something which may have some.
+    fn belongs(&self, q: u32, behind: u32) {
+        let g = self.g;
+        let msg = match g.tok(behind).kind() {
+            k::SEMI | k::RC => "expected statement after outer attribute",
+            k::RP | k::RB => "expected expression, found the end of a list",
+            _ if matches!(self.last(), Some(Kind::Eq | Kind::FatArrow)) && !g.feature("stmt_expr_attributes") => {
+                CompileError::new(q, "attributes on expressions are experimental").with_code(658).raise()
+            }
+            _ => return,
+        };
+        CompileError::new(q, msg).raise()
     }
     /// What a macro got as `$x:expr` or the like, in the invisible brackets at `q`.
     fn fragment(&mut self, q: u32, is_start: bool) -> Result<u32, NotTaken> {

@@ -657,7 +657,9 @@ impl<'g> Reader<'g> {
         let how = FnHeader { safe: !fun.unsaf, abi, ..how };
         let me = header.me;
         let (pointer, more, of_opaques) = self.read((&header, scope), params_at, |p| {
-            Ok((p.signature(how, late.clone(), me)?, p.demands_of_unnamed(true)?, p.demands_of_unnamed(false)?))
+            let pointer = p.signature(how, late.clone(), me)?;
+            p.end_of_header()?;
+            Ok((pointer, p.demands_of_unnamed(true)?, p.demands_of_unnamed(false)?))
         })?;
         header.add(more);
         let mut signature = Signature { header, pointer, gives: None, of_opaques, has_self, names_type_of_self, unnamed };
@@ -823,7 +825,11 @@ impl<'g> Reader<'g> {
             self.add_demands(&mut header, scope, list, where_.unwrap_or(0))?;
         }
         let at = self.reader.place_of(x.tok);
-        let (ty, said) = self.read((&header, scope), at, |p| Ok((p.ty()?, p.demands_of_unnamed(false)?)))?;
+        let (ty, said) = self.read((&header, scope), at, |p| {
+            let ty = p.ty()?;
+            p.end_of_header()?;
+            Ok((ty, p.demands_of_unnamed(false)?))
+        })?;
         Ok((header, ty, said))
     }
     /// A struct, enum or union without its fields.

@@ -4,6 +4,7 @@ use super::declared::Reader;
 use super::judge::Judge;
 use super::*;
 use crate::lex::Token as _;
+use derust_body::problem::{Problem, Wrong};
 
 impl Judge<'_> {
     /// The bounds of an item, for what they are made of.
@@ -52,13 +53,50 @@ impl Judge<'_> {
         }
         self.tell(CompileError::new(at, "this relaxed bound is not permitted here"));
     }
+    /// Of the attributes only a few may stand before a parameter.
+    fn attributes_of_params(&mut self, fun: &Func) {
+        let g = self.g;
+        let (mut q, end) = (fun.sig + 1, fun.sig + g.tok(fun.sig).payload());
+        while q < end {
+            let Some(behind) = g.behind_attribute(q) else {
+                q = g.behind_tree(q);
+                continue;
+            };
+            let name = g.tok(q + 2);
+            // One like `#[clippy::name]` is for others.
+            if name.kind() == k::IDENT && g.tok(q + 3) != k::PATH {
+                let msg = match g.name(name.payload()) {
+                    "allow" | "cfg" | "cfg_attr" | "deny" | "expect" | "forbid" | "warn" => None,
+                    "doc" => Some("documentation comments cannot be applied to function parameters".to_string()),
+                    name if crate::attr::is_of_language(name) => Some(
+                        "allow, cfg, cfg_attr, deny, expect, forbid, and warn are the only allowed built-in attributes in \
+                         function parameters"
+                            .to_string(),
+                    ),
+                    name => Some(format!("cannot find attribute `{name}` in this scope")),
+                };
+                if let Some(msg) = msg {
+                    self.tell(CompileError::new(q, msg));
+                }
+            }
+            q = behind;
+        }
+    }
     /// The parameters of a fn without a body are names and no patterns.
     fn params_named(&mut self, fun: &Func) {
         let g = self.g;
         if fun.has_body() {
             return;
         }
-        for pattern in g.param_patterns(fun.sig).unwrap_or_default() {
+        let patterns = g.param_patterns(fun.sig);
+        if patterns.is_none() && fun.of_trait().is_some() && g.edition(fun.sig) != "2015" {
+            let end = fun.sig + g.tok(fun.sig).payload();
+            // `fn f(a: u8, ...)`
+            if !(fun.sig..end).any(|q| g.tok(q) == k::DOT2) {
+                self.tell(CompileError::new(fun.sig + 1, "expected one of `:`, `@`, or `|` behind the name of a parameter"));
+            }
+        }
+        for pattern in patterns.unwrap_or_default() {
             let is_mut = g.tok(pattern.start) == kw(s::MUT);
             let is_name = pattern.len() == 1 + usize::from(is_mut);
             if is_name && is_mut {
@@ -147,6 +185,7 @@ impl Judge<'_> {
             };
             judge.relaxed_formed(&read.header, outer, fun.sig - 1);
             judge.params_named(fun);
+            judge.attributes_of_params(fun);
             judge.takes_tuple(fun, read.pointer);
             for (i, ty) in judge.parts_of_pointer(read.pointer).into_iter().enumerate() {
                 // An `impl Trait` in a trait is looked at where an impl gives it.
@@ -311,7 +350,13 @@ impl Judge<'_> {
         let x = &g.aliases[a];
         self.look(x.tok, |judge| {
             // What is wrong with its text is told where that is read; a constant in it may be one that nobody needs.
-            let Ok(Ok((header, ty, _))) = guard(|| Reader::new(g).of_alias(a)) else { return };
+            let (header, ty, _) = match guard(|| Reader::new(g).of_alias(a)) {
+                Ok(Ok(read)) => read,
+                Ok(Err((Problem::Wrong(Wrong::Syntax), at))) => {
+                    return judge.tell(CompileError::new(at, Wrong::Syntax.words()));
+                }
+                _ => return,
+            };
             judge.objects_told(ty, x.tok);
             let w = &g.answers().terms;
             let mut used = vec![];

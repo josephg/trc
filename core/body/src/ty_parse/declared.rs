@@ -471,6 +471,43 @@ impl<W: Door> TyParser<'_, '_, W> {
         }
     }
 
+    /// `<'a, T>` behind a `use`: all parameters but lifetimes have to be there.
+    fn captured(&mut self, subject: Subject) -> Res<()> {
+        self.expect(Kind::Lt)?;
+        let (mut names, mut params) = (Vec::new(), Vec::new());
+        while !self.at_close_angle() && self.peek() != Kind::End {
+            let tok = self.tape.toks[self.at];
+            if matches!(tok.kind, Kind::Ident | Kind::Lifetime) {
+                if names.contains(&tok.sym) {
+                    return Err(Wrong::CapturedNameTwice.into());
+                }
+                names.push(tok.sym)
+            }
+            if matches!(tok.kind, Kind::Ident | Kind::SelfType) {
+                match self.ask(Space::Types, tok).or_else(|| self.ask(Space::Values, tok)) {
+                    Some(Def::Param(n) | Def::ConstParam(n)) => params.push(n),
+                    Some(Def::Type(ty)) => {
+                        if let TermKind::Param(n) = self.sol.ty.a.terms.kind(ty.erased) {
+                            params.push(n)
+                        }
+                    }
+                    Some(_) => {}
+                    None => return Err(Wrong::NoSuchCaptured.into()),
+                }
+            }
+            self.at += 1
+        }
+        if let Subject::Known(ty) = subject
+            && let TermKind::Opaque(_) = self.sol.ty.a.terms.kind(ty)
+        {
+            let terms = &self.sol.ty.a.terms;
+            let is_left_out = |of: &Ty| matches!(terms.kind(*of), TermKind::Param(n) if !params.contains(&n));
+            if terms.children(ty).iter().any(is_left_out) {
+                return Err(Wrong::CapturesLeaveOut.into());
+            }
+        }
+        Ok(())
+    }
     /// Reads one bound, for which it goes to its place.
     fn one_bound(&mut self, due: &Due, demands: &mut Demands) -> Res<()> {
         self.half = false;
@@ -481,25 +518,21 @@ impl<W: Door> TyParser<'_, '_, W> {
         let is_relaxed = self.eat(Kind::Question);
         self.modifiers();
         if self.peek() == Kind::Use {
-            // What an opaque type captures is no demand.
+            if paren {
+                return Err(Wrong::CapturesInParentheses.into());
+            }
+            if let Subject::Known(ty) = due.subject
+                && matches!(self.sol.ty.a.terms.kind(ty), TermKind::Param(_))
+            {
+                return Err(Wrong::CapturesInArgument.into());
+            }
+            self.at += 1;
+            self.captured(due.subject)?;
+            // What an opaque type captures is no demand. A bound that failed is read once more.
             if let Subject::Known(ty) = due.subject
                 && demands.captures.replace(ty) == Some(ty)
             {
                 return Err(Wrong::CapturesTwice.into());
-            }
-            self.at += 1;
-            let mut names = Vec::new();
-            if self.eat(Kind::Lt) {
-                while !self.at_close_angle() && self.peek() != Kind::End {
-                    if matches!(self.peek(), Kind::Ident | Kind::Lifetime) {
-                        let name = self.tape.toks[self.at].sym;
-                        if names.contains(&name) {
-                            return Err(Wrong::CapturedNameTwice.into());
-                        }
-                        names.push(name)
-                    }
-                    self.at += 1
-                }
             }
             return Ok(());
         }
@@ -688,6 +721,13 @@ impl<W: Door> TyParser<'_, '_, W> {
         }
     }
 
+    /// Behind the last type of a header there is nothing, but for a `where`.
+    pub fn end_of_header(&mut self) -> Res<()> {
+        match self.peek() {
+            Kind::End | Kind::Where => Ok(()),
+            _ => Err(Wrong::Syntax.into()),
+        }
+    }
     /// The type of an impl without a trait. Each lifetime that is left out in a header is bound by a binder around all
     /// of it, and the caller gives it a name. How many there are comes with it.
     pub fn header_type(&mut self) -> Res<(Ty, u16)> {
