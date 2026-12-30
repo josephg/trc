@@ -39,6 +39,7 @@ fn all<F: Future>(name: &str, make: impl Fn() -> F) {
         if end { break } }
 }
 fn main() {
+    if cfg!(target_family = "wasm") { return; } // panics end the program there
     std::panic::set_hook(Box::new(|_| {}));
     for at in 0..5 { all("outer", || outer(at)); }
     for bad in 0..5 { all("dropping", || dropping(bad)); }

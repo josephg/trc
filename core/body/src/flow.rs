@@ -23,6 +23,12 @@ pub struct Cond {
     fails: Vec<(LabelId, Level)>,
     names: u32,
 }
+impl Cond {
+    /// One within it, that goes elsewhere if it does not hold.
+    pub fn part(&self) -> Cond {
+        Cond { fails: Vec::new(), names: self.names }
+    }
+}
 
 pub struct Match {
     pub ty: Ty,
@@ -236,6 +242,12 @@ impl<W: Door> Check<'_, '_, W> {
         self.open_scope();
         Cond { fails: Vec::new(), names: self.names_len() }
     }
+    /// What a part of a condition comes to goes on behind that part, without leaving any scope.
+    pub fn part_fails_here(&mut self, part: Cond) {
+        for (label, _) in part.fails {
+            self.put(label)
+        }
+    }
     fn fail_label(&mut self, c: &mut Cond) -> LabelId {
         let level = self.level().since(self.scope_level());
         if let Some((label, at)) = c.fails.last()
@@ -248,7 +260,8 @@ impl<W: Door> Check<'_, '_, W> {
         label
     }
     /// The scope of the operand's temporaries is open, and is closed here.
-    pub fn cond_bool(&mut self, c: &mut Cond, val: Val) {
+    /// Goes on if the value is as `wanted`.
+    pub fn cond_bool(&mut self, c: &mut Cond, val: Val, wanted: bool) {
         let bool = self.sol.ty.plain.bool;
         let val = self.fit(val, bool, false);
         let level = self.scope_level();
@@ -256,7 +269,13 @@ impl<W: Door> Check<'_, '_, W> {
         self.close_scope();
         let op = self.use_val(val);
         let fail = self.fail_label(c);
-        self.unless(op, fail);
+        if wanted {
+            return self.unless(op, fail);
+        }
+        let on = self.label();
+        self.unless(op, on);
+        self.goto(fail);
+        self.put(on);
     }
     pub fn cond_let(&mut self, c: &mut Cond, pat: PatId, val: Val) {
         let pl = self.place(val, None);

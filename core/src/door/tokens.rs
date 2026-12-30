@@ -208,8 +208,11 @@ impl G {
     /// Does the attribute at `q` say nothing but which lints count, or something for other tools? All others, `cfg`
     /// above all, may change what the body does or be wrong at this place.
     pub fn is_for_lints(&self, q: u32) -> bool {
-        let is_inner = self.tok(q + 1).kind() == k::BANG;
-        self.is_name_for_lints(if is_inner { q + 3 } else { q + 2 })
+        self.is_name_for_lints(self.name_of_attribute(q))
+    }
+    /// Where the name of the attribute at `q` begins, also of `#![..]`.
+    fn name_of_attribute(&self, q: u32) -> u32 {
+        q + 2 + u32::from(self.tok(q + 1).kind() == k::BANG)
     }
     /// The same for the name of the attribute at `q`.
     fn is_name_for_lints(&self, q: u32) -> bool {
@@ -217,7 +220,10 @@ impl G {
             return false;
         }
         match self.name(self.tok(q).payload()) {
-            "allow" | "warn" | "deny" | "expect" | "forbid" | "rustfmt" | "clippy" => true,
+            "allow" | "warn" | "deny" | "expect" | "forbid" | "doc" | "must_use" | "deprecated" => true,
+            "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer" => true,
+            // Of a macro in the body: its name is looked up elsewhere.
+            "macro_export" | "macro_use" => true,
             "inline" | "cold" | "optimize" => true,
             // `Asked::flags_of_closure` looks for it.
             "rustc_inherit_overflow_checks" => true,
@@ -243,7 +249,7 @@ impl G {
     }
     /// Is the attribute at `q` a `cfg`?
     pub fn is_cfg(&self, q: u32) -> bool {
-        self.tok(q + 2) == lex::tok(k::IDENT, s::CFG)
+        self.tok(self.name_of_attribute(q)) == lex::tok(k::IDENT, s::CFG)
     }
     /// All tokens in `of`, as they are.
     pub fn tokens_for_body(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>) {

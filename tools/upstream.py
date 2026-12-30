@@ -23,6 +23,7 @@ import argparse, collections, glob, json, multiprocessing, os, re, shutil, signa
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import borrowcheck
 import messages
+import scores as scoreboard
 import upstream_features as uf
 os.environ.setdefault('DERUST_STRICT', '1') # a crash that is caught is a crash
 os.environ['RUSTC_BOOTSTRAP'] = '1' # as compiletest does
@@ -666,6 +667,9 @@ def suite(a, s):
     for st, n in sorted(count.items()): print(f'  {st:14} {n:6} {cols[st, "must compile"]:13} {cols[st, "must be rejected"]:17}')
     rel = [r for r in res if r[1] != 'skip']; ok = sum(r[1] == 'pass' for r in rel)
     print(f'  relevant {len(rel)}, pass {ok} = {100 * ok / max(1, len(rel)):.1f}%')
+    if s == 'ui' and not (a.filter or a.cc_args or a.cross or a.mutate):
+        for measure, rows in ('ui', rel), ('ui-valid', [r for r in rel if r[5] in good]), ('ui-refused', [r for r in rel if r[5] and r[5] not in good]):
+            scoreboard.tell(a.cc, measure, sum(r[1] == 'pass' for r in rows), len(rows))
     try: log(a, label, len(fs), len(res), count, len(rel), ok)
     except Exception as e: print(f'not written to the log: {e}', file=sys.stderr) # the results matter more
     scores = message_scores(s, res)
