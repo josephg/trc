@@ -1414,6 +1414,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let pl = self.place(val, None);
                 let place = self.place_id(pl);
                 self.note_use(pl, place, How::Call(val.ty));
+                self.note_call_behind(pl.over, val.ty);
                 let ty = self.sol.ty.make_ref(false, val.ty);
                 self.flush_waits();
                 let borrow = self.emit_borrow(Borrow::Shared, ty, place);
@@ -1422,7 +1423,15 @@ impl<W: Door> Check<'_, '_, W> {
                 if let Some(borrow) = borrow {
                     self.s
                         .late
-                        .push(Late::Call(LateCall { f: self.s.f.id, borrow, callee, ty: val.ty, fact, expr }))
+                        .push(Late::Call(LateCall {
+                            f: self.s.f.id,
+                            borrow,
+                            callee,
+                            ty: val.ty,
+                            fact,
+                            expr,
+                            over: pl.over,
+                        }))
                 }
                 if let Some(id) = closure {
                     self.called(pl, id)

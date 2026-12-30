@@ -194,7 +194,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.s.late = late;
     }
-    fn inst(&mut self, f: ClosureId, inst: InstId) -> &mut Inst {
+    pub fn inst(&mut self, f: ClosureId, inst: InstId) -> &mut Inst {
         &mut self.s.done[f.index()].as_mut().expect("it has ended").code.insts[inst.index()]
     }
 
@@ -576,11 +576,12 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     fn settle_closure_call(&mut self, late: LateCall) {
-        let LateCall { f, borrow, callee, ty, fact, expr } = late;
+        let LateCall { f, borrow, callee, ty, fact, expr, over } = late;
         let kind = self.closure_of(ty).and_then(|id| self.sol.s.closures[id.index()].kind);
         let lang = self.sol.lang;
         let of = match kind {
             Some(ClosureKind::FnMut) => {
+                self.for_writing(over);
                 let by_ref = self.sol.ty.make_ref(true, ty);
                 let inst = self.inst(f, borrow);
                 (inst.flags, inst.ty) = (Borrow::Mut as u8, by_ref);

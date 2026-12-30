@@ -62,6 +62,7 @@ pub struct Pl {
 
 /// Such a call: written for reading, changed in place if the use is to write.
 pub struct Over {
+    f: ClosureId,
     borrow: Option<InstId>,
     call: Option<InstId>,
     callee: CalleeId,
@@ -798,7 +799,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
     /// The calls on the way to a place were `deref` and `index`; now they are `deref_mut` and `index_mut`.
     pub fn for_writing(&mut self, mut over: Option<OverId>) {
         while let Some(id) = over {
-            let Over { borrow, call, callee, temp, index, before, fact, borrowed, mutable } = self.s.overs[id.index()];
+            let Over { f, borrow, call, callee, temp, index, before, fact, borrowed, mutable } = self.s.overs[id.index()];
             if mutable {
                 return;
             }
@@ -821,20 +822,23 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 self.need_trait(of, args, Some(callee))
             }
             if let Some(borrow) = borrow {
-                let of_constant = self.s.f.of_constants.iter().find(|(inst, _)| *inst == borrow).copied();
-                let borrow = borrow.index();
-                let insts = &mut self.s.f.code.insts;
+                let is_now = !self.has_ended(f);
+                let of_constants = is_now.then_some(&self.s.f.of_constants);
+                let of_constant = of_constants.and_then(|all| all.iter().find(|(inst, _)| *inst == borrow).copied());
+                let inst = self.inst_of(f, borrow);
                 if let Some((_, place)) = of_constant {
-                    insts[borrow] = Inst { a: place.0, b: 0, ..Inst::of(Op::Borrow, insts[borrow].ty) }
+                    *inst = Inst { a: place.0, b: 0, ..Inst::of(Op::Borrow, inst.ty) }
                 }
-                insts[borrow].flags = Borrow::Mut as u8;
-                let was = insts[borrow].ty;
+                inst.flags = Borrow::Mut as u8;
+                let was = inst.ty;
                 let TyKind::Ref { to, .. } = self.sol.ty.kind(was) else {
                     unreachable!("a borrow gives a reference")
                 };
-                self.s.f.code.insts[borrow].ty = self.sol.ty.make_ref(true, to);
-                let base = PlaceId(self.s.f.code.insts[borrow].a);
-                if let Some(at) = self.s.f.uses.iter().rposition(|u| u.place == base) {
+                let by_ref = self.sol.ty.make_ref(true, to);
+                let inst = self.inst_of(f, borrow);
+                inst.ty = by_ref;
+                let base = PlaceId(inst.a);
+                if is_now && let Some(at) = self.s.f.uses.iter().rposition(|u| u.place == base) {
                     self.s.f.uses[at].how = How::Mut
                 }
             }
@@ -844,7 +848,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             let ty = self.sol.ty.make_ref(true, to);
             self.s.out.locals[temp.index()].ty = ty;
             if let Some(call) = call {
-                self.s.f.code.insts[call.index()].ty = ty
+                self.inst_of(f, call).ty = ty
             }
             if let Some(facts) = &mut self.facts {
                 match fact {
@@ -859,6 +863,33 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 }
             }
             over = before;
+        }
+    }
+
+    fn has_ended(&self, f: ClosureId) -> bool {
+        self.s.done.get(f.index()).is_some_and(Option::is_some)
+    }
+    /// An instruction of a function that may have ended.
+    fn inst_of(&mut self, f: ClosureId, inst: InstId) -> &mut Inst {
+        if self.has_ended(f) {
+            self.inst(f, inst)
+        } else {
+            debug_assert!(self.s.f.id == f);
+            &mut self.s.f.code.insts[inst.index()]
+        }
+    }
+    /// What is behind these calls is called, a closure of type `ty`: whether they are of `deref` or `deref_mut` hangs
+    /// on its kind.
+    pub fn note_call_behind(&mut self, mut over: Option<OverId>, ty: Ty) {
+        while let Some(id) = over {
+            let Over { f, borrow, before, .. } = self.s.overs[id.index()];
+            if let Some(borrow) = borrow {
+                let base = PlaceId(self.inst_of(f, borrow).a);
+                if let Some(at) = self.s.f.uses.iter().rposition(|u| u.place == base) {
+                    self.s.f.uses[at].how = How::Call(ty)
+                }
+            }
+            over = before
         }
     }
 
@@ -932,6 +963,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let place = self.place_id(Pl::of(temp));
         self.emit_store(ty, place, Operand::result(call));
         self.s.overs.push(Over {
+            f: self.s.f.id,
             borrow,
             call,
             callee,
