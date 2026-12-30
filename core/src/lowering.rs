@@ -161,7 +161,6 @@ impl<'g> Fx<'g> {
                     error.raise()
                 }
                 self.b.clear();
-                crate::decls::all_say(format!("NAMES {} {}", error.msg.lines().next().unwrap_or(""), crate::decls::around(g, error.tok)));
                 Err(NotTaken::Names(error.msg))
             })
         } else {
@@ -172,7 +171,6 @@ impl<'g> Fx<'g> {
         }
         let Err(why) = done else { return };
         let at = g.fns[f].body();
-        crate::decls::all_say(format!("STUB {} in {}::{}", why.words(), g.path_of(g.fns[f].module), g.name(g.fns[f].name)));
         if is_of_std {
             let path = format!("{}::{}", g.path_of(g.fns[f].module), g.name(g.fns[f].name));
             if g.core_tells == crate::opts::CoreTells::Counts {

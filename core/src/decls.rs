@@ -16,32 +16,6 @@ use crate::{
 };
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
-/// ALL-ERRORS: for mending std only, not to be committed.
-pub fn all_say(text: String) {
-    use std::io::Write;
-    if let Some(p) = std::env::var_os("DERUST_ALL") {
-        _ = writeln!(std::fs::File::options().append(true).create(true).open(p).unwrap(), "{text}");
-    }
-}
-pub fn back() -> String {
-    let all = std::backtrace::Backtrace::force_capture().to_string();
-    let names = all.lines().filter(|l| l.contains("derust")).map(|l| l.trim().split_once(": ").map_or("", |x| x.1).to_string());
-    names.skip(2).take(28).collect::<Vec<_>>().join(" <- ")
-}
-pub fn around(g: &G, at: u32) -> String {
-    let one = |q: u32| if q == at { format!(">>>{}", g.tok_text(g.tok(q))) } else { g.tok_text(g.tok(q)) };
-    (at.saturating_sub(12)..at + 12).map(one).collect::<Vec<_>>().join(" ")
-}
-fn survive(g: &G, f: impl FnOnce()) {
-    if let Err(e) = guard(f) {
-        if std::env::var_os("DERUST_ALL").is_none() {
-            e.raise()
-        }
-        let text = around(g, e.tok);
-        all_say(format!("ALL {} {} | {text}", e.tok, e.msg.lines().next().unwrap_or("")));
-    }
-}
-
 /// Reads the signature of `f`, for a constant that comes before all are read. That happens again later, with the same
 /// result.
 #[cold]
@@ -74,25 +48,15 @@ fn fn_signatures(g: &G) {
     let mut rows = Rows::new(g);
     let mut late = vec![];
     for f in g.own_fns().filter(|f| *f < g.dfn0.peek()) {
-        survive(g, || {
-            if without_constants(|| rows.signature(f)).is_none() {
-                late.push(f)
-            }
-        });
+        if without_constants(|| rows.signature(f)).is_none() {
+            late.push(f)
+        }
     }
     for f in late {
-        survive(g, || rows.signature(f));
+        rows.signature(f);
     }
     for a in g.own_aliases() {
-        survive(g, || alias(g, &mut rows, a));
-    }
-}
-pub fn survive_all(f: impl FnOnce()) {
-    if let Err(e) = guard(f) {
-        if std::env::var_os("DERUST_ALL").is_none() {
-            e.raise()
-        }
-        all_say(format!("ALLIMPL {} {}", e.tok, e.msg));
+        alias(g, &mut rows, a);
     }
 }
 /// Makes a row for each `impl` in what an alias stands for, so that whoever reads that finds it.
@@ -249,11 +213,11 @@ pub fn read_trait(g: &G, i: TraitId) {
 fn traits(g: &G) {
     if g.is_core() {
         for i in 0..NBT.bits() {
-            survive(g, || trait_bounds(g, TraitId::at(i)));
+            trait_bounds(g, TraitId::at(i));
         }
     }
     for i in g.own_traits() {
-        survive(g, || read_trait(g, i));
+        read_trait(g, i);
     }
     // Objects of these ask for something, see `Fx::wf_object`.
     let own = g.traits.slice(g.base.traits, g.own_traits().len());
@@ -344,9 +308,7 @@ fn each<R>(
 ) -> Vec<R> {
     let (mut out, mut late) = (vec![], vec![]);
     for i in 0..n {
-        let mut is_late = false;
-        crate::decls::survive_all(|| is_late = without_constants(|| f(rows, i, &mut out)).is_none());
-        if is_late {
+        if without_constants(|| f(rows, i, &mut out)).is_none() {
             late.push(i);
         }
     }
@@ -630,7 +592,7 @@ fn what_drops(g: &G) {
 fn associated_types(g: &G, impls: &[Impl]) {
     let mut rows = Rows::new(g);
     for im in impls.iter().filter(|im| im.for_tok != 0) {
-        survive(g, || impl_types(g, &mut rows, im, im.id));
+        impl_types(g, &mut rows, im, im.id);
     }
 }
 
@@ -660,8 +622,7 @@ fn adt_bounds(g: &G) {
         if a.np == 0 && a.wh == 0 {
             continue;
         }
-        let mut l = vec![];
-        survive(g, || l = rows.bounds_of_type(i));
+        let l = rows.bounds_of_type(i);
         if l.is_empty() {
             continue;
         }

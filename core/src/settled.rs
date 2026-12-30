@@ -30,6 +30,9 @@ impl<'g> Fx<'g> {
             return if g.is_fat(t) {
                 Cls::Fat
             } else {
+                if self.gener && g.hasj(t) {
+                    self.note_open(g.deref(t).1);
+                }
                 Cls::Scalar
             };
         }
@@ -46,6 +49,18 @@ impl<'g> Fx<'g> {
             Tk::Enum(_) if g.is_cenum(t) => Cls::Scalar,
             Tk::FnPtr(_, _) => Cls::Scalar,
             _ => Cls::Agg,
+        }
+    }
+    /// Notes what a pointer leads to that may lack a size in an instance, though no argument of that shows it.
+    #[cold]
+    fn note_open(&self, to: Ty) {
+        let g = self.g;
+        let is_open = || g.open_proj(to) || !to.is_prim() && g.tail(to) == OPEN_TAIL;
+        if self.made_for.is_none() && mods(to) == 0 && is_open() {
+            let mut open = self.b.open.borrow_mut();
+            if !open.contains(&to) {
+                open.push(to);
+            }
         }
     }
     pub(crate) fn kind(&self, t: Ty) -> u8 {

@@ -394,7 +394,6 @@ pub(super) fn cycle(g: &G, c: ConstId) -> ! {
     } else {
         k.tok
     };
-    crate::decls::all_say(format!("CYCLE {} {}", k.tok, crate::decls::back()));
     let msg = format!("cycle detected when checking if `{}` is a trivial const", g.name(k.name));
     CompileError::new(word, msg).with_code(391).raise()
 }
