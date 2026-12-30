@@ -594,9 +594,15 @@ impl Finder<'_> {
     /// Pairs of what is there at the same moment, those that are in most pairs first.
     fn together(&self, live: &[Set], there: &[There], is_kept: &dyn Fn(usize) -> bool) -> Vec<(usize, usize)> {
         let mut pairs = std::collections::BTreeSet::new();
-        for (n, block) in self.blocks.iter().enumerate() {
-            let mut now = there[n].clone();
-            let mut used = live[n].clone();
+        let mut pair = |a: usize, b: usize| {
+            if a != b && is_kept(a) && is_kept(b) {
+                pairs.insert((a, b));
+                pairs.insert((b, a));
+            }
+        };
+        for (block_number, block) in self.blocks.iter().enumerate() {
+            let mut now = there[block_number].clone();
+            let mut used = live[block_number].clone();
             used.add(&now.lent);
             now.set.retain(&used);
             for place in block.from..block.to {
@@ -605,16 +611,25 @@ impl Finder<'_> {
                 let mut set = vec![];
                 self.does(place, &mut |n, does| {
                     self.step(&mut now, n, does);
-                    set.extend(Some(n).filter(|_| does == Does::Sets));
+                    match does {
+                        Does::Sets => set.push(n),
+                        // That is before the instruction.
+                        Does::Ends => there.take(n),
+                        _ => {}
+                    }
                 });
                 set.extend(self.sets_next(place));
                 there.add(&now.set);
-                for n in set.into_iter().filter(|n| is_kept(*n)) {
-                    for other in there.each().filter(|other| *other != n && is_kept(*other)) {
-                        pairs.insert((n, other));
-                        pairs.insert((other, n));
-                    }
+                for n in set {
+                    there.each().for_each(|other| pair(n, other))
                 }
+            }
+            // What the next call brings is written while the rest is there.
+            if let Some(n) = self.takes(block.to - 1) {
+                let mut behind = self.used_behind(block_number, live);
+                behind.add(&now.lent);
+                behind.retain(&now.set);
+                behind.each().for_each(|other| pair(n, other))
             }
         }
         let mut count: FxHashMap<usize, u32> = FxHashMap::default();

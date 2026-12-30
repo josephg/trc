@@ -73,8 +73,6 @@ growth | GROWS rest_moved
 growth | GROWS variables
 lowering | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
 lowering | more called wrong: a trait bound is not satisfied: 1, not 0
-lowering | new FAIL tests/run_async/sizes.rs
-lowering | new FAIL tests/run_bugs/early_returns_need_no_room.rs
 messages | BAD 105: differs
 messages | BAD 106: differs
 messages | BAD 114: differs
@@ -425,7 +423,6 @@ realtests | FAIL tests/realstd/constant_addresses.rs other bytes
 realtests | FAIL tests/realstd/copies.rs other bytes
 realtests | FAIL tests/realstd/copy_by_impl.rs other bytes
 realtests | FAIL tests/realstd/coroutine_ends.rs other bytes
-realtests | FAIL tests/realstd/coroutines.rs another output
 realtests | FAIL tests/realstd/coroutines.rs other bytes
 realtests | FAIL tests/realstd/crates_syntax.rs other bytes
 realtests | FAIL tests/realstd/crates_types.rs
@@ -469,9 +466,7 @@ realtests | FAIL tests/realstd/include_name_from_macro.rs other bytes
 realtests | FAIL tests/realstd/index_or_deref.rs other bytes
 realtests | FAIL tests/realstd/intrinsic_with_body.rs other bytes
 realtests | FAIL tests/realstd/iterators.rs other bytes
-realtests | FAIL tests/realstd/kept_over_await.rs another output
 realtests | FAIL tests/realstd/kept_over_await.rs other bytes
-realtests | FAIL tests/realstd/kept_over_yield.rs another output
 realtests | FAIL tests/realstd/kept_over_yield.rs other bytes
 realtests | FAIL tests/realstd/known_values.rs other bytes
 realtests | FAIL tests/realstd/large_values.rs another output
@@ -875,7 +870,6 @@ realtests-O | FAIL tests/realstd/constant_addresses.rs other bytes
 realtests-O | FAIL tests/realstd/copies.rs other bytes
 realtests-O | FAIL tests/realstd/copy_by_impl.rs other bytes
 realtests-O | FAIL tests/realstd/coroutine_ends.rs other bytes
-realtests-O | FAIL tests/realstd/coroutines.rs another output
 realtests-O | FAIL tests/realstd/coroutines.rs other bytes
 realtests-O | FAIL tests/realstd/crates_syntax.rs other bytes
 realtests-O | FAIL tests/realstd/crates_types.rs
@@ -1541,9 +1535,7 @@ run | COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
 run | COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
 run | COMPILE-FAIL tests/run_surface/union_macro2.rs
 run | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
-run | FAIL tests/run_async/sizes.rs
 run | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
-run | FAIL tests/run_bugs/early_returns_need_no_room.rs exit
 run-O | COMPILE-FAIL tests/core/19_items_in_fns.rs
 run-O | COMPILE-FAIL tests/core/52_format_args.rs
 run-O | COMPILE-FAIL tests/core/62_const_in_own_closure.rs
@@ -1591,9 +1583,7 @@ run-O | COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
 run-O | COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
 run-O | COMPILE-FAIL tests/run_surface/union_macro2.rs
 run-O | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
-run-O | FAIL tests/run_async/sizes.rs
 run-O | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
-run-O | FAIL tests/run_bugs/early_returns_need_no_room.rs exit
 run-asserts | COMPILE-FAIL tests/core/19_items_in_fns.rs
 run-asserts | COMPILE-FAIL tests/core/52_format_args.rs
 run-asserts | COMPILE-FAIL tests/core/62_const_in_own_closure.rs
@@ -1641,9 +1631,7 @@ run-asserts | COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
 run-asserts | COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
 run-asserts | COMPILE-FAIL tests/run_surface/union_macro2.rs
 run-asserts | CRASH lower/src/ir.rs: index out of bounds: the len is N but the index is N
-run-asserts | FAIL tests/run_async/sizes.rs
 run-asserts | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
-run-asserts | FAIL tests/run_bugs/early_returns_need_no_room.rs exit
 run-wasm-O | COMPILE-FAIL tests/core/19_items_in_fns.rs
 run-wasm-O | COMPILE-FAIL tests/core/52_format_args.rs
 run-wasm-O | COMPILE-FAIL tests/core/62_const_in_own_closure.rs
@@ -1719,12 +1707,10 @@ run-wasm-O | FAIL tests/run/operand_known_late.rs exit
 run-wasm-O | FAIL tests/run/wide1.rs
 run-wasm-O | FAIL tests/run/wide2.rs
 run-wasm-O | FAIL tests/run_async/drop_safe.rs
-run-wasm-O | FAIL tests/run_async/sizes.rs
 run-wasm-O | FAIL tests/run_bugs/alias_binds_lifetime.rs exit
 run-wasm-O | FAIL tests/run_bugs/assert_wide.rs exit
 run-wasm-O | FAIL tests/run_bugs/bounds_behind_impls.rs
 run-wasm-O | FAIL tests/run_bugs/discriminant_of_open_types.rs exit
-run-wasm-O | FAIL tests/run_bugs/early_returns_need_no_room.rs exit
 run-wasm-O | FAIL tests/run_bugs/extern_fat.rs
 run-wasm-O | FAIL tests/run_bugs/formats_with_captured_sizes.rs
 run-wasm-O | FAIL tests/run_bugs/generic_result_to_an_address.rs
@@ -1744,7 +1730,6 @@ run-wasm-O | FAIL tests/run_bugs/told_by_second_bound.rs
 run-wasm-O | FAIL tests/run_bugs/transparent.rs exit
 run-wasm-O | FAIL tests/run_bugs/transparent_c.rs
 run-wasm-O | FAIL tests/run_bugs/transparent_enum.rs
-run-wasm-O | FAIL tests/run_bugs/two_registers_in_a_frame.rs exit
 run-wasm-O | FAIL tests/run_bugs/wide_and_never.rs exit
 run-wasm-O | FAIL tests/run_bugs/writes_far_into_locals.rs
 run-wasm-O | FAIL tests/run_gaps/cast_calls.rs exit
@@ -1809,7 +1794,6 @@ split | BAD tests/run_bugs/fn_of_own_type.rs
 split | BAD tests/run_bugs/for_output.rs
 split | BAD tests/run_bugs/layout_waits_for_opaque.rs
 split | BAD tests/run_bugs/method_for_any_lifetime.rs
-split | BAD tests/run_bugs/opaque_open.rs
 split | BAD tests/run_bugs/opaque_without_size_circle.rs
 split | BAD tests/run_bugs/opaque_without_size_inside.rs
 split | BAD tests/run_bugs/pointer_with_type_not_known_yet.rs

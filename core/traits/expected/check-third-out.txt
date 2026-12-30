@@ -33,7 +33,7 @@ sea_query@1.0.2.play           25872       0       0         8        43
 sea_query@1.0.2.world          10267       0       0         0         0
 serde_with@3.25.0.play         32696       0       0        26       625
 serde_with@3.25.0.world        15425       0       0         0         0
-sqlx_core@0.9.1.play           18784       3       3        29       457
+sqlx_core@0.9.1.play           18784      10      10        29       457
 sqlx_core@0.9.1.world           5017       0       0         0         0
 wide@1.8.0.play                88728       0       0         0       120
 wide@1.8.0.world               22654       0       0         0         0
@@ -45,7 +45,9 @@ zerocopy@0.8.66.world          12917       0       0         0         0
 
 where the lab differs from rustc:
         3 new assoc: verdict Y for M
+        7 new trait: verdict N for M
         3 old assoc: verdict Y for M
+        7 old trait: verdict N for M
 
 where rustc's two solvers differ:
        96 verdict old M, new Y
