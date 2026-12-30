@@ -16,7 +16,10 @@ pub struct Writer<'a, S: Shape> {
     /// With unwinding: which of `Body::nodes` is due if the next instruction panics, and the locals that lead to what
     /// that drops.
     pub due: u32,
-    pub kept: &'a mut Vec<u32>,
+    kept: &'a mut Vec<u32>,
+    /// By node, as far as somebody has asked: the next from it on, itself or one of those above it, that is not found
+    /// by the address of a local, or `NONE`. There may be many above each, and most need nothing more.
+    searched: &'a mut Vec<u32>,
     pub unwinds: bool,
     behind_drop: bool,
     unit: Ty,
@@ -29,14 +32,16 @@ pub struct Writer<'a, S: Shape> {
 pub struct Room {
     around: Vec<u32>,
     kept: Vec<u32>,
+    searched: Vec<u32>,
 }
 
 impl<'a, S: Shape> Writer<'a, S> {
     pub fn new(b: &'a mut Body<S>, room: &'a mut Room, unit: Ty, floats: [Ty; 2], unwinds: bool) -> Self {
-        let Room { around, kept } = room;
+        let Room { around, kept, searched } = room;
         b.clear();
         around.clear();
         kept.clear();
+        searched.clear();
         Writer {
             b,
             block_start: 0,
@@ -45,6 +50,7 @@ impl<'a, S: Shape> Writer<'a, S> {
             dead: false,
             due: NONE,
             kept,
+            searched,
             unwinds,
             behind_drop: false,
             unit,
@@ -101,7 +107,8 @@ impl<'a, S: Shape> Writer<'a, S> {
         let (end, calls, depth) = (self.position(), self.b.calls, self.around.len());
         let around = &*self.around;
         self.b.at_local(n, |x| {
-            x.end = end;
+            // Where its address is known it stays.
+            x.end = x.end.max(end);
             x.call_e = calls;
             x.weight = x.weight.saturating_add(1 << (3 * depth.min(5)));
             if depth > x.depth as usize {
@@ -166,8 +173,34 @@ impl<'a, S: Shape> Writer<'a, S> {
         }
         self.use_local(local);
     }
+    /// A panic from here on drops what `node` and those above it say.
+    pub fn keep_all_of(&mut self, node: u32) {
+        self.kept.clear();
+        // Those above a node come before it.
+        for n in self.searched.len()..self.b.nodes.len() {
+            let Node { at, up, .. } = self.b.nodes[n];
+            let next = if at.kind() == Kind::Address {
+                self.findable(at);
+                self.searched_from(up)
+            } else {
+                n as u32
+            };
+            self.searched.push(next);
+        }
+        let mut next = self.searched_from(node);
+        while next != NONE {
+            let Node { at, up, .. } = self.b.nodes[next as usize];
+            if let Some(local) = self.findable(at) {
+                self.kept.push(local);
+            }
+            next = self.searched_from(up);
+        }
+    }
+    fn searched_from(&self, node: u32) -> u32 {
+        if node == NONE { NONE } else { self.searched[node as usize] }
+    }
     /// A panic from here on needs this address: a local that leads there has to be kept over calls.
-    pub fn findable(&mut self, r: Ref) -> Option<u32> {
+    fn findable(&mut self, r: Ref) -> Option<u32> {
         let local = match r.kind() {
             Kind::Address => {
                 self.b.at_local(r.n(), |x| {
