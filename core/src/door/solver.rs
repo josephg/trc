@@ -118,7 +118,7 @@ impl si::Items for G {
             let mut clauses = vec![];
             let mut all = if x.name == s::IMPL {
                 let is_it = |kind: Kind| kind == Kind::Assoc(id);
-                let of_fn = |f: FnId| self.has_text(f).then(|| self.said_of_unnamed(f, &is_it)).flatten();
+                let of_fn = |f: FnId| self.has_text(f).then(|| self.said_of_unnamed(f, &is_it, &kinds)).flatten();
                 let found = tr.f0.run(tr.nf).find_map(of_fn);
                 found.map_or(vec![], |(_, said)| said)
             } else {
@@ -227,7 +227,12 @@ impl si::Items for G {
             let w = &self.answers().terms;
             let is_it = |kind: Kind| kind == Kind::Opaque(id);
             let of_fn = match x.of.peek().get() {
-                Giver::Fn(f) if self.has_text(f) => self.said_of_unnamed(f, &is_it),
+                Giver::Fn(f) if self.has_text(f) => {
+                    // It counts no lifetimes among its parameters.
+                    let kinds = self.signature_of_fn(f).header.kinds.iter().copied();
+                    let kinds: Vec<ParamKind> = kinds.filter(|kind| *kind != ParamKind::Lifetime).collect();
+                    self.said_of_unnamed(f, &is_it, &kinds)
+                }
                 _ => None,
             };
             let (me, bounds) = of_fn.map(|(me, said)| (Some(me), said)).unwrap_or_else(|| {
@@ -355,9 +360,14 @@ impl si::Items for G {
                 };
                 let is_final = !im.dfl || self.iitems[(at + tr.nf + tr.nc + tr.nt) as usize] != ImplItem::DEFAULT;
                 let value = if own.is_some() {
-                    let own_lifetimes = self.own_life_count(it);
-                    let value = self.numbered(self.term(own.ty()), &kinds);
-                    Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
+                    let written = im.written.get().filter(|_| !im.shown);
+                    let written = written.and_then(|id| self.value_in_impl(id, self.atys[it].name));
+                    written.or_else(|| {
+                        // Of a copy for what is behind an opaque type, or what stands for `impl Trait` in a fn.
+                        let own_lifetimes = self.own_life_count(it);
+                        let value = self.numbered(self.term(own.ty()), &kinds);
+                        Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
+                    })
                 } else {
                     let inherited = wider.iter().find_map(|w| {
                         let w = &self.timpls[TImplId::at(w.0)];

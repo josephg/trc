@@ -45,6 +45,9 @@ pub struct TyParser<'a, 'w, W> {
     of_assocs: Vec<(AssocId, Vec<Ty>, usize)>,
     /// Each `impl Trait` of a declaration, and where its bounds begin.
     impls: Vec<(Ty, usize)>,
+    /// `Self` in the trait of an impl: the type that was just read, which has its left out lifetimes from the outermost
+    /// binder.
+    of_header: Option<Ty>,
 }
 
 type Res<T> = Result<T, Problem>;
@@ -98,6 +101,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             assumed: Vec::new(),
             of_assocs: Vec::new(),
             impls: Vec::new(),
+            of_header: None,
         }
     }
     /// Gives a type as it is written: with the lifetimes that have a name, and with associated types and aliases as
@@ -598,6 +602,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     }
 
     fn ask(&mut self, space: Space, name: Tok) -> Option<Def> {
+        if let Some(me) = self.of_header.filter(|_| name.kind == Kind::SelfType && space == Space::Types) {
+            let within = self.binders.len().saturating_sub(1) as u16;
+            let me = self.sol.ty.a.terms.inwards(me, within);
+            return Some(Def::Type(Scheme { erased: me, written: me }));
+        }
         let of_macro = self.tape.scope_of(name.mark);
         of_macro
             .and_then(|scope| self.sol.door.name(scope, space, name.sym))

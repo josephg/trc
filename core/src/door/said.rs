@@ -3,6 +3,7 @@
 use super::declared::{read_or_fail, Header, Reader, Signature};
 use super::*;
 use crate::keys::WrittenId;
+use crate::lex::{tok, Token as _};
 
 /// The declarations that have been read.
 pub struct Said {
@@ -121,8 +122,9 @@ impl G {
     }
 
     /// What the result of fn `f`, which has a text, says of `me`: an opaque type, or in a trait the item without a name
-    /// that stands for one. With what is said of types within it, and whether it has a size.
-    pub(super) fn said_of_unnamed(&self, f: FnId, me: &dyn Fn(Kind) -> bool) -> Option<(Term, Vec<Scheme>)> {
+    /// that stands for one, whose parameters are of these `kinds`. With what is said of types within it, and whether it has a
+    /// size.
+    pub(super) fn said_of_unnamed(&self, f: FnId, me: &dyn Fn(Kind) -> bool, kinds: &[ParamKind]) -> Option<(Term, Vec<Scheme>)> {
         let w = &self.answers().terms;
         let read = self.signature_of_fn(f);
         let itself = |term: Term| {
@@ -149,8 +151,9 @@ impl G {
             ];
             (found, is_relaxed) = (Some(result), false);
         }
-        let itself = found?;
-        let mut all = self.schemes(&goals);
+        let to_own = |term: Term| self.renumbered(term, &read.header.kinds, kinds);
+        let itself = to_own(found?);
+        let mut all = self.schemes(&goals.into_iter().map(to_own).collect::<Vec<_>>());
         if !is_relaxed {
             all.extend(self.is_sized(itself));
         }
@@ -188,6 +191,48 @@ impl G {
         let me = self.head_of_type(a).me.expect("a type has one");
         let args = vec![me; self.trait_kinds(im.tr).len()];
         (kinds, self.as_written(w.make(proves, &args)), clauses)
+    }
+
+    /// What impl `id` gives for the associated type `name` of its trait, for its own parameters and those of that type.
+    /// `None`: it leaves it out.
+    pub(super) fn value_in_impl(&self, id: WrittenId, name: u32) -> Option<Scheme> {
+        let at = self.item_in_impl(id, name)?;
+        let read = Reader::new(self).of_value(self.impl_at(id), at, self.header_of_impl(id));
+        read_or_fail(read).value.map(|value| self.as_written(value))
+    }
+    /// Behind the name of associated type `name` in impl `id`.
+    fn item_in_impl(&self, id: WrittenId, name: u32) -> Option<u32> {
+        let im = self.impl_at(id);
+        if id >= self.base.impls {
+            let mut items = self.items(im).iter();
+            let item = items.find(|item| item.0 == name && dk(item.1) == d::ATYPE);
+            return item.map(|item| self.type_at[di(item.1)]);
+        }
+        let is_it = |q: u32| self.tok(q) == kw(s::TYPE) && self.tok(q + 1) == tok(k::IDENT, name);
+        let mut q = im.for_tok.max(im.ty_tok);
+        while self.tok(q).kind() != k::LC {
+            q += 1;
+        }
+        let end = q + self.tok(q).payload();
+        q += 1;
+        while q < end {
+            if is_it(q) {
+                return Some(q + 2);
+            }
+            let token = self.tok(q);
+            let is_group = matches!(token.kind(), k::LP | k::LB | k::LC | k::NTO);
+            q += if is_group { token.payload() + 1 } else { 1 };
+        }
+        // A macro in it writes the type, as in those of `Pattern`: that stands beside the fns, which are known.
+        let x = &self.timpls[im.id];
+        let fns = self.iitems.slice(x.items as usize, self.traits[x.tr].nf as usize).iter();
+        let sigs = fns.filter(|f| f.is_some()).map(|f| self.fns[FnId::of(f.def())].sig);
+        let sig = sigs.into_iter().find(|q| *q >= crate::X0)?;
+        // All that this macro wrote: what other macros did is parted from it by the contexts of their tokens.
+        let same = |q: &u32| !matches!(self.tok(*q).kind(), 63 | k::EOF);
+        let before = (crate::X0..sig).rev().take_while(same).find(|q| is_it(*q));
+        let found = before.or_else(|| (sig..NONE).take_while(same).find(|q| is_it(*q)));
+        found.map(|q| q + 2)
     }
 
     /// The type that a clause is about, without any `for<..>`: `A` in `A: B` and in `<A as B>::C == D`.

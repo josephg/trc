@@ -520,6 +520,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                 } else if self.eat(Kind::Question) {
                     self.skip_one()
                 } else {
+                    self.modifiers();
                     self.trait_bound(named, false, out)?;
                 }
                 if !self.eat(Kind::Plus) || !self.may_begin_bound() && self.peek() != Kind::Question {
@@ -626,7 +627,9 @@ impl<W: Door> TyParser<'_, '_, W> {
         if self.peek() == Kind::Const || self.peek() == Kind::OpenBracket {
             self.at = at + 1
         }
+        self.of_header = Some(me);
         let (of, args, _) = self.trait_ref(Some(me))?;
+        self.of_header = None;
         let kind = if is_negative {
             TermKind::NotTrait(of)
         } else {
