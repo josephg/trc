@@ -316,6 +316,15 @@ impl G {
         }
         self.tok(p) == k::ARROW && matches!(self.tok(p - 1), k::OR | k::OROR)
     }
+    /// Path of `f` as errors say it: the own crate has no name there.
+    pub fn told_path_of_fn(&self, f: FnId) -> String {
+        let path = self.fn_path(f, &[]);
+        if !self.own(self.fns[f].sig) {
+            return path;
+        }
+        let own = self.path_of(self.root.peek()) + "::";
+        path.strip_prefix(&own[..]).map(str::to_string).unwrap_or(path)
+    }
     pub fn fn_path(&self, f: FnId, l: &[Ty]) -> String {
         self.fn_path_in(f, l, None)
     }

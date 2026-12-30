@@ -124,7 +124,9 @@ impl G {
                 let of = &self.traits[TraitId::at(di(def) as u32)];
                 (of.name, of.module, of.tok)
             }
-            _ => {
+            // Any other number would be read as that of some type, or of none.
+            kind => {
+                assert!(kind == d::TYPE, "this is the path of a type or trait, not of an item of kind {kind}");
                 let Some(of) = self.adt(def.ty()) else {
                     return self.tyname(def.ty());
                 };

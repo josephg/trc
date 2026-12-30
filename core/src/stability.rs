@@ -229,7 +229,7 @@ impl G {
                 }
                 if let Some(note) = crate::fx::advice::old_note(self, f.def(), at) {
                     let kind = crate::wording::kind_of_fn(&self.fns[f]);
-                    let msg = format!("use of deprecated {kind} `{}`{note}", self.trimmed_path(f.def()));
+                    let msg = format!("use of deprecated {kind} `{}`{note}", self.told_path_of_fn(f));
                     self.lint.note(self, at, crate::lint::l::deprecated, msg)
                 }
             }
