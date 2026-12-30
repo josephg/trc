@@ -64,7 +64,12 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
                         }
                         let l2 = g.tuple_of(b.args);
                         if g.hasj(l2[1]) {
-                            let a = g.subst(l2[0], &l);
+                            // Not by way of the impl: its row would be made, and stay, before all of its items are told.
+                            let told = |x: &Ty| if *x == p { v } else { g.subst(*x, &l) };
+                            let a = match g.trargs(g.trait_of(b.tr.expect_item()), &l2[0]) {
+                                [me] => told(me),
+                                of => g.intern_tuple(&of.iter().map(told).collect::<Vec<_>>()),
+                            };
                             let v = g.settled_within(g.intern(Tk::Proj(b.tr.expect_item(), a)), &within);
                             todo.push((l2[1], v));
                         }
