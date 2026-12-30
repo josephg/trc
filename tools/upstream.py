@@ -300,7 +300,7 @@ def lines_in_stderr(t, file=None):
         except ValueError: continue
         if said.get('level') == 'error': found.update(x['line_start'] for x in said['spans'] if x['is_primary'])
     return found
-OF_LINKING = re.compile(r'undefined symbol: |symbol `.*` is already defined')
+OF_LINKING = re.compile(r'undefined symbol: |symbol `.*` is already defined|this (arithmetic )?operation will ')
 ENDLESS = re.compile(r'^(recursive type|cycle (detected|in)|overflow evaluating|reached the recursion limit)')
 def judge(t, src, args):
     """(status, message)"""
@@ -309,7 +309,7 @@ def judge(t, src, args):
         if bad: t.where = (None, 0); return bad
         args = args + ext
     kind, msg, line, col, file = compile_(t, src, args)
-    # Of these compiletest makes only the metadata, so what a linker would miss is no fault. What else we cannot compile is one, though a check doesn't find it.
+    # Of these compiletest makes only the metadata, so what a linker would miss, or what rustc finds while it makes code, is no fault. What else we cannot compile is one, though a check doesn't find it.
     if kind == 'error' and t.mode == 'check-pass' and OF_LINKING.match(msg): kind, msg, line, col, file = compile_(t, src, args + ['--emit=metadata'])
     if msg: msg = msg.replace(os.path.dirname(t.path), '$DIR')
     t.where = (line, col)
