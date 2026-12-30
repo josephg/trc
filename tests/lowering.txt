@@ -159,9 +159,7 @@ COMPILE-FAIL tests/run_surface/use_in_block_of_macro_valid.rs
 COMPILE-FAIL tests/spec_cfg/13_cfg_attr.rs
 FAIL tests/run_bugs/alias_binds_lifetime.rs
 FAIL tests/run_bugs/derive_track.rs
-FAIL tests/run_bugs/intrinsics_by_body.rs
 FAIL tests/run_bugs/packed_drop.rs
-FAIL tests/run_linux/f16c.rs
 FAIL tests/run_surface/69_items_in_types.rs
 FAIL tests/run_surface/78_box_alloc_call.rs
 FAIL tests/run_surface/derive_eq_order.rs
