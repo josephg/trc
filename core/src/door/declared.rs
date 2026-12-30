@@ -424,6 +424,24 @@ impl<'g> Reader<'g> {
                     .map(|(me, (of, goal), count)| ([me, goal], Some(of), count))
             }
         };
+        // `impl From<[u8; Self::N]> for A`: a length there is a body of its own, which has to know what `Self` is.
+        let names_self = |tok: &Tok| tok.kind == derust_body::token::Kind::SelfType;
+        let scope = if im.for_tok != 0 && self.reader.tape().toks[at..me_at].iter().any(names_self) {
+            let w = &g.answers().terms;
+            match self.read((&header, scope), me_at, |p| p.header_type()) {
+                Ok((me, count)) => {
+                    let me = Terms::new(w).open(me, &vec![w.erased(); count as usize]);
+                    header.me = Some(me);
+                    let inside = self.scope(&header, im.module, vec![]);
+                    header.me = None;
+                    inside
+                }
+                // It is told with the header.
+                Err(_) => scope,
+            }
+        } else {
+            scope
+        };
         let from = if im.for_tok == 0 { at } else { me_at };
         let (list_at, where_at) = (list, g.where_of_header(im.ty_tok));
         let (mut both, of, left_out) = match self.read((&header, scope), from, read) {

@@ -264,8 +264,7 @@ impl G {
         let mut found = vec![];
         asker.terms.visit(whole, &mut |part| {
             let is_type = matches!(t.terms.kind(part), Kind::Assoc(_)) && Some(part) != about;
-            let is_closed = !Terms::new(&t.terms).is_open(part) && !t.terms.has(part, Flags::SLOT);
-            if is_type && is_closed && !found.contains(&part) {
+            if is_type && !t.terms.has(part, Flags::SLOT) && !found.contains(&part) {
                 found.push(part)
             }
             !is_type
