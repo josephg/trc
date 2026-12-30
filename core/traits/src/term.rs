@@ -463,7 +463,11 @@ struct Common {
     erased: Term,
     unit: Term,
     primitives: [Term; Primitive::ALL.len()],
+    /// By number: the lengths of arrays that are used most.
+    lengths: Vec<Term>,
 }
+/// Lengths of arrays up to this one are known without a search.
+const MOST_LENGTHS: u64 = 64;
 
 impl Default for Global {
     fn default() -> Self {
@@ -487,8 +491,34 @@ impl Global {
         let erased = terms.make(Kind::Erased, &[]);
         let unit = terms.make(Kind::Tuple, &[]);
         let primitives = Primitive::ALL.map(|p| terms.make(Kind::Primitive(p), &[]));
-        let _ = terms.common.set(Common { erased, unit, primitives });
+        let usize = primitives[Primitive::Usize as usize];
+        let lengths = (0..=MOST_LENGTHS).map(|n| terms.new_length(usize, n)).collect();
+        let _ = terms.common.set(Common { erased, unit, primitives, lengths });
         terms
+    }
+    fn new_length(&self, usize: Term, n: u64) -> Term {
+        self.make(Kind::Value(self.text(&format!("{n:x}/8"))), &[usize])
+    }
+    /// A number as the length of an array: a constant of the type `usize`.
+    pub fn length(&self, n: u64) -> Term {
+        let common = self.lengths_known().get(usize::try_from(n).unwrap_or(usize::MAX)).copied();
+        common.unwrap_or_else(|| self.new_length(self.primitive(Primitive::Usize), n))
+    }
+    /// The number that a constant stands for. `None`: it is not known.
+    pub fn length_of(&self, term: Term) -> Option<u64> {
+        let Kind::Value(text) = self.kind(term) else {
+            return None;
+        };
+        // They were made one after the other.
+        let known = self.lengths_known();
+        let place = term.bits.wrapping_sub(known[0].bits);
+        if known.get(place as usize) == Some(&term) {
+            return Some(u64::from(place));
+        }
+        u64::from_str_radix(self.text_of(text).split('/').next()?, 16).ok()
+    }
+    fn lengths_known(&self) -> &[Term] {
+        &self.common().lengths
     }
     fn common(&self) -> &Common {
         self.common.get().expect("made by `new`")
@@ -604,8 +634,8 @@ impl Global {
 impl Global {
     /// Those that every project has.
     pub(crate) fn pinned(&self) -> impl Iterator<Item = Term> + '_ {
-        let Common { erased, unit, primitives } = self.common();
-        [*erased, *unit].into_iter().chain(primitives.iter().copied())
+        let Common { erased, unit, primitives, lengths } = self.common();
+        [*erased, *unit].into_iter().chain(primitives.iter().copied()).chain(lengths.iter().copied())
     }
     /// For tests: all that are there.
     pub fn all(&self) -> impl Iterator<Item = Term> + '_ {

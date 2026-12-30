@@ -2,15 +2,12 @@
 //! them. Nothing here can write code or names, so a trial leaves no trace.
 
 use crate::items::ParamKind;
-use crate::types::{kind, length, length_of, mutability, IntTy, Ty, TyKind, Tys, TysAt};
+use crate::types::{kind, length_of, mutability, IntTy, Ty, TyKind, Tys, TysAt};
 use derust_traits::ids::Crates;
 use derust_traits::items::Items;
 use derust_traits::known::{Mode, Rules};
 use derust_traits::solve::Asker;
 use derust_traits::term::{Flags, FnHeader, Global, Kind as TermKind, Primitive, VarKind};
-
-/// Lengths of arrays up to this one are known without a search.
-const MOST_LENGTHS: u64 = 64;
 
 /// Types that the checker itself speaks of.
 #[derive(Clone, Copy)]
@@ -55,8 +52,6 @@ pub struct Told {
 /// It stays with the worker, and is emptied for each body.
 pub struct Infer<'w, W> {
     global: &'w Global,
-    /// By number: the terms of the lengths that are used most.
-    lengths: Vec<Ty>,
     pub plain: Plain,
     pub a: Asker<'w, W>,
     /// Lists of types that belong to no term yet.
@@ -78,7 +73,6 @@ impl<'w, W: Items> Infer<'w, W> {
         let global = items.terms();
         Infer {
             global,
-            lengths: (0..=MOST_LENGTHS).map(|n| length(global, &[], n)).collect(),
             plain: Plain::new(global),
             a,
             lists: Vec::new(),
@@ -218,11 +212,11 @@ impl<'w, W: Items> Infer<'w, W> {
         self.mk(TermKind::Tuple, tys)
     }
     pub fn make_array(&mut self, of: Ty, len: u64) -> Ty {
-        let len = length(self.global, &self.lengths, len);
+        let len = self.global.length(len);
         self.mk(TermKind::Array, &[of, len])
     }
     pub fn len_of(&self, len: Ty) -> Option<u64> {
-        length_of(self.global, &self.lengths, self.shallow(len))
+        length_of(self.global, self.shallow(len))
     }
     pub fn error(&mut self) -> Ty {
         self.plain.error
@@ -430,6 +424,6 @@ impl<'w, W: Items> Infer<'w, W> {
         self.nevers = nevers;
     }
     pub fn length(&self, n: u64) -> Ty {
-        length(self.global, &self.lengths, n)
+        self.global.length(n)
     }
 }
