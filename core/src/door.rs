@@ -219,7 +219,6 @@ impl Answers {
             nested: Mutex::default(),
             resting: Table::new(),
             coroutines: Table::new(),
-
         })
     }
 }

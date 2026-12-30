@@ -122,7 +122,11 @@ impl Resting {
     pub fn of(code: &Code, id: ClosureId) -> Resting {
         let fun = &code.fns[id.index()];
         let whole = [(0, fun.insts.len() as u32)];
-        let order = if fun.order.is_empty() { &whole[..] } else { &fun.order[..] };
+        let order = if fun.order.is_empty() {
+            &whole[..]
+        } else {
+            &fun.order[..]
+        };
         let mut finder = Finder {
             code,
             fun,
@@ -177,7 +181,9 @@ impl Finder<'_> {
             if x.op != Op::Store {
                 continue;
             }
-            let (View::Move(from) | View::Copy(from)) = Operand::of_bits(x.b).view() else { continue };
+            let (View::Move(from) | View::Copy(from)) = Operand::of_bits(x.b).view() else {
+                continue;
+            };
             let to = code.places[x.a as usize];
             if to.len != 0 || code.locals[to.local.index()].owner != self.owner {
                 continue;
@@ -355,7 +361,11 @@ impl Finder<'_> {
             Op::Drop if x.flags != DropState::Empty as u8 => each(at(x.a), Does::Moves),
             Op::Closure => {
                 for capture in &code.fns[x.a as usize].captures {
-                    let how = if capture.by == By::Move { Does::Moves } else { Does::Lends };
+                    let how = if capture.by == By::Move {
+                        Does::Moves
+                    } else {
+                        Does::Lends
+                    };
                     each(at(capture.place.0), if capture.copies { Does::Uses } else { how })
                 }
             }
@@ -393,7 +403,8 @@ impl Finder<'_> {
             }
         };
         let mut found = vec![];
-        self.code.each_operand(&x, |op| result(op, &mut |n, does| found.push((n, does))));
+        self.code
+            .each_operand(&x, |op| result(op, &mut |n, does| found.push((n, does))));
         let mut name = |named: Place, does: Does| {
             self.indexes(named, &mut |op| match op.view() {
                 View::Copy(place) | View::Move(place) if op != Operand::NOTHING => {
@@ -402,7 +413,9 @@ impl Finder<'_> {
                 }
                 _ => result(op, &mut |n, does| found.push((n, does))),
             });
-            let Some(n) = self.numbers.get(&What::Local(named.local)) else { return };
+            let Some(n) = self.numbers.get(&What::Local(named.local)) else {
+                return;
+            };
             let way = &self.code.projs[named.from as usize..][..named.len as usize];
             let does = match does {
                 // Behind a pointer: that itself is only read.

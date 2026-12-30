@@ -20,8 +20,8 @@ const PANICKED: i64 = 2;
 /// That of the first `Yield`.
 const FIRST: i64 = 3;
 
-/// How large the number of a coroutine with so many places to rest has to be, as log2 of its bytes. Its highest bit says
-/// that what is there is to be dropped.
+/// How large the number of a coroutine with so many places to rest has to be, as log2 of its bytes. Its highest bit
+/// says that what is there is to be dropped.
 pub fn number_kind(rests: usize) -> u8 {
     match rests as i64 + FIRST {
         ..0x80 => 0,
@@ -189,7 +189,12 @@ impl<T: Target> Pass<'_, T> {
             }
             // The outer ones come first.
             let after = within.map(|span| span.from);
-            let next = self.s.order.loops.iter().find(|span| is_in(span) && after.is_none_or(|at| span.from > at));
+            let next = self
+                .s
+                .order
+                .loops
+                .iter()
+                .find(|span| is_in(span) && after.is_none_or(|at| span.from > at));
             let number = FIRST + n as i64;
             match next {
                 Some(span) => ways.push((number, self.s.label_at[span.head as usize], None)),
@@ -287,11 +292,7 @@ impl<T: Target> Pass<'_, T> {
         if self.fun.coroutine.is_none() {
             return Ok(());
         }
-        self.set_number(if x.op == Op::Yield {
-            FIRST + x.b as i64
-        } else {
-            ENDED
-        })
+        self.set_number(if x.op == Op::Yield { FIRST + x.b as i64 } else { ENDED })
     }
     /// Behind all other code: what is dropped of one that nobody calls any more.
     pub fn write_drops(&mut self) -> Res<()> {
@@ -329,7 +330,10 @@ impl<T: Target> Pass<'_, T> {
         let mut due = vec![NONE];
         for (ty, at, offset) in found.iter().rev() {
             let up = *due.last().expect("one at least");
-            self.w.b.nodes.push(Node { ty: *ty, at: *at, offset: *offset, x: 0, b: NONE, up });
+            self.w
+                .b
+                .nodes
+                .push(Node { ty: *ty, at: *at, offset: *offset, x: 0, b: NONE, up });
             due.push(self.w.b.nodes.len() as u32 - 1);
         }
         for (ty, at, offset) in found {

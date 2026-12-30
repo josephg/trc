@@ -100,7 +100,11 @@ impl<'g> Types<'g> {
             Kind::Coroutine(id) => match numbers::row_of_coroutine(id) {
                 Some(row) => {
                     let args = self.all(&kids[..kids.len() - 5], settle)?;
-                    let args = if args.is_empty() { t::UNIT } else { g.intern_tuple(&args) };
+                    let args = if args.is_empty() {
+                        t::UNIT
+                    } else {
+                        g.intern_tuple(&args)
+                    };
                     g.intern(Tk::Closure(row, args))
                 }
                 // It has a number as closures have one.

@@ -730,7 +730,11 @@ impl<W: Door> Check<'_, '_, W> {
             let returns = self.returns_of_async(closure, node.ret);
             let block = self.reserve_async(first, returns);
             self.gives_async(closure, block.0);
-            let takes = if node.is_move { Takes::ByValueIfAny } else { Takes::AsUsed };
+            let takes = if node.is_move {
+                Takes::ByValueIfAny
+            } else {
+                Takes::AsUsed
+            };
             want = self.begin_async(block.0, first, takes, returns);
             self.take_closure_params(outer, &pats);
             block

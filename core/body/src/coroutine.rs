@@ -140,7 +140,9 @@ impl<W: Door> Check<'_, '_, W> {
     /// What an `async` closure and its coroutine take is known: what the second ones do. See `OfAsync`.
     pub fn settle_whole(&mut self, id: ClosureId) {
         let sig = self.sol.s.closures[id.index()];
-        let Some(OfAsync { gives: Some(block), whole, .. }) = sig.of_async else { return };
+        let Some(OfAsync { gives: Some(block), whole, .. }) = sig.of_async else {
+            return;
+        };
         let captures = |this: &Self, id: ClosureId| {
             let done = this.s.done[id.index()].as_ref().expect("it has ended");
             (done.code.captures.clone(), done.params.clone())
@@ -297,8 +299,8 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.f.live = false;
     }
 
-    /// `val.await`: `match IntoFuture::into_future(val) { mut future => loop { match Future::poll(Pin::new(&mut future),
-    /// context) { Ready(value) => break value, Pending => yield } } }`.
+    /// `val.await`: `match IntoFuture::into_future(val) { mut future => loop { match Future::poll(Pin::new(&mut
+    /// future), context) { Ready(value) => break value, Pending => yield } } }`.
     pub fn await_(&mut self, val: Val, at: u32) -> Val {
         let Some(Resting { kind: CoroutineKind::Async, gives, brought: Some(brought) }) = self.s.f.resting else {
             self.error(Wrong::AwaitOutsideAsync, at);

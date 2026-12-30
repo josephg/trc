@@ -263,7 +263,11 @@ pub enum Takes {
 }
 impl Takes {
     pub fn of(is_move: bool) -> Takes {
-        if is_move { Takes::ByValue } else { Takes::AsUsed }
+        if is_move {
+            Takes::ByValue
+        } else {
+            Takes::AsUsed
+        }
     }
 }
 

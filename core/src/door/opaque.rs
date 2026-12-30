@@ -16,7 +16,11 @@ impl G {
         answers.resting.get(id.0, || types.iter().map(|ty| same(*ty)).collect());
         let mut inner = vec![];
         types.iter().for_each(|ty| self.coroutines_in(*ty, &mut inner));
-        if !inner.is_empty() || types.iter().any(|ty| answers.terms.has(*ty, derust_traits::term::Flags::OPAQUE)) {
+        if !inner.is_empty()
+            || types
+                .iter()
+                .any(|ty| answers.terms.has(*ty, derust_traits::term::Flags::OPAQUE))
+        {
             answers.nested.lock().unwrap().push((ids::CoroutineId(id.0), at))
         }
     }
@@ -48,7 +52,9 @@ impl G {
                     self.coroutines_in(kept.erased, &mut inner)
                 }
                 if inner.contains(&first) {
-                    CompileError::new(at, "recursion in an async fn requires boxing").with_code(733).raise()
+                    CompileError::new(at, "recursion in an async fn requires boxing")
+                        .with_code(733)
+                        .raise()
                 }
                 inner.retain(|id| !seen.contains(id));
                 seen.extend(&inner);

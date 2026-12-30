@@ -105,7 +105,13 @@ impl Asked<'_, '_> {
     /// What the coroutines of `code` keep, now that this is known: `flags` more bytes each.
     pub(super) fn add_kept(&mut self, code: &lc::Code, resting: &[(derust_lower::resting::Resting, u32)]) -> Asks<()> {
         let g = self.fx.g;
-        let own = code.fns.iter().zip(resting).enumerate().skip(1).filter(|(_, (f, _))| !f.is_constant);
+        let own = code
+            .fns
+            .iter()
+            .zip(resting)
+            .enumerate()
+            .skip(1)
+            .filter(|(_, (f, _))| !f.is_constant);
         for (at, (_, (closure, (resting, flags)))) in own.enumerate() {
             if closure.coroutine.is_none() {
                 continue;

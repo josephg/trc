@@ -463,7 +463,11 @@ impl<I: Items> Asker<'_, I> {
                 | LangAssoc::CallRefFuture
                 | LangAssoc::AsyncFnOutput),
             ) => {
-                let gives = if what == LangAssoc::CallRefFuture { Gives::Lent } else { Gives::Whole };
+                let gives = if what == LangAssoc::CallRefFuture {
+                    Gives::Lent
+                } else {
+                    Gives::Whole
+                };
                 let Some(Callable { input, mut output }) = self.callable(me, gives) else {
                     return Projected::Ambiguous;
                 };

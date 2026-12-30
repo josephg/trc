@@ -310,7 +310,8 @@ impl G {
             }
             Tk::Closure(..) | Tk::FnDef(..) | Tk::FnPtr(..) => {
                 let (is, takes, gives) = self.callable(t)?;
-                self.holds(self.lang_trait(La::FUTURE)?.into(), gives, 0).then_some((is, takes, gives))
+                self.holds(self.lang_trait(La::FUTURE)?.into(), gives, 0)
+                    .then_some((is, takes, gives))
             }
             _ => None,
         }
