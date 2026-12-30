@@ -288,7 +288,7 @@ impl G {
     }
     pub(super) fn is_sized(&self, ty: Term) -> Option<Scheme> {
         let t = self.answers();
-        Some(same(t.terms.make(Kind::Trait(t.lang.sized?), &[ty])))
+        Some(self.as_written(t.terms.make(Kind::Trait(t.lang.sized?), &[ty])))
     }
     /// `T: Sized` for the parameters that have it: `relaxed` has a bit for each that has not.
     pub(super) fn sized_params(&self, kinds: &[ParamKind], relaxed: u64, out: &mut Vec<Scheme>) {

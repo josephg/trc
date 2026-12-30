@@ -114,7 +114,7 @@ fn of_tree(asked: Asked, ty: Ty) -> KInstId {
     if let Some(i) = asked.find() {
         return i;
     }
-    CompileError::not_yet(0, &format!("a constant argument of the type `{}`", g.tyname(ty))).raise()
+    asked.add(KInst { obj: Told::new(unnamed::object_of_argument(g, ty, asked.args)), ..asked.empty() })
 }
 /// The value of constant `c` itself, which has parameters.
 fn of_constant(asked: Asked) -> KInstId {
