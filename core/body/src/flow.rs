@@ -1072,6 +1072,7 @@ impl<W: Door> Check<'_, '_, W> {
                 (None, Some(both)) => both,
                 (None, None) => {
                     let var = self.sol.ty.var();
+                    self.sol.has_size(var);
                     (var, var)
                 }
             };
