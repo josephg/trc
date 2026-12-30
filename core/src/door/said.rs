@@ -130,11 +130,6 @@ impl G {
             self.sized_params(&header.kinds, im.rlx_said(), &mut clauses);
             return (header.kinds.clone().into(), head, clauses);
         }
-        if self.traits[im.tr].is_alias() {
-            let row = si::Items::trait_(self, of).expect("each has a row");
-            let args = Reader::own_args(self, &row.params);
-            return (row.params.clone(), self.as_written(w.make(proves, &args)), row.clauses.clone());
-        }
         // Made by `#[derive]`.
         let me = self.trargs(im.tr, &im.args)[0];
         let a = crate::impls::adt_no(self, me).expect("what derives is a struct, enum or union");

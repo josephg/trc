@@ -384,6 +384,10 @@ impl si::Items for G {
         let t = self.answers();
         t.buckets.get((of, head), || {
             let tr = TraitId::at(of.0);
+            // The solver itself knows that one holds where all that it stands for does.
+            if self.traits[tr].is_alias() {
+                return Bucket::default();
+            }
             let old = match head {
                 None => Some(ANY),
                 Some(Head::Primitive(p)) => Some(type_of(p).bits()),
