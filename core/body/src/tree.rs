@@ -936,16 +936,55 @@ impl<W: Door> Check<'_, '_, W> {
                 let val = self.of_any(val);
                 self.cond_let(cond, pat, val);
             } else {
-                self.open_scope();
-                self.own_scope = Some(id);
-                let val = self.walk(id, Cx::want(Want::Is(self.sol.ty.plain.bool)));
-                self.cond_bool(cond, val);
+                self.walk_cond(cond, id, true);
             }
             if i > 0 {
                 self.go(id);
                 self.cond_fact(self.first(self.s.nodes.nth(conds, 0)));
             }
         }
+    }
+    /// Goes on if the condition is as `wanted`, else to where `cond` fails. `!`, `&&` and `||` are no values here but
+    /// ways, so that in `if !(a && { x = 3; true }) { return } x` it is known that `x` has a value. rustc:
+    /// `then_else_break`.
+    fn walk_cond(&mut self, cond: &mut Cond, id: NodeId, wanted: bool) {
+        let mut inner = id;
+        while let Node::Group(of) = self.node(inner) {
+            inner = of
+        }
+        let is_way = |this: &Self, mut of: NodeId| loop {
+            match this.node(of) {
+                Node::Group(inner) | Node::Not(inner) => of = inner,
+                node => return matches!(node, Node::Logic { .. }),
+            }
+        };
+        match self.node(inner) {
+            Node::Not(of) if is_way(self, of) => self.walk_cond(cond, of, !wanted),
+            Node::Logic { and, lhs, rhs } if and == wanted => {
+                self.walk_cond(cond, lhs, wanted);
+                let diverges = self.s.f.diverges;
+                self.walk_cond(cond, rhs, wanted);
+                self.s.f.diverges = diverges
+            }
+            Node::Logic { lhs, rhs, .. } => {
+                // The left side alone may decide that it is as wanted.
+                let mut left = cond.part();
+                self.walk_cond(&mut left, lhs, !wanted);
+                let diverges = self.s.f.diverges;
+                self.walk_cond(cond, rhs, wanted);
+                self.s.f.diverges = diverges;
+                self.part_fails_here(left)
+            }
+            _ => {
+                self.open_scope();
+                self.own_scope = Some(id);
+                let val = self.walk(id, Cx::want(Want::Is(self.sol.ty.plain.bool)));
+                return self.cond_bool(cond, val, wanted);
+            }
+        }
+        self.go(id);
+        let val = self.value(self.sol.ty.plain.bool, Operand::NOTHING);
+        self.node_done(id, val);
     }
     fn walk_if(&mut self, id: NodeId, branches: NodeList, cx: Cx) -> Val {
         let first = self.first(id);
