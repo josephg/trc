@@ -453,7 +453,7 @@ impl<'g> Fx<'g> {
         };
         let reader = &core.reader;
         if (self.kctx || self.cur.is_some_and(|f| g.fns[f].konst)) && !self.of_lib() {
-            let errors = self.not_const(&core.code, params, |at| reader.place(at));
+            let errors = self.not_const(&core.code, (params, row.env), |at| reader.place(at));
             if !errors.is_empty() {
                 return Err(NotTaken::NotConst(errors));
             }
@@ -561,6 +561,7 @@ impl<'g> Fx<'g> {
             keeps_dead_branches: self.g.strict.peek(),
             is_initializer: body.owner == derust_body::items::Owner::Const,
             notes_lines: self.g.lines,
+            is_interpreted: self.cread || body.owner == derust_body::items::Owner::Const,
         };
         let types = crate::door::types::Types::new(self.g, params);
         let mut asked = Asked {

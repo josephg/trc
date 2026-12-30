@@ -208,12 +208,11 @@ impl<'g> Relating<'g> {
         if matches!(a, Kind::Assoc(_) | Kind::Opaque(_) | Kind::Dyn) {
             return;
         }
-        let row = match (a, b) {
-            (Kind::Adt(id), Kind::Adt(other)) if id == other => si::Items::adt(self.g, id),
+        let variances = match (a, b) {
+            (Kind::Adt(id), Kind::Adt(other)) if id == other => si::Items::variances(self.g, id),
             (Kind::Adt(_), _) => return,
-            _ => None,
+            _ => &[],
         };
-        let variances = row.map_or(&[][..], |row| &row.variances);
         let count = of_sub.len();
         for (n, (sub, sup)) in of_sub.into_iter().zip(of_sup).enumerate() {
             let inside = Variance::of_child(a, n, count, variances);

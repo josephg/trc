@@ -82,6 +82,8 @@ pub mod tokens;
 mod transmutes;
 #[path = "door/types.rs"]
 pub mod types;
+#[path = "door/variances.rs"]
+mod variances;
 
 // Its planted mistakes are for its own tests. Cargo turns them on for our unit tests as well, if it builds all in one
 // go; those are no compiler that anybody gets.
@@ -129,6 +131,7 @@ pub struct Answers {
     objects: Table<bool>,
     assocs: Table<si::Assoc>,
     adts: Table<si::Adt>,
+    variances: Table<Box<[Variance]>>,
     opaques: Table<si::Opaque>,
     fns: Found<ids::FnId, si::FnItem>,
     impls: Found<ids::ImplId, si::Impl>,
@@ -264,6 +267,7 @@ impl Answers {
             objects: Table::new(),
             assocs: Table::new(),
             adts: Table::new(),
+            variances: Table::new(),
             opaques: Table::new(),
             fns: Found::new(),
             impls: Found::new(),

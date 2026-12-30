@@ -184,6 +184,7 @@ wrongs! {
     NoSuchOperator 600 "cannot apply this unary operator to this type",
     CastToChar 604 "only `u8` can be cast as `char`",
     NoSuchCast 605 "non-primitive cast",
+    CastOfDropped 0 "cannot cast enum into integer because it implements `Drop`",
     CastNeedsStep 606 "this cast is invalid",
     ThinToWide 607 "cannot cast thin pointer to wide pointer",
     NoIndex 608 "cannot index into a value of this type",
@@ -198,6 +199,8 @@ wrongs! {
     MethodOfOpenNumber 689 "cannot call a method on an ambiguous numeric type",
     /// A constant names a variable of the body around it.
     VariableInConstant 435 "attempt to use a non-constant value in a constant",
+    /// A constant without a name computes with a parameter of the item around it.
+    GenericInConst 0 "generic parameters may not be used in const operations",
     NotStructural 0 "constant of non-structural type in a pattern",
     PointerInPattern 0 "function pointers and raw pointers not derived from integers in patterns behave unpredictably and should not be relied upon",
     RestOfUnion 0 "`..` cannot be used in union patterns",

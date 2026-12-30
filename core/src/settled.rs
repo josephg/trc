@@ -130,14 +130,18 @@ impl<'g> Fx<'g> {
             _ => false,
         }
     }
-    /// Has `t` nothing to drop, or only what a constant may drop? Of a parameter that is not asked here.
-    pub(super) fn const_drop(&self, t: Ty) -> bool {
+    /// Has `t` nothing to drop, or only what a constant may drop? `is_copy`: of a
+    /// parameter or an associated type, which else may be anything.
+    pub(super) fn const_drop(&self, t: Ty, is_copy: &dyn Fn(Ty) -> bool) -> bool {
         let g = self.g;
-        if !self.nd(t) || self.is_param(t) {
+        if !self.nd(t) {
             return true;
         }
+        if self.is_param(t) || g.is_proj(t) {
+            return is_copy(t);
+        }
         if let Tk::Array(of, _) = g.kind(t) {
-            return self.const_drop(of);
+            return self.const_drop(of, is_copy);
         }
         let has_const_drop = |a: &Adt| {
             a.drop
@@ -146,7 +150,7 @@ impl<'g> Fx<'g> {
         };
         !matches!(g.itself(t), Some(Tk::Dyn(..) | Tk::Tuple(..)))
             && g.adt(t).is_none_or(has_const_drop)
-            && g.drop_fields(t).iter().all(|x| self.const_drop(x.2))
+            && g.drop_fields(t).iter().all(|x| self.const_drop(x.2, is_copy))
     }
     /// Do arguments or the result of a C fn go where only its whole signature tells?
     #[inline(never)]

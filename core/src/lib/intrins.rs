@@ -124,8 +124,14 @@ pub mod intrinsics_ {
         conv(src)
     }
     #[rustc_intrinsic]
-    pub const fn forget<T>(x: T) {
-        let _ = unsafe { conv::<T, MD<T>>(x) };
+    pub const fn forget<T: ?Sized>(x: T);
+    /// Drops a value without a size that a fn has as its parameter, and that lies where the caller had it.
+    #[lang = "held"]
+    struct Held<T: ?Sized>(*mut T);
+    impl<T: ?Sized> Drop for Held<T> {
+        fn drop(&mut self) {
+            unsafe { ptr::drop_in_place(self.0) }
+        }
     }
     /// What is at `p` may be read and changed here, by nobody knows whom.
     #[rustc_intrinsic]

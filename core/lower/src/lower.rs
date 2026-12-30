@@ -37,6 +37,8 @@ pub(crate) struct State {
     pub rows: Rows,
     pub order: Order,
     pub homes: Vec<Home>,
+    /// See `Pass::hold`: where the value is, the type that drops it, and where the one of that type is.
+    pub held: Vec<(Ref, Ty, Ref)>,
     /// By instruction of the reader, what it gave.
     pub values: Vec<Value>,
     /// By instruction, the label in front of it; and of the first one of a loop, the one behind that.
@@ -87,6 +89,9 @@ pub struct Wanted<'a> {
     pub is_initializer: bool,
     /// `Body::lines` is wanted.
     pub notes_lines: bool,
+    /// It is only for the interpreter of constants, which is told more: what a pointer may not do, and which locals
+    /// have a name.
+    pub is_interpreted: bool,
 }
 
 impl<S: Shape> Default for Lowerer<S> {
@@ -184,6 +189,7 @@ impl<S: Shape> Lowerer<S> {
             keeps_dead_branches: wanted.keeps_dead_branches,
             notes_lines: wanted.notes_lines,
             is_constant: false,
+            is_interpreted: wanted.is_interpreted || fun.is_constant,
             resting: &self.resting[n].0,
             t: target,
             s: &mut self.s,
@@ -216,6 +222,7 @@ impl<S: Shape> Lowerer<S> {
             keeps_dead_branches: false,
             is_initializer: false,
             notes_lines: false,
+            is_interpreted: false,
         };
         write(&mut self.pass(target, wanted, 0, false))?;
         Ok(&mut self.bodies[0])
@@ -283,6 +290,7 @@ pub(crate) struct Pass<'a, T: Target> {
     pub names_constants: bool,
     pub keeps_dead_branches: bool,
     pub notes_lines: bool,
+    pub is_interpreted: bool,
     pub s: &'a mut State,
     pub w: Writer<'a, T::Shape>,
     pub k: &'a Known,
@@ -387,6 +395,9 @@ impl<'a, T: Target> Pass<'a, T> {
         // All of them are there from the start, so none goes to memory before the last one has its registers.
         for n in params {
             let Home { spot, row, in_memory, .. } = self.s.homes[n];
+            if let (Some(Spot::Long(at, tail)), Some(row)) = (spot, row) {
+                self.hold(row, at, tail);
+            }
             if in_memory && let (Some(spot @ Spot::Registers(_)), Some(row)) = (spot, row) {
                 let value = self.read(Place { spot, row });
                 self.s.homes[n].spot = None;
@@ -402,7 +413,12 @@ impl<'a, T: Target> Pass<'a, T> {
         let w = &mut self.w;
         let is_foreign = self.convention != Convention::Rust;
         let spot = match row.class {
-            _ if row.tail != Tail::Sized => return no(Refused::Unsized),
+            // It lies where the caller had it, and is this fn's to drop.
+            _ if row.tail != Tail::Sized => {
+                let [at, tail] = [(); 2].map(|()| w.new_local(self.k.usize_, 0));
+                w.b.params.extend([at, tail]);
+                Spot::Long(Ref::local(at), Ref::local(tail))
+            }
             Class::Unit => {
                 if self.convention == Convention::Windows {
                     let local = w.new_local(row.ty, 0);
@@ -603,6 +619,13 @@ impl<'a, T: Target> Pass<'a, T> {
                         Way::One(self.w.number(if is_unit { 1 } else { 8 }))
                     }
                     Spot::Registers(_) => return no(Refused::NotInMemory),
+                };
+                let way = match way {
+                    Way::One(at) if self.is_interpreted && x.flags == Borrow::Shared as u8 => {
+                        let of = self.s.rows.row(place.row).ty;
+                        Way::One(if self.t.has_cell(of) { at } else { self.w.unwritable(self.k.usize_, at) })
+                    }
+                    way => way,
                 };
                 let way = self.held(way, row, false);
                 self.gives(way, row);

@@ -184,8 +184,10 @@ impl<W: Door> Check<'_, '_, W> {
                 None => match self.bad_cast(from, to) {
                     Some(wrong) if !(self.is_enum(from) && self.sol.ty.is_int(to)) => self.error_at(wrong, *tok),
                     _ => {
+                        let flags = self.flags_of_cast(from, to);
                         if let Some(inst) = *inst {
-                            self.inst(*f, inst).op = Op::Cast
+                            let inst = self.inst(*f, inst);
+                            (inst.op, inst.flags) = (Op::Cast, flags)
                         }
                     }
                 },
@@ -247,7 +249,16 @@ impl<W: Door> Check<'_, '_, W> {
     /// What a closure takes, and how, from the uses in its body. rustc: `upvar.rs`. Gives the kind that follows.
     /// rustc: `ObligationCauseCode::VariableType`.
     fn check_locals_have_size(&mut self) {
-        for n in 0..self.s.out.locals.len() {
+        // The parameters come first.
+        let may_lack = self.sol.door.has_named_feature(self.scope_id(), "unsized_fn_params");
+        let params = self
+            .s
+            .done
+            .first()
+            .and_then(|done| done.as_ref())
+            .map_or(0, |whole| whole.code.params as usize);
+        let first = if may_lack { params } else { 0 };
+        for n in first..self.s.out.locals.len() {
             let Local { ty, name: Some(_), at, .. } = self.s.out.locals[n] else {
                 continue;
             };
@@ -518,8 +529,9 @@ impl<W: Door> Check<'_, '_, W> {
             ops = [(ops[0], lhs), (ops[1], rhs)].map(|(op, ty)| self.not_borrowed(f, op, ty))
         }
         let [a, b] = ops;
+        let n = if self.is_scalar(lhs) { 0 } else { Inst::OF_ADDRESSES };
         let inst = self.inst(f, call);
-        *inst = Inst { op: Op::Bin, flags: op as u8, n: 0, a: a.bits(), b: b.bits(), ..*inst };
+        *inst = Inst { op: Op::Bin, flags: op as u8, n, a: a.bits(), b: b.bits(), ..*inst };
         self.forget_call(callee, fact);
         for side in sides {
             self.forget_adjust(side)

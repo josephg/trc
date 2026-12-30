@@ -19,6 +19,7 @@ impl<T: Target> Pass<'_, T> {
     /// type, where jumps lead, and whether something has to be kept track of that may be gone.
     pub fn survey(&mut self) -> Res<()> {
         self.s.homes.clear();
+        self.s.held.clear();
         self.s.homes.resize(self.code.locals.len(), Home::default());
         self.s.order.begin(self.fun);
         let (code, fun, homes, order) = (self.code, self.fun, &mut self.s.homes, &mut self.s.order);

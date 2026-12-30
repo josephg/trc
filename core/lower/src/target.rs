@@ -255,8 +255,8 @@ pub enum Intrinsic {
     Number,
     /// The value behind a pointer.
     Read,
-    /// A pointer so many elements further.
-    Offset,
+    /// A pointer so many elements further. `stays`: it may not leave what it leads into.
+    Offset { stays: bool },
     /// Arithmetic that is never checked.
     Wraps(Op),
     /// The same, and whether the result is wrong.
@@ -280,6 +280,8 @@ pub enum Intrinsic {
     Assembly,
     /// Whatever is behind the pointer may be read or changed here.
     Hides,
+    /// `forget`
+    Forgets,
     AtomicLoad,
     AtomicStore,
     /// Changes a number in memory by this and gives what was there.
@@ -476,6 +478,8 @@ pub trait Target {
     /// these.
     fn ends(&mut self, sized: Ty, unsized_: Ty) -> (Ty, Ty);
     fn is_enum(&mut self, ty: Ty) -> bool;
+    /// May something in it change while it is lent? Also if that is not known, as for a parameter.
+    fn has_cell(&mut self, ty: Ty) -> bool;
     /// `dyn Trait` itself, not what ends in it.
     fn is_object(&mut self, ty: Ty) -> bool;
     /// The fn whose name has this type, and its arguments.
@@ -507,6 +511,8 @@ pub trait Target {
     fn may_transmute(&mut self, from: Ty, to: Ty) -> Asked<()>;
     /// What says of which variant an enum is that a `transmute` makes of a value of type `from`.
     fn valid_tags(&mut self, from: Ty, to: Ty) -> Tags;
+    /// A type with a pointer to a value of this one, which has no size, that drops this value when it is dropped.
+    fn held(&mut self, ty: Ty) -> Ty;
     fn without_size(&mut self, ty: Ty) -> Asked<Unsized>;
     fn array(&mut self, of: Ty, count: u32) -> Ty;
     fn tuple(&mut self, of: &[Ty]) -> Ty;

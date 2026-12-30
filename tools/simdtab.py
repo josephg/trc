@@ -14,7 +14,7 @@ names = {}
 for d in ('aarch64', 'arm_shared'):
     for p, _, l in os.walk(f'{CORE}/{d}'):
         if '/sve' in p: continue
-        for t in (open(f'{p}/{n}').read() for n in l if n.endswith('.rs')):
+        for t in (open(f'{p}/{n}').read().replace('*const ()', '*const u8') for n in l if n.endswith('.rs')):
             for m in re.finditer(r'((?:#\[[^\]]*\]\s*)+)(?:pub )?(?:safe |unsafe )?fn\s+\w+\s*\(([^)]*)\)\s*(?:->\s*([^;{]+?)\s*)?;', t):
                 for a in re.finditer(r'link_name\s*=\s*"llvm\.([^"]+)"', m[1]):
                     before = m[1][:a.start()]; before = before[before.rfind('#['):]

@@ -147,7 +147,7 @@ impl std::fmt::Debug for Read {
     }
 }
 
-/// What of the declaration of a type does not hang on what is in it, but for the variances.
+/// What of the declaration of a type does not hang on what is in it, but for `Reads::variances`.
 #[derive(Clone, Copy)]
 pub(crate) struct Declared<'w> {
     pub is_struct: bool,
@@ -155,7 +155,6 @@ pub(crate) struct Declared<'w> {
     pub is_manually_drop: bool,
     pub is_fundamental: bool,
     pub params: &'w [ParamKind],
-    pub variances: &'w [Variance],
     pub clauses: &'w [Scheme],
 }
 /// What hangs on the fields of a type.
@@ -399,9 +398,13 @@ impl<'w, I: Items> Rows<'w, I> {
             is_manually_drop: a.is_manually_drop,
             is_fundamental: a.is_fundamental,
             params: &a.params,
-            variances: &a.variances,
             clauses: &a.clauses,
         })
+    }
+    /// See `Items::variances`. The answer belongs to the row of the type.
+    pub fn variances(&self, id: AdtId) -> &'w [Variance] {
+        self.note_one(ReadKind::Adt, id.0);
+        self.items.variances(id)
     }
     pub fn inside(&self, id: AdtId) -> Option<Inside<'w>> {
         self.note_one(ReadKind::Inside, id.0);

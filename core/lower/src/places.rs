@@ -1,6 +1,6 @@
 //! Where the value of a place is: in registers, or at an address and an offset.
 
-use crate::ir::{self, Op as Out, Ref};
+use crate::ir::{self, local, Op as Out, Ref};
 use crate::lower::{Changed, Pass, Res, FLOAT};
 use crate::pointers::Access;
 use crate::rows::{Class, Form, RowId, Tail, Tells};
@@ -102,8 +102,17 @@ impl<T: Target> Pass<'_, T> {
             }
             // A reference to it needs no place, but a drop does.
             Class::Unit if in_memory && row.drops => Spot::At(self.w.new_memory(row.ty), 0),
+            Class::Unit if in_memory && self.is_interpreted && self.code.locals[n].name.is_some() => {
+                Spot::At(self.w.new_memory(row.ty), 0)
+            }
             Class::Unit => Spot::Nothing,
         };
+        if let Spot::At(at, _) = spot
+            && self.is_interpreted
+            && self.code.locals[n].name.is_some()
+        {
+            self.w.b.at_local(at.n(), |x| x.flags |= local::NAMED)
+        }
         let home = &mut self.s.homes[n];
         (home.spot, home.row) = (Some(spot), Some(id));
         Ok(Place { spot, row: id })

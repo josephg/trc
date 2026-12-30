@@ -102,7 +102,7 @@ impl G {
                 } else if is == Known::Drop && self.is_manually_drop(ty) {
                     let msg = "calls to `std::mem::drop` with `std::mem::ManuallyDrop` instead of the inner value does nothing";
                     found(self, at, l::undropped_manually_drops, msg)
-                } else if self.is_copy_in(ty, here.env) {
+                } else if self.is_copy_term(ty, here.env) {
                     let msg = format!("calls to `{path}` with a value that implements `Copy` does nothing");
                     found(self, at, copies, msg)
                 }
@@ -174,7 +174,7 @@ impl G {
         !ty.is_local()
             && matches!(self.answers().terms.kind(ty), Kind::Adt(id) if self.is_lang(AdtId::at(id.0), La::MANUALLY))
     }
-    fn is_copy_in(&self, ty: Term, env: ids::EnvId) -> bool {
+    fn is_copy_term(&self, ty: Term, env: ids::EnvId) -> bool {
         let goal = self.answers().terms.make(Kind::Trait(ids::TraitId(COPY.bits())), &[ty]);
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         asker.try_all(vec![Pending::new(goal, env)]).verdict == Verdict::Yes

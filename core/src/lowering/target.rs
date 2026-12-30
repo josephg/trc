@@ -182,13 +182,14 @@ impl Asked<'_, '_> {
             intr::TYPE_NAME => Intrinsic::TypeName,
             intr::NUMBER => Intrinsic::Number,
             intr::HIDE => Intrinsic::Hides,
+            intr::FORGET => Intrinsic::Forgets,
             intr::ASM => Intrinsic::Assembly,
             intr::CALLER => Intrinsic::Caller,
             intr::TRANSMUTE => Intrinsic::Transmute,
             intr::DISCR => Intrinsic::Discriminant,
             intr::READ => Intrinsic::Read,
-            // `offset` and `arith_offset`.
-            intr::OFFSET..intr::READ => Intrinsic::Offset,
+            // Behind it comes `arith_offset`.
+            intr::OFFSET..intr::READ => Intrinsic::Offset { stays: number == intr::OFFSET },
             intr::WADD..=intr::UMUL => {
                 Intrinsic::Wraps([li::Op::WADD, li::Op::WSUB, li::Op::WMUL][(number - intr::WADD) as usize % 3])
             }
@@ -409,9 +410,17 @@ impl Target for Asked<'_, '_> {
             _ => g.boxed(ty),
         }))
     }
+    fn held(&mut self, ty: li::Ty) -> li::Ty {
+        let g = self.fx.g;
+        out(g.intern_app(g.lang_adt(La::HELD), &[back(ty)]))
+    }
     fn ends(&mut self, sized: li::Ty, unsized_: li::Ty) -> (li::Ty, li::Ty) {
         let (sized, unsized_) = self.fx.g.unsized_end(back(sized), back(unsized_));
         (out(sized), out(unsized_))
+    }
+    fn has_cell(&mut self, ty: li::Ty) -> bool {
+        let (g, ty) = (self.fx.g, back(ty));
+        g.hasp(ty) || g.hasj(ty) || g.cells(ty)
     }
     fn is_enum(&mut self, ty: li::Ty) -> bool {
         self.fx.g.adt(back(ty)).is_some_and(|a| a.is_enum())

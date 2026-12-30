@@ -115,7 +115,7 @@ impl<T: Target> Pass<'_, T> {
                     way => way,
                 }
             }
-            Intrinsic::Offset => {
+            Intrinsic::Offset { stays } => {
                 if given.class != Class::One || given.form != Form::Pointer {
                     return Ok(None);
                 }
@@ -127,6 +127,9 @@ impl<T: Target> Pass<'_, T> {
                 let inner = self.s.rows.inner(self.t, ret)?;
                 let inner = self.s.rows.row(inner).ty;
                 let (pointer, by) = (self.one(pointer)?, self.one(by)?);
+                if stays && self.is_interpreted {
+                    self.w.stays_within(inner, pointer, by)
+                }
                 Way::One(self.w.two(Out::ELEM, inner, pointer, by))
             }
             Intrinsic::Wraps(op) => {
@@ -206,6 +209,11 @@ impl<T: Target> Pass<'_, T> {
             Intrinsic::Assembly => {
                 let number = self.s.rows.row(of.ok_or(Refused::NotAType)?).ty;
                 self.assembly(number, nth(list, 0)?, ret)?
+            }
+            // It has been moved, and nobody drops it.
+            Intrinsic::Forgets => {
+                self.operand(nth(list, 0)?)?;
+                Way::Nothing
             }
             Intrinsic::Hides => {
                 let at = self.nth_one(list, 0)?;

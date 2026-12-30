@@ -72,4 +72,76 @@ impl G {
     pub fn private_type(&self, at: u32, a: AdtId) -> CompileError {
         CompileError::new(at, format!("type `{}` is private", self.name(self.adts[a].name))).label("private type")
     }
+
+    /// Can `a` be named wherever `b` can? Both are what `vis` says of an item.
+    fn is_as_open(&self, a: ModId, b: ModId) -> bool {
+        let of_block = |mut m: ModId| {
+            while m != ModId::TOP && self.modules[m].block {
+                m = self.modules[m].parent
+            }
+            m
+        };
+        self.is_visible(of_block(a), of_block(b))
+    }
+    /// Where a trait of this crate can be named, by its text.
+    fn openness_of_trait(&self, tr: TraitId) -> ModId {
+        let of = &self.traits[tr];
+        let name = crate::lex::tok(k::IDENT, of.name);
+        let word = (1..of.tok).rev().find(|q| self.tok(*q) == name && self.tok(q - 1) == crate::lex::kw(s::TRAIT));
+        let word = word.expect("a trait has a name");
+        crate::visible::vis_at(self, of.module, &mut crate::attr::head_of(self, word))
+    }
+    /// The types and traits of this crate that `term` names, each with what it is, its name and where it can be named.
+    fn each_own_name(&self, term: Term, f: &mut impl FnMut(&'static str, String, ModId)) {
+        let w = &self.answers().terms;
+        let name = |name: u32| self.name(name).to_string();
+        Terms::new(w).visit(term, &mut |part| {
+            match w.kind(part) {
+                Kind::Adt(id) if AdtId::at(id.0) >= self.base.adts => {
+                    let adt = &self.adts[AdtId::at(id.0)];
+                    f("type", name(adt.name), adt.vis)
+                }
+                Kind::Trait(id) | Kind::DynTrait(id, _) if TraitId::at(id.0) >= self.base.traits => {
+                    let of = &self.traits[TraitId::at(id.0)];
+                    f("trait", name(of.name), self.openness_of_trait(TraitId::at(id.0)))
+                }
+                Kind::Assoc(id) => {
+                    let item = &self.atys[ATyId::at(id.0)];
+                    if let Some(tr) = item.of.peek().as_trait().filter(|tr| *tr >= self.base.traits) {
+                        let of = &self.traits[tr];
+                        f("associated type", format!("{}::{}", self.name(of.name), self.name(item.name)), self.openness_of_trait(tr))
+                    }
+                }
+                _ => {}
+            }
+            true
+        })
+    }
+    /// Where whoever sees all that the head of an impl names can stand. rustc: `Visibility::of_impl`.
+    fn openness_of_impl(&self, head: Term) -> ModId {
+        let mut least = ModId::TOP;
+        self.each_own_name(head, &mut |_, _, vis| {
+            if self.is_as_open(least, vis) {
+                least = vis
+            }
+        });
+        least
+    }
+    /// What an associated type is, is seen by all who see the impl or trait that says it: does `value` name something
+    /// that they may not? E0446. rustc: `PrivateItemsInPublicInterfacesChecker`.
+    fn leaks(&self, value: Term, to: ModId, at: u32) -> Option<CompileError> {
+        let mut found = None;
+        self.each_own_name(value, &mut |what, name, vis| {
+            if found.is_none() && !self.is_as_open(vis, to) {
+                found = Some(CompileError::new(at, format!("private {what} `{name}` in public interface")).with_code(446))
+            }
+        });
+        found.map(|error: CompileError| error.label("can't leak private item"))
+    }
+    pub(super) fn leak_of_impl(&self, head: Term, value: Term, at: u32) -> Option<CompileError> {
+        self.leaks(value, self.openness_of_impl(head), at)
+    }
+    pub(super) fn leak_of_trait(&self, tr: TraitId, value: Term, at: u32) -> Option<CompileError> {
+        self.leaks(value, self.openness_of_trait(tr), at)
+    }
 }

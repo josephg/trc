@@ -43,6 +43,21 @@ pub fn overlap_with_reads<I: Items>(
     reads.dedup();
     (overlap, reads.into())
 }
+/// An impl without a trait: its parameters, its type and what it demands.
+pub struct Inherent {
+    pub params: Box<[ParamKind]>,
+    pub me: Scheme,
+    pub clauses: Vec<Scheme>,
+}
+/// The same for two of these. rustc: `overlapping_inherent_impls`.
+pub fn inherent_overlap<I: Items>(items: &I, from: Observer, a: &Inherent, b: &Inherent) -> Overlap {
+    let mut asker = Asker::new(items, Rules::New, Mode::Overlap);
+    asker.set_here(from.here);
+    asker.sees = from.sees;
+    asker.settings = Settings { limit: LIMIT, fuel: FUEL, strict_view: true, ..Settings::default() };
+    let [a, b] = [a, b].map(|own| Headed { params: &own.params, head: own.me, clauses: &own.clauses });
+    asker.may_overlap(a, b, None)
+}
 fn overlap_in<I: Items>(
     items: &I,
     from: Observer,
@@ -79,11 +94,24 @@ fn overlap_in<I: Items>(
         }
     }
     let mut asker = asker(Mode::Overlap);
-    let overlap = asker.may_overlap(a, b, trace);
+    let overlap = asker.may_overlap(items.impl_(a).into(), items.impl_(b).into(), trace);
     keep(&mut asker);
     overlap
 }
 
+/// What decides what an impl is for.
+#[derive(Clone, Copy)]
+struct Headed<'a> {
+    params: &'a [ParamKind],
+    /// The goal that it proves, or its type if it has no trait.
+    head: Scheme,
+    clauses: &'a [Scheme],
+}
+impl<'a> From<&'a Impl> for Headed<'a> {
+    fn from(of: &'a Impl) -> Self {
+        Headed { params: &of.params, head: of.head, clauses: &of.clauses }
+    }
+}
 /// Two impls whose headers were made equal.
 struct Meeting {
     /// What must then hold.
@@ -98,7 +126,7 @@ fn is_outlives(kind: Kind) -> bool {
 }
 
 impl<I: Items> Asker<'_, I> {
-    fn may_overlap(&mut self, a: ImplId, b: ImplId, trace: Option<fn(&str)>) -> Overlap {
+    fn may_overlap(&mut self, a: Headed, b: Headed, trace: Option<fn(&str)>) -> Overlap {
         let Some(Meeting { goals, .. }) = self.meet(a, b) else {
             return Overlap::Apart;
         };
@@ -118,14 +146,13 @@ impl<I: Items> Asker<'_, I> {
         }
     }
     /// `None`: the headers cannot be equal.
-    fn meet(&mut self, a: ImplId, b: ImplId) -> Option<Meeting> {
+    fn meet(&mut self, a: Headed, b: Headed) -> Option<Meeting> {
         let mut goals = vec![];
-        let mut enter = |id| {
-            let an_impl = self.items.impl_(id);
-            let arguments = self.fresh(&an_impl.params);
+        let mut enter = |an_impl: Headed| {
+            let arguments = self.fresh(an_impl.params);
             let head = self.instantiate(an_impl.head, &arguments);
             let head = self.normalize(head, &Pending::new(head, Envs::EMPTY), &mut goals);
-            for &clause in &an_impl.clauses {
+            for &clause in an_impl.clauses {
                 if !is_outlives(self.terms.kind(clause.erased)) {
                     let goal = self.instantiate(clause, &arguments);
                     goals.push(Pending::new(goal, Envs::EMPTY));
@@ -134,8 +161,12 @@ impl<I: Items> Asker<'_, I> {
             (head, arguments)
         };
         let ((head_a, of_a), (head_b, of_b)) = (enter(a), enter(b));
-        self.unify_children(head_a, head_b)
-            .then_some(Meeting { goals, arguments: [of_a, of_b] })
+        // Of an impl that says no and one that says yes only the arguments are the same.
+        let is_met = match self.terms.kind(head_a) {
+            Kind::Trait(_) | Kind::NotTrait(_) => self.unify_children(head_a, head_b),
+            _ => self.unify(head_a, head_b),
+        };
+        is_met.then_some(Meeting { goals, arguments: [of_a, of_b] })
     }
 
     /// Whether something that the second impl needs is known not to hold because of an impl that says so, given all
@@ -143,7 +174,7 @@ impl<I: Items> Asker<'_, I> {
     fn promise_apart(&mut self, a: ImplId, b: ImplId) -> bool {
         /// Behind the parameters of all impls.
         const FIRST_UNKNOWN: u32 = 1000;
-        let Some(Meeting { arguments: [of_a, of_b], .. }) = self.meet(a, b) else {
+        let Some(Meeting { arguments: [of_a, of_b], .. }) = self.meet(self.items.impl_(a).into(), self.items.impl_(b).into()) else {
             return false;
         };
         // What is still open becomes some type that nothing is known of.

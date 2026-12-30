@@ -14,7 +14,6 @@ use derust_traits::{
     term::*,
     terms::Terms,
 };
-use derust_traits_world::variance::both;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     sync::Arc,
@@ -454,7 +453,7 @@ impl Lab {
         let kind = terms.kind(term);
         if let Kind::Param(i) | Kind::Named(i) = kind {
             if let Some(mine) = mine.get_mut(i as usize) {
-                *mine = both(*mine, at);
+                *mine = mine.and(at);
             }
         }
         let of_adt: &[Variance] = match kind {

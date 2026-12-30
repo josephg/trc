@@ -235,6 +235,9 @@ impl Judge<'_> {
         // Said of the type itself, for whatever the impl gives as it: that is this value.
         let me = g.answers().terms.make(Kind::Assoc(id), &args);
         let value = g.as_written(value).erased;
+        if let Some(leak) = g.leak_of_impl(g.header_of_impl(written).of.expect("it is an impl of a trait").1, value, name_end - 1) {
+            self.tell(leak)
+        }
         for clause in row.bounds.iter().chain(&row.inner_bounds) {
             let goal = self.asker.instantiate(*clause, &args);
             let goal = self.asker.terms.map(goal, &mut |_, part, _| (part == me).then_some(value));
