@@ -1524,7 +1524,9 @@ impl<W: Door> Check<'_, '_, W> {
         );
         let id = found.id;
         let args = self.fn_args(id, found.of, None, own, at);
-        if !found.exact {
+        // What a dereference of a type that is not known yet gives is another variable each time it is looked up: that of
+        // the search has to become that of the value.
+        if !found.exact || found.derefs > 0 && self.sol.ty.has_open(recv.ty) {
             let func = self.sol.func(id);
             let self_param = self.sol.inst(func.params[0], args);
             if !self.sol.ty.unify(self_param, recv.ty) {

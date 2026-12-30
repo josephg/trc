@@ -24,3 +24,5 @@ fn in_body() { #[test] fn unseen() { panic!() } }
 #[test] fn quits() { std::process::exit(7) }
 // The names of these tests keep their `r#`.
 mod r#enum { #[test] fn r#while() {} mod within { #[test] fn plain() {} } }
+// What a test returns may be private to its module.
+mod hidden { #[derive(Debug)] struct Why; #[test] fn private_error() -> Result<(), Why> { Ok(()) } }
