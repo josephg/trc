@@ -453,7 +453,7 @@ impl<'g> Fx<'g> {
         };
         let reader = &core.reader;
         if (self.kctx || self.cur.is_some_and(|f| g.fns[f].konst)) && !self.of_lib() {
-            let errors = self.not_const(&core.code, params, |at| reader.place(at));
+            let errors = self.not_const(&core.code, (params, row.env), |at| reader.place(at));
             if !errors.is_empty() {
                 return Err(NotTaken::NotConst(errors));
             }

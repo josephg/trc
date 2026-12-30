@@ -449,6 +449,7 @@ impl G {
                 judge.const_params_formed(x.module, x.of_trait(), [x.igt, x.gt])
             }
         }
+        judge.wrong.extend(self.wrong_names());
         judge.wrong
     }
 }

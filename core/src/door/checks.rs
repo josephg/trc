@@ -3,7 +3,7 @@
 use super::*;
 use derust_traits::known::Verdict;
 use derust_traits::term::Flags;
-use derust_traits::overlap::{overlap, Observer, Overlap};
+use derust_traits::overlap::{inherent_overlap, overlap, Inherent, Observer, Overlap};
 
 /// What holds within an item: its bounds, for its parameters.
 pub struct Within {
@@ -96,6 +96,13 @@ impl G {
         self.sized_params(&kinds, self.relaxed_params(f), &mut said);
         self.within(said, kinds)
     }
+    /// Is it sure that `ty`, for the parameters `kinds`, is `Copy`?
+    pub fn is_copy_in(&self, ty: Ty, kinds: &[ParamKind], env: ids::EnvId) -> bool {
+        let w = &self.answers().terms;
+        let goal = w.make(Kind::Trait(ids::TraitId(COPY.bits())), &self.trait_args(COPY, &ty));
+        let goal = self.numbered(goal, kinds);
+        Asker::new(self, Rules::Old, Mode::Check).try_all(vec![Pending::new(goal, env)]).verdict == Verdict::Yes
+    }
     /// Is it sure that `args` has the trait not?
     pub fn is_refused(&self, within: &Within, tr: TraitId, args: Ty) -> bool {
         let w = &self.answers().terms;
@@ -104,13 +111,50 @@ impl G {
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         asker.try_all(vec![Pending::new(goal, within.env)]).verdict == Verdict::No
     }
+    fn observer(&self) -> Observer<'_> {
+        Observer { here: numbers::crate_number(true), sees: Some(&self.answers().sees), negative_counts: false }
+    }
+    /// Items with one name in impls without a trait that may be for the same type.
+    pub(super) fn wrong_names(&self) -> Vec<CompileError> {
+        let pairs = std::mem::take(&mut *self.same_names.lock().unwrap());
+        let mut found = vec![];
+        for (a, b) in pairs {
+            let of = |x: Def| match dk(x) {
+                d::FN => {
+                    let f = &self.fns[FnId::of(x)];
+                    Some((f.imp.get()?, f.name, f.sig))
+                }
+                d::CONST => {
+                    let c = &self.consts[ConstId::of(x)];
+                    Some((c.imp.get()?, c.name, c.tok))
+                }
+                _ => None,
+            };
+            let (Some(a), Some(b)) = (of(a), of(b)) else { continue };
+            let at = crate::overlaps::which(self, a.2, b.2);
+            let other = if at == a.2 - 1 { b.2 } else { a.2 } - 1;
+            let is_apart = || {
+                let [Some(a), Some(b)] = [a.0, b.0].map(|id| self.inherent_impl(id)) else {
+                    return true;
+                };
+                inherent_overlap(self, self.observer(), &a, &b) != Overlap::May
+            };
+            if a.0 != b.0 && !is_apart() && !crate::overlaps::is_other(self, at, other) {
+                found.push((self.order(at), crate::overlaps::duplicate(self, a.1, at, other)))
+            }
+        }
+        found.sort_by_key(|error| error.0);
+        found.into_iter().map(|error| error.1).collect()
+    }
+    fn inherent_impl(&self, id: crate::keys::WrittenId) -> Option<Inherent> {
+        let header = self.header_of_impl(id);
+        let mut clauses = self.schemes(&header.clauses);
+        self.sized_by_header(header, &mut clauses);
+        Some(Inherent { params: header.kinds.clone().into(), me: self.as_written(header.me?), clauses })
+    }
     /// May two impls of one trait be for the same type?
     pub fn may_overlap(&self, a: TImplId, b: TImplId) -> bool {
-        let observer = Observer {
-            here: numbers::crate_number(true),
-            sees: Some(&self.answers().sees),
-            negative_counts: self.feature("with_negative_coherence"),
-        };
+        let observer = Observer { negative_counts: self.feature("with_negative_coherence"), ..self.observer() };
         let [a, b] = [a, b].map(|id| ids::ImplId(id.bits()));
         overlap(self, observer, a, b, None) == Overlap::May
     }

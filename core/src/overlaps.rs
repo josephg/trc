@@ -319,6 +319,9 @@ pub fn cands(g: &G, clash: &[(Ty, u32, Def)]) {
             if o.0 .0 == ty.0 && !has_bounds(def) && !has_bounds(x) {
                 let q = which(g, o.1, tok);
                 bad.push((g.order(q), n, q, if q == o.1 - 1 { tok } else { o.1 } - 1));
+            } else if !g.old.making {
+                // Whether bounds or arguments tell them apart, the solver says later.
+                g.same_names.lock().unwrap().push((def, x));
             }
             if next == 0 {
                 break;
@@ -328,14 +331,14 @@ pub fn cands(g: &G, clash: &[(Ty, u32, Def)]) {
         g.cands.at(c as usize).next = g.cands.push(Cand { def: x, next: 0 }) + 1;
     }
     bad.sort_unstable();
-    // Two expansions of a `macro m() {}` do not mean the same by a name.
-    let is_other = |at: u32, other: u32| {
-        let is_modern = |q: u32| g.ctx(q).is_some() && of_modern_macro(g, q);
-        g.feat(Feature::DeclMacro) && g.ctx(at) != g.ctx(other) && (is_modern(at) || is_modern(other))
-    };
-    for (_, name, at, other) in bad.into_iter().filter(|x| !is_other(x.2, x.3)) {
+    for (_, name, at, other) in bad.into_iter().filter(|x| !is_other(g, x.2, x.3)) {
         duplicate(g, name, at, other).raise();
     }
+}
+/// Two expansions of a `macro m() {}` do not mean the same by a name.
+pub fn is_other(g: &G, at: u32, other: u32) -> bool {
+    let is_modern = |q: u32| g.ctx(q).is_some() && of_modern_macro(g, q);
+    g.feat(Feature::DeclMacro) && g.ctx(at) != g.ctx(other) && (is_modern(at) || is_modern(other))
 }
 
 /// Was token `q` written by a `macro m() {}`, and not by a `macro_rules!`?
@@ -359,7 +362,7 @@ fn of_modern_macro(g: &G, q: u32) -> bool {
 
 /// Two items of a type are called `name`, at `at` and at `other`.
 #[cold]
-fn duplicate(g: &G, name: u32, at: u32, other: u32) -> CompileError {
+pub fn duplicate(g: &G, name: u32, at: u32, other: u32) -> CompileError {
     let name = g.name(name);
     CompileError::new(at, format!("duplicate definitions with name `{name}`"))
         .label(format!("duplicate definitions for `{name}`"))

@@ -1510,6 +1510,8 @@ pub struct G {
     /// Statics with fns that are called before `main`, and which come first, see `Fx::before_main`; those in other
     /// sections, and the bounds of these.
     pub firsts: Mutex<Vec<(ConstId, u32)>>,
+    /// Pairs of fns and constants with one name, in two impls that may be for the same type.
+    pub same_names: Mutex<Vec<(Def, Def)>>,
     /// The root modules of the crates that this one has looked for by their names, see `drive::unnamed`.
     pub named_crates: std::sync::RwLock<std::collections::BTreeSet<ModId>>,
     /// `--crate-type proc-macro`

@@ -11,7 +11,7 @@ impl Fx<'_> {
     pub(super) fn not_const(
         &mut self,
         code: &lc::Code,
-        params: &[ParamKind],
+        (params, env): (&[ParamKind], derust_traits::ids::EnvId),
         place: impl Fn(u32) -> u32,
     ) -> Vec<Wrong> {
         let bodies = code.fns.iter().filter(|f| f.closure.is_none());
@@ -22,7 +22,7 @@ impl Fx<'_> {
         if !self.g.feat(Feature::ConstTraitImpl) {
             wrong.extend(insts.filter_map(|(inst, at)| self.not_const_here(code, inst, place(*at))));
             if !self.g.feature("const_precise_live_drops") {
-                wrong.extend(self.not_dropped(code, params, &place));
+                wrong.extend(self.not_dropped(code, (params, env), &place));
             }
         }
         wrong.sort();
@@ -95,7 +95,12 @@ impl Fx<'_> {
         }
     }
     /// What `code` drops on its way, a panic aside, though it may have a destructor.
-    fn not_dropped(&mut self, code: &lc::Code, params: &[ParamKind], place: &impl Fn(u32) -> u32) -> Vec<Wrong> {
+    fn not_dropped(
+        &mut self,
+        code: &lc::Code,
+        (params, env): (&[ParamKind], derust_traits::ids::EnvId),
+        place: &impl Fn(u32) -> u32,
+    ) -> Vec<Wrong> {
         let mut found = vec![];
         for f in code.fns.iter().filter(|f| f.closure.is_none()) {
             // Most drop nothing.
@@ -118,7 +123,7 @@ impl Fx<'_> {
             let Ok(ty) = types.of(local.ty, &mut |ty| self.with_items(ty)) else {
                 continue;
             };
-            if !self.const_drop(ty) {
+            if !self.const_drop(ty, &|ty| self.g.is_copy_in(ty, params, env)) {
                 let at = if local.at == 0 { at } else { local.at };
                 let ty = self.g.tyname(ty);
                 wrong.push((at, Some(493), format!("destructor of `{ty}` cannot be evaluated at compile-time")));

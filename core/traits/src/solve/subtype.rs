@@ -67,8 +67,13 @@ impl<'w, I: Items> Asker<'w, I> {
     fn relate_in(&mut self, a: Term, b: Term, at: Variance, relating: &mut Relating) -> bool {
         let (a, b) = (self.shallow(a), self.shallow(b));
         let pair = (a, b, at as u8);
-        if a == b || at == Variance::Bivariant || relating.seen.get(pair).is_some() {
+        if a == b || relating.seen.get(pair).is_some() {
             return true;
+        }
+        if at == Variance::Bivariant {
+            // Such a type is told by a bound like `S: Iterator<Item = T>`, so both are the same in the end, and nobody
+            // else says what an unbound one is.
+            return self.terms.kind(a).is_lifetime() || self.unify(a, b);
         }
         if self.is_opaque_and_hidden(a, b) {
             return true;

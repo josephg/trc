@@ -255,8 +255,8 @@ pub enum Intrinsic {
     Number,
     /// The value behind a pointer.
     Read,
-    /// A pointer so many elements further.
-    Offset,
+    /// A pointer so many elements further. `stays`: it may not leave what it leads into.
+    Offset { stays: bool },
     /// Arithmetic that is never checked.
     Wraps(Op),
     /// The same, and whether the result is wrong.
