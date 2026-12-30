@@ -1154,10 +1154,11 @@ impl Door for G {
     fn reaches(&self, from: bi::ScopeId, module: ModuleId) -> bool {
         let scope = self.scope(from);
         let vis = ModId::at(module.0);
-        // What the compiler adds to core gives values of types whose fields only their own module sees.
+        // What the compiler adds to core and alloc looks into types whose fields only their own module sees.
         let is_added = || {
-            let of = &self.modules[scope.module];
-            of.parent == self.core.peek().first && self.name(of.name) == "intrinsics_" && self.in_core(vis)
+            self.in_lib(scope.module)
+                && matches!(self.name(self.modules[scope.module].name), "intrinsics_" | "boxes_")
+                && self.crate_of(vis) == self.crate_of(scope.module)
         };
         self.sees(vis, scope.module) || is_added() || scope.blocks.iter().any(|block| self.sees(vis, *block))
     }

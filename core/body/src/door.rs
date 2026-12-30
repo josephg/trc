@@ -264,6 +264,13 @@ impl Seen {
     }
 }
 
+/// Where a name stands: in a body, and in a module if a `macro` of that has written it.
+#[derive(Clone, Copy)]
+pub struct Scopes {
+    pub around: ScopeId,
+    pub of_macro: Option<ScopeId>,
+}
+
 /// The door as a body has it: what goes through it is noted here and nowhere else, each question once, in order.
 pub struct Noted<'w, W> {
     door: &'w W,
@@ -413,6 +420,11 @@ impl<'w, W: Door> Noted<'w, W> {
         let from = from.or(self.scope);
         self.note(Question::Within(from, module, space, name));
         self.door.within(from, module, space, name)
+    }
+    /// May the item `name` of the trait `of` be named as one of any type?
+    pub fn is_in_scope(&mut self, of: TraitId, scope: Scopes, name: Symbol) -> bool {
+        self.traits_with(scope.around, name).contains(&of)
+            || scope.of_macro.is_some_and(|scope| self.traits_with(scope, name).contains(&of))
     }
     pub fn traits_with(&mut self, from: ScopeId, name: Symbol) -> &'w [TraitId] {
         self.note(Question::TraitsWith(from, name));

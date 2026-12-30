@@ -22,6 +22,9 @@ pub(super) const RUNTIME: &str = concat!(
     "}\n"
 );
 
+/// What it adds to alloc.
+pub(super) const BOXES: &str = include_str!("../lib/boxes.rs");
+
 /// Finds out what the crate declares, from its tokens: modules, items, imports and macros.
 pub(super) fn declare(g: &G, job: &Job, chunks: Vec<collect::Chunk>) {
     let o = job.o;

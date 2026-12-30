@@ -679,6 +679,8 @@ pub enum FnCode {
     NoAlloc,
     /// Alloc declares it: this one of the four fns of the global allocator.
     Alloc(u32),
+    /// Alloc declares it for when there is no memory: it calls the fn with `#[alloc_error_handler]`.
+    AllocFailed,
     /// From outside, under the name in this literal.
     Named(u32),
     /// Only declared, but it is this fn of the program.
@@ -704,13 +706,14 @@ impl FnCodeBits {
     const START: u32 = 4;
     const NO_ALLOC: u32 = 5;
     const ALLOC: u32 = 6;
+    const ALLOC_FAILED: u32 = 7;
     /// Those from here on have no body.
-    const LOST: u32 = 7;
-    const START_LATER: u32 = 12;
-    const NAMED: u32 = 8;
-    const SAME: u32 = 9;
-    const INTRINSIC: u32 = 10;
-    const LLVM: u32 = 11;
+    const LOST: u32 = 8;
+    const START_LATER: u32 = 13;
+    const NAMED: u32 = 9;
+    const SAME: u32 = 10;
+    const INTRINSIC: u32 = 11;
+    const LLVM: u32 = 12;
     #[inline]
     pub fn get(self) -> FnCode {
         let of = self.of;
@@ -721,6 +724,7 @@ impl FnCodeBits {
             Self::START | Self::START_LATER => FnCode::Start(of),
             Self::NO_ALLOC => FnCode::NoAlloc,
             Self::ALLOC => FnCode::Alloc(of),
+            Self::ALLOC_FAILED => FnCode::AllocFailed,
             Self::LOST => FnCode::Lost,
             Self::NAMED => FnCode::Named(of),
             Self::SAME => FnCode::Same(FnId(of)),
@@ -756,7 +760,7 @@ impl FnCodeBits {
     /// One of those that alloc declares and the compiler makes?
     #[inline(always)]
     pub fn is_of_alloc(self) -> bool {
-        self.kind.wrapping_sub(Self::NO_ALLOC) <= Self::ALLOC - Self::NO_ALLOC
+        self.kind.wrapping_sub(Self::NO_ALLOC) <= Self::ALLOC_FAILED - Self::NO_ALLOC
     }
     /// `Same`, `Intrinsic` or `Llvm`: is it declared, but nothing from outside?
     #[inline(always)]
@@ -781,6 +785,7 @@ impl From<FnCode> for FnCodeBits {
             FnCode::Lost => (Self::LOST, 0),
             FnCode::NoAlloc => (Self::NO_ALLOC, 0),
             FnCode::Alloc(which) => (Self::ALLOC, which),
+            FnCode::AllocFailed => (Self::ALLOC_FAILED, 0),
             FnCode::Named(lit) => (Self::NAMED, lit),
             FnCode::Same(f) => (Self::SAME, f.0),
             FnCode::Intrinsic => (Self::INTRINSIC, 0),

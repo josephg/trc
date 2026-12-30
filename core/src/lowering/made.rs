@@ -304,6 +304,11 @@ impl G {
             }
             FnCode::NoAlloc => Made { params, text: "{ }".into(), names: vec![] },
             FnCode::Alloc(which) => self.made_alloc(which as usize, params),
+            FnCode::AllocFailed => Made {
+                text: format!("{{ unsafe {{ __handler({CORE}::alloc::Layout::from_size_align_unchecked(a0, a1)) }} }}"),
+                params,
+                names: vec![("__handler".into(), of_fn(self.oom_handler().expect("else it is not made")))],
+            },
             FnCode::Start(_) => {
                 if !self.firsts.lock().unwrap().is_empty() {
                     fail(fun.sig, "derust can't compile this yet: code that runs before `main`");

@@ -2,7 +2,7 @@
 //! Like all of `Solver`, it says what is to be done; the code is written elsewhere.
 
 use crate::code::Coercion;
-use crate::door::Door;
+use crate::door::{Door, Scopes};
 use crate::items::{Container, FnId, Head, Member, ParamKind, Receiver, ScopeId, TraitId};
 use crate::solve::{Solver, Tri};
 use crate::token::Symbol;
@@ -511,7 +511,7 @@ impl<W: Door> Solver<'_, W> {
     /// it. So the way is gone only as far as needed; unless some method of that name takes `self: Rc<Self>` or the
     /// like, or the end of the way may be an open type, which is an error wherever the method is found.
     /// `edition`: that in which the name is written.
-    pub fn method(&mut self, recv: Ty, name: Symbol, scope: ScopeId, edition: u32) -> Result<Method, NoMethod> {
+    pub fn method(&mut self, recv: Ty, name: Symbol, scope: Scopes, edition: u32) -> Result<Method, NoMethod> {
         self.s.methods += 1;
         let recv = self.ty.shallow(recv);
         let mut way = Way { steps: std::mem::take(&mut self.s.steps), ended: false, edition };
@@ -530,7 +530,7 @@ impl<W: Door> Solver<'_, W> {
         &mut self,
         way: &mut Way,
         name: Symbol,
-        scope: ScopeId,
+        scope: Scopes,
         candidates: &mut Vec<Candidate>,
         round: &mut Round,
     ) -> Result<Method, NoMethod> {
@@ -541,9 +541,17 @@ impl<W: Door> Solver<'_, W> {
         if self.ty.has_open(way.steps[0].ty) || self.door.has_odd_method(name) {
             while self.step_on(way)? {}
         }
-        for &of in self.door.traits_with(scope, name) {
+        let around = self.door.traits_with(scope.around, name);
+        for &of in around {
             if let Some(id) = self.fn_named(of, name) {
                 self.candidate(id, Source::Trait, false, candidates)
+            }
+        }
+        if let Some(scope) = scope.of_macro {
+            for of in self.door.traits_with(scope, name).iter().filter(|of| !around.contains(of)) {
+                if let Some(id) = self.fn_named(*of, name) {
+                    self.candidate(id, Source::Trait, false, candidates)
+                }
             }
         }
         // Of how many steps the own methods are among the candidates.
@@ -642,7 +650,7 @@ impl<W: Door> Solver<'_, W> {
         }
     }
 
-    fn inherent(&mut self, ty: Ty, name: Symbol, scope: ScopeId, out: &mut Vec<Candidate>) {
+    fn inherent(&mut self, ty: Ty, name: Symbol, scope: Scopes, out: &mut Vec<Candidate>) {
         if let Some(head) = Head::of(&self.ty.a.terms, ty) {
             for &member in self.door.inherent(head, name) {
                 let Member::Fn(id) = member else { continue };
@@ -663,7 +671,7 @@ impl<W: Door> Solver<'_, W> {
                 // the bound says which arguments that has.
                 let is_own = matches!(self.ty.raw(ty), TyKind::Param(_));
                 for (of, goal) in self.bounds_on(ty) {
-                    if !is_own && !self.door.traits_with(scope, name).contains(&of) {
+                    if !is_own && !self.door.is_in_scope(of, scope, name) {
                         continue;
                     }
                     let Some(id) = self.fn_named(of, name) else { continue };
