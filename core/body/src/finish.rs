@@ -172,7 +172,8 @@ impl<W: Door> Check<'_, '_, W> {
                 continue;
             }
             // First as a coercion, which a cast may be, then what only a cast can do.
-            match self.sol.coerce(from, to) {
+            let coerced = if self.points_to_same_trait(from, to) { None } else { self.sol.coerce(from, to) };
+            match coerced {
                 Some(Adj { last, derefs, .. }) => {
                     let is_reference = matches!(self.sol.ty.kind(from), TyKind::Ref { .. });
                     // `&*r` of a reference is the same address.

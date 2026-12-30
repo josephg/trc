@@ -135,7 +135,13 @@ impl si::Items for G {
             };
             let me = w.make(Kind::Assoc(id), &self.declared_args(&kinds));
             // `trait A where Self::B: C` says so of the item, too.
+            let written = w.make(Kind::Assoc(id), &declared::Reader::own_args(self, &kinds));
             for clause in self.schemes(&self.header_of_trait(of).clauses) {
+                let clause = if matches!(w.kind(clause.erased), Kind::ForAll(_)) {
+                    self.said_for_all(clause, written).unwrap_or(clause)
+                } else {
+                    clause
+                };
                 // Or of one of its own items.
                 let mut about = self.subject(clause.erased);
                 while about != me && matches!(w.kind(about), Kind::Assoc(_)) {
@@ -214,7 +220,7 @@ impl si::Items for G {
                 is_phantom: x.is(La::PHANTOM),
                 is_manually_drop: x.is(La::MANUALLY),
                 has_unsafe_fields: false,
-                is_fundamental: x.is(La::BOX) || x.is(La::PIN),
+                is_fundamental: self.funda(AdtId::at(id.0)),
                 // See `Items::variances` below.
                 variances: Box::default(),
                 params: kinds,
@@ -395,6 +401,9 @@ impl si::Items for G {
             }
         })
     }
+    fn recursion_limit(&self) -> u16 {
+        self.deep() as u16
+    }
     fn value_of_impl(&self, id: ids::ImplId, of: ids::AssocId) -> Option<&si::AssocValue> {
         let ImplRow::OfTrait(i) = numbers::impl_row(id) else { return None };
         let value = self.answers().values.get((id, of), || {
@@ -512,6 +521,57 @@ impl G {
 }
 
 impl G {
+    /// `for<'a, 'b> Self::Item<'a>: Tr<'b>`, or that of an item of it, as `me`, which is `Self::Item<'x>` with the
+    /// parameters of its declaration, says it: `for<'b> Self::Item<'x>: Tr<'b>`. `None`: it is about something else, or
+    /// not about all such types. rustc: `remap_gat_vars_and_recurse_into_nested_projections`.
+    fn said_for_all(&self, clause: Scheme, me: Term) -> Option<Scheme> {
+        let w = &self.answers().terms;
+        let Kind::ForAll(count) = w.kind(clause.written) else { return None };
+        let inside = w.children(clause.written)[0];
+        let mut about = self.subject(inside);
+        while w.kind(about) != w.kind(me) {
+            if !matches!(w.kind(about), Kind::Assoc(_)) {
+                return None;
+            }
+            about = w.children(about)[0]
+        }
+        // By lifetime of the `for`: which parameter it stands for.
+        let mut is: Vec<Option<Term>> = vec![None; count as usize];
+        for (given, own) in w.children(about).iter().zip(w.children(me)) {
+            match w.kind(*given) {
+                _ if given == own => {}
+                Kind::Bound(0, n) if is[n as usize].is_none() => is[n as usize] = Some(*own),
+                _ => return None,
+            }
+        }
+        if is.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut left = 0;
+        let new: Vec<Result<Term, u16>> = is
+            .into_iter()
+            .map(|own| {
+                own.ok_or_else(|| {
+                    left += 1;
+                    left - 1
+                })
+            })
+            .collect();
+        let mut terms = Terms::new(w);
+        let goal = terms.map(inside, &mut |terms, part, depth| match terms.kind(part) {
+            Kind::Bound(out, n) if out == depth => Some(match new[n as usize] {
+                Ok(own) => own,
+                Err(n) => terms.make(Kind::Bound(out, n), &[]),
+            }),
+            _ => None,
+        });
+        let goal = if left == 0 {
+            goal
+        } else {
+            terms.make(Kind::ForAll(left), &[goal])
+        };
+        Some(self.as_written(goal))
+    }
     #[cold]
     fn value_is_itself(&self, i: TImplId, it: ATyId) -> ! {
         let im = &self.timpls[i];

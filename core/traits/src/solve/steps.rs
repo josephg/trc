@@ -108,8 +108,7 @@ impl<I: Items> Asker<'_, I> {
     /// What a try that moved something and waits still costs in depth. Nesting may go four times as deep as in rustc,
     /// moves only as often: each makes the types larger.
     pub(crate) fn cost_of_move(&self) -> u16 {
-        const MOVES: u16 = 128;
-        (self.settings.limit / MOVES).max(1)
+        (self.settings.limit / self.items.recursion_limit()).max(1)
     }
 
     /// Like `work_on` for one goal, which most are.

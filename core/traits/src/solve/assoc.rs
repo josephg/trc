@@ -514,9 +514,9 @@ impl<I: Items> Asker<'_, I> {
         p: &Pending,
     ) -> Projected {
         let an_impl = self.items.impl_(by);
-        let Some(item) = self.items.value_in(by, id) else {
+        let Some(item) = self.items.value_of_impl(by, id) else {
             // One that specializes others has what it leaves out from the nearest of them that says it.
-            let has_it = |wide: &&ImplId| self.items.value_in(**wide, id).is_some();
+            let has_it = |wide: &&ImplId| self.items.value_of_impl(**wide, id).is_some();
             if let Some(&wide) = an_impl.wider.iter().find(has_it) {
                 return self.value_by_impl(id, assoc, wide, assoc_type, goal, p);
             }

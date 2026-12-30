@@ -83,7 +83,7 @@ pub enum Own {
 /// What a caller, mostly a test, may choose. The defaults are for bodies.
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
-    /// How deep goals may be nested. Four times as deep as in rustc, as that accepts some programs only because it
+    /// How deep goals may be nested: `Items::recursion_limit`, but four times as deep as in rustc, as that accepts some programs only because it
     /// asked a shallower question first.
     pub limit: u16,
     /// Steps allowed, against searches without end.
@@ -325,7 +325,7 @@ impl<'w, I: Items> Asker<'w, I> {
             terms: Terms::new(items.terms()),
             rules,
             mode,
-            settings: Settings::default(),
+            settings: Settings { limit: 4 * items.recursion_limit(), ..Settings::default() },
             sees: None,
             own: vec![],
             hidden: vec![],

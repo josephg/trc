@@ -47,6 +47,10 @@ pub trait Items: Sync {
     fn resting(&self, id: CoroutineId) -> Option<&[Scheme]> {
         self.coroutine(id).map(|coroutine| &coroutine.hidden[..])
     }
+    /// `#![recursion_limit = ".."]`, at least 128.
+    fn recursion_limit(&self) -> u16 {
+        128
+    }
     fn impl_(&self, id: ImplId) -> &Impl;
     /// What an associated type is for an impl. `None`: at most an impl that it specialises says that. Asked apart from
     /// the impl, as the length of an array in it may need that impl.

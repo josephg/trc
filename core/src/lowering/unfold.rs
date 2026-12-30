@@ -383,7 +383,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         let is_statement = is_start
             && (next == k::SEMI
                 || after == of.end && (has_braces || around == Around::Statements)
-                || has_braces && next != k::DOT && next != odd::QUEST && next != k::FATARROW && next != k::OR);
+                || has_braces && next != k::DOT && next != odd::QUEST && next != k::FATARROW);
         self.x.depth += 1;
         if !is_statement {
             let cuts = self.cuts;
