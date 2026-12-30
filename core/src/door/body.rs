@@ -484,8 +484,22 @@ impl G {
     fn gives_several(&self, m: ModId, sym: u32, ns: usize) -> bool {
         self.modules[m].globs != 0 && self.clash(m, sym, ns)
     }
+    /// A trait that module `m` has by `use a::*;` is not in scope if its name means something else there, or another
+    /// trait of this name comes by a glob before.
+    fn is_hidden_trait(&self, m: ModId, tr: TraitId) -> bool {
+        let mark = SCOPE | tr.bits();
+        // Not what the module names itself, or, if it is a block, what stands around it.
+        if self.modules[m].globs == 0 || self.names.get(m, mark).ty.is_some() || self.lookup(m, mark, 0).is_none() {
+            return false;
+        }
+        let (name, def) = (self.traits[tr].name, mkdef(d::TRAIT, tr.bits()));
+        let own = self.names.get(m, name).ty;
+        let hides = if own.is_some() { own } else { self.first_glob(m, name) };
+        let is_other = own.is_some() || dk(hides) == d::TRAIT;
+        is_other && hides != def && !self.renamed_glob(m, tr, &mut vec![])
+    }
     fn trait_of_scope(&self, of: &Scope, tr: TraitId) -> bool {
-        let seen = |m: ModId| self.scoped(m, SCOPE | tr.bits(), 0).is_some();
+        let seen = |m: ModId| self.scoped(m, SCOPE | tr.bits(), 0).is_some() && !self.is_hidden_trait(m, tr);
         // `Copy` and `Clone` stand at the front, and all modules see them by the prelude.
         tr <= CLONE && !self.bare(of.module)
             || Some(tr) == of.own

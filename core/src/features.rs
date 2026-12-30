@@ -326,7 +326,9 @@ impl G {
             self.features_of(&self.fns[caller], &mut own);
         }
         self.features_of(&self.fns[callee], &mut asked);
-        asked.iter().all(|feature| own.contains(feature))
+        // What every processor of the target has is not among those that a feature brings with it.
+        let is_base = |feature: &str| !own.is_empty() && self.target.base.split_whitespace().any(|base| base == feature);
+        asked.iter().all(|feature| own.contains(feature) || is_base(feature))
     }
     /// The features that fn `f` says it has.
     fn features_of(&self, f: &Func, l: &mut Vec<String>) {

@@ -499,7 +499,7 @@ impl<W: Door> Check<'_, '_, W> {
         let begin = (self.position(), self.level_within());
         self.lent = op.is_none().then_some((lhs, Lent::Assigned));
         let lhs = self.walk(lhs, Cx::NONE);
-        self.lent = None;
+        (self.lent, self.spared) = (None, None);
         let (to, want) = self.assign(lhs, op, begin, sign);
         let rhs = self.walk(rhs, Cx::want(want));
         self.go(id);
@@ -553,14 +553,25 @@ impl<W: Door> Check<'_, '_, W> {
         self.lent = None;
         let spared = self.spared.take();
         self.go(id);
-        if self.is_union(val.ty) {
+        // `r.field` goes behind references by itself.
+        let mut within = self.sol.ty.shallow(val.ty);
+        while let TyKind::Ref { to, .. } = self.sol.ty.kind(within) {
+            within = self.sol.ty.shallow(to)
+        }
+        let (is_union, is_behind) = (self.is_union(within), within != self.sol.ty.shallow(val.ty));
+        match (spared, lent) {
+            // What is assigned is behind the field, which is read for that.
+            (Some(at), Some(Lent::Assigned)) if is_behind => self.need_unsafe(at),
+            (Some(at), Some(Lent::Assigned)) => self.spared = Some(at),
+            (Some(at), _) if !is_union => self.need_unsafe(at),
+            _ => {}
+        }
+        if is_union {
             match lent {
                 None => self.need_unsafe(name),
-                Some(Lent::Assigned | Lent::Raw) => {}
-                Some(Lent::RawField) => self.spared = Some(name),
+                Some(Lent::Raw) => {}
+                Some(Lent::Assigned | Lent::RawField) => self.spared = Some(name),
             }
-        } else if let Some(at) = spared {
-            self.need_unsafe(at)
         }
         let val = self.field(val, self.s.tape.tok(name), name, cx.hold);
         self.node_done(id, val)

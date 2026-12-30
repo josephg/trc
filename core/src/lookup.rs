@@ -311,7 +311,7 @@ impl G {
     /// The trait `sym` of those that module `m` has only from globs: the first of them counts, if all are defined where
     /// the globs point, or if there is but one. Nothing if that is not known: names that such a module imports itself
     /// arrive before these, in the order of the steps in which rustc resolves imports.
-    fn first_glob(&self, m: ModId, sym: u32) -> Def {
+    pub fn first_glob(&self, m: ModId, sym: u32) -> Def {
         let (mut first, mut late, mut from) = (Def::NONE, true, vec![]);
         for x in self.globs_of(m) {
             if dk(x) != d::MOD {
@@ -344,7 +344,7 @@ impl G {
         first
     }
     /// Does trait `tr` come through the globs of module `m` under another name than its own?
-    fn renamed_glob(&self, m: ModId, tr: TraitId, seen: &mut Vec<ModId>) -> bool {
+    pub fn renamed_glob(&self, m: ModId, tr: TraitId, seen: &mut Vec<ModId>) -> bool {
         if seen.contains(&m) || self.modules[m].globs == 0 {
             return false;
         }
