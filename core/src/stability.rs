@@ -62,7 +62,7 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
 }
 /// The attribute `unstable` of item `x` of another crate, or else that of the trait or the file it is in.
 #[cold]
-fn mark(g: &G, x: Def) -> Option<(u32, u32)> {
+pub fn mark(g: &G, x: Def) -> Option<(u32, u32)> {
     if dk(x) == d::MOD && ModId::of(x) >= g.old.modules {
         if let Some(c) = g.crates.iter().find(|c| c.root == ModId::of(x)) {
             return inner_attr(g, c.tok, "unstable");
@@ -194,6 +194,37 @@ pub fn refuse_at(g: &G, at: Option<(u32, u32)>, q: u32) {
     if let Some(a) = at {
         if lacks(g, q, at) {
             fail(q, format!("use of unstable library feature `{}`", feature_at(g, a)));
+        }
+    }
+}
+impl G {
+    /// Tells of a fn of a library that `code` names though it needs a feature which the crate lacks. `place` leads from
+    /// what the code has to the text.
+    pub fn unstable_callee(&self, code: &derust_body::code::Code, place: impl Fn(u32) -> u32) {
+        use derust_body::code::{Callee, Op};
+        // Which of the callees, if any: hardly a body has one.
+        let is_unstable = |callee: &Callee| match callee {
+            Callee::Fn { id, .. } => match self.fn_row(*id) {
+                crate::door::FnRow::Fn(f) if older(self, f.def()) => self.needs_feature(f),
+                _ => false,
+            },
+            _ => false,
+        };
+        if !code.callees.iter().any(is_unstable) {
+            return;
+        }
+        for (inst, at) in code.fns.iter().flat_map(|f| f.insts.iter().zip(&f.at)).filter(|(inst, _)| inst.op == Op::Call) {
+            let callee = &code.callees[inst.b as usize];
+            let Callee::Fn { id, .. } = callee else { continue };
+            let crate::door::FnRow::Fn(f) = self.fn_row(*id) else { continue };
+            let at = place(*at);
+            // Not what `?` and the like call by themselves: the name of the fn has to be there.
+            let name = tok(k::IDENT, self.fns[f].name);
+            let is_path = |q: &u32| matches!(self.tok(*q).kind(), k::IDENT | k::PATH | k::KW | k::LT | k::GT);
+            let named = (at..).take_while(is_path).find(|q| self.tok(*q) == name);
+            if let Some(at) = named.filter(|_| is_unstable(callee)) {
+                stable(self, f.def(), at);
+            }
         }
     }
 }

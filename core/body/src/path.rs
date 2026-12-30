@@ -170,6 +170,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.next();
         if let Some(end) = self.type_goes_on() {
             let ty = self.with_types_to(Some(end), |p| {
+                p.in_expr = true;
                 let (assoc, pattern) = p.sol.door.assoc_named(of, name.sym).ok_or(Wrong::NoSuchAssocType)?;
                 let goal = p.sol.plain_inst(pattern, args);
                 let args = p.sol.ty.kids(goal);
@@ -315,14 +316,20 @@ impl<W: Door> Check<'_, '_, W> {
                 }
             }
             if let Some(end) = self.type_goes_on() {
-                ty = self.with_types_to(Some(end), |p| p.assoc_of(ty, name.sym)?.ok_or(Wrong::NoSuchAssocType.into()));
+                ty = self.with_types_to(Some(end), |p| {
+                    p.in_expr = true;
+                    p.assoc_of(ty, name.sym)?.ok_or(Wrong::NoSuchAssocType.into())
+                });
                 self.expect(Kind::PathSep);
                 continue;
             }
             // `Self::Of { .. }`
             if self.s.tape.kind(self.behind_args()) == Kind::OpenBrace && !self.no_struct {
                 let start = self.at;
-                if let Some(ty) = self.with_types(|p| p.assoc_of(ty, name.sym)) {
+                if let Some(ty) = self.with_types(|p| {
+                    p.in_expr = true;
+                    p.assoc_of(ty, name.sym)
+                }) {
                     return self.adt_def(ty);
                 }
                 self.jump(start);

@@ -87,6 +87,7 @@ impl<W: Door> Check<'_, '_, W> {
         if self.is_refused() {
             return Some(self.refusal());
         }
+        self.look_at_lints();
         self.settle_late();
         // BACK: the impl that a call goes to was found later than the call was written.
         for (callee, id) in self.sol.impls_of_callees() {

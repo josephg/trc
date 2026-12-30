@@ -442,7 +442,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                 Kind::Shl => (2, 0),
                 Kind::Gt => (0, 1),
                 Kind::Shr => (0, 2 - i32::from(self.half)),
-                Kind::Comma | Kind::Plus | Kind::Eq | Kind::OpenBrace | Kind::Semi | Kind::Where if depth == 0 => {
+                Kind::Comma | Kind::Plus | Kind::PlusEq | Kind::Eq | Kind::OpenBrace | Kind::Semi | Kind::Where if depth == 0 => {
                     return
                 }
                 Kind::End => return,

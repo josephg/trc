@@ -49,6 +49,7 @@ mod guards;
 pub mod index;
 mod infer;
 pub mod items;
+pub mod lints;
 mod nodes;
 mod parse;
 mod pat;

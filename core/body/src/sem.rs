@@ -7,6 +7,7 @@ use crate::coerce::{Adj, NoMethod};
 use crate::door::Door;
 use crate::emit::*;
 use crate::items::*;
+use crate::lints::Number;
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::{Tri, Within};
 use crate::token::{Kind, Literal, Symbol, Tok};
@@ -270,6 +271,11 @@ impl<W: Door> Check<'_, '_, W> {
                 Literal::Byte(b) => (self.sol.ty.int(IntTy::U8), Const::Int(b.into())),
             },
         };
+        match value {
+            Const::Int(n) if tok.kind == Kind::Int => self.note_number(ty, Number::Int(n), false, tok.at),
+            Const::Float(text) => self.note_number(ty, Number::Float(text), false, tok.at),
+            _ => {}
+        }
         let op = self.constant(ty, value);
         self.val(ty, Is::Op(op))
     }
@@ -344,6 +350,11 @@ impl<W: Door> Check<'_, '_, W> {
                 && let (_, Const::Int(n)) = self.s.out.consts[c.index()]
                 && self.is_written_number(val.first, val.last)
             {
+                // The one that was noted last is that of the number itself.
+                let at = self.s.tape.tok((val.first + val.last) / 2).at;
+                if let Some(large) = self.s.lints.large.last_mut().filter(|large| large.at == at) {
+                    large.is_negative = true
+                }
                 let op = self.constant(ty, Const::Int(n.wrapping_neg()));
                 return self.val(ty, Is::Op(op));
             }

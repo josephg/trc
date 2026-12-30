@@ -182,6 +182,7 @@ pub struct BodyState {
     pub destroyed: Vec<(Ty, u32)>,
     /// Arguments that a C function takes behind its parameters, with the token.
     pub variadic: Vec<(Ty, u32)>,
+    pub lints: crate::lints::Lints,
     pub pats: Pats,
     pub exhaust: Vec<Exhaust>,
     /// During a guard: what a name of the pattern stands for.
@@ -237,6 +238,7 @@ impl BodyState {
             repeats,
             destroyed,
             variadic,
+            lints,
             pats,
             exhaust,
             alias,
@@ -284,6 +286,7 @@ impl BodyState {
         repeats.clear();
         destroyed.clear();
         variadic.clear();
+        lints.clear();
         pats.clear();
         exhaust.clear();
         alias.clear();
@@ -372,6 +375,7 @@ impl<'w, W: Door> Kept<'w, W> {
             asked: self.sol.door.list(),
             unstable: &self.sol.s.unstable,
             later: &self.sol.s.later,
+            lints: &self.body.lints.found,
             has: self.body.has,
         }
     }

@@ -47,6 +47,8 @@ mod numbers;
 mod opaque;
 #[path = "door/params.rs"]
 mod params;
+#[path = "door/private.rs"]
+mod private;
 #[path = "door/rows.rs"]
 pub mod rows;
 #[path = "door/said.rs"]
@@ -90,6 +92,9 @@ pub struct Answers {
 
     heads: heads::Heads,
     said: said::Said,
+    has_private_types: std::sync::OnceLock<bool>,
+    /// Fns of libraries that need a feature.
+    marked: Table<bool>,
     by_type: Found<Ty, Term>,
     /// How a field of a tuple is named.
     numbers: Found<u32, String>,
@@ -223,6 +228,8 @@ impl Answers {
             special: special.map(|im| trait_id(im.tr)).collect(),
             heads: heads::Heads::new(),
             said: said::Said::new(),
+            has_private_types: Default::default(),
+            marked: Table::new(),
             by_type: Found::new(),
             numbers: Found::new(),
             type_params: Table::new(),

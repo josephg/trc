@@ -377,6 +377,8 @@ impl<'g> Fx<'g> {
             lc::Verdict::Missing(what, at) => return Err(NotTaken::Lacks(what, at)),
             lc::Verdict::Wrong(errors) => return Err(NotTaken::Wrong(errors.to_vec())),
         }
+        let lints = checked.lints.to_vec();
+        let unstable = checked.unstable.to_vec();
         core.code = core.reader.take_code(std::mem::take(&mut core.code));
         let row = Door::body(g, body);
         let params = &*row.generics.kinds;
@@ -386,6 +388,24 @@ impl<'g> Fx<'g> {
                 |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g, params }, &core.code, fault);
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
             return Err(NotTaken::Borrows(told.collect()));
+        }
+        // Those of std are right.
+        if !self.of_lib() {
+            for (feature, at) in unstable {
+                if crate::stability::by_hand(g, at) {
+                    let msg = format!("use of unstable library feature `{}`", g.text_for_body(feature));
+                    CompileError::new(at, msg).raise();
+                }
+            }
+            g.unstable_callee(&core.code, |n| core.reader.place(n));
+            let begins = row.toks.start;
+            let private = g.private_type_of_body(&core.code, self.module, begins, |n| core.reader.place(n));
+            if let Some((at, a)) = private {
+                g.private_type(at, a).raise();
+            }
+        }
+        for (lint, at) in lints {
+            self.tell_lint(lint, at);
         }
         // Whether its value lends what may be changed shows in that.
         self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(&core.code, params);
@@ -426,6 +446,23 @@ impl<'g> Fx<'g> {
             core.lowerer = Lowerer::default();
         }
         done
+    }
+    #[cold]
+    fn tell_lint(&self, lint: derust_body::lints::Lint, at: u32) {
+        use crate::lint::l;
+        use derust_body::lints::Lint;
+        let g = self.g;
+        match lint {
+            Lint::NumberTooLarge(ty) => {
+                crate::fx::denied::found(g, at, l::overflowing_literals, format!("literal out of range for `{ty}`"))
+            }
+            Lint::NamedLikeVariant(adt, n) => {
+                let adt = &g.adts[AdtId::at(adt.0)];
+                let (variant, ty) = (g.name(g.variants[adt.variants.nth(n)].name), g.name(adt.name));
+                let msg = format!("pattern binding `{variant}` is named the same as one of the variants of the type `{ty}`");
+                crate::fx::denied::found(g, at, l::bindings_with_variant_name, msg)
+            }
+        }
     }
     /// Does the body make a `&mut`, or a `&` to something with a cell in it?
     fn lends_changeable(&mut self, code: &lc::Code, params: &[ParamKind]) -> bool {
