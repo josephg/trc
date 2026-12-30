@@ -648,8 +648,10 @@ impl<'g> Reader<'g> {
         let scope = self.scope(&header, module, vec![]);
         let mut needs = self.read((&header, scope), 0, |p| p.demands(None, list, before))?;
         if behind.is_some() {
+            header.clauses.extend(&needs.clauses);
             needs.clauses.extend(self.read((&header, scope), 0, |p| p.demands(None, None, behind))?.clauses);
         }
+        header.clauses.truncate(around.clauses.len());
         header.clauses.extend(&needs.clauses);
         header.relaxed = needs.relaxed;
         let mut said = Demands::default();

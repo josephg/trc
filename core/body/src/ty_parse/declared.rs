@@ -554,7 +554,8 @@ impl<W: Door> TyParser<'_, '_, W> {
             let named = self.sol.ty.mk(TermKind::Assoc(assoc), &args);
             let (here, half) = (self.at, self.half);
             (self.at, self.half) = (at, false);
-            loop {
+            // `Iterator<Item: >`
+            while self.may_begin_bound() || matches!(self.peek(), Kind::Question | Kind::Const | Kind::OpenBracket) {
                 if self.peek() == Kind::Lifetime {
                     let shorter = self.lifetime();
                     out.push(self.sol.ty.mk(TermKind::TypeOutlives, &[named, shorter]))

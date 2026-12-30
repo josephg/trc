@@ -130,7 +130,12 @@ impl si::Items for G {
             let me = w.make(Kind::Assoc(id), &self.declared_args(&kinds));
             // `trait A where Self::B: C` says so of the item, too.
             for clause in self.schemes(&self.header_of_trait(of).clauses) {
-                if self.subject(clause.erased) == me && !all.contains(&clause) {
+                // Or of one of its own items.
+                let mut about = self.subject(clause.erased);
+                while about != me && matches!(w.kind(about), Kind::Assoc(_)) {
+                    about = w.children(about)[0]
+                }
+                if about == me && !all.contains(&clause) {
                     all.push(clause)
                 }
             }

@@ -968,6 +968,11 @@ impl<W: Door> Check<'_, '_, W> {
                 let goal = self.sol.plain_inst(*pattern, args);
                 let goal = self.sol.normal(goal);
                 self.flush();
+                // `trait Say: for<'a> FnMut(&'a str)`
+                let (count, goal) = match self.sol.ty.a.terms.kind(goal) {
+                    TermKind::ForAll(own) => (own, self.sol.ty.a.terms.child(goal, 0)),
+                    _ => (count, goal),
+                };
                 let params = self.sol.ty.a.terms.child(goal, 1);
                 found.tell(kind, count, self.tuple_parts(params), self.is_open_tuple(params));
             }
