@@ -39,6 +39,8 @@ mod numbers;
 mod opaque;
 #[path = "door/params.rs"]
 mod params;
+#[path = "door/said.rs"]
+mod said;
 #[path = "door/solver.rs"]
 mod solver;
 #[path = "door/survey.rs"]
@@ -75,6 +77,7 @@ pub struct Answers {
     special: HashSet<ids::TraitId>,
 
     heads: heads::Heads,
+    said: said::Said,
     by_type: Found<Ty, Term>,
     /// How a field of a tuple is named.
     numbers: Found<u32, String>,
@@ -207,6 +210,7 @@ impl Answers {
             features: g.mac.named.lock().unwrap().iter().copied().collect(),
             special: special.map(|im| trait_id(im.tr)).collect(),
             heads: heads::Heads::new(),
+            said: said::Said::new(),
             by_type: Found::new(),
             numbers: Found::new(),
             type_params: Table::new(),

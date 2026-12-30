@@ -645,7 +645,13 @@ impl Placed<'_> {
             }
             g.impls.set(
                 ImplId::at(b.impls + i as u32),
-                Impl { module, items: x.items + b.assoc, id: TImplId::at(b.timpls + x.id.bits()), ..*x },
+                Impl {
+                    module,
+                    items: x.items + b.assoc,
+                    id: TImplId::at(b.timpls + x.id.bits()),
+                    written: Some(g.base.impls.nth(b.impls + i as u32)).into(),
+                    ..*x
+                },
             );
             for j in x.items as usize..(x.items + x.n) as usize {
                 let FoundAssoc { name, item, vis } = p.assoc[j];

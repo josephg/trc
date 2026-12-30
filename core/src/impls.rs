@@ -297,6 +297,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
             rlx: fx.rlx,
             dfl: marks.is_some(),
             par: Maybe::NONE,
+            written: im.written,
         },
     );
 }

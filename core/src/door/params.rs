@@ -233,54 +233,6 @@ impl G {
         }
         Scheme { written: self.answers().terms.make(Kind::ForAll(count), &[general]), ..fact }
     }
-    /// The head of an impl, where each lifetime is a parameter of its own, numbered from `first` on; and how many
-    /// there are.
-    pub(super) fn with_own_lifetimes(&self, head: Term, first: u32) -> (Scheme, u32) {
-        let mut next = first;
-        let written = Terms::new(&self.answers().terms).map(head, &mut |terms, part, _| {
-            (terms.kind(part) == Kind::Erased).then(|| {
-                next += 1;
-                terms.make(Kind::Named(next - 1), &[])
-            })
-        });
-        (Scheme { erased: head, written }, next - first)
-    }
-    /// The type that a clause is about: `A` in `A: B` and in `<A as B>::C == D`.
-    pub(super) fn subject(&self, clause: Scheme) -> Term {
-        let w = &self.answers().terms;
-        let first = w.children(clause.erased)[0];
-        if w.kind(clause.erased) == Kind::Equal {
-            w.children(first)[0]
-        } else {
-            first
-        }
-    }
-    /// With all that the traits in them demand of `Self`, also of its associated types.
-    pub(super) fn elaborated(&self, l: Vec<Scheme>) -> Vec<Scheme> {
-        let w = &self.answers().terms;
-        // Most have nothing above them.
-        let mut asker = None;
-        let (mut all, mut next) = (l, 0);
-        while let Some(goal) = all.get(next).map(|c| c.erased) {
-            next += 1;
-            let Kind::Trait(id) = w.kind(goal) else { continue };
-            let args = w.children(goal);
-            // `trait A: B<Item: C>` says something of an associated type, which is known wherever `A` is.
-            let x = self.trait_ready(TraitId::at(id.0));
-            let row = si::Items::trait_(self, id).expect("each has a row");
-            let mut of_items = vec![];
-            let bounds = self.bounds.slice(x.b0.nth(x.ns), x.na.saturating_sub(x.ns) as usize);
-            self.clauses(bounds, &row.params, &mut of_items);
-            for c in row.supers.iter().chain(&of_items) {
-                let asker = asker.get_or_insert_with(|| Asker::new(self, Rules::Old, Mode::Check));
-                let c = same(asker.instantiate(*c, args));
-                if !all.contains(&c) {
-                    all.push(c);
-                }
-            }
-        }
-        all
-    }
     /// The bounds in scope of a body, with what their associated types are, as in rustc: in an impl with `type Item =
     /// u8` the bound `F: Fn(Self::Item)` is one on `Fn(u8)`. What can't be told, or hangs on a lifetime of a `for`,
     /// stays.
@@ -288,21 +240,22 @@ impl G {
         let t = self.answers();
         let has_types = |c: &Scheme| t.terms.has(c.erased, Flags::ASSOC);
         if !clauses.iter().any(has_types) {
-            return clauses.into_iter().map(|clause| self.as_fact(clause)).collect();
+            return clauses;
         }
         let env = t.envs.add(&t.terms, clauses.clone());
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         for clause in clauses.iter_mut().filter(|c| has_types(c)) {
             // What `<T as Trait>::Item == u8` is about stays as it is.
             let whole = clause.erased;
-            let about = match t.terms.kind(whole) {
-                Kind::Equal => Some(t.terms.children(whole)[0]),
+            let inside = asker.terms.inside_for(whole);
+            let about = match t.terms.kind(inside) {
+                Kind::Equal => Some(t.terms.children(inside)[0]),
                 _ => None,
             };
             let mut found = vec![];
             asker.terms.visit(whole, &mut |part| {
                 let is_type = matches!(t.terms.kind(part), Kind::Assoc(_)) && Some(part) != about;
-                if is_type && !t.terms.has(part, Flags::SLOT) && !found.contains(&part) {
+                if is_type && !Terms::new(&t.terms).is_open(part) && !t.terms.has(part, Flags::SLOT) && !found.contains(&part) {
                     found.push(part)
                 }
                 !is_type
@@ -322,7 +275,7 @@ impl G {
                 *clause = same(new)
             }
         }
-        clauses.into_iter().map(|clause| self.as_fact(clause)).collect()
+        clauses
     }
     pub(super) fn is_sized(&self, ty: Term) -> Option<Scheme> {
         let t = self.answers();

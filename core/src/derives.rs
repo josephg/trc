@@ -154,6 +154,7 @@ pub fn derives(g: &G) {
                 rlx: (0..a.np.min(64)).filter(|j| fx::relaxed(g, i, *j)).map(|j| 1 << j).sum(),
                 dfl: false,
                 par: Maybe::NONE,
+                written: Maybe::NONE,
             });
             g.list_impl(tr, head, id);
         }

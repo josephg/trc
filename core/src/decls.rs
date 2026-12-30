@@ -196,6 +196,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
             rlx,
             dfl: false,
             par: Maybe::NONE,
+            written: Maybe::NONE,
         });
         g.list_impl(i, HEAD | g.head(t::PARAM0), id);
         return;

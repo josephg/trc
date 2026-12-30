@@ -688,6 +688,7 @@ pub struct TImpl {
     pub dfl: bool,           // some items are `default`: behind `items` is one more word for each, 1 if it is
     pub par: Maybe<TImplId>, // the impl it specializes most closely
     pub shown: bool,         // the copy of one for an opaque type, for what is behind that: see `reveal_impls`
+    pub written: Maybe<WrittenId>, // where its text is, if it has one
 }
 impl TImpl {
     pub fn is_derived(&self) -> bool {
@@ -992,6 +993,8 @@ pub struct Impl {
     pub part: bool,
     pub uns: bool,
     pub konst: bool,
+    /// Its own number, as `Func::imp` has it.
+    pub written: Maybe<WrittenId>,
 }
 
 impl Obj {
@@ -1598,13 +1601,13 @@ crate::zeroed! {
     Variant { name adt disc fields nfields tok kind state dflt open }
     Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np has_self sized cabi win vari
         unsaf asyn inner konst track anon opaques intr inl imp gives abi vis feat }
-    Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
+    Impl { module gt lt ty_tok for_tok items n id neg part uns konst written }
     Clo { tok st caps inner at real kind params ret kept konst up asy within sibling whole lends }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
     AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
-    TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown }
+    TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown written }
     KInst { c args scalar over holds val obj }
     TItem { def tr name n }
     Cand { def next }

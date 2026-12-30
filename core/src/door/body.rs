@@ -648,7 +648,15 @@ impl Door for G {
                     .make(Kind::Trait(ids::TraitId(tr.bits())), &self.declared_args(self.trait_kinds(tr)));
                 needs.push(same(me));
             }
-            self.clauses(self.bounds.slice(x.b0, x.nb as usize), kinds, &mut needs);
+            match x.home.as_impl().filter(|_| x.derived()) {
+                _ if self.has_text(f) => needs.extend(self.demands_of_fn(f, kinds)),
+                Some(i) => {
+                    let (from, _, clauses) = self.said_by_impl(i);
+                    let goals = clauses.iter().map(|goal| self.renumbered(goal.written, &from, kinds));
+                    needs.extend(self.schemes(&goals.collect::<Vec<_>>()))
+                }
+                None => self.clauses(self.bounds.slice(x.b0, x.nb as usize), kinds, &mut needs),
+            }
             let term = |ty: Ty| self.numbered(self.term(ty), kinds);
             let params: Vec<Term> = self.list(x.params).iter().map(|ty| term(*ty)).collect();
             let own = if of_trait.is_some() {
