@@ -1564,7 +1564,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let ty = m.now.expect("set above");
         // Noted also where it is never reached: a closure takes it all the same.
         let op = self.use_val(val);
-        if !self.s.f.live {
+        // Nobody gets here; but where this value changes the type, the earlier ones need a place of the new one.
+        let is_reached = self.s.f.live;
+        if !is_reached && (m.levels.is_empty() || m.join.is_some()) {
             return Ok(());
         }
         if self.sol.ty.shallow(ty) == self.sol.ty.plain.unit {
@@ -1582,7 +1584,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 *m.join.insert(JoinId::new(self.s.out.joins.len() - 1))
             }
         };
-        self.emit_join(ty, join, op);
+        if is_reached {
+            self.emit_join(ty, join, op);
+        }
         Ok(())
     }
     fn label_like(&mut self, label: LabelId) -> LabelId {
