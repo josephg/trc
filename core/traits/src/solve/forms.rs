@@ -128,6 +128,8 @@ impl<I: Items> Asker<'_, I> {
         if outcome.verdict != Verdict::No && !learned_nothing {
             for i in 0..own {
                 let became = self.resolve(variables[i]);
+                // The next one to ask knows nothing of the lifetimes of this try.
+                let became = self.without_trial(became);
                 let became = self.with_slots(became, variables);
                 self.forms.learned.push(became);
             }
@@ -162,6 +164,20 @@ impl<I: Items> Asker<'_, I> {
         }
     }
 
+    /// The term with any lifetime in the place of those that a `for` had while it was tried.
+    pub fn without_trial(&mut self, term: Term) -> Term {
+        const OF_TRIAL: Flags = Flags::LIFETIME_VAR.or(Flags::PLACEHOLDER);
+        if !self.terms.has(term, OF_TRIAL) {
+            return term;
+        }
+        let erased = self.terms.global.erased();
+        self.terms.map(term, &mut |terms, part, _| {
+            if !terms.has(part, OF_TRIAL) {
+                return Some(part);
+            }
+            matches!(terms.kind(part), Kind::LifetimeVar(_) | Kind::Placeholder(_)).then_some(erased)
+        })
+    }
     fn var_kind(&self, variable: Term) -> VarKind {
         kind_of_var(self.terms.kind(variable)).expect("a variable")
     }

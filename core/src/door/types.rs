@@ -3,6 +3,7 @@ use super::*;
 use crate::builtin::is_fn_trait;
 use crate::fx::slots::RET;
 use std::collections::HashMap;
+use derust_traits::term::Flags;
 
 /// Why a term is no type of today.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,6 +55,17 @@ impl<'g> Types<'g> {
         terms.iter().filter(is_type).map(|t| self.of(*t, settle)).collect()
     }
     fn make(&mut self, term: Term, settle: &mut dyn FnMut(Ty) -> Ty) -> Result<Ty, NoType> {
+        let w = &self.g.answers().terms;
+        if matches!(w.kind(term), Kind::FnPointer(..) | Kind::Dyn) && w.has(term, Flags::ASSOC) {
+            // Its mark counts the places of what the text says: so it is made of that, and settled as a whole.
+            let known = std::mem::take(&mut self.known);
+            let ty = self.make_of_parts(term, &mut |ty| ty);
+            self.known = known;
+            return Ok(settle(ty?));
+        }
+        self.make_of_parts(term, settle)
+    }
+    fn make_of_parts(&mut self, term: Term, settle: &mut dyn FnMut(Ty) -> Ty) -> Result<Ty, NoType> {
         let g = self.g;
         let w = &g.answers().terms;
         let kids = w.children(term);

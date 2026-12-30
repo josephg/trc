@@ -484,7 +484,7 @@ impl<'w, W: Door> Solver<'w, W> {
     pub fn hidden_types(&mut self) -> Result<Vec<(Ty, Ty)>, Wrong> {
         let mut found: Vec<(Ty, Ty)> = Vec::new();
         for (opaque, var) in self.ty.a.hidden.clone() {
-            let ty = self.ty.resolve(var);
+            let ty = self.ty.closed(var);
             // What is only given by itself is never there. rustc has `()` for it.
             let is_untold = ty == opaque;
             found.push((opaque, if is_untold { self.ty.plain.unit } else { ty }));
@@ -793,7 +793,7 @@ impl<'w, W: Door> Solver<'w, W> {
                 Verdict::Maybe if !is_whole => continue,
                 Verdict::Maybe if kind == TermKind::Subtype => Wrong::TypeNotKnown,
                 Verdict::Maybe => {
-                    let goal = self.ty.resolve(goal);
+                    let goal = self.ty.closed(goal);
                     let is_told = !self.ty.a.terms.has(goal, Flags::VAR);
                     let hangs = self.ty.a.terms.has(goal, Flags::OPAQUE) || self.ty.a.is_about_own(goal);
                     if is_told && hangs {
