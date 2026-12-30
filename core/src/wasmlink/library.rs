@@ -8,11 +8,11 @@ const RT: &str = include_str!("../lib/wasmrt.rs");
 pub fn library(t: &crate::target::Target) -> String {
     let l: Vec<&str> = RT.split("//---").collect();
     let parts = if t.name == "wasm32-wasip1" {
-        vec![l[0], l[1], l[2], l[3], include_str!("../lib/wasi_libc.rs")]
+        vec![l[0], l[1], l[2], l[3], include_str!("../lib/wasi_libc.rs"), include_str!("../lib/wasi_libc_text.rs")]
     } else {
         vec![l[0], l[1], l[3]]
     };
-    let mut o = String::from("#![no_std]\n#![allow(warnings)]\n");
+    let mut o = String::from("#![no_std]\n#![feature(f128)]\n#![allow(warnings)]\n");
     for line in parts.join("//---").lines() {
         let name = line.strip_prefix("    fn ").and_then(|r| r.split('(').next());
         let out = name.is_some_and(|n| {
