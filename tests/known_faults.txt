@@ -1826,7 +1826,6 @@ steady | * by chance another message
 tempfuzz | * WRONG CODE: what `pin!` makes is dropped at the wrong time; `format_args!` and `pin!` by path
 tempfuzz-O | * as tempfuzz
 trees | WORSE bitvec
-trees | WORSE pyo3
 trees | WORSE wasmparser
 trees | WORSE wasmprinter
 uncalled | BAD uncalled, a chain of them, found too late: True, not False
@@ -2155,8 +2154,6 @@ rustc-ui | async-await/no-move-across-await-tuple: pass -> gap derust can't comp
 rustc-ui | async-await/recursive-async-impl-trait-type: pass -> gap recursion in an async fn requires boxing
 rustc-ui | attributes/args-checked: pass -> weak unsupported attribute `test_runner`
 rustc-ui | attributes/key-value-expansion-scope: pass -> wrong-accept cannot find macro `in_block` in this scope cannot find macro `in_mod_escape` in the current scope wh
-rustc-ui | borrowck/alias-liveness/escaping-bounds#current: pass -> reject derust can't compile this yet: type (Binder)
-rustc-ui | borrowck/alias-liveness/escaping-bounds#next: pass -> reject derust can't compile this yet: type (Binder)
 rustc-ui | borrowck/borrowck-describe-field-generic-param-owned-box: pass -> gap unsupported: a lang item `drop` of a program
 rustc-ui | cast/ptr-to-trait-obj-add-auto: gap -> wrong-accept E0804
 rustc-ui | cast/ptr-to-trait-obj-different-regions-misc: pass -> gap derust can't compile this yet: type (Binder)
@@ -2206,5 +2203,7 @@ rustc-ui | type-alias-impl-trait/destructure_tait-ice-113594#next: gap -> wrong-
 rustc-ui | type-alias-impl-trait/duplicate-lifetimes-from-rpit-containing-tait2: gap -> wrong-crash exit 70: panicked at src/types.rs:803:47: internal error: entered unreachable code
 rustc-ui | type-alias-impl-trait/future: pass -> gap derust can't compile this yet: type (an alias with parameters)
 rustc-ui | type-alias-impl-trait/issue-89686: pass -> gap derust can't compile this yet: type (an alias with parameters)
+rustc-ui | type/pattern_types/range_patterns_unusable_math: pass -> gap derust can't compile this yet: PatternType in a declaration
+rustc-ui | type/pattern_types/range_patterns_usage: pass -> gap derust can't compile this yet: PatternType in a declaration
 rustc-ui | typeck/issue-116864#current: gap -> wrong-accept E0277
 rustc-ui | typeck/issue-116864#next: gap -> wrong-accept E0277

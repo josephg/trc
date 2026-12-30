@@ -137,8 +137,17 @@ pub fn occur_lifetimes(g: &G) {
             0..0
         };
         let mut first = true;
+        // Behind attributes, and what they cut out.
+        let mut next = head.start + 1;
         for q in head.start + 1..head.end {
+            if q < next {
+                continue;
+            }
             let t = g.tok(q);
+            if t == k::HASH && first {
+                next = g.generic_attrs(q);
+                continue;
+            }
             if t.kind() == k::LIFE && first {
                 let in_body = (open..end).any(|p| g.tok(p) == t || g.tok(p).kind() == k::MACID);
                 // One that is not declared is told instead, by life.rs.
