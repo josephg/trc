@@ -67,8 +67,6 @@ pub enum NotTaken {
     VariadicFn,
     /// A constant or `const fn` does what only the running program can. With the place of each.
     NotConst(Vec<(u32, Option<u16>, String)>),
-    /// The program turns on an unstable feature that the new reader knows nothing of.
-    Feature(&'static str),
     /// With its place.
     Lacks(Missing, u32),
     /// `core/lower` can't write it; if it has one, the name of the fn that it is about.
@@ -99,7 +97,6 @@ impl NotTaken {
             NotTaken::Refused(what, detail) if detail.is_empty() => of(format!("{what:?}")),
             NotTaken::Refused(what, detail) => format!("{} ({detail})", of(format!("{what:?}"))),
             NotTaken::Names(error) => format!("something it names: {error}"),
-            NotTaken::Feature(name) => format!("the unstable feature `{name}`"),
             NotTaken::Wrong(errors) => errors
                 .first()
                 .map_or(String::new(), |error| format!("called wrong: {}", error.wrong.words())),
@@ -118,19 +115,6 @@ pub fn set_loans(rules: Option<Rules>) {
     LOANS.store(rules.is_some(), Relaxed);
     POLONIUS.store(rules == Some(Rules::Polonius), Relaxed);
 }
-/// Unstable features whose rules are only in today's reader. std has them on for a few of its bodies, and all the
-/// others must be read.
-const UNKNOWN_FEATURES: [&str; 8] = [
-    "arbitrary_self_types_pointers",
-    "extern_types",
-    "sized_hierarchy",
-    "splat",
-    "trait_alias",
-    "transmutability",
-    "trivial_clone",
-    "try_as_dyn",
-];
-
 /// What the new way keeps from one body to the next.
 pub struct Core<'g> {
     reader: derust_body::Worker<'g, G>,
@@ -358,12 +342,7 @@ impl<'g> Fx<'g> {
         if !g.has_door() {
             return Err(NotTaken::NoCore);
         }
-        // What std turns on, its bodies may use: what is missing there is named one by one.
-        let is_unknown = |name: &&'static str| !crate::inside() && g.feature(name);
-        match UNKNOWN_FEATURES.into_iter().find(is_unknown) {
-            Some(feature) => Err(NotTaken::Feature(feature)),
-            None => Ok(()),
-        }
+        Ok(())
     }
     /// An error in a declaration that the body names leaves by a panic. Then this one is not used again.
     fn core(&mut self) -> Box<Core<'g>> {

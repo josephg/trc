@@ -613,7 +613,9 @@ impl G {
         self.bounds.slice(x.b0, x.nb as usize).iter().any(|b| {
             b.tr != tr && b.tr.is_trait() && {
                 let a = self.subst(b.args, self.tuple_of(args));
-                !self.holds(b.tr, a, 0)
+                // The rows say of a constant parameter that it is `Copy`.
+                let is_value = matches!(self.itself(self.trargs(b.tr.expect_trait(), &a)[0]), Some(Tk::Val(..)));
+                !is_value && !self.holds(b.tr, a, 0)
             }
         })
     }

@@ -401,6 +401,10 @@ impl si::Items for G {
             }
         })
     }
+    fn may_transmute(&self, args: &[Term]) -> bool {
+        let types = types::Types::new(self, &[]).all(args, &mut |ty| self.settled(ty));
+        types.is_ok_and(|types| self.transmutes(self.intern_tuple(&types)))
+    }
     fn recursion_limit(&self) -> u16 {
         self.deep() as u16
     }

@@ -21,7 +21,8 @@ impl Asked<'_, '_> {
                 rows.push(None);
                 continue;
             }
-            let flags = self.flags_of_closure(tok(n));
+            // Not by the place of an instruction: what a macro wrote has that of its call there.
+            let flags = self.flags_of_closure(closure.begins);
             self.flags.push(flags);
             let row = Clo::unread(g.srcpos(tok(n)), false);
             if closure.coroutine.is_some() {

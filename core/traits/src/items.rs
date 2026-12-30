@@ -47,6 +47,10 @@ pub trait Items: Sync {
     fn resting(&self, id: CoroutineId) -> Option<&[Scheme]> {
         self.coroutine(id).map(|coroutine| &coroutine.hidden[..])
     }
+    /// `Dst: TransmuteFrom<Src, ASSUME>`, of which these are the three. That hangs on layouts.
+    fn may_transmute(&self, _: &[Term]) -> bool {
+        false
+    }
     /// `#![recursion_limit = ".."]`, at least 128.
     fn recursion_limit(&self) -> u16 {
         128

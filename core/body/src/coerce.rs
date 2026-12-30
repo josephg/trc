@@ -355,11 +355,15 @@ impl<W: Door> Solver<'_, W> {
                 (TyKind::Var(_), TyKind::Dyn(..)) if self.ty.is_open(*x) => self.must_have_size(*x),
                 (_, TyKind::Slice(_) | TyKind::Dyn(..)) => true,
                 (TyKind::Param(p), TyKind::Param(q)) => p != q,
-                (TyKind::Adt(p, x), TyKind::Adt(q, y)) => p == q && self.unsizes_some(x, y),
+                (TyKind::Adt(p, x), TyKind::Adt(q, y)) => p != q || self.unsizes_some(x, y),
                 (TyKind::Ref { to: x, .. }, TyKind::Ref { to: y, .. }) => {
                     matches!((self.ty.kind(x), self.ty.kind(y)), (_, TyKind::Slice(_) | TyKind::Dyn(..)))
                 }
-                _ => false,
+                // The last field may be of a type that the argument only names: `S::Buffer`.
+                _ => {
+                    let is_told = !self.ty.is_open(*x) && !self.ty.is_open(*y);
+                    is_told && self.ty.head(*x) != self.ty.head(*y)
+                }
             })
     }
     fn unsizes(&mut self, x: Ty, y: Ty) -> bool {

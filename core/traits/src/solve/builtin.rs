@@ -138,7 +138,26 @@ impl<I: Items> Asker<'_, I> {
                     self.if_all_have(copy, &[me])
                 }
             },
-            LangTrait::Transmute | LangTrait::Field | LangTrait::TryAsDyn => {
+            // rustc: `assemble_candidates_for_try_as_dyn`.
+            LangTrait::TryAsDyn => {
+                let says_types = |part: &Term| matches!(self.terms.kind(*part), Kind::DynAssoc(..));
+                if kind == Kind::Dyn && !children.iter().any(says_types) {
+                    surely()
+                } else {
+                    nothing()
+                }
+            }
+            // rustc: `assemble_candidates_for_transmutability`.
+            LangTrait::Transmute if self.terms.has(goal, Flags::PARAM) => nothing(),
+            LangTrait::Transmute if !self.terms.has(goal, Flags::VAR) => {
+                let goal = self.terms.erase(goal);
+                if self.items.may_transmute(self.terms.children(goal)) {
+                    surely()
+                } else {
+                    nothing()
+                }
+            }
+            LangTrait::Transmute | LangTrait::Field => {
                 self.gap(Gap::OddTrait);
                 BuiltIn::Unknown
             }

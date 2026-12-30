@@ -505,6 +505,9 @@ impl<'w, I: Items> Rows<'w, I> {
         }
         resting
     }
+    pub fn may_transmute(&self, args: &[Term]) -> bool {
+        self.items.may_transmute(args)
+    }
     pub fn recursion_limit(&self) -> u16 {
         self.items.recursion_limit()
     }
