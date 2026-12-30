@@ -174,10 +174,13 @@ fn hash(k: &Key) -> usize {
     mix(h ^ ((k[2] as u64) << 32 | k[3] as u64), 0x9E37_79B9_7F4A_7C15) as usize
 }
 
+/// A body, the arguments that it is read for or 0, and how much it has made.
+type Read = (u32, u32, [u32; 3]);
+const NO_BODY: Read = (0, 0, [0; 3]);
 thread_local! {
 /// The body of an image that is being read, + 1, or 0, and how many objects, closures and constants it has made. Each
 /// by itself: without messages for panics there are fewer objects.
- static READ: std::cell::Cell<(u32, [u32; 3])> = const { std::cell::Cell::new((0, [0; 3])) }; }
+ static READ: std::cell::Cell<Read> = const { std::cell::Cell::new(NO_BODY) }; }
 /// In which checks code differs from what the program is made with.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct Other {
@@ -254,21 +257,22 @@ pub const CONSTIR: usize = 2; // of fns, for arguments without a size, see `Fx::
 pub const WIDEIR: usize = 3;
 const CONST: u32 = 7;
 /// While it lives, what is made belongs to a certain body, or to none.
-pub struct Reading((u32, [u32; 3]));
+pub struct Reading(Read);
 impl Drop for Reading {
     fn drop(&mut self) {
         READ.set(self.0);
     }
 }
 impl Reading {
-    /// `kind`: which one of the readings of `f` it is, below 7.
+    /// `kind`: which one of the readings of `f` it is, below 7. `made_for`: the arguments, if it is only for these.
+    /// What it makes for others is something else.
     #[cold]
-    pub fn body(f: u32, kind: u32) -> Reading {
-        Reading(READ.replace(((kind << 29 | f) + 1, [0; 3])))
+    pub fn body(f: u32, kind: u32, made_for: Option<Ty>) -> Reading {
+        Reading(READ.replace(((kind << 29 | f) + 1, made_for.map_or(0, Ty::bits), [0; 3])))
     }
     pub fn constant(g: &G, c: ConstId) -> Reading {
         if g.old.making || c < g.base.consts {
-            Reading::body(c.bits(), CONST)
+            Reading::body(c.bits(), CONST, None)
         } else {
             Reading::none()
         }
@@ -279,15 +283,15 @@ impl Reading {
         (x != 0 && x - 1 >> 29 == CONST).then(|| ConstId::at((x - 1) & !(CONST << 29)))
     }
     pub fn none() -> Reading {
-        Reading(READ.replace((0, [0; 3])))
+        Reading(READ.replace(NO_BODY))
     }
 }
 fn next(tag: u32) -> Key {
-    let (f, mut l) = READ.get();
+    let (f, made_for, mut l) = READ.get();
     let n = &mut l[(tag - OBJ) as usize];
     *n += 1;
-    let k = [tag, f, *n - 1, 0];
-    READ.set((f, l));
+    let k = [tag, f, *n - 1, made_for];
+    READ.set((f, made_for, l));
     k
 }
 const _: () = assert!(CLO == OBJ + 1 && CON == OBJ + 2);

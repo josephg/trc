@@ -110,6 +110,7 @@ impl<'g> Fx<'g> {
                 } else {
                     self.made_for.is_some() as u32 | (self.cread as u32) << 1
                 },
+                self.made_for,
             ))
         } else {
             None
