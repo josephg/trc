@@ -267,18 +267,22 @@ impl<W: Door> Check<'_, '_, W> {
     /// `a && let P = b && c`
     fn parse_conds(&mut self) -> NodeList {
         let before = std::mem::replace(&mut self.no_struct, true);
+        let begin = self.at;
         let list = self.parse_conds_here();
+        // The guard of an arm may have them in all editions.
+        let mut conds = (0..list.len()).map(|n| self.s.nodes.nth(list, n));
+        let has_let = conds.any(|cond| matches!(self.s.nodes[cond].node, Node::Let { .. }));
+        if has_let && list.len() > 1 && self.sol.door.edition_at(self.s.tape.tok(begin).at) < 2024 {
+            self.error(Wrong::ChainBefore2024, begin)
+        }
         self.no_struct = before;
         list
     }
     fn parse_conds_here(&mut self) -> NodeList {
         let list = self.s.nodes.begin_list();
-        let begin = self.at;
-        let (mut count, mut has_let) = (0, false);
         loop {
             let first = self.at;
             let node = if self.eat(Kind::Let) {
-                has_let = true;
                 let pat = self.inside(|this| this.read_pattern());
                 self.expect(Kind::Eq);
                 let of = self.parse_expr(Tight::And.above());
@@ -295,13 +299,9 @@ impl<W: Door> Check<'_, '_, W> {
                 node
             };
             self.s.nodes.put_in_list(node);
-            count += 1;
             if !self.eat(Kind::AndAnd) {
                 break;
             }
-        }
-        if has_let && count > 1 && self.sol.door.edition_at(self.s.tape.tok(begin).at) < 2024 {
-            self.error(Wrong::ChainBefore2024, begin)
         }
         self.s.nodes.end_list(list)
     }

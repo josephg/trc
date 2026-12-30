@@ -328,7 +328,8 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         let msg = match g.tok(behind).kind() {
             k::SEMI | k::RC => "expected statement after outer attribute",
             k::RP | k::RB => "expected expression, found the end of a list",
-            _ if matches!(self.last(), Some(Kind::Eq | Kind::FatArrow)) && !g.feature("stmt_expr_attributes") => {
+            // The features of another crate, whose generic fn this may be, are its own.
+            _ if g.own(q) && matches!(self.last(), Some(Kind::Eq | Kind::FatArrow)) && !g.feature("stmt_expr_attributes") => {
                 CompileError::new(q, "attributes on expressions are experimental").with_code(658).raise()
             }
             _ => return,
