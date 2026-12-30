@@ -17,10 +17,6 @@ impl<'g> Fx<'g> {
     }
 
     // ---- calls
-    /// May a value of type `t` have no size?
-    pub(super) fn sizeless(&mut self, t: Ty) -> bool {
-        self.unsized_(t) || self.may_open(t) && self.lacks_size(t)
-    }
     /// An error if the program gets to this fn: there is a vector in what goes to or from C for which it does not have
     /// the feature.
     pub(crate) fn c_vectors(&self, l: &[Ty], ret: Ty, tok: u32, call: bool) {

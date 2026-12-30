@@ -1,0 +1,202 @@
+//! What the writer of instructions asks of types. `core/body` has settled them all, so nothing is open in them but the
+//! parameters of a generic body, which each instance fills in.
+use super::*;
+
+impl<'g> Fx<'g> {
+    /// `t` with what its associated types are, as far as that hangs on no parameter.
+    pub fn nz(&self, t: Ty) -> Ty {
+        if t == Ty::NONE || !self.g.hasj(t) {
+            return t;
+        }
+        // The parameters stay.
+        self.g.subst(t, &params(t::params()))
+    }
+    /// `t` with the arguments that the body is written for.
+    pub(super) fn as_made_for(&self, t: Ty) -> Ty {
+        match self.made_for {
+            Some(args) if self.g.hasp(t) => self.g.subst(t, self.g.tuple_of(args)),
+            _ => t,
+        }
+    }
+    /// A value whose register class only the instance knows: a bare parameter, or an associated type of one. It is kept
+    /// in memory.
+    pub(super) fn is_param(&self, t: Ty) -> bool {
+        t.is_param() || t.is_row() && self.g.hasj(t) && matches!(self.g.itself(t), Some(Tk::Proj(..)))
+    }
+    pub(super) fn cls(&self, t: Ty) -> Cls {
+        let g = self.g;
+        if mods(t) != 0 {
+            let to = g.deref(t).1;
+            return if g.is_fat(t) {
+                Cls::Fat
+            } else if self.gener && self.may_lack_size(to) {
+                Cls::Agg
+            } else {
+                Cls::Scalar
+            };
+        }
+        if t.is_prim() {
+            return if t <= t::NEVER {
+                Cls::Unit
+            } else if is_wide(t) {
+                Cls::Agg
+            } else {
+                Cls::Scalar
+            };
+        }
+        match g.tys[t] {
+            Tk::Enum(_) if g.is_cenum(t) => Cls::Scalar,
+            Tk::FnPtr(_, _) => Cls::Scalar,
+            _ => Cls::Agg,
+        }
+    }
+    /// Does it hang on a parameter without `Sized` whether a value of this type has a size?
+    fn may_lack_size(&self, t: Ty) -> bool {
+        let end = self.g.end_of(t);
+        match self.g.itself(end) {
+            _ if mods(end) != 0 => false,
+            Some(Tk::Param(n)) => n >= 64 || self.cur.is_some_and(|f| self.g.relaxed_of(f) >> n & 1 != 0),
+            Some(Tk::Proj(..)) => self.g.open_proj(end),
+            _ => false,
+        }
+    }
+    pub(crate) fn kind(&self, t: Ty) -> u8 {
+        // A pointer to a fn is one, whatever the fn takes.
+        if mods(t) != 0 || matches!(self.g.itself(t), Some(Tk::FnPtr(..))) {
+            self.g.pk
+        } else if !self.g.plain(t) {
+            0
+        } else {
+            self.g.layout(t).kind
+        }
+    }
+    /// As what a value travels whose class is `Agg`: `t` if by address, `NONE` if the instance says that. `G::inner`
+    /// with what is known here.
+    pub(super) fn moves(&self, t: Ty) -> Ty {
+        let g = self.g;
+        if self.is_param(t) {
+            return Ty::NONE;
+        }
+        if mods(t) != 0 {
+            return if self.cls(t) == Cls::Agg { Ty::NONE } else { t };
+        }
+        if t.is_prim() {
+            return t;
+        }
+        let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)) = g.tys[t] else {
+            return t;
+        };
+        if g.adts[a].thin == Thin::No || g.own_inner(t) {
+            return t;
+        }
+        if !g.plain(t) {
+            return Ty::NONE;
+        }
+        let inner = g.inner(t);
+        if g.by_addr(inner) {
+            t
+        } else {
+            inner
+        }
+    }
+    /// May a value of this type need drop?
+    pub(crate) fn nd(&self, t: Ty) -> bool {
+        if mods(t) != 0 || t.is_prim() || !self.bdr {
+            return false;
+        }
+        if !self.g.hasc(t) {
+            return self.g.nd(t) != Answer::No;
+        }
+        let any = |l: List| self.g.list(l).iter().any(|part| self.nd(*part));
+        match self.g.tys[t] {
+            Tk::Array(of, n) => !n.is_zero() && self.nd(of),
+            Tk::Tuple(l) => any(l),
+            Tk::App(a, l) => {
+                let own = self.g.intern_app(a, &params(l.len() as u32));
+                match self.g.nd(own) {
+                    Answer::No => false,
+                    Answer::Maybe => any(l) || self.g.nd_items(own, &mut vec![]),
+                    _ => true,
+                }
+            }
+            Tk::Closure(..) => match self.own_closure(t) {
+                // What it keeps while it rests is known when its body is written.
+                Some(c) => c.kind.is_block() || c.caps.iter().any(|c| self.nd(*c)),
+                None => self.g.needs_drop(t),
+            },
+            _ => false,
+        }
+    }
+    /// Has `t` nothing to drop, or only what a constant may drop? Of a parameter that is not asked here.
+    pub(super) fn const_drop(&self, t: Ty) -> bool {
+        let g = self.g;
+        if !self.nd(t) || self.is_param(t) {
+            return true;
+        }
+        if let Tk::Array(of, _) = g.kind(t) {
+            return self.const_drop(of);
+        }
+        let has_const_drop = |a: &Adt| {
+            a.drop
+                .get()
+                .is_none_or(|im| g.timpls[im].konst && (!g.in_lib(a.module) || g.writes("const_destruct")))
+        };
+        !matches!(g.itself(t), Some(Tk::Dyn(..) | Tk::Tuple(..)))
+            && g.adt(t).is_none_or(has_const_drop)
+            && g.drop_fields(t).iter().all(|x| self.const_drop(x.2))
+    }
+    /// Do arguments or the result of a C fn go where only its whole signature tells?
+    #[inline(never)]
+    pub(super) fn c_open(&self, f: &Func) -> bool {
+        let is_odd = |t: &Ty| is_float(*t) || !matches!(self.cls(*t), Cls::Unit | Cls::Scalar);
+        f.params.len() > 6 || f.win || self.g.list(f.params).iter().chain([&f.ret]).any(is_odd)
+    }
+    /// An instruction that is written without `core/lower`.
+    pub(super) fn raw(&mut self, op: Op, x: Mode, ty: Ty, a: u32, b: u32) {
+        self.b.insts.push(Inst { op: op.into(), uses: 0, x, ty, a, b });
+    }
+    /// Begins anew after an error, when the state is not to be trusted, and with `-Z body-order=alone`. Only the token
+    /// space goes on.
+    pub fn anew(&mut self) {
+        let mut new = Fx::new(self.g);
+        std::mem::swap(&mut new.x, &mut self.x);
+        *self = new;
+    }
+    /// What `f` finds for a message, unless there is an error in what it reads.
+    #[cold]
+    pub fn unless_wrong<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        let found = crate::fail::unless_wrong(|| f(self));
+        if found.is_none() {
+            self.anew();
+        }
+        found
+    }
+    /// The parameters in these lists are in scope: of an impl or trait, and the item's own.
+    pub(crate) fn enter_params(&mut self, module: ModId, of_trait: Option<TraitId>, lists: [u32; 2]) {
+        use crate::door::declared::{read_or_fail, Reader};
+        let params = read_or_fail(Reader::new(self.g).rows_of_params(module, of_trait, lists));
+        self.psc = params.into_iter().map(|(name, ty, of)| (name, ty, of.unwrap_or(cgen::NO_CONST))).collect();
+    }
+    pub(super) fn lang_tr(&self, l: La) -> TraitId {
+        self.g.lang_tr(l)
+    }
+}
+impl G {
+    /// Which parameters of a fn may lack a size.
+    pub fn relaxed_of(&self, f: FnId) -> u64 {
+        let fun = &self.fns[f];
+        if f < NBF {
+            return u64::MAX;
+        }
+        let known = match fun.of_trait() {
+            Some(tr) => (!fun.sized && !self.self_sized(tr)) as u64,
+            None if fun.home.is_impl() => self.timpls[fun.home.expect_impl()].rlx,
+            None => 0,
+        };
+        if fun.derived() {
+            return known;
+        }
+        let (relaxed, sized) = self.relaxed_read(fun);
+        (known | relaxed) & !sized
+    }
+}

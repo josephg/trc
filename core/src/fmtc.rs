@@ -379,6 +379,35 @@ pub(super) fn fn_named(g: &G, m: ModId, name: &str) -> FnId {
 }
 
 impl Fx<'_> {
+    /// The fn that shows an argument of type `ty` in this way; none for a width or a precision.
+    pub(super) fn shown_by(&mut self, kind: u8, ty: Ty) -> Option<Ty> {
+        if kind == COUNT {
+            return None;
+        }
+        let f = self.g.traits[self.lang_tr(KINDS[kind as usize])].f0;
+        let args = self.g.intern_tuple(&[ty]);
+        Some(self.g.intern(Tk::FnDef(f, args)))
+    }
+    /// The fn that makes a `fmt::Argument` of a width or a precision.
+    pub(super) fn maker_of_count(&mut self) -> FnId {
+        let ty = self.g.adts[self.g.lang_adt(La::ARGUMENT)].ty;
+        self.core_def(ty, "from_usize")
+    }
+    /// An array of so many `fmt::Argument`.
+    pub(super) fn array_of_arguments(&mut self, count: u32) -> Ty {
+        let ty = self.g.adts[self.g.lang_adt(La::ARGUMENT)].ty;
+        self.g.intern(Tk::Array(ty, Len::of(count)))
+    }
+    /// The fn `name` of core's type `ty`.
+    fn core_def(&self, ty: Ty, name: &str) -> FnId {
+        let g = self.g;
+        let found = g.syms.find(name).map_or(Def::NONE, |name| g.names.get(Owner::of_type(ty), name).val);
+        let found = if dk(found) == d::CANDS { g.cands[di(found)].def } else { found };
+        if dk(found) != d::FN {
+            self.err(format!("the library has no `{name}`"));
+        }
+        FnId::of(found)
+    }
     /// Templates, the text behind the last of them, and the arguments that they name in order, each with its kind.
     fn encoded(g: &G, out: &[Piece], lits: &[Lit]) -> (Vec<u8>, Vec<u8>, Vec<(usize, u8)>) {
         let (mut code, mut text, mut slots) = (vec![], vec![], vec![]);
@@ -485,36 +514,6 @@ impl Fx<'_> {
         }
         let (code, text, slots) = Self::encoded(self.g, &out, &vec![Lit::No; count]);
         Some(if code.is_empty() { Err(text) } else { Ok((code, slots)) })
-    }
-    /// The fn that shows an argument of type `ty` in this way; none for a width or a precision.
-    pub(super) fn shown_by(&mut self, kind: u8, ty: Ty) -> Option<Ty> {
-        if kind == COUNT {
-            return None;
-        }
-        let f = self.g.traits[self.lang_tr(KINDS[kind as usize])].f0;
-        let args = self.g.intern_tuple(&[ty]);
-        Some(self.g.intern(Tk::FnDef(f, args)))
-    }
-    /// The fn that makes a `fmt::Argument` of a width or a precision.
-    pub(super) fn maker_of_count(&mut self) -> FnId {
-        let ty = self.g.adts[self.lang_adt(La::ARGUMENT)].ty;
-        self.core_def(ty, "from_usize")
-    }
-    /// An array of so many `fmt::Argument`.
-    pub(super) fn array_of_arguments(&mut self, count: u32) -> Ty {
-        let ty = self.g.adts[self.lang_adt(La::ARGUMENT)].ty;
-        self.g.intern(Tk::Array(ty, Len::of(count)))
-    }
-    /// The fn `name` of core's type `ty`.
-    pub(super) fn core_def(&mut self, ty: Ty, name: &str) -> FnId {
-        let mut f = self.assoc(ty, self.g.syms.find(name).unwrap());
-        if dk(f) == d::CANDS {
-            f = self.pick(f, ty, self.p);
-        }
-        if dk(f) != d::FN {
-            self.err(format!("the library has no `{name}`"));
-        }
-        FnId::of(f)
     }
     /// Does the target have an instruction for this one of LLVM's?
     #[cold]

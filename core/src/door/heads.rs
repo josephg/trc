@@ -1,0 +1,168 @@
+//! What the reader of types asks of declarations while declarations are read. No answer hangs on more of them than it
+//! must: `trait A<T: B> where T::Y: ..` and `trait B<T: A>` are valid together, so neither may need all bounds of the
+//! other. As in rustc there is a question for each part: which traits stand above one (names only), what a single one
+//! of these bounds says, what an associated type says of itself.
+use super::declared::{read_or_fail, Header, Reader, Unread};
+use super::*;
+use std::cell::RefCell;
+
+thread_local! {
+    /// What this thread is reading, each for the one before.
+    static READING: RefCell<Vec<Part>> = const { RefCell::new(vec![]) };
+}
+/// A part of a declaration.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Above(TraitId, usize),
+    OfItem(ATyId),
+    Params(TraitId),
+}
+struct Entered;
+impl Drop for Entered {
+    fn drop(&mut self) {
+        READING.with(|all| all.borrow_mut().pop());
+    }
+}
+/// `None`: this thread is reading just that already.
+fn enter(part: Part) -> Option<Entered> {
+    READING.with(|all| {
+        let mut all = all.borrow_mut();
+        (!all.contains(&part)).then(|| {
+            all.push(part);
+            Entered
+        })
+    })
+}
+
+/// The tables of these answers.
+pub struct Heads {
+    generics: Found<Defaults, bi::Generics>,
+    generics_of_assocs: Table<Box<[bi::ConstParam]>>,
+    above: Table<Vec<ids::TraitId>>,
+    bounds_above: Found<(TraitId, usize), Vec<Term>>,
+    of_items: Table<Vec<Scheme>>,
+}
+impl Heads {
+    pub fn new() -> Self {
+        Heads {
+            generics: Found::new(),
+            generics_of_assocs: Table::new(),
+            above: Table::new(),
+            bounds_above: Found::new(),
+            of_items: Table::new(),
+        }
+    }
+}
+
+impl G {
+    /// The traits that stand directly above a trait, in the order of the text.
+    pub(super) fn traits_above(&self, tr: TraitId) -> &[ids::TraitId] {
+        let read = || read_or_fail(Reader::new(self).traits_above(tr));
+        self.answers().heads.above.get(tr.bits(), read)
+    }
+    /// What the bound says by which trait `n` of these stands above `tr`, and what is said there of its associated
+    /// types: goals for the parameters of `tr`.
+    fn bound_above(&self, tr: TraitId, n: usize) -> &[Term] {
+        self.answers().heads.bounds_above.get((tr, n), || {
+            let Some(_entered) = enter(Part::Above(tr, n)) else {
+                let x = &self.traits[tr];
+                CompileError::new(
+                    x.tok,
+                    format!("cycle detected when computing the super predicates of `{}`", self.name(x.name)),
+                )
+                .with_code(391)
+                .raise()
+            };
+            read_or_fail(Reader::new(self).bound_above(tr, n))
+        })
+    }
+    /// How to come from a trait to the one that has the associated type `name`: which of the traits above to take at
+    /// each step. The nearest one counts.
+    fn way_to_item(&self, of: TraitId, name: u32) -> Option<(Vec<usize>, ATyId)> {
+        let own = |tr: TraitId| {
+            let x = &self.traits[tr];
+            x.t0.run(x.nt).find(|it| self.atys[*it].name == name)
+        };
+        let (mut all, mut next) = (vec![(of, vec![])], 0);
+        while let Some((tr, way)) = all.get(next).cloned() {
+            next += 1;
+            if let Some(it) = own(tr) {
+                return Some((way, it));
+            }
+            for (n, above) in self.traits_above(tr).iter().enumerate() {
+                let above = TraitId::at(above.0);
+                if !all.iter().any(|(known, _)| *known == above) {
+                    all.push((above, [&way[..], &[n]].concat()))
+                }
+            }
+        }
+        None
+    }
+    pub(super) fn item_named(&self, of: ids::TraitId, name: Symbol) -> Option<(ids::AssocId, Term)> {
+        let mut tr = TraitId::at(of.0);
+        let (way, it) = self.way_to_item(tr, tokens::old(name)?)?;
+        let w = &self.answers().terms;
+        let mut goal = w.make(Kind::Trait(of), &Reader::own_args(self, self.trait_kinds(tr)));
+        let mut terms = Terms::new(w);
+        for n in way {
+            let above = self.bound_above(tr, n)[0];
+            let args = terms.children(goal).to_vec();
+            let inside = match terms.kind(above) {
+                Kind::ForAll(count) => terms.open(terms.inside_for(above), &vec![w.erased(); count as usize]),
+                _ => above,
+            };
+            goal = Asker::new(self, Rules::Old, Mode::Check).instantiate(Scheme { erased: inside, written: inside }, &args);
+            let Kind::Trait(id) = terms.kind(goal) else { return None };
+            tr = TraitId::at(id.0);
+        }
+        Some((ids::AssocId(it.bits()), goal))
+    }
+    pub(super) fn listed_generics(&self, of: Defaults) -> &bi::Generics {
+        self.answers().heads.generics.get(of, || {
+            let kinds: Box<[ParamKind]> = match of {
+                Defaults::Adt(a) => self.kinds_of_type(AdtId::at(a.0)),
+                Defaults::Trait(tr) => self.trait_kinds(TraitId::at(tr.0)).into(),
+                Defaults::Alias(a) => self.alias_kinds(AliasId::at(a.0)),
+            };
+            let consts = if kinds.contains(&ParamKind::Const) {
+                read_or_fail(Reader::new(self).consts_of(of)).into()
+            } else {
+                Box::default()
+            };
+            bi::Generics { kinds, outer: 0, unnamed: 0, consts }
+        })
+    }
+    fn alias_kinds(&self, a: AliasId) -> Box<[ParamKind]> {
+        let x = &self.aliases[a];
+        let lifetimes = self.lifes_of(x.lt).map(|_| ParamKind::Lifetime);
+        lifetimes
+            .chain(self.listed_params(false, &[x.gt]).iter().map(|param| param.1))
+            .collect()
+    }
+    pub(super) fn generics_of_item(&self, it: ATyId, outer: usize) -> bi::Generics {
+        let kinds: Box<[ParamKind]> = self.assoc_kinds(it).into();
+        let consts = if kinds.contains(&ParamKind::Const) {
+            let read = || read_or_fail(Reader::new(self).consts_of_item(it)).into();
+            self.answers().heads.generics_of_assocs.get(it.bits(), read).clone()
+        } else {
+            Box::default()
+        };
+        bi::Generics { kinds, outer, unnamed: 0, consts }
+    }
+    /// What the text of an associated type says of it.
+    pub(super) fn said_of_item(&self, it: ATyId) -> &[Scheme] {
+        let table = &self.answers().heads.of_items;
+        if let Some(row) = table.there(it.bits()) {
+            return row;
+        }
+        // Whoever asks within it gets nothing, and reads that bound when the others are known.
+        let Some(_entered) = enter(Part::OfItem(it)) else { return &[] };
+        let said = read_or_fail(Reader::new(self).bounds_of_item(it));
+        table.get(it.bits(), || said.into_iter().map(|goal| self.as_written(goal)).collect())
+    }
+    /// The bounds on the parameters of a trait, for what stands within it. Nothing while they are being read.
+    pub(super) fn bounds_around_items(&self, tr: TraitId, read: impl FnOnce() -> Result<Header, Unread>) -> Vec<Term> {
+        let Some(_entered) = enter(Part::Params(tr)) else { return vec![] };
+        read_or_fail(read()).clauses
+    }
+}

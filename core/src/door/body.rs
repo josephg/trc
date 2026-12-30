@@ -284,16 +284,8 @@ impl G {
         let row = Door::func(self, ids::FnId(f.bits()));
         let kinds = &row.generics.kinds;
         let term = |ty: Ty| self.numbered(self.term(ty), kinds);
-        let named = crate::fx::parameters(self, fun.module, [fun.igt, fun.gt], fun.of_trait().is_some());
-        let mut names = vec![];
-        for ((sym, of), n) in named.iter().zip(0..) {
-            let n = params::number_among(kinds, n);
-            let (space, is) = match of {
-                Some(_) => (Space::Values, BodyDef::ConstParam(n)),
-                None => (Space::Types, BodyDef::Param(n)),
-            };
-            names.push((space, tokens::name(*sym), is));
-        }
+        let lists = declared::Reader::new(self).params_in(fun.module, fun.of_trait(), [fun.igt, fun.gt]);
+        let mut names = declared::read_or_fail(lists).0;
         let made = self.made_body(f);
         for (name, is) in made.iter().flat_map(|made| &made.names) {
             let sym = self.syms.find(name).or_else(|| self.new_name(name)).expect("it is a name");
@@ -513,37 +505,6 @@ impl G {
         let root = self.crate_of(module);
         let of = self.crates.iter().position(|krate| krate.root == root);
         of.map_or(numbers::crate_number(false), numbers::other_crate)
-    }
-    fn make_default(&self, item: Defaults, param: u32) -> Option<Scheme> {
-        let (gt, module, me) = match item {
-            Defaults::Adt(a) => {
-                let x = &self.adts[AdtId::at(a.0)];
-                (x.gt, x.module, None)
-            }
-            Defaults::Trait(tr) => {
-                let x = &self.traits[TraitId::at(tr.0)];
-                (x.gt, x.module, Some(t::PARAM0))
-            }
-            Defaults::Alias(a) => {
-                let x = &self.aliases[AliasId::at(a.0)];
-                (x.gt, x.module, None)
-            }
-        };
-        if gt & !GC == 0 {
-            return None;
-        }
-        let first = me.is_some() as u32;
-        let first_token = gt & !GC;
-        // Behind the arguments of a bound the sign is one with their end: `T: From<u8>=Vec<u8>`.
-        let has_sign = |q| matches!(self.tok(q), t if t == k::EQ || t == k::GE || t == k::SHREQ);
-        let has = (first_token..self.skip_angles(first_token)).any(has_sign);
-        if !has {
-            return None;
-        }
-        let mut l: Vec<Ty> = (first..param).map(Ty::param).collect();
-        let n = l.len();
-        crate::fx::with_kept(self, false, |fx| fx.defaults(gt, module, me, &mut l));
-        l.get(n).map(|ty| same(self.term(*ty)))
     }
 }
 
@@ -902,7 +863,7 @@ impl Door for G {
     fn constant_term(&self, id: ids::ConstId) -> Option<Term> {
         let c = ConstId::at(id.0);
         let x = &self.consts[c];
-        if x.np != 0 || x.kind.is_static() || !x.ty.peek().is_prim() {
+        if x.np != 0 || x.kind.is_static() || !x.ty.peek().is_prim() || rows::puts_constant_off() {
             return None;
         }
         crate::ceval::need(self, c);
@@ -922,6 +883,9 @@ impl Door for G {
         text: &mut derust_body::token::Text,
         ty: Term,
     ) -> Result<Term, derust_body::problem::Missing> {
+        if rows::puts_constant_off() {
+            return Err(derust_body::problem::Missing::ConstantOfType);
+        }
         let ty = types::Types::new(self, &[]).of(ty, &mut |ty| ty);
         let ty = ty.map_err(|_| derust_body::problem::Missing::ConstantOfType)?;
         let scope = self.scope(from);
@@ -964,11 +928,6 @@ impl Door for G {
         impls.iter().find(|(token, _)| *token == at).map(|(_, is)| *is)
     }
     fn alias(&self, id: ids::AliasId) -> &bi::Alias {
-        let x = &self.aliases[AliasId::at(id.0)];
-        if x.state.peek() == AliasIs::Unread {
-            // A constant asks that is needed before the aliases are read, as the length of an array in a field.
-            crate::ceval::Evaluator::new(self).read_first(AliasId::at(id.0));
-        }
         self.answers().aliases.get(id.0, || {
             let (header, ty) = declared::read_or_fail(declared::Reader::new(self).of_alias(AliasId::at(id.0)));
             let consts =
@@ -976,6 +935,29 @@ impl Door for G {
             let generics = bi::Generics { kinds: header.kinds.into(), outer: 0, unnamed: 0, consts };
             bi::Alias { ty: self.as_written(ty), generics }
         })
+    }
+    fn generics_of(&self, of: Defaults) -> &bi::Generics {
+        self.listed_generics(of)
+    }
+    fn generics_of_assoc(&self, id: ids::AssocId, outer: usize) -> bi::Generics {
+        self.generics_of_item(ATyId::at(id.0), outer)
+    }
+    fn trait_with(&self, id: ids::AssocId) -> Option<ids::TraitId> {
+        self.atys[ATyId::at(id.0)].of.peek().as_trait().map(|tr| ids::TraitId(tr.bits()))
+    }
+    fn is_auto_trait(&self, id: ids::TraitId) -> bool {
+        self.traits[TraitId::at(id.0)].auto && !self.traits[TraitId::at(id.0)].is(La::FNPTR)
+    }
+    fn output_of_fn(&self) -> ids::AssocId {
+        ids::AssocId(OUTPUT.bits())
+    }
+    fn assoc_named(&self, of: ids::TraitId, name: Symbol) -> Option<(ids::AssocId, Term)> {
+        self.item_named(of, name)
+    }
+    fn said_of(&self, ty: Term, out: &mut Vec<Scheme>) {
+        if let Kind::Assoc(id) = self.answers().terms.kind(ty) {
+            out.extend(self.said_of_item(ATyId::at(id.0)))
+        }
     }
     fn inherent_impl(&self, id: ids::ImplId) -> &bi::Inherent {
         let t = self.answers();
@@ -1006,16 +988,11 @@ impl Door for G {
     }
     fn default_of(&self, item: Defaults, param: u32) -> Option<Scheme> {
         *self.answers().defaults.get((item, param), || {
-            let kinds = match item {
-                Defaults::Adt(a) => self.kinds_of_type(AdtId::at(a.0)),
-                Defaults::Trait(tr) => self.trait_kinds(TraitId::at(tr.0)).into(),
-                Defaults::Alias(a) => Door::alias(self, a).generics.kinds.clone(),
-            };
+            let kinds = &self.listed_generics(item).kinds;
             if kinds.get(param as usize) == Some(&ParamKind::Lifetime) {
                 return None;
             }
-            let default = self.make_default(item, params::number_in_rows(&kinds, param))?;
-            Some(same(self.numbered(default.erased, &kinds)))
+            declared::read_or_fail(declared::Reader::new(self).default_of(item, param)).map(|ty| self.as_written(ty))
         })
     }
     fn auto_trait_order(&self, id: ids::TraitId) -> u128 {

@@ -17,28 +17,6 @@ impl<'g> Fx<'g> {
         }
         true
     }
-    pub(super) fn skip_to(&mut self, t: u32) {
-        let (from, mut path) = (self.p, false);
-        loop {
-            if self.past_arguments(from) && t == k::EQ && self.at_eq() {
-                return;
-            }
-            let x = self.t();
-            if x == t {
-                return;
-            }
-            match x.kind() {
-                k::LP | k::LB | k::LC => {
-                    self.p += x.payload();
-                }
-                k::LT => path = true,
-                k::COMMA if path => {}
-                k::EOF | k::RC | k::SEMI | k::RP | k::RB | k::COMMA => self.no_pat(t, from),
-                _ => {}
-            }
-            self.p += 1;
-        }
-    }
     /// The pattern at `from` is not followed by `t`.
     #[cold]
     fn no_pat(&self, t: u32, from: u32) -> ! {

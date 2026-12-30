@@ -54,37 +54,4 @@ impl Fx<'_> {
         let args: Vec<Ty> = (0..np).map(Ty::param).collect();
         (c, self.intern_tuple(&args))
     }
-    /// Types are known now. Those outside of generic fns get their values, the others are kept for the instances.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn finish_consts(&mut self) {
-        let g = self.g;
-        for mut c in std::mem::take(&mut self.iconsts) {
-            let ty = self.norm(c.ty, true);
-            if ty.is_local() {
-                fail(c.tok, "type annotations needed");
-            }
-            std::mem::swap(&mut self.b, &mut c.body);
-            self.b.ltres = std::mem::take(&mut c.body.ltres);
-            self.p = c.tok;
-            self.settle_calls();
-            let k = &g.consts[c.c];
-            k.ty.set(ty);
-            if k.np != 0 {
-                self.b.settle(g);
-            }
-            c.body.ltres = std::mem::take(&mut self.b.ltres);
-            if k.np != 0 {
-                g.kbodies.row(c.c).set(self.b.keep(g));
-            }
-            std::mem::swap(&mut self.b, &mut c.body);
-            if k.np == 0 && !c.off {
-                c.body.ltres.clone_from(&self.b.ltres);
-                crate::ceval::settle_value(g, c.c, &mut c.body, c.cmut, self.opqs);
-            }
-            k.state.set(ValueIs::Known);
-            self.pool.push(c.body);
-        }
-        crate::ceval::later(g);
-    }
 }

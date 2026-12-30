@@ -2,16 +2,15 @@
 use crate::lex::Token;
 use crate::{
     attr,
-    fx::Fx,
     glob::{self, *},
     lex, mac,
 };
 
 /// Checks what the crate has to start with, and gives the fn that the program calls first, `G::start`, its signature.
 /// Is there a `main` in a program that has the real library, but not std, which would call it?
-pub fn check(g: &G, fx: &mut Fx, lib: bool) -> bool {
+pub fn check(g: &G, lib: bool) -> bool {
     if g.procmac.peek() {
-        macro_crate(g, fx);
+        macro_crate(g);
     }
     if g.procmac.peek() && !g.testing.peek() {
         start(g, None, true);
@@ -132,7 +131,7 @@ fn tests(g: &G) {
 
 /// What a crate of macros may have in it, and the signatures of its macros.
 #[cold]
-fn macro_crate(g: &G, fx: &mut Fx) {
+fn macro_crate(g: &G) {
     use lex::{k, kw, s};
     let is_pub = |p: u32| g.tok(p) == kw(s::PUB) && g.tok(p + 1).kind() != k::LP;
     let macs = g.mac_fns();
@@ -188,7 +187,7 @@ fn macro_crate(g: &G, fx: &mut Fx) {
         // Its own parameters may stand for a `TokenStream`.
         let l = g.list(mf.params);
         let fits = l.iter().chain([&mf.ret]).all(|t| {
-            let t = fx.nz(*t);
+            let t = g.settled(*t);
             t == ts || matches!(g.itself(t), Some(Tk::Param(..)))
         });
         if mf.unsaf || mf.cabi || mf.asyn || l.len() != 1 + (m.kind == 2) as usize || !fits {

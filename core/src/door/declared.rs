@@ -4,7 +4,7 @@
 use super::*;
 use crate::lex::{kw, Token as _};
 use derust_body::index::Tape;
-use derust_body::problem::Problem;
+use derust_body::problem::{Missing, Problem};
 use derust_body::ty_parse::{listed_params, Around, Declarations, Demands, TyParser};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -13,11 +13,14 @@ use std::fmt::Write;
 pub type Unread = (Problem, u32);
 
 /// What an item says of its parameters.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Header {
     pub kinds: Vec<ParamKind>,
     /// Bounds as they are written, each a goal for these parameters.
     pub clauses: Vec<Term>,
+    /// See `Demands`.
+    pub relaxed: Vec<Term>,
+    pub implied: Vec<Term>,
     names: Vec<(Space, Symbol, BodyDef)>,
     /// In an impl of a trait: that trait for its type.
     pub of: Option<(ids::TraitId, Term)>,
@@ -28,6 +31,32 @@ pub struct Signature {
     pub header: Header,
     /// A pointer to it. It binds the lifetimes that each call chooses anew.
     pub pointer: Term,
+    /// Of an `async fn` the type in its text, which its future gives.
+    pub gives: Option<Term>,
+    /// What is said of the opaque types in the result.
+    pub of_opaques: Demands,
+    pub has_self: bool,
+    /// How many of its parameters are `impl Trait`.
+    pub unnamed: u32,
+}
+/// What a trait says of one of its associated types, or an impl.
+pub struct OfItem {
+    pub header: Header,
+    /// Its own `where`, and the bounds on its parameters.
+    pub needs: Vec<Term>,
+    /// What is said of it behind the `:`.
+    pub bounds: Vec<Term>,
+    pub relaxed: bool,
+    /// Behind the `=`.
+    pub value: Option<Term>,
+}
+
+impl Header {
+    fn add(&mut self, Demands { clauses, relaxed, implied }: Demands) {
+        self.clauses.extend(clauses);
+        self.relaxed.extend(relaxed);
+        self.implied.extend(implied);
+    }
 }
 
 /// Reads one declaration after the other.
@@ -87,13 +116,22 @@ impl<'g> Reader<'g> {
     fn add_demands(&mut self, header: &mut Header, scope: bi::ScopeId, list: u32, where_: u32) -> Result<(), Unread> {
         let place = |at: u32| (at != 0).then(|| self.reader.place_of(at));
         let (list, where_) = (place(list), place(where_));
-        let Demands { clauses, .. } = self.read((header, scope), 0, |p| p.demands(None, list, where_))?;
-        header.clauses.extend(clauses);
+        let demands = self.read((header, scope), 0, |p| p.demands(None, list, where_))?;
+        header.add(demands);
         Ok(())
     }
 
-    /// A trait for its own parameters.
-    pub fn of_trait(&mut self, tr: TraitId) -> Result<Header, Unread> {
+    /// The parameters of an item with these kinds, as arguments.
+    pub(super) fn own_args(g: &G, kinds: &[ParamKind]) -> Vec<Term> {
+        let w = &g.answers().terms;
+        let own = |(n, kind): (u32, &ParamKind)| match kind {
+            ParamKind::Lifetime => w.make(Kind::Named(n), &[]),
+            _ => w.make(Kind::Param(n), &[]),
+        };
+        (0..).zip(kinds).map(own).collect()
+    }
+    /// A trait for its own parameters, without its bounds.
+    fn head_of_trait(&mut self, tr: TraitId) -> Result<Header, Unread> {
         let g = self.g;
         let x = &g.traits[tr];
         let mut header = Header { kinds: vec![ParamKind::Type], ..Header::default() };
@@ -103,26 +141,236 @@ impl<'g> Reader<'g> {
             let params = listed_params(self.reader.tape(), 0).0;
             self.add_params(&mut header, &params, &[]);
         }
-        let w = &g.answers().terms;
-        let own: Vec<Term> = (0..)
-            .zip(&header.kinds)
-            .map(|(n, kind)| match kind {
-                ParamKind::Lifetime => w.make(Kind::Named(n), &[]),
-                _ => w.make(Kind::Param(n), &[]),
-            })
-            .collect();
+        let own = Self::own_args(g, &header.kinds);
         header.me = Some(own[0]);
-        header.of = Some((ids::TraitId(tr.bits()), w.make(Kind::Trait(ids::TraitId(tr.bits())), &own)));
-        let scope = self.scope(&header, x.module, vec![]);
-        let first = if list == 0 { x.tok } else { list };
-        self.begin(x.module, first..g.end_of_header(x.tok))?;
-        let place = |at: u32| (at != 0).then(|| self.reader.place_of(at));
-        let supers = (matches!(g.tok(x.tok).kind(), k::COLON | k::EQ)).then(|| self.reader.place_of(x.tok) + 1);
-        let (list, where_) = (place(list), place(g.where_of_header(x.tok)));
-        let supers = supers.map(|at| (own[0], at));
-        let Demands { clauses, .. } = self.read((&header, scope), 0, |p| p.demands(supers, list, where_))?;
-        header.clauses.extend(clauses);
+        let of = ids::TraitId(tr.bits());
+        header.of = Some((of, g.answers().terms.make(Kind::Trait(of), &own)));
         Ok(header)
+    }
+    /// Takes the text of a trait's header: where the bounds behind its `:` begin, its list and its `where`.
+    fn begin_trait(&mut self, tr: TraitId) -> Result<[Option<usize>; 3], Unread> {
+        let g = self.g;
+        let x = &g.traits[tr];
+        let list = (x.gt | x.lt) & !GC;
+        self.begin(x.module, if list == 0 { x.tok } else { list }..g.end_of_trait_header(x))?;
+        let place = |at: u32| (at != 0).then(|| self.reader.place_of(at));
+        let has_supers = matches!(g.tok(x.tok).kind(), k::COLON | k::EQ);
+        let supers = has_supers.then(|| self.reader.place_of(x.tok) + 1);
+        let where_ = if x.is_alias() { g.where_behind_eq(x.tok) } else { g.where_of_header(x.tok) };
+        Ok([supers, place(list), place(where_)])
+    }
+    /// A trait for its own parameters.
+    pub fn of_trait(&mut self, tr: TraitId) -> Result<Header, Unread> {
+        let mut header = self.head_of_trait(tr)?;
+        let scope = self.scope(&header, self.g.traits[tr].module, vec![]);
+        let [supers, list, where_] = self.begin_trait(tr)?;
+        let supers = supers.map(|at| (header.me.expect("a trait has one"), at));
+        let demands = self.read((&header, scope), 0, |p| p.demands(supers, list, where_))?;
+        header.add(demands);
+        Ok(header)
+    }
+    /// See `G::traits_above`.
+    pub(super) fn traits_above(&mut self, tr: TraitId) -> Result<Vec<ids::TraitId>, Unread> {
+        let header = self.head_of_trait(tr)?;
+        let scope = self.scope(&header, self.g.traits[tr].module, vec![]);
+        let [supers, _, where_] = self.begin_trait(tr)?;
+        let me = header.me.expect("a trait has one");
+        self.read((&header, scope), 0, |p| p.traits_above(me, supers, where_))
+    }
+    /// See `G::bound_above`.
+    pub(super) fn bound_above(&mut self, tr: TraitId, n: usize) -> Result<Vec<Term>, Unread> {
+        let mut header = self.head_of_trait(tr)?;
+        let g = self.g;
+        header.clauses = g.bounds_around_items(tr, || Reader::new(g).params_of_trait(tr));
+        let scope = self.scope(&header, g.traits[tr].module, vec![]);
+        let [supers, _, where_] = self.begin_trait(tr)?;
+        let me = header.me.expect("a trait has one");
+        self.read((&header, scope), 0, |p| p.bound_above(me, supers, where_, n))
+    }
+    /// A trait with the bounds on its parameters that can be told without those on `Self`.
+    fn params_of_trait(&mut self, tr: TraitId) -> Result<Header, Unread> {
+        let mut header = self.head_of_trait(tr)?;
+        let scope = self.scope(&header, self.g.traits[tr].module, vec![]);
+        let [_, list, where_] = self.begin_trait(tr)?;
+        header.clauses = self.read((&header, scope), 0, |p| p.demands_so_far(list, where_))?;
+        Ok(header)
+    }
+    /// The types of the constants among the parameters of an item.
+    pub(super) fn consts_of(&mut self, of: Defaults) -> Result<Vec<bi::ConstParam>, Unread> {
+        let g = self.g;
+        let (module, list, header) = match of {
+            Defaults::Trait(tr) => {
+                let tr = TraitId::at(tr.0);
+                (g.traits[tr].module, g.traits[tr].gt, self.head_of_trait(tr)?)
+            }
+            Defaults::Adt(a) => {
+                let x = &g.adts[AdtId::at(a.0)];
+                (x.module, x.gt, Header::default())
+            }
+            Defaults::Alias(a) => {
+                let x = &g.aliases[AliasId::at(a.0)];
+                (x.module, x.gt, Header::default())
+            }
+        };
+        let is_named = !header.kinds.is_empty();
+        let list = list & !GC;
+        self.consts_in(header, module, list, is_named)
+    }
+    /// `is_named`: the names in the list are in the header already.
+    fn consts_in(
+        &mut self,
+        mut header: Header,
+        module: ModId,
+        list: u32,
+        is_named: bool,
+    ) -> Result<Vec<bi::ConstParam>, Unread> {
+        self.begin(module, list..self.g.skip_angles(list))?;
+        if !is_named {
+            let params = listed_params(self.reader.tape(), 0).0;
+            self.add_params(&mut header, &params, &[]);
+        }
+        let scope = self.scope(&header, module, vec![]);
+        self.read((&header, scope), 0, |p| p.const_types(0))
+    }
+    /// The parameters of an item in these lists, first that of its impl. `of_trait`: it is in that trait. With the
+    /// names, and the types of the constants.
+    pub fn params_in(
+        &mut self,
+        module: ModId,
+        of_trait: Option<TraitId>,
+        lists: [u32; 2],
+    ) -> Result<(Vec<(Space, Symbol, BodyDef)>, bi::Generics), Unread> {
+        let mut header = match of_trait {
+            Some(tr) => self.head_of_trait(tr)?,
+            None => Header::default(),
+        };
+        let mut consts = vec![];
+        if let Some(tr) = of_trait.filter(|tr| self.g.traits[*tr].gt & GC != 0) {
+            consts = self.consts_of(Defaults::Trait(ids::TraitId(tr.bits())))?;
+        }
+        let first = usize::from(of_trait.is_some());
+        for list in lists[first..].iter().filter(|list| **list & !GC != 0) {
+            // Of a list with lifetimes only the types count, see `G::generics_at`.
+            self.begin(module, *list & !GC..self.g.skip_angles(*list & !GC))?;
+            let mut params = listed_params(self.reader.tape(), 0).0;
+            params.retain(|param| param.0 != ParamKind::Lifetime);
+            self.add_params(&mut header, &params, &[]);
+            if params.iter().any(|param| param.0 == ParamKind::Const) {
+                let scope = self.scope(&header, module, vec![]);
+                consts.extend(self.read((&header, scope), 0, |p| p.const_types(0))?)
+            }
+        }
+        let generics = bi::Generics { kinds: header.kinds.into(), outer: 0, unnamed: 0, consts: consts.into() };
+        header.names.retain(|name| name.0 != Space::Lifetimes);
+        Ok((header.names, generics))
+    }
+    /// The same for today's readers of constants: the name of each, what stands for it, and the type of a constant.
+    pub fn rows_of_params(
+        &mut self,
+        module: ModId,
+        of_trait: Option<TraitId>,
+        lists: [u32; 2],
+    ) -> Result<Vec<(u32, Ty, Option<Ty>)>, Unread> {
+        let (names, generics) = self.params_in(module, of_trait, lists)?;
+        let mut types = types::Types::new(self.g, &generics.kinds);
+        let mut all = vec![];
+        for (_, name, is) in names {
+            let (n, of) = match is {
+                BodyDef::Param(n) => (n, None),
+                BodyDef::ConstParam(n) => (n, generics.const_type(n as usize)),
+                _ => continue,
+            };
+            let of = of.map(|of| types.of(of, &mut |ty| ty)).transpose();
+            let of = of.map_err(|_| (Missing::ConstantOfType.into(), lists[1]))?;
+            let name = tokens::old(name).expect("it stands in the text");
+            all.push((name, Ty::param(params::number_in_rows(&generics.kinds, n)), of));
+        }
+        Ok(all)
+    }
+    /// The parameters of a trait and those of an associated type in it.
+    fn head_of_item(&mut self, it: ATyId) -> Result<(Header, ModId, u32), Unread> {
+        let g = self.g;
+        let tr = g.trait_of(it);
+        let mut header = self.head_of_trait(tr)?;
+        let module = g.traits[tr].module;
+        let list = match g.atys[it].gt & !GC {
+            0 => g.own_life_list(it),
+            list => list,
+        };
+        if list != 0 {
+            self.begin(module, list..g.skip_angles(list))?;
+            let params = listed_params(self.reader.tape(), 0).0;
+            self.add_params(&mut header, &params, &[]);
+        }
+        Ok((header, module, list))
+    }
+    pub(super) fn consts_of_item(&mut self, it: ATyId) -> Result<Vec<bi::ConstParam>, Unread> {
+        let (header, module, list) = self.head_of_item(it)?;
+        let mut consts = vec![];
+        let tr = self.g.trait_of(it);
+        if self.g.traits[tr].gt & GC != 0 {
+            consts = self.consts_of(Defaults::Trait(ids::TraitId(tr.bits())))?;
+        }
+        if self.g.atys[it].gt & GC != 0 {
+            consts.extend(self.consts_in(header, module, list, true)?)
+        }
+        Ok(consts)
+    }
+    /// What the text of an associated type says of it, behind its `:`.
+    pub(super) fn bounds_of_item(&mut self, it: ATyId) -> Result<Vec<Term>, Unread> {
+        let g = self.g;
+        let at = g.atys[it].tok;
+        // One that stands for `impl Trait` in the result of a fn has no name to ask by.
+        if g.atys[it].name == s::IMPL || at == 0 || g.tok(at) != k::COLON {
+            return Ok(vec![]);
+        }
+        let (mut header, module, _) = self.head_of_item(it)?;
+        let tr = g.trait_of(it);
+        header.clauses = g.bounds_around_items(tr, || Reader::new(g).params_of_trait(tr));
+        let me = self.item_itself(it, &header);
+        let scope = self.scope(&header, module, vec![]);
+        self.begin(module, at..g.end_of_header(at))?;
+        let demands = self.read((&header, scope), 0, |p| p.demands(Some((me, 1)), None, None))?;
+        Ok(demands.clauses)
+    }
+    fn item_itself(&self, it: ATyId, header: &Header) -> Term {
+        let own = Self::own_args(self.g, &header.kinds);
+        self.g.answers().terms.make(Kind::Assoc(ids::AssocId(it.bits())), &own)
+    }
+    /// What parameter `param` of an item is if it is left out.
+    pub(super) fn default_of(&mut self, of: Defaults, param: u32) -> Result<Option<Term>, Unread> {
+        let g = self.g;
+        let (module, list, me) = match of {
+            Defaults::Adt(a) => (g.adts[AdtId::at(a.0)].module, g.adts[AdtId::at(a.0)].gt, None),
+            Defaults::Trait(tr) => {
+                let tr = TraitId::at(tr.0);
+                (g.traits[tr].module, g.traits[tr].gt, Some(tr))
+            }
+            Defaults::Alias(a) => (g.aliases[AliasId::at(a.0)].module, g.aliases[AliasId::at(a.0)].gt, None),
+        };
+        let list = list & !GC;
+        if list == 0 {
+            return Ok(None);
+        }
+        let mut header = me.map(|tr| self.head_of_trait(tr)).transpose()?.unwrap_or_default();
+        self.begin(module, list..g.skip_angles(list))?;
+        if me.is_none() {
+            let params = listed_params(self.reader.tape(), 0).0;
+            self.add_params(&mut header, &params, &[]);
+        }
+        let is_it = |name: &&(Space, Symbol, BodyDef)| match name.2 {
+            BodyDef::Param(n) | BodyDef::ConstParam(n) => n == param,
+            _ => false,
+        };
+        let Some((_, name, is)) = header.names.iter().find(is_it).copied() else {
+            return Ok(None);
+        };
+        let of_const = match is {
+            BodyDef::ConstParam(_) => g.listed_generics(of).const_type(param as usize),
+            _ => None,
+        };
+        let scope = self.scope(&header, module, vec![]);
+        self.read((&header, scope), 0, |p| p.default_in(0, name, of_const))
     }
     /// An impl: its parameters, what it is for, and what it demands.
     pub fn of_impl(&mut self, im: &Impl) -> Result<Header, Unread> {
@@ -260,13 +508,8 @@ impl<'g> Reader<'g> {
     fn of_fn_with(&mut self, f: FnId, around: &Header, early: &[Symbol]) -> Result<(Signature, Vec<Symbol>), Unread> {
         let g = self.g;
         let fun = &g.fns[f];
-        let mut header = Header {
-            kinds: around.kinds.clone(),
-            clauses: around.clauses.clone(),
-            names: around.names.clone(),
-            of: around.of,
-            me: around.me,
-        };
+        let mut header = around.clone();
+        (header.relaxed, header.implied) = (vec![], vec![]);
         let list = g.own_list_of_fn(fun);
         let end = if fun.body() != 0 {
             fun.body()
@@ -309,8 +552,22 @@ impl<'g> Reader<'g> {
             .filter(|(_, kind)| **kind != ParamKind::Lifetime)
             .map(|(n, _)| w.make(Kind::Param(n), &[]))
             .collect();
-        for it in std::iter::successors(fun.opaques.get(), |it| g.atys[*it].before()) {
-            impls.push((g.atys[it].tok, w.make(Kind::Opaque(ids::OpaqueId(it.bits())), &own)));
+        let has_self = {
+            let mut toks = self.reader.tape().toks[params_at + 1..params_end].iter();
+            let kinds = toks.by_ref().map(|tok| tok.kind);
+            use derust_body::token::Kind as T;
+            let mut kinds = kinds.skip_while(|kind| matches!(kind, T::And | T::Lifetime | T::Mut));
+            kinds.next() == Some(T::SelfValue) && kinds.next() != Some(T::PathSep)
+        };
+        let unnamed = impls.len() as u32;
+        let mut future = None;
+        // One of a trait's fn stands for what an impl says, also if there is a body.
+        for it in std::iter::successors(fun.opaques.get(), |it| g.atys[*it].before()).filter(|_| fun.of_trait().is_none()) {
+            let is = w.make(Kind::Opaque(ids::OpaqueId(it.bits())), &own);
+            impls.push((g.atys[it].tok, is));
+            if g.atys[it].tok == fun.sig {
+                future = Some(is)
+            }
         }
         if let Some(tr) = fun.of_trait() {
             // In a trait it is an associated type without a name, for the trait and the types of the fn.
@@ -323,7 +580,11 @@ impl<'g> Reader<'g> {
             };
             let own: Vec<Term> = (0..).zip(&header.kinds).filter_map(own).collect();
             for it in x.t0.run(x.nt).filter(|it| g.atys[*it].name == s::IMPL) {
-                impls.push((g.atys[it].tok, w.make(Kind::Assoc(ids::AssocId(it.bits())), &own)));
+                let is = w.make(Kind::Assoc(ids::AssocId(it.bits())), &own);
+                impls.push((g.atys[it].tok, is));
+                if g.atys[it].tok == fun.sig {
+                    future = Some(is)
+                }
             }
         }
         let scope = self.scope(&header, fun.module, impls);
@@ -333,20 +594,124 @@ impl<'g> Reader<'g> {
         let abi = if g.rust_call(fun) { w.text("rust-call") } else { how.abi };
         let how = FnHeader { safe: !fun.unsaf, abi, ..how };
         let me = header.me;
-        let (pointer, more) = self.read((&header, scope), params_at, |p| {
-            Ok((p.signature(how, late.clone(), me)?, p.demands_of_unnamed()?))
+        let (pointer, more, of_opaques) = self.read((&header, scope), params_at, |p| {
+            Ok((p.signature(how, late.clone(), me)?, p.demands_of_unnamed(true)?, p.demands_of_unnamed(false)?))
         })?;
-        header.clauses.extend(more.clauses);
+        header.add(more);
+        let mut signature = Signature { header, pointer, gives: None, of_opaques, has_self, unnamed };
         // The value of a call of an `async fn` is a type without a name; what stands in the text is what that gives.
-        let pointer = if fun.asyn {
+        if let Some(future) = future.filter(|_| fun.asyn) {
             let mut parts = w.children(pointer).to_vec();
-            let result = self.g.numbered(self.g.term(fun.ret), &header.kinds);
-            *parts.last_mut().expect("the result comes last") = result;
-            w.make(w.kind(pointer), &parts)
-        } else {
-            pointer
+            signature.gives = Some(std::mem::replace(parts.last_mut().expect("the result comes last"), future));
+            signature.pointer = w.make(w.kind(pointer), &parts);
+        }
+        Ok((signature, late))
+    }
+    /// The places of all `impl` in the result of a fn, each of which is an opaque type.
+    pub fn impls_in_result(&mut self, f: FnId) -> Result<Vec<u32>, Unread> {
+        let g = self.g;
+        let fun = &g.fns[f];
+        let first = fun.sig + g.tok(fun.sig).payload() + 1;
+        let end = g.where_or_end_of_header(first);
+        if first == end {
+            return Ok(vec![]);
+        }
+        let tape = self.begin(fun.module, first..end)?;
+        Ok(tape.toks.iter().filter(|tok| tok.kind == derust_body::token::Kind::Impl).map(|tok| tok.at).collect())
+    }
+    /// An associated type of a trait, whose header is `around`.
+    pub fn of_item(&mut self, it: ATyId, around: &Header) -> Result<OfItem, Unread> {
+        let g = self.g;
+        let x = &g.atys[it];
+        let list = match x.gt & !GC {
+            0 => g.own_life_list(it),
+            list => list,
         };
-        Ok((Signature { header, pointer }, late))
+        let module = g.traits[g.trait_of(it)].module;
+        self.item_at(module, list, x.tok, around, Some(it))
+    }
+    /// The same of an impl whose header is `around`; its text goes on behind the name at `at`.
+    pub fn of_value(&mut self, im: &Impl, at: u32, around: &Header) -> Result<OfItem, Unread> {
+        let has_list = matches!(self.g.tok(at), k::LT);
+        let behind = if has_list { self.g.skip_angles(at) } else { at };
+        self.item_at(im.module, if has_list { at } else { 0 }, behind, around, None)
+    }
+    fn item_at(
+        &mut self,
+        module: ModId,
+        list: u32,
+        at: u32,
+        around: &Header,
+        it: Option<ATyId>,
+    ) -> Result<OfItem, Unread> {
+        let g = self.g;
+        let mut header = around.clone();
+        (header.relaxed, header.implied) = (vec![], vec![]);
+        let first = if list == 0 { at } else { list };
+        let sign = g.end_of_header(at);
+        // `type A<T>= u8`: one token for the reader of this text, two for that of types.
+        let ends_list = |q: u32| list != 0 && matches!(g.tok(q), k::GE | k::SHREQ);
+        let sign = if ends_list(at) { at } else if list != 0 && ends_list(at - 1) { at - 1 } else { sign };
+        let is_given = g.tok(sign) == k::EQ || ends_list(sign);
+        let end = if is_given { g.end_of_header(sign + 1) } else { sign };
+        self.begin(module, first..end)?;
+        if list != 0 {
+            let params = listed_params(self.reader.tape(), 0).0;
+            self.add_params(&mut header, &params, &[]);
+        }
+        let place = |at: u32| (at != 0).then(|| self.reader.place_of(at));
+        let supers = (g.tok(at) == k::COLON).then(|| self.reader.place_of(at) + 1);
+        let before = place(if is_given && sign < at { 0 } else { g.where_of_header(at) });
+        let behind = place(if is_given { g.where_of_header(sign + 1) } else { 0 });
+        let is_sign = |tok: &Tok| tok.at == sign && tok.kind == derust_body::token::Kind::Eq;
+        let value_at = is_given.then(|| self.reader.tape().toks.iter().position(is_sign)).flatten();
+        let list = place(list);
+        let me = it.map(|it| self.item_itself(it, &header));
+        let scope = self.scope(&header, module, vec![]);
+        let mut needs = self.read((&header, scope), 0, |p| p.demands(None, list, before))?;
+        if behind.is_some() {
+            needs.clauses.extend(self.read((&header, scope), 0, |p| p.demands(None, None, behind))?.clauses);
+        }
+        header.clauses.extend(&needs.clauses);
+        header.relaxed = needs.relaxed;
+        let mut said = Demands::default();
+        if let (Some(me), Some(at)) = (me, supers) {
+            said = self.read((&header, scope), 0, |p| p.demands(Some((me, at)), None, None))?;
+        }
+        let value = value_at.map(|at| self.read((&header, scope), at + 1, |p| p.ty())).transpose()?;
+        let relaxed = !said.relaxed.is_empty();
+        Ok(OfItem { header, needs: needs.clauses, bounds: said.clauses, relaxed, value })
+    }
+    /// The type that begins at `at`, in an item with this header.
+    pub fn type_at(&mut self, header: &Header, module: ModId, at: u32) -> Result<Term, Unread> {
+        let scope = self.scope(header, module, vec![]);
+        self.begin(module, at..self.g.end_of_type(at))?;
+        self.read((header, scope), 0, |p| p.ty())
+    }
+    /// What a constant or static sees of the item around it.
+    pub fn around_const(&mut self, c: ConstId) -> Result<Header, Unread> {
+        let g = self.g;
+        let x = &g.consts[c];
+        if let Some(tr) = x.home.as_trait() {
+            return self.of_trait(tr);
+        }
+        let mut header = Header::default();
+        if x.igt & !GC != 0 {
+            let (names, generics) = self.params_in(x.module, None, [x.igt, 0])?;
+            (header.names, header.kinds) = (names, generics.kinds.into());
+        }
+        if x.self_ty != Ty::NONE {
+            header.me = Some(g.term(x.self_ty));
+        }
+        if let Some(im) = x.home.as_impl() {
+            let im = &g.timpls[im];
+            let of = ids::TraitId(im.tr.bits());
+            header.of = Some((of, g.answers().terms.make(Kind::Trait(of), &g.trait_args(im.tr, &im.args))));
+        }
+        let mut clauses = vec![];
+        g.clauses(g.bounds.slice(x.b0, x.nb as usize), &header.kinds, &mut clauses);
+        header.clauses = clauses.into_iter().map(|clause| clause.written).collect();
+        Ok(header)
     }
     /// What an alias stands for, for its own parameters.
     pub fn of_alias(&mut self, a: AliasId) -> Result<(Header, Term), Unread> {
@@ -387,8 +752,8 @@ impl<'g> Reader<'g> {
         let ty = self.read((&header, scope), at, |p| p.ty())?;
         Ok((header, ty))
     }
-    /// A struct, enum or union, and the types of its fields in their order.
-    pub fn of_type(&mut self, a: AdtId) -> Result<(Header, Vec<Term>), Unread> {
+    /// A struct, enum or union without its fields.
+    pub fn head_of_type(&mut self, a: AdtId) -> Result<Header, Unread> {
         let g = self.g;
         let x = &g.adts[a];
         let list = (x.gt | x.lt) & !GC;
@@ -416,6 +781,14 @@ impl<'g> Reader<'g> {
         if list != 0 {
             self.add_demands(&mut header, scope, list, x.wh)?;
         }
+        Ok(header)
+    }
+    /// The same with the types of its fields in their order.
+    pub fn of_type(&mut self, a: AdtId) -> Result<(Header, Vec<Term>), Unread> {
+        let g = self.g;
+        let x = &g.adts[a];
+        let header = self.head_of_type(a)?;
+        let scope = self.scope(&header, x.module, vec![]);
         let mut fields = vec![];
         for field in g.fields.slice(x.f0, x.nf as usize) {
             self.begin(x.module, field.tok..g.end_of_type(field.tok))?;
@@ -505,15 +878,11 @@ impl G {
             let at = self.traits[tr].tok;
             let own = (self.tok(at) == k::COLON).then(|| only(at)).flatten();
             let above = || {
-                let x = self.trait_ready(tr);
-                let supers = self.bounds.slice(x.b0, x.ns as usize);
-                let is_static = |b: &Bound| {
-                    b.tr.is_trait()
-                        && b.tr != tr
-                        && Door::object_lifetime(self, Defaults::Trait(ids::TraitId(b.tr.expect_trait().bits())), 0)
-                            == Some(ObjectLifetime::Static)
+                let is_static = |above: &ids::TraitId| {
+                    above.0 != tr.bits()
+                        && Door::object_lifetime(self, Defaults::Trait(*above), 0) == Some(ObjectLifetime::Static)
                 };
-                supers.iter().any(is_static).then_some(ObjectLifetime::Static)
+                self.traits_above(tr).iter().any(is_static).then_some(ObjectLifetime::Static)
             };
             return own.or_else(above);
         }
@@ -528,6 +897,13 @@ impl G {
                 || token == kw(s::FOR)
         })
     }
+    /// The same for a trait, also one that is an alias: `trait A = B where ..;`
+    fn end_of_trait_header(&self, x: &Trait) -> u32 {
+        self.end_of_header(x.tok + x.is_alias() as u32)
+    }
+    fn where_behind_eq(&self, at: u32) -> u32 {
+        self.where_of_header(at + 1)
+    }
     /// Where the `where` of an item is whose header goes on at `q`, or 0.
     fn where_of_header(&self, q: u32) -> u32 {
         let at = self.behind_types(q, &|token| {
@@ -539,8 +915,15 @@ impl G {
             0
         }
     }
+    /// Where the `where` is, or the end of a header without one.
+    fn where_or_end_of_header(&self, q: u32) -> u32 {
+        match self.where_of_header(q) {
+            0 => self.end_of_header(q),
+            at => at,
+        }
+    }
     /// Behind the type of a field at `q`.
-    fn end_of_type(&self, q: u32) -> u32 {
+    pub fn end_of_type(&self, q: u32) -> u32 {
         self.behind_types(q, &|token| token.kind() == k::PLUS || token == kw(s::FOR))
     }
     /// From `q` to the first token outside of all brackets that belongs to no type, but for those that may be `within`.

@@ -1,6 +1,10 @@
 //! The fields of structs, enums and unions. They are read when somebody first asks for them, as the length of an array
 //! in one may need another.
-use crate::{ceval::Evaluator, glob::*, lex::*};
+use crate::{
+    door::{declared::Header, rows::Rows},
+    glob::*,
+    lex::*,
+};
 
 /// Reads the fields of `adt`, unless that is done. Serial until all are read.
 #[inline]
@@ -34,7 +38,8 @@ fn each_list(g: &G, a: &Adt, mut list: impl FnMut(Option<VariantId>, u32, Form))
 /// Reads the fields of one struct, enum or union.
 struct Reader<'g> {
     g: &'g G,
-    fx: Evaluator<'g>,
+    rows: Rows<'g>,
+    header: Header,
     adt: AdtId,
     a: Adt,
     /// Those of all variants so far, which are to lie side by side in `G::fields`. Others may be read in between.
@@ -49,11 +54,9 @@ fn read(g: &G, adt: AdtId) {
         cyclic(g, &a);
     }
     x.state = FieldsAre::Reading;
-    let mut reader = Reader { g, fx: Evaluator::new(g), adt, a, found: vec![] };
-    if a.gt != 0 {
-        reader.fx.enter_adt(&a);
-    }
-    reader.fx.lf = 0;
+    let mut rows = Rows::new(g);
+    let header = rows.header_of_type(adt);
+    let mut reader = Reader { g, rows, header, adt, a, found: vec![] };
     each_list(g, &a, |variant, p, kind| {
         let first = reader.found.len();
         if kind != Form::Unit {
@@ -69,10 +72,9 @@ fn read(g: &G, adt: AdtId) {
             }
         }
     });
-    let Reader { fx, found, .. } = reader;
-    if fx.lf != 0 || a.lt != 0 {
-        g.note_life(LifeIn::Adt, adt.row());
-    }
+    let found = reader.found;
+    // Its lifetimes are looked at once more, by its text.
+    g.note_life(LifeIn::Adt, adt.row());
     let f0 = g.fields.extend(&found);
     (x.f0, x.nf) = (f0, found.len() as u32);
     x.fields = f0.nth(x.fields.bits());
@@ -82,7 +84,7 @@ fn read(g: &G, adt: AdtId) {
             v.fields = f0.nth(v.fields.bits());
         }
     } else if let Some(last) = found.last() {
-        x.tail = tail(g, &a, adt, last.ty, &fx);
+        x.tail = tail(g, &a, adt, last.ty);
     }
     x.state = FieldsAre::Read;
 }
@@ -132,15 +134,8 @@ impl Reader<'_> {
         } else {
             (self.found.len() - first) as u32
         };
-        let fx = &mut self.fx;
-        if a.gt == 0 {
-            fx.reset_sig();
-            fx.wh = a.wh;
-            fx.self_ty = a.ty;
-        }
-        (fx.p, fx.module) = (p, a.module);
-        let ty = fx.ty_unsized();
-        let behind = fx.p;
+        let ty = self.rows.type_at(&self.header, a.module, p);
+        let behind = g.end_of_type(p);
         let is_last = !a.is_enum() && a.repr & crate::attr::UNION == 0 && behind + 1 >= end;
         self.sized(ty, p, is_last);
         if kind == Form::Named && self.found[first..].iter().any(|f| f.name == name) {
@@ -165,8 +160,8 @@ impl Reader<'_> {
         if is_last {
             return;
         }
-        if self.fx.lacking(ty) {
-            self.fx.no_size(ty, p);
+        if g.lacking(ty) {
+            lacks_size(g, ty, p);
         }
         let end = if is_plain && g.tail(ty) == OPEN_TAIL {
             g.tail_type(ty)
@@ -174,14 +169,18 @@ impl Reader<'_> {
             ty
         };
         let bounds = g.bounds.slice(self.a.b0, self.a.nb as usize);
-        if end.is_param() && self.fx.relaxed(self.adt, end.param_number()) && !g.asks_size(end, bounds) {
-            self.fx.no_size(ty, p);
+        if end.is_param() && crate::fx::relaxed(g, self.adt, end.param_number()) && !g.asks_size(end, bounds) {
+            lacks_size(g, ty, p);
         }
     }
 }
 
+#[cold]
+fn lacks_size(g: &G, ty: Ty, at: u32) -> ! {
+    fail(at, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty)))
+}
 /// What a struct ends in whose last field has type `t`: see `Adt::tail`.
-fn tail(g: &G, a: &Adt, adt: AdtId, mut t: Ty, fx: &crate::fx::Fx) -> Ty {
+fn tail(g: &G, a: &Adt, adt: AdtId, mut t: Ty) -> Ty {
     let bounds = g.bounds.slice(a.b0, a.nb as usize);
     loop {
         if mods(t) != 0 || t < t::STR || t.is_local() {
@@ -191,7 +190,7 @@ fn tail(g: &G, a: &Adt, adt: AdtId, mut t: Ty, fx: &crate::fx::Fx) -> Ty {
             _ if t == t::STR => true,
             Tk::Slice(_) | Tk::Dyn(..) => true,
             Tk::Struct(d) if g.adts[d].repr & crate::attr::FOREIGN != 0 => true,
-            Tk::Param(i) => fx.relaxed(adt, i) && !g.asks_size(t, bounds),
+            Tk::Param(i) => crate::fx::relaxed(g, adt, i) && !g.asks_size(t, bounds),
             Tk::Proj(..) => g.open_proj(t) && !g.asks_size(t, bounds),
             _ => {
                 t = g.tail_type(t);

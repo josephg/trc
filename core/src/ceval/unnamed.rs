@@ -63,18 +63,15 @@ impl Unnamed<'_> {
     /// What it takes to run it, the value if that is known already, and the position after it.
     fn read<'g>(&self, g: &'g G) -> (Evaluator<'g>, Option<i64>, u32) {
         let mut fx = Evaluator::new(g);
-        let mut behind = self.p;
-        let v = twice(&mut fx, |fx| {
-            fx.reset();
-            if self.module < g.root.peek() {
-                fx.drops_on();
-            }
-            (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (self.p, self.module, true, true, true);
-            fx.enter_around(&self.around);
-            let v = fx.const_init(self.ty, self.is_operand);
-            behind = fx.p;
-            v
-        });
+        let behind;
+        fx.reset();
+        if self.module < g.root.peek() {
+            fx.drops_on();
+        }
+        (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (self.p, self.module, true, true, true);
+        fx.enter_around(&self.around);
+        let v = fx.const_init(self.ty, self.is_operand);
+        behind = fx.p;
         fx.finish();
         (fx, v, behind)
     }

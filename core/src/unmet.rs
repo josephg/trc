@@ -140,9 +140,7 @@ impl G {
             .collect();
         let of = format!("{}{}", self.name(of.name), crate::wording::listed(&given));
         let text = format!("required for `{}` to implement `{of}`", self.tyname(args[0]));
-        let asker =
-            crate::fx::with_kept(self, false, |fx| fx.unless_wrong(|fx| fx.place_of_need(goal.tr, args[0], &of)));
-        Remark { level: "note", text, ..asker.flatten().unwrap_or_default() }
+        Remark { level: "note", text, ..Default::default() }
     }
     /// Is it another type, and no number, that lacks what `all` would need for trait `tr`?
     #[cold]

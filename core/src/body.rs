@@ -2,6 +2,31 @@
 use super::*;
 
 impl<'g> Fx<'g> {
+    /// Enters the scope of a const, with the cursor after its name.
+    pub fn enter_const(&mut self, c: &Konst) {
+        self.reset();
+        self.inbody = true;
+        // As for fns of an image: the same code whatever the program has.
+        if crate::pre::Reading::of().is_some() {
+            self.drops_on();
+        }
+        (self.p, self.module, self.self_ty, self.inner) = (c.tok, c.module, c.self_ty, true);
+        if c.np == 0 && c.home.is_own() {
+            return;
+        }
+        let of_trait = c.home.as_trait();
+        self.gener = true;
+        if c.np != 0 {
+            self.enter_params(c.module, of_trait, [c.igt, 0]);
+        }
+        self.scope_item(c.home);
+        if let Some(tr) = of_trait {
+            let args = self.g.on_self(t::PARAM0, &params(self.g.traits[tr].np)[1..]);
+            self.env.push(Bound { tr: tr.into(), args });
+        }
+        let g = self.g;
+        self.env.extend(g.bounds.slice(c.b0, c.nb as usize));
+    }
     /// What item belongs to: `Func::home`.
     pub(super) fn scope_item(&mut self, of: HomeBits) {
         self.used = true;
@@ -14,30 +39,10 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    pub fn enter_trait(&mut self, id: TraitId, t: &Trait) {
-        self.reset();
-        (self.module, self.self_ty) = (t.module, Ty::NONE);
-        self.used = true;
-        self.generics(t.gt, 0, true);
-        (self.trown, self.pl, self.wh, self.supq) =
-            (Some(id), t.gt, self.g.find_where(t.tok), if self.g.tok(t.tok) == k::COLON { t.tok + 1 } else { 0 });
-    }
     /// The bounds in an impl's header, and its trait if known.
     pub fn enter_impl(&mut self, im: &Impl, tr: Option<TraitId>, args: Ty) {
         self.used = true;
         (self.own, self.owna, self.pl, self.wh) = (tr, args, im.gt, self.g.find_where(im.for_tok.max(im.ty_tok)));
-    }
-    pub fn enter_adt(&mut self, a: &Adt) {
-        self.reset();
-        self.used = true;
-        let me = if a.np == 0 {
-            a.ty
-        } else {
-            self.g
-                .intern_app(self.adt_of(a.ty).unwrap(), &(0..a.np).map(|i| Ty::param(i)).collect::<Vec<Ty>>())
-        };
-        (self.module, self.self_ty, self.pl, self.wh) = (a.module, me, a.gt, a.wh);
-        self.generics(a.gt, 0, false);
     }
     /// Enters the scope of a const, with the cursor after its name.
     /// Forgets the code that blocks in a constant's type left: local 0 is to be its value.
@@ -49,108 +54,6 @@ impl<'g> Fx<'g> {
                 self.reset_drops();
             }
         }
-    }
-    pub fn enter_const(&mut self, c: &Konst) {
-        self.reset();
-        self.inbody = true;
-        // As for fns of an image: the same code whatever the program has.
-        if crate::pre::Reading::of().is_some() {
-            self.drops_on();
-        }
-        (self.p, self.module, self.self_ty, self.inner) = (c.tok, c.module, c.self_ty, true);
-        if c.np == 0 && c.home.is_own() {
-            return;
-        }
-        let tr = c.home.as_trait();
-        self.gener = true;
-        if c.np != 0 {
-            self.generics(c.igt, 0, tr.is_some());
-        }
-        self.scope_item(c.home);
-        if let Some(tr) = tr {
-            let args = self.identity(tr);
-            self.assume(Bound { tr: tr.into(), args });
-        }
-        self.assume_all(self.g.bounds.slice(c.b0, c.nb as usize));
-    }
-    /// Checks the type of a const of a trait impl.
-    pub fn check_const(&mut self, c: ConstId) {
-        let g = self.g;
-        let k = g.consts[c].clone();
-        if !k.home.is_impl() {
-            return;
-        }
-        let im = g.timpls[k.home.expect_impl()];
-        self.enter_const(&k);
-        let tk = &g.consts[ConstId::of(g.names.get(Owner::of_trait(im.tr), k.name).val)];
-        let want = self.nz(g.subst(tk.ty.peek(), g.trargs(im.tr, &im.args)));
-        if want != k.ty.peek() && !g.but_marks(want, k.ty.peek()) {
-            CompileError::new(
-                k.tok,
-                format!("implemented const `{}` has an incompatible type for trait", g.name(k.name)),
-            )
-            .label(g.mismatch_label(want, k.ty.peek()))
-            .raise();
-        }
-    }
-    /// Compiles a body to IR in `self.b`.
-    pub fn func(&mut self, f: FnId) {
-        self.read_body(f);
-        if self.g.fns[f].np != 0 {
-            crate::glob::GENERIC.set(false);
-        }
-    }
-    /// The same, but what is read next still counts as in a generic body, if this was one.
-    pub fn read_body(&mut self, f: FnId) {
-        let _reading = if f < self.g.base.fns {
-            Some(crate::pre::Reading::body(
-                f.bits(),
-                if self.thunk {
-                    4
-                } else {
-                    self.made_for.is_some() as u32 | (self.cread as u32) << 1
-                },
-            ))
-        } else {
-            None
-        };
-        crate::glob::GENERIC.set(self.g.fns[f].np != 0);
-        let _asked = opaque::Asked::none();
-        let noted = crate::lint::OfBody::begin();
-        self.retry(|s| {
-            if s.g.fns[f].opaques.is_none() {
-                s.func_(f.into());
-                s.asked_in_vain(f.into());
-            } else {
-                s.uncover(f);
-                while s.asked_in_vain(f.into()) {
-                    s.fresh_start();
-                    s.uncover(f);
-                }
-            }
-        });
-        noted.keep(self.g);
-    }
-    pub(crate) fn func_(&mut self, f: FnId) {
-        self.strict = false;
-        self.safe = false;
-        self.unfat();
-        self.func1(f);
-        if self.guess {
-            let safe = self.need_safe;
-            self.strict = true;
-            self.func1(f);
-            self.strict = false;
-            if !safe {
-                self.func1(f);
-            }
-            self.need_safe |= safe;
-        }
-        if self.need_safe {
-            self.safe = true;
-            self.func1(f);
-        }
-        self.safe = false;
     }
     /// The library is made without checks for overflow, as that which comes with rustc, whatever the program is made
     /// with. Those of its fns and closures that have `#[rustc_inherit_overflow_checks]`, such as `pow` and `+` as a
@@ -168,195 +71,6 @@ impl<'g> Fx<'g> {
                 k::IDENT if self.g.tok(q).payload() == n => return false,
                 _ => {}
             }
-        }
-    }
-    fn func1(&mut self, f: FnId) {
-        self.reset();
-        crate::lint::OfBody::again();
-        if self.g.lines {
-            self.first_line(f);
-        }
-        self.fast = crate::load::X0;
-        let g = self.g;
-        if g.lint.on || self.watching || g.fns[f].unsaf && g.lint.wants(crate::lint::l::unsafe_op_in_unsafe_fn) {
-            self.begin_facts(f.into());
-        }
-        let fun = &g.fns[f];
-        let (mut fret, mut me) = (fun.ret, fun.self_ty);
-        (self.inbody, self.holes, self.uns) = (true, true, fun.unsaf && !fun.feat);
-        if let Some(l) = &mut self.room.lnt {
-            l.open = self.room.uns && self.g.lint.wants(crate::lint::l::unsafe_op_in_unsafe_fn);
-            self.uns &= !l.open;
-        }
-        (self.gener, self.ghost) = (fun.np != 0, false);
-        self.cur = Some(f);
-        if f < g.base.fns || fun.konst && fun.np != 0 {
-            self.drops_on();
-        }
-        self.unsz = self.has_feat(Feature::UnsizedFnParams) && !fun.asyn;
-        if fun.np != 0 && !fun.derived() {
-            self.module = fun.module;
-            self.generics(fun.igt, fun.gt, fun.of_trait().is_some());
-            if fun.anon {
-                for i in self.psc.len() as u32..fun.np as u32 {
-                    self.psc.push((opaque::NONAME, Ty::param(i), cgen::NO_CONST));
-                }
-            }
-        }
-        if !fun.home.is_own() || fun.nb != 0 {
-            if fun.home.is_impl() {
-                self.check_impl_fn(fun);
-            }
-            self.assume_fn(fun);
-        }
-        let mut ptys = g.list(fun.params);
-        let nptys: Vec<Ty>;
-        if fun.np != 0 {
-            fret = self.nz(fret);
-            if ptys.iter().any(|t| g.hasj(*t)) {
-                nptys = ptys.iter().map(|t| self.nz(*t)).collect();
-                ptys = &nptys;
-            }
-            if fun.self_ty != Ty::NONE && (!self.defs.is_empty() || g.hasj(fun.self_ty)) {
-                me = self.nz(fun.self_ty);
-                self.self_ty = me;
-            }
-        } else if fun.opaques.is_some() {
-            fret = self.nz(fret);
-        }
-        (self.inner, self.kctx) = (
-            fun.inner,
-            fun.konst
-                && !(self.g.feat(Feature::RustcAttrs)
-                    && crate::collect::fn_attr(self.g, f, "rustc_do_not_const_check").is_some()),
-        );
-        (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, me, fret);
-        self.b.ret = fret;
-        (self.b.cabi, self.b.win) = (fun.cabi, fun.win);
-        self.b.track = fun.track;
-        let core = g.in_lib(fun.module);
-        self.ub = g.ub && !core;
-        if core {
-            use crate::pre::*;
-            self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS };
-        } else if fun.module < g.root.peek() {
-            self.b.lib = self.checks(fun);
-        } else if g.only_lib && crate::project::mixed_checks() {
-            self.b.lib = self.checks_for_others(fun);
-        }
-        if fun.track && self.g.loud && !self.g.rt {
-            self.b.def = self.g.srcpos(self.g.fn_start(fun));
-        }
-        self.unw = self.bdr && (g.unwind || g.unwinds && g.in_lib(fun.module));
-        if g.unwinds && fun.cabi && !fun.derived() {
-            self.b.stop = if f.bits() == g.lang[La::UNWDROP as usize].peek() {
-                crate::unwind::kind::DROP
-            } else if !g.lets_out(fun)
-                && (!g.in_core(fun.module) || fun.module == g.fns[FnId::at(g.lang[La::UNWPERS as usize].peek())].module)
-            {
-                crate::unwind::kind::ABORT
-            } else {
-                0
-            };
-        }
-        // It is read if it says what an opaque type is.
-        if fun.nb != 0 && fun.opaques.is_none() && !fun.derived() && !self.trial && self.vain(fun) {
-            if g.own(fun.sig) {
-                self.misfit(f);
-            }
-            self.b.ret = t::UNIT;
-            self.p = fun.body();
-            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
-            self.dead = true;
-            return self.finish();
-        }
-        if fun.cabi && !fun.win && !fun.derived() {
-            self.c_vectors(ptys, fret, fun.sig - 1, false);
-        }
-        if self.thunk {
-            let ptys: Vec<Ty> = ptys.iter().map(|ty| self.nz(self.as_made_for(*ty))).collect();
-            let ret = self.nz(self.as_made_for(fret));
-            return self.thunk(f, &ptys, ret);
-        }
-        self.text_of_body(f);
-        self.finish()
-    }
-    /// Has `t` nothing to drop but what is bounded by `Destruct`? Whether that is `[const]` is not looked at.
-    pub(super) fn const_drop(&self, t: Ty) -> bool {
-        if !self.nd(t) {
-            return true;
-        }
-        let d = self.g.lang[La::DESTRUCT as usize].peek();
-        if self.is_param(t) {
-            return d != 0 && self.env.iter().any(|b| b.tr == TraitId::at(d) && self.sh(b.args) == t);
-        }
-        if let (0, false, Tk::Array(of, _)) = (mods(t), t.is_local(), self.g.kind(t)) {
-            return self.const_drop(of);
-        }
-        mods(t) == 0
-            && !t.is_local()
-            && !matches!(self.g.itself(t), Some(Tk::Proj(..) | Tk::Dyn(..) | Tk::Tuple(..)))
-            && self.adt_of(t).is_none_or(|a| {
-                let a = &self.g.adts[a];
-                a.drop.get().is_none_or(|im| {
-                    self.g.timpls[im].konst && (!self.g.in_lib(a.module) || self.g.writes("const_destruct"))
-                })
-            })
-            && self.g.drop_fields(t).iter().all(|x| self.const_drop(x.2))
-    }
-    /// Has every value of type `t` something to drop that is no `const`? One of an enum may have none.
-    #[cold]
-    pub(super) fn sure_drop(&self, t: Ty) -> bool {
-        if mods(t) != 0 || t.is_local() || self.const_drop(t) {
-            return false;
-        }
-        if self.is_param(t) {
-            return true;
-        }
-        let g = self.g;
-        if let Some(Tk::Array(of, n)) = g.itself(t) {
-            return !n.is_zero() && self.sure_drop(of);
-        }
-        if let Some(a) = self.adt_of(t) {
-            let a = &g.adts[a];
-            if a.drop
-                .get()
-                .is_some_and(|im| !g.timpls[im].konst || g.in_lib(a.module) && !g.writes("const_destruct"))
-            {
-                return true;
-            }
-            if a.is_enum() {
-                return false;
-            }
-        }
-        matches!(g.itself(t), Some(Tk::App(..) | Tk::Struct(_) | Tk::Tuple(..) | Tk::Closure(..)))
-            && g.drop_fields(t).iter().any(|x| self.sure_drop(x.2))
-    }
-    /// The same for the type `t` of a value.
-    pub(super) fn check_value(&mut self, t: Ty, tk: u32) {
-        let e = self.open_end(t);
-        let i = e.param_number();
-        if (i < 64 && self.relaxed_of(self.cur.unwrap().into()) >> i & 1 != 0 || mods(e) == 0 && self.g.open_proj(e))
-            && !self.env_asks_size(e)
-        {
-            self.no_size(t, tk);
-        }
-    }
-    /// The parameter or associated type that `t` ends in, if it depends on that whether it has a size; else some other
-    /// type. An impl may say what the associated type is: `<Owned<N> as Storage>::Buffer`.
-    pub(super) fn open_end(&mut self, mut t: Ty) -> Ty {
-        loop {
-            while mods(t) == 0 && !t.is_local() && !t.is_prim() && self.g.tail(t) == OPEN_TAIL {
-                t = self.g.tail_type(t);
-            }
-            if !self.g.open_proj(t) {
-                return t;
-            }
-            let told = self.nz(t);
-            if told == t {
-                return t;
-            }
-            t = told;
         }
     }
     /// Behind a literal, with its sign, or a path.

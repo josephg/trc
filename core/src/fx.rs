@@ -13,18 +13,15 @@ use crate::{
 };
 #[path = "asmx.rs"]
 mod asmx;
+pub use asmx::Entries;
 #[path = "block.rs"]
 mod block;
 #[path = "body.rs"]
 mod body;
-#[path = "bounds.rs"]
-mod bounds;
 #[path = "branch.rs"]
 mod branch;
 #[path = "call.rs"]
 mod call;
-#[path = "convert.rs"]
-mod convert;
 #[path = "emit.rs"]
 mod emit;
 #[path = "lowering.rs"]
@@ -32,27 +29,12 @@ pub mod lowering;
 #[path = "reading.rs"]
 mod reading;
 pub use reading::BodyForm;
-#[path = "implcheck.rs"]
-mod implcheck;
-#[path = "infer.rs"]
-mod infer;
-#[path = "literals.rs"]
-mod literals;
 #[path = "methods.rs"]
 mod methods;
-#[path = "operate.rs"]
-mod operate;
 #[path = "paths.rs"]
 mod paths;
-#[path = "postfix.rs"]
-mod postfix;
-#[path = "prove.rs"]
-mod prove;
 #[path = "scope.rs"]
 mod scope;
-#[path = "written.rs"]
-mod written;
-pub use asmx::Entries;
 #[path = "alike.rs"]
 pub mod alike;
 #[path = "annotations.rs"]
@@ -67,8 +49,6 @@ pub mod drops;
 pub mod fmtc;
 #[path = "fxmac.rs"]
 mod fxmac;
-#[path = "missing.rs"]
-pub mod missing;
 #[path = "names.rs"]
 mod names;
 #[path = "object.rs"]
@@ -78,24 +58,18 @@ pub mod operands;
 #[path = "question_mark.rs"]
 pub mod question_mark;
 use operands::{ASSIGNS, SIGNS};
-#[path = "lay.rs"]
-mod lay;
-#[path = "nomethod.rs"]
-mod nomethod;
 #[path = "resting.rs"]
 mod resting;
-#[path = "said.rs"]
-pub mod said;
 #[path = "say.rs"]
 pub mod say;
+#[path = "settled.rs"]
+mod settled;
 #[path = "shapes.rs"]
 mod shapes;
 #[path = "sizes.rs"]
 pub mod sizes;
 #[path = "soft.rs"]
 pub mod soft;
-#[path = "unsatisfied.rs"]
-mod unsatisfied;
 #[path = "wide.rs"]
 pub mod wide;
 use wide::{is_odd, is_wide};
@@ -127,8 +101,6 @@ pub mod lifetimes;
 mod nearby;
 #[path = "opaque.rs"]
 pub mod opaque;
-#[path = "ops.rs"]
-mod ops;
 #[path = "pat.rs"]
 mod pat;
 #[path = "promotable.rs"]
@@ -431,14 +403,9 @@ pub struct Room {
     marking: bool,
     nominal_ty: bool,
     exact: bool,
-    slo: Box<slots::Slots>,
-    /// What the types that are read say of lifetimes.
-    pub trees: said::Writer,
     moving: Vec<(Ty, Ty, Ty)>, // see `marks_later`: the type, then the mark and the content of what it was made of
     /// The fn that is called, if it has bounds, and where its types are: for the argument that is read next.
     callee: Option<(FnId, u32)>,
-    /// What has been laid out so far, see lay.rs.
-    known_lives: Box<lifetimes::Known>,
     /// Where the variable stands that is bound next.
     pub bound_at: u32,
     scope: Scope,          // symbol -> var index + 1
@@ -827,8 +794,6 @@ pub struct Room {
     base_of: (u32, E),
     /// This body is read again because of an error in it, see recover.rs.
     pub telling: bool,
-    /// While `telling`: what each method was called on, by the token of its name.
-    calls_told: Vec<nomethod::Called>,
     /// Then: by the token that ends a call or a `S { .. }`, the type that it has whatever is wrong in it.
     pub results: Vec<(u32, Ty)>,
     /// And the types of what is left out, by the token that stands there.
@@ -948,18 +913,6 @@ pub fn with_kept<'g, R>(g: &'g G, body: bool, f: impl FnOnce(&mut Fx<'g>) -> R) 
     put(what, fx);
     r
 }
-/// The parameters of an item of `module`, by the lists at these `<`; `lists` as `Fx::generics` has them. Of each the
-/// name and, if it is a constant, its type.
-pub fn parameters(g: &G, module: ModId, lists: [u32; 2], of_trait: bool) -> Vec<(u32, Option<Ty>)> {
-    with_kept(g, false, |fx| {
-        fx.module = module;
-        fx.generics(lists[0], lists[1], of_trait);
-        fx.psc
-            .drain(..)
-            .map(|(name, _, of)| (name, (of != cgen::NO_CONST).then_some(of)))
-            .collect()
-    })
-}
 /// How many there were: `SUBT=1` shows it, for tests/threads.py.
 pub static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// A number for each symbol, with room for more. Memory of the system is 0 already, and only the pages with names that
@@ -1047,11 +1000,8 @@ impl<'g> Fx<'g> {
                 marking: false,
                 nominal_ty: false,
                 exact: false,
-                slo: Default::default(),
-                trees: Default::default(),
                 moving: vec![],
                 callee: None,
-                known_lives: Default::default(),
                 bound_at: 0,
                 lents: vec![],
                 named: vec![],
@@ -1200,7 +1150,6 @@ impl<'g> Fx<'g> {
                 behind: 0,
                 base_of: (0, E::new(Ty::NONE, Unit)),
                 telling: false,
-                calls_told: vec![],
                 results: vec![],
                 given_types: vec![],
                 let_types: vec![],
@@ -1453,7 +1402,6 @@ impl<'g> Fx<'g> {
         self.lents.clear();
         self.named.clear();
         self.temps.clear();
-        self.calls_told.clear();
         self.named_values.clear();
         self.sures.clear();
         self.by_ref = false;
@@ -1486,7 +1434,6 @@ impl<'g> Fx<'g> {
         }
         self.b.clear();
         self.jl.truncate(1);
-        self.cut_lt(0);
         self.kept.clear();
         self.cut = (0, NOREF);
         self.ltl.clear();
@@ -1507,9 +1454,7 @@ impl<'g> Fx<'g> {
         self.uns = false;
         self.pop_scope(0);
         self.forget_places();
-        if self.macs {
-            self.reset_mac();
-        }
+        self.x.reset();
         self.psc.clear();
         self.half = false;
         self.ltat = 0;
@@ -1632,43 +1577,11 @@ impl<'g> Fx<'g> {
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
         self.b.ltres.clear();
-        for i in 0..self.lt.len() {
-            let ty = self.norm(Ty::local(i as u32), true);
-            self.b.ltres.push(ty);
-            if !ty.is_local() {
-                self.lt.set(i, Lt::Link(ty));
-            }
-        }
-        if !self.b.gcalls.is_empty() {
-            self.settle_calls();
-        }
-        if !self.pclos.is_empty() {
-            self.finish_closures();
-        }
-        if !self.iconsts.is_empty() {
-            self.finish_consts();
-        }
-        if self.hides {
-            self.settled_hid();
-        }
         self.b.late = self.opqs;
         if !self.b.arrs.is_empty() {
             crate::arrays::arrays(self.g, &mut self.b);
         }
         self.verify(Step::Finished);
-    }
-    #[inline(always)]
-    fn settle_calls(&mut self) {
-        for i in 0..self.b.gargs.len() {
-            self.b.gargs[i] = self.norm(self.b.gargs[i], true);
-        }
-        for c in &self.b.gcalls {
-            for t in &self.b.gargs[c.1 as usize..(c.1 + c.2) as usize] {
-                if self.made_for.is_none() && self.g.nature(t.base()).has_any(Nature::HIDDEN) {
-                    self.see_arg(*t, c);
-                }
-            }
-        }
     }
 }
 /// Does the definition of type `a` say `?Sized` of its parameter `i`?

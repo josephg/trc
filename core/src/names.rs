@@ -219,16 +219,12 @@ impl G {
         if l.is_empty() || !(x.gt & !GC..self.skip_angles(x.gt & !GC)).any(|q| self.tok(q) == k::EQ) {
             return 0;
         }
-        crate::fx::with_kept(self, false, |fx| {
-            (0..l.len())
-                .take_while(|n| {
-                    let k = l.len() - 1 - n;
-                    let mut v = l[..k].to_vec();
-                    fx.defaults(x.gt, x.module, None, &mut v);
-                    v.get(k) == Some(&l[k])
-                })
-                .count()
-        })
+        let item = derust_body::door::Defaults::Adt(derust_traits::ids::AdtId(a.bits()));
+        let is_default = |n: &usize| {
+            let k = l.len() - 1 - n;
+            self.default_in_rows(item, k as u32, &l[..k]) == Some(l[k])
+        };
+        (0..l.len()).take_while(is_default).count()
     }
     /// Path of an item of module `m` with a token at `tok`.
     pub fn item_path(&self, m: ModId, tok: u32, name: u32) -> String {

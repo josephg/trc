@@ -86,25 +86,9 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
     }
     match all.len() {
         0 => None,
-        1 => Some(with_requirements(g, unmet, of_one(g, unmet.tr, &all[0]))),
+        1 => Some(of_one(g, unmet.tr, &all[0])),
         _ => Some(of_several(g, unmet.tr, &all)),
     }
-}
-
-/// `remark` tells of the only impl for a type like that: if it asks for something that the type lacks, that is shown.
-fn with_requirements(g: &G, unmet: &Unmet, mut remark: Remark) -> Remark {
-    let Some(me) = unmet.me.filter(|me| !me.is_local()) else {
-        return remark;
-    };
-    let ask = || crate::fx::with_kept(g, false, |fx| fx.requirements(unmet.tr, me));
-    let lacking = unless_wrong(ask).unwrap_or_default();
-    if !lacking.is_empty() {
-        remark.text = remark
-            .text
-            .replacen("` is implemented for ", "` is conditionally implemented for ", 1);
-        remark.places.extend(lacking);
-    }
-    remark
 }
 
 /// Where an impl that a macro of the library makes is written.

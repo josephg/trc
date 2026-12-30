@@ -126,13 +126,9 @@ impl si::Items for G {
             let (bounds, inner_bounds) = (facts(bounds), facts(inner_bounds));
             let mut clauses = vec![];
             self.clauses(self.bounds.slice(x.w0, x.nw as usize), &kinds, &mut clauses);
-            if kinds.contains(&ParamKind::Const) {
-                let all = crate::fx::parameters(self, self.traits[of].module, [self.traits[of].gt, x.gt], true);
-                let of_constant = |(n, param): (usize, &(u32, Option<Ty>))| {
-                    let n = w.make(Kind::Param(params::number_among(&kinds, n as u32)), &[]);
-                    Some(same(w.make(Kind::ConstHasType, &[n, self.term(param.1?)])))
-                };
-                clauses.extend(all.iter().enumerate().filter_map(of_constant));
+            for param in &self.generics_of_item(it, 0).consts {
+                let n = w.make(Kind::Param(param.number), &[]);
+                clauses.push(same(w.make(Kind::ConstHasType, &[n, param.ty])));
             }
             let lang = if it == OUTPUT {
                 Some(LangAssoc::FnOnceOutput)
@@ -254,7 +250,8 @@ impl si::Items for G {
                     let mark = if fun.asyn {
                         t::UNMARKED
                     } else {
-                        crate::fx::with_kept(self, false, |fx| fx.sig_mark(f))
+                        // Which lifetimes each call chooses comes with rows that are read from the text.
+                        t::UNMARKED
                     };
                     if mark != t::UNMARKED {
                         let mut signature = self.list(fun.params).to_vec();

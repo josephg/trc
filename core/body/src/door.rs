@@ -7,7 +7,7 @@ use crate::types::{AssocId, ClosureItem, Ty};
 use derust_traits::env::{Env, Envs};
 use derust_traits::ids::{CoroutineId, Crates, Item};
 use derust_traits::items::{Coroutine, FnItem, Items, Scheme};
-use derust_traits::term::Global;
+use derust_traits::term::{Global, Kind as TermKind};
 use rustc_hash::FxHashSet;
 
 /// See `Door::object_lifetime`.
@@ -78,6 +78,61 @@ pub trait Door: Items {
         None
     }
     fn alias(&self, id: AliasId) -> &Alias;
+
+    // What the reader of types asks. Declarations are read by it as well, so an answer must hang on no other
+    // declaration than it has to: a row of the item may need the very one that is being read.
+
+    /// The parameters of a type, a trait or an alias.
+    fn generics_of(&self, of: Defaults) -> &Generics {
+        match of {
+            Defaults::Adt(id) => &Door::adt(self, id).generics,
+            Defaults::Trait(id) => &Door::trait_(self, id).generics,
+            Defaults::Alias(id) => &self.alias(id).generics,
+        }
+    }
+    /// The parameters of an associated type: those of its trait, of which there are `outer`, then its own.
+    fn generics_of_assoc(&self, id: AssocId, outer: usize) -> Generics {
+        let Some(assoc) = self.assoc(id) else {
+            return Generics::default();
+        };
+        let consts = const_params(self.terms(), &assoc.clauses);
+        Generics { kinds: assoc.params.clone(), outer, unnamed: 0, consts }
+    }
+    /// The trait that declares it.
+    fn trait_with(&self, id: AssocId) -> Option<TraitId> {
+        self.assoc(id).map(|assoc| assoc.of)
+    }
+    fn is_auto_trait(&self, id: TraitId) -> bool {
+        Items::trait_(self, id).is_some_and(|its_trait| its_trait.is_auto)
+    }
+    /// `FnOnce::Output`
+    fn output_of_fn(&self) -> AssocId {
+        Door::trait_(self, Door::lang(self).fn_once).assocs[0].1
+    }
+    /// The associated type `name` of a trait or of one above it: with the goal of the trait that has it, for the
+    /// parameters of `of`.
+    fn assoc_named(&self, of: TraitId, name: Symbol) -> Option<(AssocId, Ty)> {
+        Door::trait_(self, of).supers.iter().find_map(|(sup, goal)| {
+            let assocs = &Door::trait_(self, *sup).assocs;
+            assocs.iter().find(|a| a.0 == name).map(|a| (a.1, *goal))
+        })
+    }
+    /// Appends what the declaration of an associated or opaque type says, of itself and of types within it.
+    fn said_of(&self, ty: Ty, out: &mut Vec<Scheme>) {
+        let (bounds, inner) = match self.terms().kind(ty) {
+            TermKind::Assoc(id) => match self.assoc(id) {
+                Some(assoc) => (&assoc.bounds[..], &assoc.inner_bounds[..]),
+                None => return,
+            },
+            TermKind::Opaque(id) => match self.opaque(id) {
+                Some(opaque) => (&opaque.bounds[..], &opaque.inner_bounds[..]),
+                None => return,
+            },
+            _ => return,
+        };
+        out.extend(bounds.iter().chain(inner))
+    }
+
     fn inherent_impl(&self, id: ImplId) -> &Inherent;
     /// What parameter `param` is if it is left out.
     fn default_of(&self, item: Defaults, param: u32) -> Option<Scheme>;
@@ -443,24 +498,32 @@ impl<'w, W: Door> Noted<'w, W> {
 
     pub fn is_auto(&mut self, id: TraitId) -> bool {
         self.note(Question::Trait(id));
-        Items::trait_(self.door, id).is_some_and(|t| t.is_auto)
+        self.door.is_auto_trait(id)
     }
     /// The parameters of an associated type: those of its trait, then its own.
     pub fn assoc_generics(&mut self, id: AssocId, outer: usize) -> Generics {
-        let Some(assoc) = self.door.assoc(id) else {
-            return Generics::default();
-        };
-        self.note(Question::Trait(assoc.of));
-        Generics {
-            kinds: assoc.params.clone(),
-            outer,
-            unnamed: 0,
-            consts: const_params(self.door.terms(), &assoc.clauses),
+        if let Some(of) = self.door.trait_with(id) {
+            self.note(Question::Trait(of))
         }
+        self.door.generics_of_assoc(id, outer)
+    }
+    pub fn generics_of(&mut self, of: Defaults) -> &'w Generics {
+        match of {
+            Defaults::Adt(id) => self.note(Question::Adt(id)),
+            Defaults::Trait(id) => self.note(Question::Trait(id)),
+            Defaults::Alias(id) => self.note(Question::Alias(id)),
+        }
+        self.door.generics_of(of)
+    }
+    pub fn output_of_fn(&self) -> AssocId {
+        self.door.output_of_fn()
+    }
+    pub fn said_of(&self, ty: Ty, out: &mut Vec<Scheme>) {
+        self.door.said_of(ty, out)
     }
     /// The trait that declares it, which never changes.
     pub fn trait_of(&self, id: AssocId) -> Option<TraitId> {
-        self.door.assoc(id).map(|assoc| assoc.of)
+        self.door.trait_with(id)
     }
     pub fn signature(&mut self, id: FnId) -> Option<&'w FnItem> {
         self.note(Question::Fn(id));
@@ -534,10 +597,7 @@ impl<'w, W: Door> Noted<'w, W> {
     /// The associated type `name` of a trait or of one above it: with the goal of the trait that has it, for the
     /// parameters of `of`.
     pub fn assoc_named(&mut self, of: TraitId, name: Symbol) -> Option<(AssocId, Ty)> {
-        let supers = &self.trait_(of).supers;
-        supers.iter().find_map(|(sup, goal)| {
-            let assocs = &self.trait_(*sup).assocs;
-            assocs.iter().find(|a| a.0 == name).map(|a| (a.1, *goal))
-        })
+        self.note(Question::Trait(of));
+        self.door.assoc_named(of, name)
     }
 }

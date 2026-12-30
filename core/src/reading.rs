@@ -41,4 +41,76 @@ impl Fx<'_> {
         let g = self.g;
         self.b.keep(g)
     }
+    /// Compiles a body to IR in `self.b`.
+    fn func(&mut self, f: FnId) {
+        let form = if self.thunk {
+            4
+        } else {
+            self.made_for.is_some() as u32 | (self.cread as u32) << 1
+        };
+        let _reading = (f < self.g.base.fns).then(|| crate::pre::Reading::body(f.bits(), form));
+        crate::glob::GENERIC.set(self.g.fns[f].np != 0);
+        let _asked = opaque::Asked::none();
+        let noted = crate::lint::OfBody::begin();
+        self.instructions_of(f);
+        while self.asked_in_vain(f) {
+            self.instructions_of(f);
+        }
+        noted.keep(self.g);
+        if self.g.fns[f].np != 0 {
+            crate::glob::GENERIC.set(false);
+        }
+    }
+    fn instructions_of(&mut self, f: FnId) {
+        self.reset();
+        crate::lint::OfBody::again();
+        let g = self.g;
+        if g.lines {
+            self.first_line(f);
+        }
+        let fun = &g.fns[f];
+        (self.inbody, self.gener, self.cur) = (true, fun.np != 0, Some(f));
+        if f < g.base.fns || fun.konst && fun.np != 0 {
+            self.drops_on();
+        }
+        let ret = self.nz(fun.ret);
+        self.inner = fun.inner;
+        (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, ret);
+        self.b.ret = ret;
+        (self.b.cabi, self.b.win, self.b.track) = (fun.cabi, fun.win, fun.track);
+        let is_of_library = g.in_lib(fun.module);
+        self.ub = g.ub && !is_of_library;
+        if is_of_library {
+            use crate::pre::*;
+            self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS };
+        } else if fun.module < g.root.peek() {
+            self.b.lib = self.checks(fun);
+        } else if g.only_lib && crate::project::mixed_checks() {
+            self.b.lib = self.checks_for_others(fun);
+        }
+        if fun.track && g.loud && !g.rt {
+            self.b.def = g.srcpos(g.fn_start(fun));
+        }
+        self.unw = self.bdr && (g.unwind || g.unwinds && is_of_library);
+        if g.unwinds && fun.cabi && !fun.derived() {
+            let makes_panics = g.fns[FnId::at(g.lang[La::UNWPERS as usize].peek())].module;
+            self.b.stop = if f.bits() == g.lang[La::UNWDROP as usize].peek() {
+                crate::unwind::kind::DROP
+            } else if !g.lets_out(fun) && (!g.in_core(fun.module) || fun.module == makes_panics) {
+                crate::unwind::kind::ABORT
+            } else {
+                0
+            };
+        }
+        let params = g.list(fun.params);
+        if fun.cabi && !fun.win && !fun.derived() {
+            self.c_vectors(params, ret, fun.sig - 1, false);
+        }
+        if self.thunk {
+            let params: Vec<Ty> = params.iter().map(|ty| self.nz(self.as_made_for(*ty))).collect();
+            return self.thunk(f, &params, self.nz(self.as_made_for(ret)));
+        }
+        self.text_of_body(f);
+        self.finish()
+    }
 }

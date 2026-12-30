@@ -69,8 +69,6 @@ pub struct Bodies<'a, C> {
     pub done: VArr<Batch>,
     /// Where the code of each fn is.
     pub places: VArr<FnPlace, FnId>,
-    /// Fns that have been read before all others, see `read_definers`.
-    definers: Vec<FnId>,
     /// For each fn of this crate whether nobody calls it. Empty: not known.
     idle: Vec<bool>,
     /// Each thread leaves its number and its code here.
@@ -96,7 +94,6 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         done.set_len(batches.len());
         let items = g.cut_items();
 
-        let definers = read_definers(g, &places, errs);
         if !g.dumps.lock().unwrap().is_empty() && errs.none() {
             dump::layouts(g).into_iter().for_each(|e| errs.add(g, e));
         }
@@ -124,7 +121,6 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             short_done: AtomicUsize::new(0),
             done,
             places,
-            definers,
             idle,
             workers: Mutex::new(vec![]),
         };
@@ -253,7 +249,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         b.worker = (number + self.g.old.parts.len()) as u32;
         b.begin(&w.code);
         for f in b.fns() {
-            if self.g.fns[f].has_body() && !self.definers.contains(&f) {
+            if self.g.fns[f].has_body() {
                 if alone {
                     w.fx.anew();
                 }
@@ -509,40 +505,6 @@ fn cut(g: &G, nf: usize) -> Vec<Batch> {
         }
     }
     batches
-}
-
-/// Reads the fns that define an opaque type of an alias or an impl. What such a type is must be known before a type
-/// with it in a field is used. Returns these fns.
-fn read_definers(g: &G, places: &VArr<FnPlace, FnId>, errs: &Errors) -> Vec<FnId> {
-    if !g.aliased.load(Relaxed) {
-        return vec![];
-    }
-    let definers: Vec<FnId> = g.own_fns().filter(|f| fx::opaque::defines(g, *f)).collect();
-    let mut fx = Fx::new(g);
-    for &f in &definers {
-        match own_body(g, f, &mut fx) {
-            Ok(()) if g.fns[f].np == 0 => places.set(f, instance_of(g, f)),
-            Ok(()) => {}
-            Err(e) if e.msg == fx::opaque::AGAIN => {
-                fx.anew();
-                g.put_off.lock().unwrap().push(f);
-            }
-            Err(e) => errs.add_and_reset(&mut fx, e),
-        }
-    }
-    if errs.none() {
-        errs.check(g, || {
-            g.undefined();
-            fx::opaque::check(g, &mut fx);
-            reveal_impls(g);
-        });
-    }
-    for t in g.later.lock().unwrap().iter().filter(|t| g.adt(**t).is_some_and(|a| a.np == 0)) {
-        errs.check(g, || {
-            g.layout(*t);
-        });
-    }
-    definers
 }
 
 /// The error for a program without a `main`.
