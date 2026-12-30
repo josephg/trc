@@ -15,8 +15,8 @@ pub enum NoType {
     Kind,
     /// A constant argument that is no plain number.
     Constant,
-    /// A pointer to a fn or an object with a lifetime parameter of a trait in it, or that of something opaque. The
-    /// terms don't say whether it binds that one, and `for<'a> fn(&'a T)` and `fn(&'static T)` are two types: see
+    /// A pointer to a fn or an object that binds the lifetime parameter of an object's trait, or perhaps that of
+    /// something opaque. The terms don't say which it binds, and `for<'a> fn(&'a T)` and `fn(&'static T)` are two types: see
     /// slots.rs.
     Binder,
 }
@@ -85,11 +85,11 @@ impl<'g> Types<'g> {
                 let args = self.all(kids, settle)?;
                 g.intern(Tk::FnDef(g.fn_of_number(id), g.intern_tuple(&args)))
             }
-            Kind::FnPointer(header, _) => {
+            Kind::FnPointer(header, count) => {
                 let mut l = self.all(kids, settle)?;
                 let last = kids.len() as u32 - 1;
                 let numbered = kids.iter().zip(0..).map(|(kid, n)| (if n == last { RET } else { n }, *kid));
-                let mark = self.mark(numbered, 0)?;
+                let mark = self.mark(numbered, 0, count)?;
                 let marks = terms::marks_of(header, &w.text_of(header.abi));
                 l.extend(std::iter::repeat_n(t::CABI, marks as usize));
                 g.intern(Tk::FnPtr(g.intern_tuple(&l), mark))
@@ -162,10 +162,12 @@ impl<'g> Types<'g> {
         let (mut main, mut args, mut items, mut values, mut autos) = (None, vec![], vec![], vec![], vec![]);
         // What a mark counts, in its order.
         let mut marked = vec![];
+        let mut count = 0;
         for part in parts {
             let kids = w.children(*part);
             match w.kind(*part) {
-                Kind::DynTrait(id, _) => {
+                Kind::DynTrait(id, lifetimes) => {
+                    count = lifetimes;
                     main = Some(TraitId::at(id.0));
                     args = self.all(kids, settle)?;
                     match kids {
@@ -188,16 +190,13 @@ impl<'g> Types<'g> {
         args.append(&mut values);
         // Those of the trait itself come first.
         let before = main.map_or(0, |tr| g.lifes_of(g.traits[tr].lt).len() as u32);
-        // Which lifetimes the trait itself has is not told yet.
-        if before != 0 {
-            return Err(NoType::Binder);
-        }
-        let mark = self.mark(marked.into_iter(), before)?;
+        let mark = self.mark(marked.into_iter(), before, count)?;
         Ok(g.intern(Tk::Dyn(g.mkshape(main, &items, &autos), g.intern_tuple(&args), mark)))
     }
     /// The mark of a fn pointer or object: which places in these parts, each with today's number for it, have a
     /// lifetime that it binds. Parts of one number stand one behind the other, `before` places in.
-    fn mark(&self, parts: impl Iterator<Item = (u32, Term)>, before: u32) -> Result<Ty, NoType> {
+    /// `count`: how many lifetimes it binds, with those that the terms don't tell of: those of objects' traits.
+    fn mark(&self, parts: impl Iterator<Item = (u32, Term)>, before: u32, count: u16) -> Result<Ty, NoType> {
         let (mut marks, mut order) = (vec![], vec![]);
         let (mut part, mut at) = (0, before);
         let mut found = vec![];
@@ -218,6 +217,9 @@ impl<'g> Types<'g> {
                 marks.push((number, at + n, life as u32));
             }
             at += found.len() as u32;
+        }
+        if order.len() < count.into() {
+            return Err(NoType::Binder);
         }
         Ok(self.g.mkmark(&mut marks))
     }
@@ -262,9 +264,9 @@ impl<'g> Types<'g> {
                     let kids = w.children(*part);
                     match w.kind(*part) {
                         Kind::DynTrait(id, _) => {
-                            if g.lifes_of(g.traits[TraitId::at(id.0)].lt).len() != 0 {
-                                return Err(NoType::Binder);
-                            }
+                            // That none of them is bound shows in `mark`.
+                            let own = g.lifes_of(g.traits[TraitId::at(id.0)].lt).len();
+                            out.extend(std::iter::repeat_n(None, own));
                             for kid in kids {
                                 self.places(*kid, depth + 1, out)?
                             }

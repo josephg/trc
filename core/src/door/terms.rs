@@ -44,7 +44,7 @@ impl G {
         if self.marked(ty) {
             self.bound_slots(ty, &mut 0, &mut bound);
         }
-        Slots { g: self, bound, next: 0, types: 0, around: vec![] }.term(ty)
+        Slots { g: self, bound, next: 0, types: 0, around: vec![], seen: vec![], hidden: vec![] }.term(ty)
     }
     /// What a constant argument with 128 bits is worth, whose row has two others for its halves.
     fn wide_value(&self, ty: Ty) -> Option<u128> {
@@ -103,6 +103,11 @@ struct Slots<'g> {
     types: u32,
     /// Those around the next place, innermost last.
     around: Vec<u32>,
+    /// Which of their lifetimes have turned up in a term, in that order.
+    seen: Vec<(u32, u32)>,
+    /// Of an object whose trait has lifetimes as parameters the terms don't tell these. Where one of them is bound, the
+    /// type that binds it counts one more, by which it is known on the way back: see `Types::mark`.
+    hidden: Vec<u32>,
 }
 impl Slots<'_> {
     fn lifetime(&mut self) -> Term {
@@ -112,8 +117,21 @@ impl Slots<'_> {
         let Some((_, of, which)) = self.bound.iter().find(|bound| bound.0 == here) else {
             return w.erased();
         };
-        let outwards = self.around.iter().rev().position(|around| around == of);
-        outwards.map_or(w.erased(), |outwards| w.make(Kind::Bound(outwards as u16, *which as u16), &[]))
+        let Some(outwards) = self.around.iter().rev().position(|around| around == of) else {
+            return w.erased();
+        };
+        let one = (*of, *which);
+        if !self.seen.contains(&one) {
+            self.seen.push(one);
+        }
+        let which = self.seen.iter().filter(|seen| seen.0 == *of).position(|seen| *seen == one);
+        w.make(Kind::Bound(outwards as u16, which.expect("it is there") as u16), &[])
+    }
+    /// The next `count` places belong to the trait of an object.
+    fn hide(&mut self, count: u32) {
+        let places = self.next..self.next + count;
+        self.hidden.extend(self.bound.iter().filter(|bound| places.contains(&bound.0)).map(|bound| bound.1));
+        self.next = places.end;
     }
     fn part(&mut self, ty: Ty) -> Term {
         if self.bound.is_empty() {
@@ -125,16 +143,16 @@ impl Slots<'_> {
     fn parts(&mut self, l: &[Ty]) -> Vec<Term> {
         l.iter().map(|ty| self.part(*ty)).collect()
     }
-    /// How many lifetimes the fn pointer or object binds that begins, and its number.
-    fn begin(&mut self) -> (u16, u32) {
-        let number = self.types;
+    /// A fn pointer or object begins: its number.
+    fn begin(&mut self) -> u32 {
         self.types += 1;
-        let which = self
-            .bound
-            .iter()
-            .filter(|bound| bound.1 == number)
-            .map(|bound| bound.2 as u16 + 1);
-        (which.max().unwrap_or(0), number)
+        self.types - 1
+    }
+    /// How many lifetimes it binds, when all of it is read.
+    fn count(&self, number: u32) -> u16 {
+        let seen = self.seen.iter().filter(|seen| seen.0 == number).count();
+        let hidden = self.hidden.iter().filter(|hidden| **hidden == number).count();
+        (seen + hidden) as u16
     }
     fn term(&mut self, ty: Ty) -> Term {
         let g = self.g;
@@ -220,12 +238,12 @@ impl Slots<'_> {
             }
             Tk::FnPtr(l, _) => {
                 let (params, ret, how) = g.ptr_sig(l);
-                let (count, number) = self.begin();
+                let number = self.begin();
                 self.around.push(number);
                 let mut l = self.parts(params);
                 l.push(self.part(ret));
                 self.around.pop();
-                w.make(Kind::FnPointer(header(w, how), count), &l)
+                w.make(Kind::FnPointer(header(w, how), self.count(number)), &l)
             }
             Tk::Val(of, lo, hi) => {
                 let size = match of {
@@ -255,14 +273,14 @@ impl Slots<'_> {
         let (tr, items, autos) = g.shape(d);
         let l = g.tuple_of(l);
         let (args, values) = l.split_at(l.len() - items.len());
-        let (count, number) = self.begin();
+        let number = self.begin();
         // Its own lifetime is bound by what is around it.
         let mut parts = vec![self.lifetime()];
         if let Some(tr) = tr {
-            self.next += g.lifes_of(g.traits[tr].lt).len() as u32;
             self.around.push(number);
+            self.hide(g.lifes_of(g.traits[tr].lt).len() as u32);
             let of_trait = self.parts(args);
-            parts.push(w.make(Kind::DynTrait(ids::TraitId(tr.bits()), count), &of_trait));
+            let mut values_of = vec![];
             for (it, value) in items.iter().zip(values) {
                 // The arguments of the trait that has the item, which may be one above.
                 let of = g.trait_of(*it);
@@ -274,9 +292,14 @@ impl Slots<'_> {
                     g.terms_of(&above)
                 };
                 l.push(self.part(*value));
-                parts.push(w.make(Kind::DynAssoc(ids::AssocId(it.bits()), count), &l));
+                values_of.push((*it, l));
             }
             self.around.pop();
+            let count = self.count(number);
+            parts.push(w.make(Kind::DynTrait(ids::TraitId(tr.bits()), count), &of_trait));
+            for (it, l) in values_of {
+                parts.push(w.make(Kind::DynAssoc(ids::AssocId(it.bits()), count), &l));
+            }
         }
         let mut autos: Vec<TraitId> = autos.to_vec();
         autos.sort_by_key(|a| Door::auto_trait_order(g, ids::TraitId(a.bits())));
