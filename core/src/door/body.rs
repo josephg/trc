@@ -628,7 +628,9 @@ impl Door for G {
             let kinds = &generics.kinds;
             let mut needs = vec![];
             if let Some(tr) = of_trait {
-                let me = t.terms.make(Kind::Trait(ids::TraitId(tr.bits())), &self.declared_args(self.trait_kinds(tr)));
+                let me = t
+                    .terms
+                    .make(Kind::Trait(ids::TraitId(tr.bits())), &self.declared_args(self.trait_kinds(tr)));
                 needs.push(same(me));
             }
             self.clauses(self.bounds.slice(x.b0, x.nb as usize), kinds, &mut needs);

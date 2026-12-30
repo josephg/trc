@@ -1565,9 +1565,7 @@ run | COMPILE-FAIL tests/run_surface/async_fn_bound_valid.rs
 run | COMPILE-FAIL tests/run_surface/await_of_objects_valid.rs
 run | COMPILE-FAIL tests/run_surface/bound_before_impl_in_async_valid.rs
 run | COMPILE-FAIL tests/run_surface/bound_for_any_on_item_valid.rs
-run | COMPILE-FAIL tests/run_surface/bound_lifetimes_ids.rs
 run | COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
-run | COMPILE-FAIL tests/run_surface/bound_lifetimes_names.rs
 run | COMPILE-FAIL tests/run_surface/bounds_after_comma_valid.rs
 run | COMPILE-FAIL tests/run_surface/call_by_supertrait_valid.rs
 run | COMPILE-FAIL tests/run_surface/callable_by_supertrait_valid.rs

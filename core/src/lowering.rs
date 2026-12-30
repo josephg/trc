@@ -367,7 +367,8 @@ impl<'g> Fx<'g> {
         let params = &*row.generics.kinds;
         let faults = derust_borrows::check_at(g, &core.code, |n| core.reader.place(n));
         if !faults.is_empty() {
-            let words = |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g, params }, &core.code, fault);
+            let words =
+                |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g, params }, &core.code, fault);
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
             return Err(NotTaken::Borrows(told.collect()));
         }

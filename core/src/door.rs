@@ -1,8 +1,9 @@
 //! The door of the new parts (`core/body`, `core/traits`) over the tables of the compiler: `derust_body::door::Door`
 //! and `derust_traits::items::Items` for `G`. Each row is made from today's rows when it is first asked for, and stays.
-//!  Of lifetimes it tells those that a fn pointer or an object binds, from today's marks (`slots.rs`), and which a
+//! Of lifetimes it tells those that a fn pointer or an object binds, from today's marks (`slots.rs`), and which a
 //! struct, enum, trait or associated type has. What it doesn't tell yet: all others, which are erased, and the lifetime
-//! parameters of impls and fns, which are not counted, as in today's rows. The bounds of declarations have no `for<..>`.
+//! parameters of impls and fns, which are not counted, as in today's rows. The bounds of declarations have no
+//! `for<..>`.
 use crate::glob::*;
 use crate::lex::{k, kw, s};
 use derust_body::code::AskLater;

@@ -15,7 +15,8 @@ pub enum NoType {
     Kind,
     /// A constant argument that is no plain number.
     Constant,
-    /// A pointer to a fn or an object that perhaps binds a lifetime of something opaque or associated. The terms don't say which it binds, and `for<'a> fn(&'a T)` and `fn(&'static T)` are two
+    /// A pointer to a fn or an object that perhaps binds a lifetime of something opaque or associated. The terms don't
+    /// say which it binds, and `for<'a> fn(&'a T)` and `fn(&'static T)` are two
     /// types: see slots.rs.
     Binder,
 }
@@ -212,8 +213,8 @@ impl<'g> Types<'g> {
         Ok(g.intern(Tk::Dyn(g.mkshape(main, &items, &autos), g.intern_tuple(&args), mark)))
     }
     /// The mark of a fn pointer or object: which places in these parts, each with today's number for it, have a
-    /// lifetime that it binds. Parts of one number stand one behind the other. Lifetimes of an object's trait are parts,
-    /// too.
+    /// lifetime that it binds. Parts of one number stand one behind the other. Lifetimes of an object's trait are
+    /// parts, too.
     fn mark(&self, parts: impl Iterator<Item = (u32, Term)>) -> Result<Ty, NoType> {
         let (mut marks, mut order) = (vec![], vec![]);
         let (mut part, mut at) = (0, 0);

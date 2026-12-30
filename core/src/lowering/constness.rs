@@ -8,7 +8,12 @@ type Wrong = (u32, Option<u16>, String);
 impl Fx<'_> {
     /// All that `code` calls and may not. `place`: that of a token of the body. Its closures are not `const`
     /// themselves, but nobody can call them here.
-    pub(super) fn not_const(&mut self, code: &lc::Code, params: &[ParamKind], place: impl Fn(u32) -> u32) -> Vec<Wrong> {
+    pub(super) fn not_const(
+        &mut self,
+        code: &lc::Code,
+        params: &[ParamKind],
+        place: impl Fn(u32) -> u32,
+    ) -> Vec<Wrong> {
         // Whether these are right hangs on `[const]` bounds, which nobody reads yet.
         if self.g.feat(Feature::ConstTraitImpl) {
             return vec![];
