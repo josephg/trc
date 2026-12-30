@@ -36,10 +36,19 @@ mod target;
 #[path = "lowering/unfold.rs"]
 mod unfold;
 
-/// The text of a declaration for the reader of types, with its macros expanded. `None`: one of them can't be.
-pub fn text_of_declaration(g: &G, module: ModId, of: std::ops::Range<u32>) -> Option<derust_body::token::Text> {
+/// The text of a declaration for the reader of types, with its macros expanded; or what it lacks for that, and where.
+pub fn text_of_declaration(
+    g: &G,
+    module: ModId,
+    of: std::ops::Range<u32>,
+) -> Result<derust_body::token::Text, (derust_body::problem::Missing, u32)> {
     let mut text = Default::default();
-    unfold::Unfolder::declaration(g, module, of, &mut text).ok().map(|()| text)
+    let start = of.start;
+    match unfold::Unfolder::declaration(g, module, of, &mut text) {
+        Ok(()) => Ok(text),
+        Err(NotTaken::Lacks(what, at)) => Err((what, at)),
+        Err(_) => Err((derust_body::problem::Missing::Macro, start)),
+    }
 }
 use unfold::{Of, Unfolder};
 

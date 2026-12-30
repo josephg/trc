@@ -47,6 +47,8 @@ pub(super) struct Unfolder<'a, 'g> {
     pub(super) formats: Vec<Format>,
     /// How often a `cfg` has cut something out.
     cuts: u32,
+    /// The text of a declaration: attributes in it say nothing to the reader.
+    in_declaration: bool,
 }
 
 impl<'a, 'g> Unfolder<'a, 'g> {
@@ -67,8 +69,17 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         text.scopes.clear();
         text.toks.reserve(of.len());
         (x.module, x.live) = (whose.module, 0);
-        let mut unfolder =
-            Unfolder { g, x, whose, text, assemblies, marks: Marks::default(), formats: vec![], cuts: 0 };
+        let mut unfolder = Unfolder {
+            g,
+            x,
+            whose,
+            text,
+            assemblies,
+            marks: Marks::default(),
+            formats: vec![],
+            cuts: 0,
+            in_declaration: false,
+        };
         for param in params {
             unfolder.tokens(param, Around::Other)?;
             unfolder.sign(Kind::End, 0);
@@ -95,6 +106,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             marks: Marks::default(),
             formats: vec![],
             cuts: 0,
+            in_declaration: true,
         };
         // All between such places goes in one piece: a macro may be called by a path.
         let (mut from, mut q) = (of.start, of.start);
@@ -289,7 +301,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             item = next;
         }
         // Those of an item are the business of who reads that.
-        if g.item_at(item) || g.is_for_lints(q) || g.is_cfg(q) {
+        if self.in_declaration || g.item_at(item) || g.is_for_lints(q) || g.is_cfg(q) {
             return behind;
         }
         self.sign(
@@ -388,6 +400,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             let line = g.tok(args.start) == odd::TRAP;
             self.format_args(q, args.start + line as u32..args.end, "", line)?;
             return Ok(after);
+        }
+        if self.in_declaration && g.tok(q + 1).payload() == 8 {
+            return Err(NotTaken::Lacks(derust_body::problem::Missing::PatternType, q));
         }
         const ENTERED: &str = "internal error: entered unreachable code";
         match g.tok(q + 1).payload() {

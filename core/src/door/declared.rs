@@ -41,9 +41,8 @@ impl<'g> Reader<'g> {
     }
     /// The next text, of an item in this module.
     fn begin(&mut self, module: ModId, of: std::ops::Range<u32>) -> Result<&Tape, Unread> {
-        let start = of.start;
         let text = crate::fx::lowering::text_of_declaration(self.g, module, of);
-        let mut text = text.ok_or((derust_body::problem::Missing::Macro.into(), start))?;
+        let mut text = text.map_err(|(missing, at)| (missing.into(), at))?;
         Ok(self.reader.begin(&mut text))
     }
     fn lifetime(&self, n: u32) -> Term {

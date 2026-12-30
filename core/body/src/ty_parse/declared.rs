@@ -80,12 +80,6 @@ pub fn listed_params(tape: &Tape, at: usize) -> (Vec<(ParamKind, Symbol)>, usize
                 Kind::Lifetime => params.push((ParamKind::Lifetime, tok.sym)),
                 Kind::Const => params.push((ParamKind::Const, tape.tok(at as u32 + 1).sym)),
                 Kind::Ident => params.push((ParamKind::Type, tok.sym)),
-                Kind::Pound => {
-                    // An attribute stands before it.
-                    at = tape.close(at as u32 + 1) as usize + 1;
-                    is_next = true;
-                    continue;
-                }
                 _ => {}
             }
         }
@@ -210,9 +204,6 @@ impl<W: Door> TyParser<'_, '_, W> {
             return Err(self.unexpected());
         }
         while !self.at_close_angle() {
-            while self.eat(Kind::Pound) {
-                self.at = self.tape.close(self.at as u32) as usize + 1
-            }
             if self.eat(Kind::Const) {
                 let name = self.tape.toks[self.at];
                 self.at += 1;
@@ -519,9 +510,6 @@ impl<W: Door> TyParser<'_, '_, W> {
         let mut of_self = None;
         let mut header = header;
         while self.peek() != Kind::CloseParen {
-            while self.eat(Kind::Pound) {
-                self.at = self.tape.close(self.at as u32) as usize + 1
-            }
             if self.eat(Kind::DotDotDot) {
                 header.variadic = true;
                 break;
@@ -642,10 +630,6 @@ impl<W: Door> TyParser<'_, '_, W> {
         let mut late = Vec::new();
         let mut at = list + 1;
         while at < list_end {
-            if tape.toks[at].kind == Kind::Pound {
-                at = tape.close(at as u32 + 1) as usize + 1;
-                continue;
-            }
             if tape.toks[at].kind != Kind::Lifetime {
                 break;
             }
