@@ -749,7 +749,7 @@ closures_2229_closure_analysis_migrations_insignificant_drop_attr_migrations.pla
 closures_2229_closure_analysis_migrations_insignificant_drop_attr_migrations.world        11       0       0         0         0
 closures_2229_closure_analysis_migrations_insignificant_drop_attr_no_migrations.play        22       0       0         0         0
 closures_2229_closure_analysis_migrations_insignificant_drop_attr_no_migrations.world        10       0       0         0         0
-closures_2229_closure_analysis_migrations_issue_86753.play        37       0       0         0         1
+closures_2229_closure_analysis_migrations_issue_86753.play        37       2       2         0         1
 closures_2229_closure_analysis_migrations_issue_86753.world         7       0       0         0         0
 closures_2229_closure_analysis_migrations_issue_90024_adt_correct_subst.play        25       0       0         0         0
 closures_2229_closure_analysis_migrations_issue_90024_adt_correct_subst.world        11       0       0         0         0
@@ -875,7 +875,7 @@ closures_auxiliary_wrong_closure_arg_suggestion_aux.play         8       0      
 closures_auxiliary_wrong_closure_arg_suggestion_aux.world         0       0       0         0         0
 closures_basic_closure_syntax.play        44       0       0         0         0
 closures_basic_closure_syntax.world        19       0       0         0         0
-closures_binder_async_closure_with_binder.play         5       0       0         0         0
+closures_binder_async_closure_with_binder.play         5       1       1         0         0
 closures_binder_async_closure_with_binder.world         0       0       0         0         0
 closures_binder_closure_return_type_mismatch.play         8       0       0         0         0
 closures_binder_closure_return_type_mismatch.world         0       0       0         0         0
@@ -1405,7 +1405,7 @@ coercion_variance_coerce_unsized_cycle.play         0       0       0         0 
 coercion_variance_coerce_unsized_cycle.world         0       0       0         0         0
 coercion_vec_macro_coercions.play        37       0       0         0         2
 coercion_vec_macro_coercions.world         7       0       0         0         0
-coercion_vtable_impossible_predicates_async.play        58       0       0         1         1
+coercion_vtable_impossible_predicates_async.play        58       1       1         1         1
 coercion_vtable_impossible_predicates_async.world        12       0       0         0         0
 coercion_vtable_unsatisfied_supertrait.play         7       0       0         0         0
 coercion_vtable_unsatisfied_supertrait.world         0       0       0         0         0
@@ -2250,7 +2250,7 @@ impl_trait_associated_type_undefine.play         5       0       0         0    
 impl_trait_associated_type_undefine.world         0       0       0         0         0
 impl_trait_auto_trait_leakage_auto_trait_coherence.play         7       0       0         0         2
 impl_trait_auto_trait_leakage_auto_trait_coherence.world         0       0       0         0         0
-impl_trait_auto_trait_leakage_auto_trait_contains_err.play        43       0       0         0         8
+impl_trait_auto_trait_leakage_auto_trait_contains_err.play        43       1       1         0         8
 impl_trait_auto_trait_leakage_auto_trait_contains_err.world         0       0       0         0         0
 impl_trait_auto_trait_leakage_auto_trait_leak2.play        54       0       0         4         6
 impl_trait_auto_trait_leakage_auto_trait_leak2.world         0       0       0         0         0
@@ -2821,7 +2821,7 @@ impl_trait_normalize_tait_in_const.play        17       0       0         0     
 impl_trait_normalize_tait_in_const.world         0       0       0         0         0
 impl_trait_not_general_enough_regression_106630.play        13       0       0         0         3
 impl_trait_not_general_enough_regression_106630.world         2       0       0         0         0
-impl_trait_opaque_cast_field_access_in_future.play        30       0       0         0         4
+impl_trait_opaque_cast_field_access_in_future.play        30       1       1         0         4
 impl_trait_opaque_cast_field_access_in_future.world         0       0       0         0         0
 impl_trait_opaque_hidden_inferred_rpitit.play         0       0       0         0         0
 impl_trait_opaque_hidden_inferred_rpitit.world         0       0       0         0         0
@@ -2905,7 +2905,7 @@ impl_trait_recursive_auto_trait.world         0       0       0         0       
 impl_trait_recursive_impl_trait_type_indirect.world         0       0       0         0         0
 impl_trait_recursive_impl_trait_type_through_non_recursive.play        23       0       0         0        15
 impl_trait_recursive_impl_trait_type_through_non_recursive.world         0       0       0         0         0
-impl_trait_recursive_parent_trait_method_call.play       118       0       0         4         8
+impl_trait_recursive_parent_trait_method_call.play       118       2       2         4         8
 impl_trait_recursive_parent_trait_method_call.world         2       0       0         0         0
 impl_trait_recursive_type_alias_impl_trait_declaration.world         0       0       0         0         0
 impl_trait_recursive_type_alias_impl_trait_declaration_too_subtle.play         4       0       0         0         1
@@ -4250,7 +4250,7 @@ traits_next_solver_normalize_indirectly_constrained_term.play         0       0 
 traits_next_solver_normalize_indirectly_constrained_term.world         0       0       0         0         0
 traits_next_solver_normalize_normalize_type_outlives.play         3       0       0         0         0
 traits_next_solver_normalize_normalize_type_outlives.world         2       0       0         0         0
-traits_next_solver_opaques_revealing_use_in_nested_body.play        54       0       0         0         5
+traits_next_solver_opaques_revealing_use_in_nested_body.play        54       1       1         0         5
 traits_next_solver_opaques_revealing_use_in_nested_body.world         0       0       0         0         0
 traits_next_solver_overflow_recursion_limit_normalizes_to_constraints.play         0       0       0         0         0
 traits_next_solver_overflow_recursion_limit_normalizes_to_constraints.world         0       0       0         0         0
@@ -4668,7 +4668,7 @@ traits_ufcs_object.play           21       0       0         0         0
 traits_ufcs_object.world           4       0       0         0         0
 traits_unhandled_crate_mod_issue_144888.play         1       0       0         0         0
 traits_unhandled_crate_mod_issue_144888.world         0       0       0         0         0
-traits_unsend_future.play         47       0       0         0         3
+traits_unsend_future.play         47       1       1         0         3
 traits_unsend_future.world         0       0       0         0         0
 traits_unspecified_self_in_trait_ref.play         6       0       0         0         5
 traits_unspecified_self_in_trait_ref.world         0       0       0         0         0
@@ -4822,7 +4822,7 @@ where_clauses_issue_50825_1.play         1       0       0         0         0
 where_clauses_issue_50825_1.world         0       0       0         0         0
 where_clauses_method_suggestion_no_duplication.play        59       0       0         0         1
 where_clauses_method_suggestion_no_duplication.world         0       0       0         0         0
-where_clauses_normalization_of_unknown_type.play        28       0       0         0         7
+where_clauses_normalization_of_unknown_type.play        28       1       1         0         7
 where_clauses_normalization_of_unknown_type.world         0       0       0         0         0
 where_clauses_obligation_error_propagation.play         8       0       0         0         0
 where_clauses_obligation_error_propagation.world         2       0       0         0         0
@@ -4882,7 +4882,7 @@ where the lab differs from rustc:
         8 new assoc: verdict Y for N
         2 new trait: verdict M for N
        14 new trait: verdict M for Y
-       10 new trait: verdict N for M
+       21 new trait: verdict N for M
         8 new trait: verdict N for Y
         5 new trait: verdict O for M
         1 new trait: verdict O for Y
@@ -4905,7 +4905,7 @@ where the lab differs from rustc:
         2 old trait: verdict M for N
         1 old trait: verdict M for O
        13 old trait: verdict M for Y
-        4 old trait: verdict N for M
+       15 old trait: verdict N for M
         1 old trait: verdict N for O
         5 old trait: verdict N for Y
         5 old trait: verdict O for N

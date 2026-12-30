@@ -193,6 +193,8 @@ impl<I: Items> Asker<'_, I> {
             Kind::Tuple | Kind::Pattern(_) => return self.if_all_have(id, children),
             Kind::Closure(_) => closure_parts(children).captures,
             Kind::AsyncClosure(_) => async_closure_captures(children),
+            // Nor an `async` block, ever. rustc says so only when it knows what the block keeps; whoever reads the
+            // body has to know before whether its value moves.
             _ => return nothing(),
         };
         let captures = self.shallow(captures);
