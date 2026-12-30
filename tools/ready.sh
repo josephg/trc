@@ -6,5 +6,5 @@
 cd "$(dirname "$0")/.." || exit 1
 q=${Q:-$HOME/src/derust/queue/bin/q}
 keep=(); [ "$1" = --update ] && keep=(--keep ready-list=target/ready-list)
-"$q" test --build iter --cores 7 --time 4m --limit 25m --name ready --tail 40 --again "${keep[@]}" -- "python3 tools/ready.py \$DERUST $1" || exit 1
+"$q" test --build iter --cores 7 --time 4m --limit 25m --first --name ready --tail 40 --again "${keep[@]}" -- "python3 tools/ready.py \$DERUST $1" || exit 1
 [ "$1" != --update ] || { d=$(mktemp -d) && "$q" data get ready-list "$d/list" && cp "$d/list/ready.txt" tests/ready.txt && git diff --stat tests/ready.txt; }
