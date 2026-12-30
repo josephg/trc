@@ -14,13 +14,10 @@ import sys
 LIST = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "known_faults.txt")
 # What is wrong there differs from run to run, or is told without a name.
 AS_A_WHOLE = {
-    "messages": "every one: the program that they are taken from has an `async fn`",
-    "messages-O": "as messages",
-    "messages-wasm": "as messages",
     "itself": "toml_parser: `type (Binder)` can't be compiled yet",
     "bigtree": "syn: `type (Binder)` can't be compiled yet",
     "routines": "`no core` can't be compiled yet",
-    "full-tables": "nearly all: async",
+    "full-tables": "by chance: with -j8 a table that has to grow (tylist, insts) crashes, each time another one",
     "bodies": "numbers of bodies, and hashes",
     "bodies-ui": "tells only how many",
     "warnings": "whole texts are compared",
@@ -40,15 +37,25 @@ AS_A_WHOLE = {
     "all-errors": "whole texts are compared",
 }
 FAULT = re.compile(r"^\s*(?:\d+ +)?(COMPILE-FAIL|FAIL|BAD|WORSE|GROWS|MORE|NOT COMPARED|MISSING|NO RESULT|ORACLE-[A-Z]+|new|more|fewer bodies taken)\b:? *(.*)")
+# messages.py names the case that differs.
+CASE = re.compile(r"^\s*(\d+: differs)$")
+# core/traits/check.py: each line of a table that is not as expected, with its numbers.
+TRAITS = re.compile(r"^\s*(check-[\w-]+): (DIFFERENT|as expected)")
 CRASH = re.compile(r"^\s*CRASH panicked at ([^:]+)[\d:]*:? ?(.*)")
 
 
 def faults_of(output):
     """The faults that the output of a step names. A crash counts by its file and words, as lines move."""
-    found = set()
+    found, table_of_traits = set(), None
     for line in output.splitlines():
+        if traits := TRAITS.match(line):
+            table_of_traits = traits[1] if traits[2] == "DIFFERENT" else None
+        elif table_of_traits and re.match(r"^\s*\+(?!\+)", line):
+            found.add(f"BAD {table_of_traits}: {' '.join(line.strip()[1:].split())}")
         if crash := CRASH.match(line):
             found.add(f"CRASH {crash[1]}: {re.sub('[0-9]+', 'N', crash[2])[:80].strip()}")
+        elif case := CASE.match(line):
+            found.add(f"BAD {case[1]}")
         elif fault := FAULT.match(line):
             kind, rest = fault.groups()
             if re.match(r"\d+ of \d+ programs", rest):

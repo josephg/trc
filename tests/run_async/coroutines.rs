@@ -10,6 +10,7 @@ fn unpin<T: Unpin>(_: &T) {}
 fn main() {
     // Nothing catches a panic there.
     if cfg!(target_family = "wasm") { return; }
+    if cfg!(target_family = "wasm") { return; } // panics end the program there
     let mut c = #[coroutine] |mut x: u32| { let _d = D("c"); while x < 10 { x += yield x * 2; } let s = yield 100; format!("{s} {x}") };
     unpin(&c);
     for i in 3..9 { let r = Pin::new(&mut c).resume(i); println!("{r:?}"); if let CoroutineState::Complete(_) = r { break } }
