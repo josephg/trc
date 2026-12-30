@@ -414,7 +414,12 @@ impl<W: Door> Check<'_, '_, W> {
             TyKind::Ref { to, .. } => Some(this.sol.ty.shallow(to)),
             _ => None,
         };
-        let to = self.wanted(cx.want).and_then(|ty| behind(self, ty));
+        // In `&[1] as &[u8]` the cast says it, too.
+        let wanted = match cx.want {
+            Want::Cast(ty) => Want::Is(ty),
+            want => want,
+        };
+        let to = self.wanted(wanted).and_then(|ty| behind(self, ty));
         if let Some(to) = if double { to.and_then(|to| behind(self, to)) } else { to } {
             let is_place = matches!(
                 self.node(of),

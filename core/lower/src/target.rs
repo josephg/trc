@@ -475,7 +475,7 @@ pub trait Target {
     fn fn_named(&mut self, ty: Ty) -> Asked<(Callee, Vec<Ty>)>;
     /// Is a fn pointer one to a C fn?
     fn foreign_pointer(&mut self, ty: Ty) -> Option<ForeignAbi>;
-    fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty) -> Asked<Constants>;
+    fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty, in_closure: bool) -> Asked<Constants>;
     /// A constant of this type whose value is what these instructions leave in their first local, and the arguments
     /// that it has here. It is evaluated once the whole body has been written.
     fn evaluate(&mut self, ty: Ty, body: &mut Body<Self::Shape>) -> Asked<(u32, u32)>;

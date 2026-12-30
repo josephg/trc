@@ -1664,7 +1664,7 @@ impl<'g> Fx<'g> {
         }
         for c in &self.b.gcalls {
             for t in &self.b.gargs[c.1 as usize..(c.1 + c.2) as usize] {
-                if self.g.nature(t.base()).has_any(Nature::HIDDEN) {
+                if self.made_for.is_none() && self.g.nature(t.base()).has_any(Nature::HIDDEN) {
                     self.see_arg(*t, c);
                 }
             }

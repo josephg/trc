@@ -779,13 +779,29 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     /// The variable that a name means.
     pub fn local_named(&mut self, tok: Tok) -> Option<LocalId> {
         let latest = self.s.latest.get(tok.sym.index()).copied().unwrap_or(0);
-        let names = std::iter::successors(self.name(latest), |name| self.name(name.before));
-        for (mark, before) in self.s.tape.seen_from(tok.mark) {
-            if let Some(name) = names.clone().find(|name| name.mark == mark && name.at < before) {
-                return Some(name.local);
+        let numbers = std::iter::successors(Some(latest), |number| self.name(*number).map(|name| name.before));
+        let names = numbers.map_while(|number| Some((number, self.name(number)?)));
+        let (number, local) = self.s.tape.seen_from(tok.mark).find_map(|(mark, before)| {
+            let (number, name) = names.clone().find(|(_, name)| name.mark == mark && name.at < before)?;
+            Some((number, name.local))
+        })?;
+        (!self.is_hidden(number, tok)).then_some(local)
+    }
+    /// `let f = ..; { fn f() {} f() }`: an item in a block hides the variable around that, wherever it stands there.
+    /// `number`: that of the variable among the names.
+    fn is_hidden(&mut self, number: u32, tok: Tok) -> bool {
+        for inner in (1..self.s.scopes.len()).rev() {
+            let (scope, names) = self.s.scopes[inner];
+            if names < number {
+                return false;
+            }
+            let around = self.s.scopes[inner - 1].0;
+            let here = self.sol.door.name(scope, Space::Values, tok.sym);
+            if here.is_some() && here != self.sol.door.name(around, Space::Values, tok.sym) {
+                return true;
             }
         }
-        None
+        false
     }
     fn name(&self, number: u32) -> Option<&Name> {
         Some(&self.s.names[(number as usize).checked_sub(1)?])

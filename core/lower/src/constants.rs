@@ -169,7 +169,8 @@ impl<T: Target> Pass<'_, T> {
                 self.s.arg_types.push(self.s.rows.row(row).ty);
             }
         }
-        self.t.constant(id, &self.s.arg_types, ty)
+        let in_closure = self.id != ClosureId(0) && !self.fun.is_constant;
+        self.t.constant(id, &self.s.arg_types, ty, in_closure)
     }
     /// Names the constants that must have a value, for whoever evaluates those of a finished body.
     pub fn required(&mut self) -> Res<()> {

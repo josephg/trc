@@ -56,8 +56,6 @@ pub enum Missing {
     AttributeInBody,
     /// A closure that the door has no number for.
     ClosureOutOfTable,
-    /// `let f = ..; { fn f() {} f() }`: an item in a block hides the variable around it.
-    ItemHidesVariable,
     /// A type that has itself in it, or larger and larger ones: an error of its declaration (E0072).
     TypeWithinItself,
     /// An arm with a guard whose pattern has more than a thousand choices that do not exclude each other.

@@ -194,7 +194,7 @@ impl<W: Door> Check<'_, '_, W> {
         else {
             return None;
         };
-        let TyKind::Array(of, _) = self.sol.ty.kind(array) else {
+        let TyKind::Array(of, _) = self.sol.ty.kind(self.sol.ty.shallow(array)) else {
             return None;
         };
         (!self.sol.ty.try_unify(of, element)).then_some(Wrong::NoSuchCast)

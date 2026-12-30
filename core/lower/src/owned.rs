@@ -388,6 +388,15 @@ impl<T: Target> Pass<'_, T> {
                 _ => return Ok(()),
             },
         };
+        let from = match from {
+            // The address of a constant is no local, where whoever unwinds looks for it.
+            Spot::At(at, offset) if at.kind() == ir::Kind::Object => {
+                let local = self.w.new_local(self.k.usize_, 0);
+                self.w.set(local, at);
+                Spot::At(Ref::local(local), offset)
+            }
+            from => from,
+        };
         let to = self.place(place)?;
         let (Spot::At(from, before), Spot::At(at, offset)) = (from, to.spot) else {
             return Ok(());
