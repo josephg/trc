@@ -336,6 +336,7 @@ impl G {
                     _ => CoroutineKind::Async,
                 };
                 let given = if self.has_text(f) { self.given_by_fn(f, kinds) } else { None };
+                let given = given.map(|given| self.result_in_body(given, fun, &opaques));
                 (kind, same(given.unwrap_or_else(|| self.numbered(self.value_of_async(ret), kinds))))
             }),
             env,
