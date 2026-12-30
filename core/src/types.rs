@@ -682,7 +682,7 @@ impl G {
             Tk::Ptr(e) => self.intern(Tk::Ptr(self.subst(e, args))),
             Tk::FnDef(f, e) => self.intern(Tk::FnDef(f, self.subst(e, args))),
             // What `<T as A<'a>>::B` comes to has other places for the lifetimes than this has.
-            Tk::FnPtr(o, m) if m != t::UNMARKED && self.hasj(o) && self.ready.peek() != 0 => {
+            Tk::FnPtr(o, m) | Tk::Dyn(_, o, m) if m != t::UNMARKED && self.hasj(o) && self.ready.peek() != 0 => {
                 self.pointer_for(t.base(), args)
             }
             Tk::FnPtr(o, m) => {

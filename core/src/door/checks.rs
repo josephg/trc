@@ -53,7 +53,7 @@ impl G {
             term
         }
     }
-    /// A fn pointer of today's types with these in the place of its parameters, by way of the terms, which know where
+    /// A fn pointer or object of today's types with these in the place of its parameters, by way of the terms, which know where
     /// each lifetime stands.
     pub fn pointer_for(&self, ty: Ty, args: &[Ty]) -> Ty {
         let term = self.term(ty);
