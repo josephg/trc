@@ -8,8 +8,6 @@ gen fn count(n: u32) -> u32 { let _d = D("count"); for i in 0..n { yield i } }
 async gen fn slow(n: u32) -> String { for i in 0..n { std::future::ready(()).await; yield format!("s{i}") } }
 fn unpin<T: Unpin>(_: &T) {}
 fn main() {
-    // Nothing catches a panic there.
-    if cfg!(target_family = "wasm") { return; }
     if cfg!(target_family = "wasm") { return; } // panics end the program there
     let mut c = #[coroutine] |mut x: u32| { let _d = D("c"); while x < 10 { x += yield x * 2; } let s = yield 100; format!("{s} {x}") };
     unpin(&c);

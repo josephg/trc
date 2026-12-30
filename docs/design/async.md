@@ -28,5 +28,21 @@ Type: `Kind::Coroutine` of the solver, `Tk::Closure` with the kind `CloKind::Asy
 ## Async closures
 `async |x| b` is a closure that gives a coroutine which owns the arguments. If that refers to what the closure holds, the closure *lends*: it has `AsyncFn` or `AsyncFnMut`, but not `Fn`. So each has a second form (`FnCode::whole`, `Clo::whole`): a closure and a coroutine with the same instructions, whose coroutine takes along what the closure holds. It is what the traits `Fn` and calls by value see. The solver has both in `Kind::AsyncClosure`. rustc does the same with its "by-move body".
 
+## The other kinds
+`Ways` (`core/body/src/coroutine.rs`) says what goes in and out of each:
+
+| | takes | each call gives | after the end |
+|---|---|---|---|
+| `async` | `&mut Context` | `Poll<T>` | panics |
+| `gen` | nothing | `Option<Y>` | `None` |
+| `async gen` | `&mut Context` | `Poll<Option<Y>>` | `Ready(None)` |
+| `#[coroutine]` | the closure's parameter | `CoroutineState<Y, T>` | panics |
+
+`Coroutine::ended` holds the constant of the last column. The value of a `yield` is a local of its own, which the next call fills (`Rest::takes`); it is written while all that rests is still there, so it shares no room with that. `gen` blocks and `#[coroutine]` closures can be moved unless they are `static`.
+
+`format_args!` in a coroutine gets its memory from the reader, a temporary like any `&temp` (`FormatRoom::Given`), as an `Arguments` may be there over an `await`.
+
 ## Not there yet
-`gen`, `async gen` and `#[coroutine]`; wasm is not tried.
+- Sizes: the mark for a drop takes the highest bit of the number, so from 125 places to rest on it has two bytes, where rustc needs one up to 253. `coroutine/size-moved-locals` is one byte larger than with rustc.
+- `type_name` of what an async closure gives by value lacks `{{call_once}}`.
+- arm64 and FreeBSD are not tried.
