@@ -180,6 +180,13 @@ impl G {
             };
             let mut clauses = self.schemes(&header.clauses);
             self.sized_params(&header.kinds, im.rlx_said(), &mut clauses);
+            // `impl A for <u8 as B>::C` is found under the type that this is.
+            let head = if w.has(head.written, derust_traits::term::Flags::ASSOC) {
+                let t = self.answers();
+                self.as_written(self.with_types_told(head.written, t.envs.add(w, clauses.clone())))
+            } else {
+                head
+            };
             return (header.kinds.clone().into(), head, clauses);
         }
         // Made by `#[derive]`.

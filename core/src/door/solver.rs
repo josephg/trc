@@ -128,6 +128,12 @@ impl si::Items for G {
                 self.schemes(&read.bounds)
             };
             let me = w.make(Kind::Assoc(id), &self.declared_args(&kinds));
+            // `trait A where Self::B: C` says so of the item, too.
+            for clause in self.schemes(&self.header_of_trait(of).clauses) {
+                if self.subject(clause.erased) == me && !all.contains(&clause) {
+                    all.push(clause)
+                }
+            }
             if !x.rlx && x.name != s::IMPL {
                 all.extend(self.is_sized(me));
             }

@@ -1002,7 +1002,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 binder.end_of_params()
             }
             let ret = self.result()?;
-            let output = self.sol.door.output_of_fn();
+            let output = self.sol.door.output_of_fn(of);
             assocs.push((output, args.clone(), ret));
         } else if self.open_angle() {
             let (mut named, mut bounded) = (Vec::new(), Vec::new());

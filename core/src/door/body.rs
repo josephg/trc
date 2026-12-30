@@ -956,7 +956,13 @@ impl Door for G {
     fn is_auto_trait(&self, id: ids::TraitId) -> bool {
         self.traits[TraitId::at(id.0)].auto && !self.traits[TraitId::at(id.0)].is(La::FNPTR)
     }
-    fn output_of_fn(&self) -> ids::AssocId {
+    fn output_of_fn(&self, of: ids::TraitId) -> ids::AssocId {
+        let lang = self.traits[TraitId::at(of.0)].lang.get();
+        if matches!(lang, Some(La::ASYNC_FN | La::ASYNC_MUT | La::ASYNC_ONCE)) {
+            // Behind the type of the future.
+            let once = self.lang_trait(La::ASYNC_ONCE).expect("all three stand in core");
+            return ids::AssocId(self.traits[once].t0.nth(1).bits());
+        }
         ids::AssocId(OUTPUT.bits())
     }
     fn assoc_named(&self, of: ids::TraitId, name: Symbol) -> Option<(ids::AssocId, Term)> {

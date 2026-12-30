@@ -243,39 +243,48 @@ impl G {
             return clauses;
         }
         let env = t.envs.add(&t.terms, clauses.clone());
-        let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         for clause in clauses.iter_mut().filter(|c| has_types(c)) {
-            // What `<T as Trait>::Item == u8` is about stays as it is.
-            let whole = clause.erased;
-            let inside = asker.terms.inside_for(whole);
-            let about = match t.terms.kind(inside) {
-                Kind::Equal => Some(t.terms.children(inside)[0]),
-                _ => None,
-            };
-            let mut found = vec![];
-            asker.terms.visit(whole, &mut |part| {
-                let is_type = matches!(t.terms.kind(part), Kind::Assoc(_)) && Some(part) != about;
-                if is_type && !Terms::new(&t.terms).is_open(part) && !t.terms.has(part, Flags::SLOT) && !found.contains(&part) {
-                    found.push(part)
-                }
-                !is_type
-            });
-            let known: Vec<(Term, Term)> = found
-                .into_iter()
-                .filter_map(|part| {
-                    let mut open = vec![];
-                    let is = asker.normalize(part, &Pending::new(part, env), &mut open);
-                    (open.is_empty() && !is.is_local()).then_some((part, is))
-                })
-                .collect();
-            let new = asker
-                .terms
-                .map(whole, &mut |_, part, _| known.iter().find(|(old, _)| *old == part).map(|(_, new)| *new));
-            if !new.is_local() {
+            let new = self.with_types_told(clause.erased, env);
+            if new != clause.erased {
                 *clause = same(new)
             }
         }
         clauses
+    }
+    /// A goal with what the associated types in it are, as far as this can be told: `env` says what is known. What `<T
+    /// as Trait>::Item == u8` is about stays as it is.
+    pub(super) fn with_types_told(&self, whole: Term, env: ids::EnvId) -> Term {
+        let t = self.answers();
+        let mut asker = Asker::new(self, Rules::Old, Mode::Check);
+        let inside = asker.terms.inside_for(whole);
+        let about = match t.terms.kind(inside) {
+            Kind::Equal => Some(t.terms.children(inside)[0]),
+            _ => None,
+        };
+        let mut found = vec![];
+        asker.terms.visit(whole, &mut |part| {
+            let is_type = matches!(t.terms.kind(part), Kind::Assoc(_)) && Some(part) != about;
+            let is_closed = !Terms::new(&t.terms).is_open(part) && !t.terms.has(part, Flags::SLOT);
+            if is_type && is_closed && !found.contains(&part) {
+                found.push(part)
+            }
+            !is_type
+        });
+        let known: Vec<(Term, Term)> = found
+            .into_iter()
+            .filter_map(|part| {
+                let mut open = vec![];
+                let is = asker.normalize(part, &Pending::new(part, env), &mut open);
+                (open.is_empty() && !is.is_local()).then_some((part, is))
+            })
+            .collect();
+        let told = |part: Term| known.iter().find(|(old, _)| *old == part).map(|(_, new)| *new);
+        let new = asker.terms.map(whole, &mut |_, part, _| told(part));
+        if new.is_local() {
+            whole
+        } else {
+            new
+        }
     }
     pub(super) fn is_sized(&self, ty: Term) -> Option<Scheme> {
         let t = self.answers();

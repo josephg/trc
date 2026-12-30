@@ -106,7 +106,7 @@ pub trait Door: Items {
         Items::trait_(self, id).is_some_and(|its_trait| its_trait.is_auto)
     }
     /// `FnOnce::Output`
-    fn output_of_fn(&self) -> AssocId {
+    fn output_of_fn(&self, of: TraitId) -> AssocId {
         Door::trait_(self, Door::lang(self).fn_once).assocs[0].1
     }
     /// The associated type `name` of a trait or of one above it: with the goal of the trait that has it, for the
@@ -515,8 +515,8 @@ impl<'w, W: Door> Noted<'w, W> {
         }
         self.door.generics_of(of)
     }
-    pub fn output_of_fn(&self) -> AssocId {
-        self.door.output_of_fn()
+    pub fn output_of_fn(&self, of: TraitId) -> AssocId {
+        self.door.output_of_fn(of)
     }
     pub fn said_of(&self, ty: Ty, out: &mut Vec<Scheme>) {
         self.door.said_of(ty, out)

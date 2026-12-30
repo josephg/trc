@@ -1359,8 +1359,9 @@ pub fn own_list(g: &G, sig: u32) -> u32 {
     loop {
         q -= 1;
         match g.tok(q).kind() {
-            k::GT => d += 1,
-            k::SHR => d += 2,
+            // `Item<'a>=&'a T`
+            k::GT | k::GE => d += 1,
+            k::SHR | k::SHREQ => d += 2,
             k::LT => d -= 1,
             k::SHL => d -= 2,
             _ => {}

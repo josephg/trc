@@ -32,6 +32,37 @@ pub struct Around<'a> {
     /// The bounds of the impl or trait that it is in.
     pub known: &'a [Ty],
 }
+/// `Item<'a>=&'a T`, `B<T = Vec<u8>>= T`: what ends a list there and the `=` behind it become two tokens.
+fn part_ends_of_lists(text: &mut Text) {
+    if !text.toks.iter().any(|tok| matches!(tok.kind, Kind::Ge | Kind::ShrEq)) {
+        return;
+    }
+    // How many lists `<..>` are open, within each pair of brackets that is.
+    let mut open = vec![0];
+    let mut at = 0;
+    while let Some(tok) = text.toks.get(at).copied() {
+        let lists = open.last_mut().expect("it never gets empty");
+        match tok.kind {
+            Kind::Lt => *lists += 1,
+            Kind::Shl => *lists += 2,
+            Kind::Gt => *lists -= 1,
+            Kind::Shr => *lists -= 2,
+            Kind::Ge | Kind::ShrEq if *lists > 0 => {
+                let (kind, count) = if tok.kind == Kind::Ge { (Kind::Gt, 1) } else { (Kind::Shr, 2) };
+                *lists -= count;
+                text.toks[at].kind = kind;
+                text.toks.insert(at + 1, Tok { kind: Kind::Eq, ..tok });
+                for (begins, _) in &mut text.scopes {
+                    *begins += u32::from(*begins > at as u32);
+                }
+            }
+            kind if kind.is_open() => open.push(0),
+            kind if kind.is_close() && open.len() > 1 => _ = open.pop(),
+            _ => {}
+        }
+        at += 1;
+    }
+}
 impl<'w, W: Door> Declarations<'w, W> {
     pub fn new(door: &'w W) -> Self {
         let mut sol = Solver::new(door);
@@ -41,6 +72,7 @@ impl<'w, W: Door> Declarations<'w, W> {
     /// Takes the tokens of the next one.
     pub fn begin(&mut self, text: &mut Text) -> &Tape {
         self.tape.clear();
+        part_ends_of_lists(text);
         std::mem::swap(&mut self.tape.toks, &mut text.toks);
         std::mem::swap(&mut self.tape.expansions, &mut text.expansions);
         std::mem::swap(&mut self.tape.scopes, &mut text.scopes);
@@ -248,7 +280,11 @@ impl<W: Door> TyParser<'_, '_, W> {
                     }
                     .map(Some);
                 }
-                self.skip_one()
+                if self.peek() == Kind::OpenBrace {
+                    self.at = self.tape.close(self.at as u32) as usize + 1
+                } else {
+                    self.skip_one()
+                }
             }
             if !self.eat(Kind::Comma) {
                 break;
@@ -663,6 +699,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         while self.peek() != Kind::CloseParen {
             if self.eat(Kind::DotDotDot) {
                 header.variadic = true;
+                self.eat(Kind::Comma);
                 break;
             }
             let ty = match me.filter(|_| tys.is_empty()) {
@@ -683,6 +720,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                     self.behind_pattern();
                     if self.eat(Kind::DotDotDot) {
                         header.variadic = true;
+                        self.eat(Kind::Comma);
                         break;
                     }
                     tys.push(self.ty()?)
