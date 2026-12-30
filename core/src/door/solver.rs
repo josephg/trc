@@ -250,7 +250,8 @@ impl si::Items for G {
                     let mark = if fun.asyn {
                         t::UNMARKED
                     } else {
-                        crate::fx::with_kept(self, false, |fx| fx.sig_mark(f))
+                        // Which lifetimes each call chooses comes with rows that are read from the text.
+                        t::UNMARKED
                     };
                     if mark != t::UNMARKED {
                         let mut signature = self.list(fun.params).to_vec();

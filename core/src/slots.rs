@@ -10,90 +10,13 @@
 //! order in which they turn up. Marks are made where the text of a type is read. Types that differ only in marks fit
 //! each other in `Fx::unify`: whether that is right is for a borrow checker to say. Where a type is looked up (impls,
 //! `TypeId`, instances) they are different types.
-use super::lifetimes::{Record, Slot};
 use super::*;
 use std::cell::Cell;
 
 /// The result, as the number of an argument.
 pub const RET: u32 = 255;
-/// A lifetime in the parameters of a fn, which its result may leave out if it is the only one.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Input {
-    /// That number of the binder itself.
-    Own(u32),
-    Static,
-    /// That number of a binder around it.
-    Around {
-        binder: usize,
-        number: u32,
-    },
-    /// Nothing that can be seen from here declares the name.
-    Name(u32),
-}
-impl Input {
-    /// `r`: what `Fx::bound_by` says of `name`, which stands in binder `k`.
-    pub fn new(r: Option<(usize, u32)>, name: u32, k: usize) -> Self {
-        match r {
-            Some((i, x)) if i == k => Input::Own(x),
-            Some((binder, number)) => Input::Around { binder, number },
-            None if name == s::STATIC => Input::Static,
-            None => Input::Name(name),
-        }
-    }
-}
-/// A type that binds lifetimes and is being read.
-#[derive(Default)]
-pub struct Binder {
-    /// Those of its `for<..>`, and which number each has: `NONE` before it turns up.
-    pub names: Vec<(u32, u32)>,
-    pub n: u32,
-    /// Does `&T` or `'_` in it mean a lifetime that is bound here? In the parameters of a fn pointer or `Fn(..)`:
-    /// `ARGS`. Or, in its result, the one that is in them: `OUT`.
-    pub elides: u8,
-    /// The lifetimes in the parameters, each once.
-    pub inputs: Vec<Input>,
-    /// Where the next slot is.
-    arg: u32,
-    off: u32,
-    /// How many slots there are before this argument.
-    base: u32,
-    /// Does the object live as long as the reference to it, as nothing else is said?
-    pub near: bool,
-    marks: Marks,
-    /// Was the reader within another such type, and which is the outermost that can be seen from here?
-    was: bool,
-    first: usize,
-}
-impl Binder {
-    fn to_arg(&mut self, i: u32) {
-        (self.arg, self.base, self.off) = (i, self.base + self.off, 0);
-    }
-}
-pub const ARGS: u8 = 1;
-pub const OUT: u8 = 2;
 /// The argument, the slot in it, the lifetime.
 pub type Marks = Vec<(u32, u32, u32)>;
-/// The state of the reader; `binders` is empty outside of such types.
-#[derive(Default)]
-pub struct Slots {
-    /// The associated type that was read last, and the arguments of its trait.
-    pub projected: Option<(ATyId, Ty)>,
-    /// The list of an associated type that may come next is read with `marking`.
-    pub own_args: bool,
-    /// Behind the last `+ 'a`.
-    bound_at: u32,
-    pub binders: Vec<Binder>,
-    /// `&'a` stands before the token, where an object may begin, which then lives for `'a`: which binder, and which of
-    /// its lifetimes.
-    near: Option<(u32, usize, u32)>,
-    /// What lifetimes.rs reads.
-    pub rec: Option<Box<Record>>,
-    /// The alias that the path before the cursor names.
-    pub alias: Option<AliasId>,
-    /// The types that it is given.
-    pub alias_types: Vec<Ty>,
-}
-
 /// Goes over the slots of a type, to say which are bound. `up`: the same for what it is in; `base`: how many slots came
 /// before this argument.
 #[derive(Default)]

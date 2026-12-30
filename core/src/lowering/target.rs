@@ -742,7 +742,10 @@ impl Target for Asked<'_, '_> {
     }
     fn may_transmute(&mut self, from: li::Ty, to: li::Ty) -> Asks<()> {
         // Those of std are rustc's to judge.
-        if self.may_be_as_large(back(from), back(to)) {
+        let (g, from, to) = (self.fx.g, back(from), back(to));
+        // Of what hangs on parameters nobody asks here.
+        let is_known = g.plain(from) && g.plain(to) && !g.no_size(from) && !g.no_size(to);
+        if self.fx.of_lib() || !is_known || g.layout(from).size == g.layout(to).size {
             Ok(())
         } else {
             Err(Refused::DifferentSizes)

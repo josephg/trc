@@ -679,7 +679,7 @@ pub fn is_open(g: &G, b: &ir::Kept, args: Ty) -> bool {
 pub fn wide_body<'g>(g: &'g G, f: FnId, args: Ty, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
     // Where a generic body passes on an associated type, the argument is only known now.
     for (i, t) in g.tuple_of(args).iter().enumerate() {
-        if g.no_size(*t) && (i > 63 || fx.relaxed_of(f) >> i & 1 == 0) {
+        if g.no_size(*t) && (i > 63 || g.relaxed_of(f) >> i & 1 == 0) {
             fail(0, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(*t),));
         }
     }

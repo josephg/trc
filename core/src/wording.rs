@@ -166,13 +166,16 @@ impl G {
         if of.tok == 0 || me.is_local() || args.iter().any(|ty| ty.is_local()) {
             return args;
         }
+        let item = derust_body::door::Defaults::Trait(derust_traits::ids::TraitId(tr.bits()));
         let is_default = |count: usize| {
-            crate::fx::with_kept(self, false, |fx| {
-                let mut all = args[..count].to_vec();
-                fx.unless_wrong(|fx| fx.defaults(of.gt, of.module, Some(me), &mut all))
-                    .is_some()
-                    && all == args
-            })
+            let mut all = [&[me], &args[..count]].concat();
+            while all.len() <= args.len() {
+                match self.default_in_rows(item, all.len() as u32, &all) {
+                    Some(default) => all.push(default),
+                    None => return false,
+                }
+            }
+            all[1..] == *args
         };
         let count = (0..args.len()).find(|count| is_default(*count));
         &args[..count.unwrap_or(args.len())]

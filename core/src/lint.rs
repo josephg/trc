@@ -1532,8 +1532,7 @@ impl crate::fx::Fx<'_> {
         let public = |module: ModId, name: u32| g.open(g.names.get(module, name).tvis);
         let of = &g.traits[im.tr];
         let lint = if public(of.module, of.name)
-            && self.adt_of(g.trargs(im.tr, &im.args)[0]).is_none_or(|a| {
-                let a = &g.adts[a];
+            && g.adt(g.trargs(im.tr, &im.args)[0]).is_none_or(|a| {
                 public(a.module, a.name)
             }) {
             l::refining_impl_trait_reachable

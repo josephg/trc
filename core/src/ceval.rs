@@ -74,19 +74,6 @@ impl Drop for Shown {
     }
 }
 
-/// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
-fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
-    fx.retry(|fx| {
-        fx.unfat();
-        let mut r = f(fx);
-        if fx.need_safe {
-            fx.safe = true;
-            r = f(fx);
-        }
-        fx.safe = false;
-        r
-    })
-}
 /// The IR just made; if it has `opaque` types an instance of it, where they are what is behind them.
 fn body<'b>(g: &G, opaque: bool, b: &'b mut Body, own: &'b mut Own) -> Ir<'b> {
     if !opaque {

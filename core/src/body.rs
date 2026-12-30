@@ -2,6 +2,31 @@
 use super::*;
 
 impl<'g> Fx<'g> {
+    /// Enters the scope of a const, with the cursor after its name.
+    pub fn enter_const(&mut self, c: &Konst) {
+        self.reset();
+        self.inbody = true;
+        // As for fns of an image: the same code whatever the program has.
+        if crate::pre::Reading::of().is_some() {
+            self.drops_on();
+        }
+        (self.p, self.module, self.self_ty, self.inner) = (c.tok, c.module, c.self_ty, true);
+        if c.np == 0 && c.home.is_own() {
+            return;
+        }
+        let of_trait = c.home.as_trait();
+        self.gener = true;
+        if c.np != 0 {
+            self.enter_params(c.module, of_trait, [c.igt, 0]);
+        }
+        self.scope_item(c.home);
+        if let Some(tr) = of_trait {
+            let args = self.g.on_self(t::PARAM0, &params(self.g.traits[tr].np)[1..]);
+            self.env.push(Bound { tr: tr.into(), args });
+        }
+        let g = self.g;
+        self.env.extend(g.bounds.slice(c.b0, c.nb as usize));
+    }
     /// What item belongs to: `Func::home`.
     pub(super) fn scope_item(&mut self, of: HomeBits) {
         self.used = true;

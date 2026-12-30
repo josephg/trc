@@ -4,7 +4,7 @@
 use super::*;
 use crate::lex::{kw, Token as _};
 use derust_body::index::Tape;
-use derust_body::problem::Problem;
+use derust_body::problem::{Missing, Problem};
 use derust_body::ty_parse::{listed_params, Around, Declarations, Demands, TyParser};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -263,6 +263,29 @@ impl<'g> Reader<'g> {
         let generics = bi::Generics { kinds: header.kinds.into(), outer: 0, unnamed: 0, consts: consts.into() };
         header.names.retain(|name| name.0 != Space::Lifetimes);
         Ok((header.names, generics))
+    }
+    /// The same for today's readers of constants: the name of each, what stands for it, and the type of a constant.
+    pub fn rows_of_params(
+        &mut self,
+        module: ModId,
+        of_trait: Option<TraitId>,
+        lists: [u32; 2],
+    ) -> Result<Vec<(u32, Ty, Option<Ty>)>, Unread> {
+        let (names, generics) = self.params_in(module, of_trait, lists)?;
+        let mut types = types::Types::new(self.g, &generics.kinds);
+        let mut all = vec![];
+        for (_, name, is) in names {
+            let (n, of) = match is {
+                BodyDef::Param(n) => (n, None),
+                BodyDef::ConstParam(n) => (n, generics.const_type(n as usize)),
+                _ => continue,
+            };
+            let of = of.map(|of| types.of(of, &mut |ty| ty)).transpose();
+            let of = of.map_err(|_| (Missing::ConstantOfType.into(), lists[1]))?;
+            let name = tokens::old(name).expect("it stands in the text");
+            all.push((name, Ty::param(params::number_in_rows(&generics.kinds, n)), of));
+        }
+        Ok(all)
     }
     /// The parameters of a trait and those of an associated type in it.
     fn head_of_item(&mut self, it: ATyId) -> Result<(Header, ModId, u32), Unread> {

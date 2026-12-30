@@ -3,11 +3,10 @@
 use crate::lex::Token;
 use crate::{
     attr, attrform, cabi,
-    ceval,
-    collect,
+    ceval, collect,
     derives::{copies, copy_fields, derived_bounds, derives},
+    door::rows::{without_constants, Rows},
     entry, fx,
-    fx::{Fx, PutsOff},
     glob::{self, *},
     impls::{coercions, for_proj, impl_types, inherent_impl, link_impl, plain_heads, trait_impl},
     inside, lex, life,

@@ -13,6 +13,7 @@ use crate::{
 };
 #[path = "asmx.rs"]
 mod asmx;
+pub use asmx::Entries;
 #[path = "block.rs"]
 mod block;
 #[path = "body.rs"]
@@ -34,7 +35,6 @@ mod methods;
 mod paths;
 #[path = "scope.rs"]
 mod scope;
-use asmx::Entries;
 #[path = "alike.rs"]
 pub mod alike;
 #[path = "annotations.rs"]
@@ -403,14 +403,9 @@ pub struct Room {
     marking: bool,
     nominal_ty: bool,
     exact: bool,
-    slo: Box<slots::Slots>,
-    /// What the types that are read say of lifetimes.
-    pub trees: said::Writer,
     moving: Vec<(Ty, Ty, Ty)>, // see `marks_later`: the type, then the mark and the content of what it was made of
     /// The fn that is called, if it has bounds, and where its types are: for the argument that is read next.
     callee: Option<(FnId, u32)>,
-    /// What has been laid out so far, see lay.rs.
-    known_lives: Box<lifetimes::Known>,
     /// Where the variable stands that is bound next.
     pub bound_at: u32,
     scope: Scope,          // symbol -> var index + 1
@@ -799,8 +794,6 @@ pub struct Room {
     base_of: (u32, E),
     /// This body is read again because of an error in it, see recover.rs.
     pub telling: bool,
-    /// While `telling`: what each method was called on, by the token of its name.
-    calls_told: Vec<nomethod::Called>,
     /// Then: by the token that ends a call or a `S { .. }`, the type that it has whatever is wrong in it.
     pub results: Vec<(u32, Ty)>,
     /// And the types of what is left out, by the token that stands there.
@@ -1007,11 +1000,8 @@ impl<'g> Fx<'g> {
                 marking: false,
                 nominal_ty: false,
                 exact: false,
-                slo: Default::default(),
-                trees: Default::default(),
                 moving: vec![],
                 callee: None,
-                known_lives: Default::default(),
                 bound_at: 0,
                 lents: vec![],
                 named: vec![],
@@ -1160,7 +1150,6 @@ impl<'g> Fx<'g> {
                 behind: 0,
                 base_of: (0, E::new(Ty::NONE, Unit)),
                 telling: false,
-                calls_told: vec![],
                 results: vec![],
                 given_types: vec![],
                 let_types: vec![],
@@ -1413,7 +1402,6 @@ impl<'g> Fx<'g> {
         self.lents.clear();
         self.named.clear();
         self.temps.clear();
-        self.calls_told.clear();
         self.named_values.clear();
         self.sures.clear();
         self.by_ref = false;

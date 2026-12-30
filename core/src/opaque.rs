@@ -117,6 +117,22 @@ pub fn given_by_fns(g: &G, id: TImplId) {
         }
     }
 }
+/// Where the last value of the block at `body` begins, or its last statement.
+pub fn last_value(g: &G, body: u32) -> u32 {
+    let end = body + g.tok(body).payload();
+    let (mut q, mut last) = (body + 1, body + 1);
+    while q < end {
+        let t = g.tok(q);
+        if matches!(t.kind(), k::LP | k::LB | k::LC) {
+            q += t.payload();
+        }
+        if t == k::SEMI && q + 1 < end {
+            last = q + 1;
+        }
+        q += 1;
+    }
+    last
+}
 /// The associated type that the `impl` at `at`, in the result of a fn of trait `tr`, stands for.
 fn item_of_impl_trait(g: &G, tr: TraitId, at: u32) -> ATyId {
     let x = &g.traits[tr];

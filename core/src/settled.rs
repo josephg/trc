@@ -165,11 +165,17 @@ impl<'g> Fx<'g> {
     /// What `f` finds for a message, unless there is an error in what it reads.
     #[cold]
     pub fn unless_wrong<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        let found = explaining::unless_wrong(|| f(self));
+        let found = crate::fail::unless_wrong(|| f(self));
         if found.is_none() {
             self.anew();
         }
         found
+    }
+    /// The parameters in these lists are in scope: of an impl or trait, and the item's own.
+    pub(crate) fn enter_params(&mut self, module: ModId, of_trait: Option<TraitId>, lists: [u32; 2]) {
+        use crate::door::declared::{read_or_fail, Reader};
+        let params = read_or_fail(Reader::new(self.g).rows_of_params(module, of_trait, lists));
+        self.psc = params.into_iter().map(|(name, ty, of)| (name, ty, of.unwrap_or(cgen::NO_CONST))).collect();
     }
     pub(super) fn lang_tr(&self, l: La) -> TraitId {
         self.g.lang_tr(l)

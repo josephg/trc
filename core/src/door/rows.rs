@@ -462,6 +462,17 @@ fn not_told(why: types::NoType, at: u32) -> ! {
     CompileError::not_yet(at, &format!("a type in a declaration ({why:?})")).raise()
 }
 impl G {
+    /// What parameter `n` of an item is if it is left out, after these arguments; both as today's rows have them.
+    /// `None`: nothing says it, or that has an error.
+    pub fn default_in_rows(&self, of: Defaults, n: u32, before: &[Ty]) -> Option<Ty> {
+        let default = || {
+            let kinds = &self.listed_generics(of).kinds;
+            let default = Door::default_of(self, of, params::number_among(kinds, n))?;
+            let ty = Types::new(self, kinds).of(default.erased, &mut |ty| ty).ok()?;
+            Some(self.subst(ty, before))
+        };
+        crate::fail::unless_wrong(default).flatten()
+    }
     /// An associated type, as far as it can be told from the impls that are known by now.
     pub fn settled(&self, ty: Ty) -> Ty {
         self.subst(ty, &crate::types::params(t::params()))

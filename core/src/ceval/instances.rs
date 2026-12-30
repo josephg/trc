@@ -110,17 +110,11 @@ fn is_number(g: &G, ty: Ty) -> bool {
 }
 /// In its turn: a constant argument of type `ty` that is no number.
 fn of_tree(asked: Asked, ty: Ty) -> KInstId {
-    let Asked { g, args, .. } = asked;
+    let g = asked.g;
     if let Some(i) = asked.find() {
         return i;
     }
-    let mut fx = Evaluator::new(g);
-    let _none = crate::pre::Reading::none();
-    fx.whole_tree(ty, args);
-    fx.finish();
-    let o = run_read(g, &mut fx, 0, Destination::Fresh);
-    drop(fx);
-    asked.add(KInst { obj: Told::new(o), ..asked.empty() })
+    CompileError::not_yet(0, &format!("a constant argument of the type `{}`", g.tyname(ty))).raise()
 }
 /// The value of constant `c` itself, which has parameters.
 fn of_constant(asked: Asked) -> KInstId {

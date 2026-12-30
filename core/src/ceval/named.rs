@@ -142,48 +142,40 @@ pub fn eval(g: &G, c: ConstId) {
 fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
     let k = &g.consts[c];
     let typed = Typed::not_yet(c);
-    twice(fx, |fx| {
-        fx.lf = 0;
-        k.ty.set(head(g, fx, k));
-        typed.known();
-        if fx.lf & 1 != 0 {
-            g.note_life(LifeIn::Const, c.row());
-        }
-        if k.import.is_some() {
-            return None;
-        }
-        if k.kind.is_static() {
-            reserve(g, c);
-        }
-        if !fx.at_eq() {
-            fail(fx.p, "expected `=`");
-        }
-        fx.p += 1;
-        (fx.cmode, fx.kctx) = (true, true);
-        let ty = k.ty.peek();
-        let hidden = if g.aliased.load(Relaxed) {
-            g.const_defs(c)
-        } else {
-            vec![]
-        };
-        let ty = if hidden.is_empty() {
-            ty
-        } else {
-            fx.hide_const(hidden, ty)
-        };
-        fx.const_init(ty, false)
-    })
+    head(g, fx, c);
+    typed.known();
+    g.note_life(LifeIn::Const, c.row());
+    if k.import.is_some() {
+        return None;
+    }
+    if k.kind.is_static() {
+        reserve(g, c);
+    }
+    if !behind_sign(g, fx) {
+        fail(fx.p, "expected `=`");
+    }
+    (fx.cmode, fx.kctx) = (true, true);
+    fx.const_init(k.ty.peek(), false)
 }
-/// Enters the scope of a const and reads its type.
-fn head(g: &G, fx: &mut Fx, k: &Konst) -> Ty {
+/// Enters the scope of a const and reads its type; the cursor is behind that.
+fn head(g: &G, fx: &mut Fx, c: ConstId) {
+    let k = &g.consts[c];
     fx.enter_const(k);
     if g.tok(fx.p) != k::COLON {
         fail(fx.p, "expected `:`");
     }
-    fx.p += 1;
-    let ty = if k.import.is_some() { fx.ty_unsized() } else { fx.ty() };
-    fx.no_code();
-    ty
+    let ty = crate::door::rows::Rows::new(g).const_type(c);
+    if k.import.is_none() && g.lacking(ty) {
+        fail(fx.p + 1, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty)));
+    }
+    k.ty.set(ty);
+    fx.p = g.end_of_type(fx.p + 1);
+}
+/// Goes behind the `=` at the cursor, if there is one.
+fn behind_sign(g: &G, fx: &mut Fx) -> bool {
+    let is_there = g.tok(fx.p) == k::EQ;
+    fx.p += is_there as u32;
+    is_there
 }
 
 /// Static `c` is from an `extern` block. Its declaration has been read up to `p`.
@@ -308,21 +300,14 @@ pub fn build(g: &G, c: ConstId) {
         return;
     }
     let mut fx = Evaluator::new(g);
-    let mut has_value = false;
-    twice(&mut fx, |fx| {
-        k.ty.set(head(g, fx, k));
-        if let Some(tr) = k.home.as_trait() {
-            fx.open_const(tr, k.ty.peek(), k.tok + 1);
-        }
-        // Before its IR is there: it may name itself, which shows when it gets a value.
-        k.state.set(ValueIs::Evaluating);
-        has_value = fx.at_eq();
-        if has_value {
-            fx.p += 1;
-            (fx.cmode, fx.kctx) = (true, true);
-            fx.const_init(k.ty.peek(), false);
-        }
-    });
+    head(g, &mut fx, c);
+    // Before its IR is there: it may name itself, which shows when it gets a value.
+    k.state.set(ValueIs::Evaluating);
+    let has_value = behind_sign(g, &mut fx);
+    if has_value {
+        (fx.cmode, fx.kctx) = (true, true);
+        fx.const_init(k.ty.peek(), false);
+    }
     if has_value {
         if g.tok(fx.p) != k::SEMI {
             fail(fx.p, "expected `;`");
@@ -398,7 +383,7 @@ fn read_type(g: &G, c: ConstId) {
     let k = &g.consts[c];
     k.state.set(ValueIs::Evaluating);
     let mut fx = Evaluator::new(g);
-    crate::image::within(g, k.module, || k.ty.set(head(g, &mut fx, k)));
+    crate::image::within(g, k.module, || head(g, &mut fx, c));
     k.state.set(ValueIs::Unknown);
 }
 
