@@ -460,9 +460,11 @@ pub fn signatures(g: &G, lib: bool) {
     }
     g.sigs.put(true);
     if traits {
+        let mut has_unnamed = false;
         for i in g.own_timpls().take_while(|i| *i < first_derived) {
-            fx::opaque::given_by_fns(g, i);
+            has_unnamed |= fx::opaque::given_by_fns(g, i);
         }
+        g.has_unnamed.put(has_unnamed);
     }
     if g.aliased.load(Relaxed) || !g.definers.lock().unwrap().is_empty() {
         fx::opaque::link(g);

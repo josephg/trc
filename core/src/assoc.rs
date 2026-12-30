@@ -74,6 +74,18 @@ impl G {
         if DEPTH.get() > self.deep() {
             self.too_deep(self.trait_of(it), self.own_split(it, args).0);
         }
+        // An `async` closure has two bodies, and this says which future is meant: that of a call by reference, or by value.
+        let (tr, of) = (self.trait_of(it), self.own_split(it, args).0);
+        if let Some(gives) = self.called_async(tr, of) {
+            let is_value = self.traits[tr].is(La::ASYNC_ONCE) && it != self.traits[tr].t0;
+            let is = if is_value {
+                self.try_proj(self.traits[self.lang_trait(La::FUTURE)?].t0, gives)?
+            } else {
+                gives
+            };
+            self.keep_projected(p, is);
+            return Some(self.known(is));
+        }
         let level = Nest::on(&DEPTH);
         let is = self.given_type(p)?;
         drop(level);
@@ -385,7 +397,11 @@ impl G {
         }
         let list = |a: List| self.list(a).iter().any(|t| self.unread(*t));
         match self.kind(t) {
-            Tk::Closure(c, a) => self.clos[c].kind.peek() == CloKind::Unread || self.unread(a),
+            Tk::Closure(c, a) => {
+                let (kind, real) = (self.clos[c].kind.peek(), self.clos[c].real.peek());
+                // One of a block has at least the field with its state, once it is written.
+                kind == CloKind::Unread || kind.is_block() && real.is_empty() || self.unread(a)
+            }
             Tk::App(_, a) | Tk::Tuple(a) => list(a),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => {
                 self.unread(e)

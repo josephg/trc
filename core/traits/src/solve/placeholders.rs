@@ -1,6 +1,6 @@
 //! Lifetimes under `for<..>`, whose own are constants for a while: placeholders.
 use super::{Asker, Replaced};
-use crate::{items::*, known::Mode, term::*, terms::Terms};
+use crate::{items::*, term::*, terms::Terms};
 use rustc_hash::FxHashMap;
 
 #[derive(Default)]
@@ -152,10 +152,8 @@ impl<I: Items> Asker<'_, I> {
         if self.is_replaying() || relations.len() == from {
             return false;
         }
-        // When code is made, the lifetimes in the type of a closure or fn are erased, also those that each call chooses:
-        // that they fit has been checked in the body that has it.
         let is_told = |r: &&Relation| {
-            self.mode != Mode::Code || !r.sides.iter().any(|side| self.terms.kind(*side) == Kind::Erased)
+            !self.settings.erased_is_any || !r.sides.iter().any(|side| self.terms.kind(*side) == Kind::Erased)
         };
         let equal = || relations.iter().filter(|r| r.kind == RelationKind::Equal).filter(is_told);
         let mut groups = Groups::default();
@@ -239,6 +237,9 @@ impl<I: Items> Asker<'_, I> {
         self.with_lifetime_variables_at(term, self.for_lifetimes.placeholders)
     }
     pub(super) fn with_lifetime_variables_at(&mut self, term: Term, level: u32) -> Term {
+        if self.settings.erased_is_any {
+            return term;
+        }
         let levels = &mut self.for_lifetimes.levels;
         self.terms.map_each(term, &mut |terms, t| {
             if !terms.has(t, Flags::LIFETIME) {

@@ -13,11 +13,11 @@ pub const AGAIN: &str = "unsupported: fns whose results are opaque types without
 
 /// Tells what the associated types are in impl `im` that stand for `impl Trait` in results of the trait's fns, once
 /// all signatures are known.
-pub fn given_by_fns(g: &G, id: TImplId) {
+pub fn given_by_fns(g: &G, id: TImplId) -> bool {
     let im = &g.timpls[id];
     let t = g.traits[im.tr];
     if im.neg || !t.t0.run(t.nt).any(|i| g.atys[i].name == s::IMPL) {
-        return;
+        return false;
     }
     let slot = |it: ATyId| (im.items + t.nf + t.nc + it.behind(t.t0)) as usize;
     for k in 0..t.nf {
@@ -334,6 +334,7 @@ pub fn last_value(g: &G, body: u32) -> u32 {
         q += 1;
     }
     last
+    true
 }
 /// The associated type that the `impl` at `at`, in the result of a fn of trait `tr`, stands for.
 fn item_of_impl_trait(g: &G, tr: TraitId, at: u32) -> ATyId {
@@ -392,7 +393,7 @@ impl G {
         }
     }
     /// Is an opaque type a part of the name of `t`?
-    pub(super) fn names_opaque_type(&self, t: Ty) -> bool {
+    pub fn names_opaque_type(&self, t: Ty) -> bool {
         let mut first = vec![];
         self.opaques_in(t, 0, &mut |_| true, &mut first);
         !first.is_empty()

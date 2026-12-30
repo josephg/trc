@@ -64,11 +64,15 @@ impl G {
         }
     }
     pub(super) fn hidden_behind(&self, id: ids::OpaqueId) -> Option<Scheme> {
+        let it = ATyId::at(id.0);
+        let x = &self.atys[it];
+        // The closures in it have rows once its body is written; before that only the body itself knows their numbers.
+        if let Some(ty) = x.hid.get().filter(|ty| !self.unread(*ty)) {
+            return Some(same(self.term(ty)));
+        }
         if let Some(told) = self.answers().hidden.there(id.0) {
             return Some(*told);
         }
-        let it = ATyId::at(id.0);
-        let x = &self.atys[it];
         // That of another crate is found when somebody needs it, but not while bodies are read: they would wait for
         // each other.
         if x.hid.get().is_none() && it < self.base.atys && shown() {

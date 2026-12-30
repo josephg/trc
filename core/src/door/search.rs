@@ -5,22 +5,27 @@ use crate::keys::ProofBits;
 use derust_traits::known::{Source, Verdict};
 use derust_traits::solve::Choice;
 
-/// Where opaque types are hidden, nobody looks through them.
-fn mode() -> Mode {
-    if shown() {
-        Mode::Code
-    } else {
-        Mode::Check
-    }
-}
+
 impl G {
+    /// `about`: the types that the question names.
+    fn asker_of_code(&self, about: Ty) -> Asker<'_, G> {
+        // Where opaque types are hidden, nobody looks through those that are named.
+        let mode = if shown() || !self.names_opaque_type(about) {
+            Mode::Code
+        } else {
+            Mode::Check
+        };
+        let mut asker = Asker::new(self, Rules::Old, mode);
+        asker.settings.erased_is_any = true;
+        asker
+    }
     fn goal_of(&self, tr: TraitId, args: Ty) -> Term {
         let of = Kind::Trait(ids::TraitId(tr.bits()));
         self.answers().terms.make(of, &self.trait_args(tr, &args))
     }
     /// By what the type has the trait, if it does.
     pub fn proof_of(&self, tr: TraitId, args: Ty) -> Sel {
-        let mut asker = Asker::new(self, Rules::Old, mode());
+        let mut asker = self.asker_of_code(args);
         let done = asker.try_all(vec![Pending::new(self.goal_of(tr, args), Envs::EMPTY)]);
         let none = Sel { tr, args, im: ProofBits::NONE, iargs: t::UNIT };
         match done.verdict {
@@ -42,7 +47,7 @@ impl G {
     /// `bounds` these have to hold, and tell the others.
     pub fn args_of_impl(&self, im: TImplId, args: Ty, bounds: bool) -> Option<Vec<Ty>> {
         let row = si::Items::impl_(self, ids::ImplId(im.bits()));
-        let mut asker = Asker::new(self, Rules::Old, mode());
+        let mut asker = self.asker_of_code(args);
         let own = asker.fresh(&row.params);
         let head = asker.instantiate(row.head, &own);
         let mut goals = vec![];
@@ -65,7 +70,7 @@ impl G {
     }
     /// What associated type `p` is. `None`: nothing gives it.
     pub fn given_type(&self, p: Ty) -> Option<Ty> {
-        let mut asker = Asker::new(self, Rules::Old, mode());
+        let mut asker = self.asker_of_code(p);
         let term = self.term(p);
         let mut open = vec![];
         let is = asker.normalize(term, &Pending::new(term, Envs::EMPTY), &mut open);
