@@ -232,6 +232,7 @@ impl Build<'_> {
             subt("levels of lints in bodies: again");
             return Err(Stop::Again);
         }
+        begin_again(g, o, errs)?;
         bodies.instances(first, most, size);
         connect_statics(g);
         if g.strict.peek() && !bodies.only_check && errs.none() {

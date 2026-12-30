@@ -327,7 +327,7 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
     /// `&[x; 0]` lasts for ever, whatever `x` is.
     fn is_empty_array(&self, ty: Term) -> bool {
         let terms = self.door.terms();
-        terms.kind(ty) == Kind::Array && derust_body::types::length_of(terms, &[], terms.children(ty)[1]) == Some(0)
+        terms.kind(ty) == Kind::Array && derust_body::types::length_of(terms, terms.children(ty)[1]) == Some(0)
     }
     /// A loan of what a reference leads to lasts at most as long as that. rustc: `add_reborrow_constraint`.
     fn reached_through(&mut self, place: Place, way: &[Within], lifetime: Term, at: Point) {

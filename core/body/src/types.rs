@@ -160,22 +160,7 @@ fn dyn_kind(terms: &Terms, children: &[Ty]) -> TyKind {
     }
 }
 
-/// A number as the length of an array. `known`: those of the first numbers.
-pub fn length(global: &Global, known: &[Ty], n: u64) -> Ty {
-    known.get(n as usize).copied().unwrap_or_else(|| {
-        let text = global.text(&format!("{n:x}/8"));
-        global.make(TermKind::Value(text), &[global.primitive(Primitive::Usize)])
-    })
-}
-pub fn length_of(global: &Global, known: &[Ty], ty: Ty) -> Option<u64> {
-    if ty.is_local() {
-        return None;
-    }
-    if let Some(n) = known.iter().position(|t| *t == ty) {
-        return Some(n as u64);
-    }
-    let TermKind::Value(text) = global.kind(ty) else {
-        return None;
-    };
-    u64::from_str_radix(global.text_of(text).split('/').next()?, 16).ok()
+/// The length of an array that a type stands for. `None`: it is not known, or not yet.
+pub fn length_of(global: &Global, ty: Ty) -> Option<u64> {
+    if ty.is_local() { None } else { global.length_of(ty) }
 }
