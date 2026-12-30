@@ -936,7 +936,8 @@ impl<W: Door> Check<'_, '_, W> {
                                 continue;
                             }
                             let args = ts.child(alias, 1);
-                            if names_itself(args) {
+                            // `F: Fn(&A) -> G` says nothing of the parameters of a closure `G`.
+                            if names_itself(args) || names_itself(value) {
                                 continue;
                             }
                             if found.params.is_none() {

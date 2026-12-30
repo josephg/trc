@@ -116,8 +116,10 @@ impl<'g> Reader<'g> {
     fn add_demands(&mut self, header: &mut Header, scope: bi::ScopeId, list: u32, where_: u32) -> Result<(), Unread> {
         let place = |at: u32| (at != 0).then(|| self.reader.place_of(at));
         let (list, where_) = (place(list), place(where_));
-        let demands = self.read((header, scope), 0, |p| p.demands(None, list, where_))?;
+        let (demands, of_unnamed) =
+            self.read((header, scope), 0, |p| Ok((p.demands(None, list, where_)?, p.demands_of_unnamed(true)?)))?;
         header.add(demands);
+        header.add(of_unnamed);
         Ok(())
     }
 
@@ -513,7 +515,8 @@ impl<'g> Reader<'g> {
         };
         self.add_params(&mut header, &params, &late);
         let is_impl = |tok: &&Tok| tok.kind == derust_body::token::Kind::Impl;
-        let unnamed: Vec<u32> = self.reader.tape().toks[params_at..params_end]
+        // Also `T: Iterator<Item = impl A>` in its list has one.
+        let unnamed: Vec<u32> = self.reader.tape().toks[..params_end]
             .iter()
             .filter(is_impl)
             .map(|tok| tok.at)
