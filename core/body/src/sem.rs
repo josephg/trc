@@ -1531,7 +1531,7 @@ impl<W: Door> Check<'_, '_, W> {
             formal
         };
         let val = self.fit(val, to, true);
-        if to != formal && !self.sol.ty.try_unify(formal, to) {
+        if to != formal && !self.sol.ty.try_unify(formal, to) && !self.sol.are_same_pointers(formal, to) {
             self.mismatch(val)
         }
         call.wrong.extend_from_slice(&self.s.errors[before..]);

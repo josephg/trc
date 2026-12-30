@@ -35,8 +35,16 @@ impl G {
         self.answers().said.heads_of_types.get(a.bits(), read)
     }
     pub(super) fn header_of_type(&self, a: AdtId) -> &(Header, Vec<Term>) {
-        let read = || read_or_fail(Reader::new(self).of_type(a));
-        self.answers().said.types.get(a.bits(), read)
+        self.fields_of_type(a).expect("only a body that computes a length in this type asks while it is read")
+    }
+    /// The same. `None`: this thread is reading the fields already, for a length in one of them whose body names the
+    /// very type.
+    pub(super) fn fields_of_type(&self, a: AdtId) -> Option<&(Header, Vec<Term>)> {
+        let table = &self.answers().said.types;
+        table.there(a.bits()).or_else(|| {
+            let read = || read_or_fail(Reader::new(self).of_type(a));
+            heads::while_reading_fields(a, || table.get(a.bits(), read))
+        })
     }
     /// One that has a text.
     pub(super) fn signature_of_fn(&self, f: FnId) -> &Signature {

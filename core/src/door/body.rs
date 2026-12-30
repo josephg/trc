@@ -238,7 +238,7 @@ impl G {
         numbers::of_constant(self.answers().constants.add(|n| row(numbers::of_constant(n).0)))
     }
     /// The opaque types in the result of a fn, whose body says what is behind them.
-    fn own_opaques(&self, fun: &Func) -> Vec<ATyId> {
+    pub(super) fn own_opaques(&self, fun: &Func) -> Vec<ATyId> {
         let all = std::iter::successors(fun.opaques.get(), |it| self.atys[*it].before());
         let is_own = |it: ATyId| match self.atys[it].stands.get() {
             Stands::Result => Some(it),
@@ -250,7 +250,7 @@ impl G {
     }
     /// The result of a fn as its body sees it. In a trait an `impl Trait` there is an associated type, which an impl
     /// may give another value; for the body that stands in the trait it is an opaque type.
-    fn result_in_body(&self, ret: Term, fun: &Func, own: &[ATyId]) -> Term {
+    pub(super) fn result_in_body(&self, ret: Term, fun: &Func, own: &[ATyId]) -> Term {
         if own.is_empty() || fun.of_trait().is_none() {
             return ret;
         }
@@ -717,7 +717,7 @@ impl Door for G {
         let a = AdtId::at(id.0);
         // Not within the row: a length in a field may be computed by a body that names this very type.
         let is_written = self.adts[a].is_written() && self.adts[a].state == FieldsAre::Read;
-        let written = heads::while_reading_fields(a, || is_written.then(|| &self.header_of_type(a).1)).flatten();
+        let written = if is_written { self.fields_of_type(a).map(|read| &read.1) } else { None };
         self.row_of_type(a, &t.body_adts, &t.unfinished.1, |x| {
             let own = a >= self.base.adts;
             let mut generics = self.generics_at(x.module, None, [x.gt, 0]);
