@@ -47,7 +47,7 @@ pub struct Place {
     pub len: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Proj {
     /// Also through a `Box`.
     Deref,

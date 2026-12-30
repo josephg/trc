@@ -606,18 +606,15 @@ impl<W: Door> Check<'_, '_, W> {
             spans.push((0xD800, 0xDFFF))
         }
         spans.sort();
-        if rest.is_empty() && !asks {
-            let mut next = low;
-            for (a, b) in spans {
-                if a > next {
-                    return false;
-                }
-                if b >= high {
-                    return true;
-                }
-                next = next.max(b + 1);
+        if rest.is_empty() {
+            // Of the rows that are not asked about, if one is; else those are all.
+            let of = |is_asked: bool| flat.iter().filter(move |row| row.is_asked == is_asked).filter_map(span).filter(|(a, b)| a <= b);
+            if !asks {
+                return is_within(&spans, (low, high));
             }
-            return false;
+            let mut others: Vec<(i128, i128)> = of(false).chain(surrogates.then_some((0xD800, 0xDFFF))).collect();
+            others.sort();
+            return of(true).all(|asked| is_within(&others, asked));
         }
         // Where something begins or has ended; the last part goes on to the end.
         let ended = |b: i128| b.checked_add(1).filter(|next| *next <= high);
@@ -715,4 +712,19 @@ fn flatten(mut row: Row, out: &mut Vec<Row>) {
         row.push(one);
         flatten(row, out);
     }
+}
+
+/// Do these, which are sorted by where they begin, take all numbers from `first` to `last` together?
+fn is_within(spans: &[(i128, i128)], (first, last): (i128, i128)) -> bool {
+    let mut next = first;
+    for &(a, b) in spans {
+        if a > next {
+            return false;
+        }
+        if b >= last {
+            return true;
+        }
+        next = next.max(b + 1);
+    }
+    false
 }

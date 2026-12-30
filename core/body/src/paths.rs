@@ -1,6 +1,7 @@
 //! Values that may have to be dropped, and their parts, as trees.
 
 use crate::code::{LocalId, PlaceId, Proj};
+use rustc_hash::FxHashMap;
 use std::ops::{Index, IndexMut};
 
 id_or_none!(PathId);
@@ -26,30 +27,34 @@ pub struct Path {
 
 /// All of one body.
 #[derive(Default)]
-pub struct Paths(Vec<Path>);
+pub struct Paths {
+    all: Vec<Path>,
+    parts: FxHashMap<(PathId, Proj), PathId>,
+}
 
 impl Index<PathId> for Paths {
     type Output = Path;
     fn index(&self, id: PathId) -> &Path {
-        &self.0[id.index()]
+        &self.all[id.index()]
     }
 }
 impl IndexMut<PathId> for Paths {
     fn index_mut(&mut self, id: PathId) -> &mut Path {
-        &mut self.0[id.index()]
+        &mut self.all[id.index()]
     }
 }
 
 impl Paths {
     pub fn clear(&mut self) {
-        self.0.clear()
+        self.all.clear();
+        self.parts.clear()
     }
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.all.len()
     }
     /// The whole value of a variable.
     pub fn add_root(&mut self, local: LocalId) -> PathId {
-        self.0.push(Path {
+        self.all.push(Path {
             local,
             parent: None,
             key: Proj::Deref,
@@ -59,16 +64,16 @@ impl Paths {
             fields: 0,
             place: None,
         });
-        PathId::new(self.0.len() - 1)
+        PathId::new(self.all.len() - 1)
     }
     /// The part `key` of `parent`; `coarse` if it is made now and cannot be named.
     pub fn part(&mut self, parent: PathId, key: Proj, coarse: bool) -> PathId {
-        if let Some(there) = self.children(parent).find(|child| self[*child].key == key) {
-            return there;
+        if let Some(there) = self.parts.get(&(parent, key)) {
+            return *there;
         }
-        let new = PathId::new(self.0.len());
+        let new = PathId::new(self.all.len());
         let Path { local, child, .. } = self[parent];
-        self.0.push(Path {
+        self.all.push(Path {
             local,
             parent: Some(parent),
             key,
@@ -79,6 +84,7 @@ impl Paths {
             place: None,
         });
         self[parent].child = Some(new);
+        self.parts.insert((parent, key), new);
         new
     }
     pub fn children(&self, path: PathId) -> impl Iterator<Item = PathId> + '_ {

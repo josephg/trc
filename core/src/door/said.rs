@@ -4,6 +4,7 @@ use super::declared::{read_or_fail, Header, Reader, Signature};
 use super::*;
 use crate::keys::WrittenId;
 use crate::lex::{tok, Token as _};
+use rustc_hash::FxHashSet;
 
 /// The declarations that have been read.
 pub struct Said {
@@ -559,6 +560,7 @@ impl G {
     /// With all that the traits in them demand of `Self`, also of its associated types.
     pub(super) fn elaborated(&self, l: Vec<Scheme>) -> Vec<Scheme> {
         let w = &self.answers().terms;
+        let mut seen: FxHashSet<Scheme> = l.iter().copied().collect();
         let (mut all, mut next) = (l, 0);
         while let Some(goal) = all.get(next).map(|c| c.written) {
             next += 1;
@@ -570,7 +572,7 @@ impl G {
             let row = si::Items::trait_(self, id).expect("each has a row");
             for above in &row.supers {
                 let above = self.as_written(self.within_for(above.written, w.children(inside), count));
-                if !all.contains(&above) {
+                if seen.insert(above) {
                     all.push(above);
                 }
             }
