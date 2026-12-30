@@ -49,41 +49,6 @@ impl Fx<'_> {
         }
         self.err("expected type")
     }
-    /// Where a move is told: at the end of what is moved, or if a pattern does it, at the value that the pattern takes
-    /// apart.
-    #[cold]
-    pub(super) fn moves_at(&self) -> u32 {
-        let end = self.p.saturating_sub(1);
-        if self.d.binds {
-            self.scrutinee().unwrap_or(end)
-        } else {
-            end
-        }
-    }
-    /// The first token of what the `let` or `match` around the cursor, which is in a pattern of it, takes apart. It
-    /// goes back out of each bracket.
-    fn scrutinee(&self) -> Option<u32> {
-        let g = self.g;
-        // `inner`: how many brackets are to be skipped. `near`: has it met nothing yet that separates patterns, since
-        // the last bracket that it left?
-        let (mut inner, mut near, mut left) = (0u32, true, false);
-        let mut q = self.p;
-        loop {
-            q = q.checked_sub(1)?;
-            let t = g.tok(q);
-            match t.kind() {
-                63 | k::EOF => return None,
-                k::RP | k::RB | k::RC | k::NTC => inner += 1,
-                k::LP | k::LB | k::LC | k::NTO if inner != 0 => inner -= 1,
-                k::LP | k::LB | k::LC | k::NTO => (near, left) = (true, true),
-                _ if inner != 0 => {}
-                k::COMMA | k::SEMI | k::FATARROW | k::EQ | k::OR => near = false,
-                k::KW if near && t == kw(s::LET) => return g.skip_eq(q).map(|q| q + 1),
-                k::KW if near && left && t == kw(s::MATCH) => return Some(q + 1),
-                _ => {}
-            }
-        }
-    }
 }
 
 /// What to say of the token at `q`, with which nothing begins: `else_` unless a macro made it.

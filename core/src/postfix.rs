@@ -2,20 +2,6 @@
 use super::*;
 
 impl<'g> Fx<'g> {
-    pub(super) fn chk(&mut self, o: Op, a: Ref, b: Ref, kind: u32) {
-        if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) {
-            if (x as u64) < y as u64 || o == op::CHKLE && x == y {
-                return;
-            }
-            if kind == pn::INDEX && !self.cmode {
-                self.doubt(o, t::USIZE, x, y);
-            }
-        } else if kind == pn::INDEX && !self.cmode {
-            self.may_miss(a, b);
-        }
-        self.e2(o, t::USIZE, a, b);
-        self.tell(kind);
-    }
     pub(super) fn group_skip(&mut self) -> u32 {
         self.p += self.t().payload() + 1;
         self.p

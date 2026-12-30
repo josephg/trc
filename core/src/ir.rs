@@ -383,7 +383,7 @@ pub fn writer_before<'a>(before: &'a [Inst], extra: &[u32], place: Ref) -> Optio
 }
 
 pub const MEM: u8 = 1; // must live in memory (aggregate or address taken)
-pub const HELD: u8 = 4; // was read, then used after a store or call
+ // was read, then used after a store or call
 pub const PAIR: u8 = 2; // the following local must be adjacent in memory
 pub const NAMED: u8 = 16; // in a constant: has a name, so it is gone when the constant has its value
                           // in a constant: a temporary that nothing extends. It is gone then too if it has a cell in it

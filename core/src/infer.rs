@@ -359,11 +359,6 @@ impl<'g> Fx<'g> {
             a
         }
     }
-    /// Does it travel in another way than by address, or may it?
-    #[inline]
-    pub(super) fn regs(&self, t: Ty) -> bool {
-        self.moves(t) != self.sh(t)
-    }
     /// `t` with the arguments that the body is written for.
     pub(super) fn as_made_for(&self, t: Ty) -> Ty {
         match self.made_for {

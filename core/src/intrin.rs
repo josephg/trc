@@ -52,20 +52,3 @@ pub fn fold_ror(v: i64, n: i64, k: u8) -> i64 {
     }
 }
 
-impl Fx<'_> {
-    pub(super) fn ror(&mut self, u: Ty, a: Ref, n: Ref) -> Ref {
-        if let Some(c) = self.b.cval(n) {
-            let k = self.kind(u);
-            if let Some(v) = self.b.cval(a) {
-                return self.imm(fold_ror(v, c, k));
-            }
-            let c = c & if k & 3 == 3 { 63 } else { 31 };
-            if c == 0 {
-                return a;
-            }
-            let n = self.imm(c);
-            return self.e2(op::ROR, u, a, n);
-        }
-        self.e2(op::ROR, u, a, n)
-    }
-}

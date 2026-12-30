@@ -3,9 +3,6 @@
 use super::*;
 
 impl<'g> Fx<'g> {
-    pub(super) fn never() -> E {
-        E::new(t::NEVER, Unit)
-    }
     pub(super) fn is_flo(&self, t: Ty) -> bool {
         let t = self.sh(t);
         is_float(t) || t.is_local() && mods(t) == 0 && matches!(self.lt.at(t.local_number() as usize), Lt::FloatVar)

@@ -181,28 +181,6 @@ impl E {
         };
         E { t: ty.bits() as u64 | k << 32, w: a as u64 | (b as u64) << 32 }
     }
-    #[inline(always)]
-    pub fn ty(&self) -> Ty {
-        Ty::of_bits(self.t as u32)
-    }
-    #[inline(always)]
-    pub fn v(&self) -> V {
-        let (a, b) = (self.w as u32, (self.w >> 32) as u32);
-        match self.t >> 32 {
-            0 => Unit,
-            1 => S(a),
-            2 => F(a, b),
-            3 => M(a, b),
-            4 => L(a, b),
-            5 => Var(a),
-            6 => J(a, b),
-            _ => Done,
-        }
-    }
-    #[inline(always)]
-    pub fn set_v(&mut self, v: V) {
-        *self = E::new(self.ty(), v);
-    }
 }
 #[derive(Clone, Copy)]
 pub struct Dst {
@@ -902,8 +880,6 @@ pub struct Room {
 const NCB: u32 = 11;
 /// Of any item.
 const NEWITEM: u32 = NONE - 2;
-/// In the second word of a queued argument: the first is the address of a value of this (open) type.
-const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
 const FUEL: u32 = 20000;
 /// Which type it is that comes late, by a token.

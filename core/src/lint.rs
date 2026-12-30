@@ -1449,29 +1449,6 @@ pub enum Doubt {
     /// `clone` or `deref` was called for a reference to a reference.
     Doubled,
 }
-impl crate::fx::Fx<'_> {
-    /// Operation `o` of two constants panics, or it did not fit what is known of its type yet.
-    #[cold]
-    #[inline(never)]
-    pub fn doubt(&mut self, o: Op, ty: Ty, x: i64, y: i64) {
-        let z = self.p - 1;
-        if self.is_known_here(z) {
-            self.sures.push((z, Doubt::Op(o), ty, x, y));
-        }
-    }
-    /// Does rustc know the operands of the operation that ends at `z` too? The library allows what it does on purpose,
-    /// and cargo hides the lints of other crates.
-    fn is_known_here(&self, z: u32) -> bool {
-        let g = self.g;
-        // What a call gives, as `size_of`, is not known to rustc here.
-        let called = |q: u32| g.tok(q).kind() == k::LP && matches!(g.tok(q - 1).kind(), k::IDENT | k::GT);
-        self.doubts_here(z) && !(begins(g, z)..z).any(called)
-    }
-    /// Are operations looked at that end at `z`? As in rustc not those of `async` blocks and other coroutines.
-    pub fn doubts_here(&self, z: u32) -> bool {
-        !self.dead && !self.by_ref && (!self.cmode || self.prom) && !self.g.old.making && self.g.mine(z)
-    }
-}
 /// The names of the traits in `impl A + ?Sized + 'a` at `q`, but not `Sized`, which is always one.
 fn bound_names(g: &G, mut q: u32) -> std::collections::BTreeSet<u32> {
     let mut l = std::collections::BTreeSet::new();

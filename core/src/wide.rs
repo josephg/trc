@@ -6,8 +6,6 @@
 use super::*;
 use crate::routines::*;
 
-/// `V::F` of a wide type: the halves of an operand that was read, only within an expression.
-pub const W: Ty = t::U64;
 #[inline(always)]
 pub const fn is_wide(t: Ty) -> bool {
     matches!(t, t::I128 | t::U128 | t::F128)
@@ -144,18 +142,6 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn wide(&self, t: Ty) -> bool {
         is_wide(self.sh(t))
-    }
-    /// A value from its halves. They are found again without a load if nothing comes in between.
-    pub(super) fn wjoin(&mut self, ty: Ty, a: Ref, b: Ref) -> E {
-        let d = self.memlocal(ty);
-        self.store(W, d.p, 0, a);
-        self.store(W, d.p, 8, b);
-        self.whalf = (d.p, a, b, self.pos());
-        E::new(ty, M(d.p, 0))
-    }
-    pub(super) fn wlit(&mut self, ty: Ty, v: u128) -> E {
-        let (a, b) = (self.imm(v as i64), self.imm((v >> 64) as i64));
-        self.wjoin(ty, a, b)
     }
     /// Without checks for overflow. The body of a constant always has them, unless it is promoted: that is code of the
     /// fn.
