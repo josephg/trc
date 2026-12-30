@@ -521,8 +521,6 @@ impl<I: Items> Asker<'_, I> {
     /// What in a type must outlive what the type must outlive: its lifetimes, and its parameters as a whole.
     pub(super) fn add_parts_that_outlive(&self, term: Term, parts: &mut Vec<Term>) {
         const ANY: Flags = Flags::LIFETIME.or(Flags::PLACEHOLDER).or(Flags::PARAM);
-        /// Of a coroutine's parts: not what it stands in, nor its kind.
-        const OF_COROUTINE: usize = 4;
         let node = self.terms.node(term);
         let children = &node.children;
         let counts: &[Term] = match node.kind {
@@ -536,9 +534,19 @@ impl<I: Items> Asker<'_, I> {
             }
             _ if !node.flags.any_of(ANY) => &[],
             Kind::Assoc(_) | Kind::Opaque(_) if !self.is_replaying() => &[],
+            Kind::Assoc(_) | Kind::Opaque(_) if self.keeps_aliases => {
+                if !parts.contains(&term) {
+                    parts.push(term);
+                }
+                &[]
+            }
             Kind::Closure(_) => &children[children.len() - 1..],
             Kind::AsyncClosure(_) => &children[children.len() - 2..children.len() - 1],
-            Kind::Coroutine(_) => &children[children.len() - OF_COROUTINE..],
+            // What it takes and what it holds, but not what it gives.
+            Kind::Coroutine(_) => {
+                self.add_parts_that_outlive(children[children.len() - 4], parts);
+                &children[children.len() - 1..]
+            }
             _ => &children[..],
         };
         for &child in counts {

@@ -26,6 +26,7 @@ import messages
 import scores as scoreboard
 import upstream_features as uf
 os.environ.setdefault('DERUST_STRICT', '1') # a crash that is caught is a crash
+os.environ.setdefault('DERUST_BORROWCK', 'no')  # tests/borrowck.py has the tests of the borrow checker
 os.environ['RUSTC_BOOTSTRAP'] = '1' # as compiletest does
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -16,7 +16,13 @@ pub struct Said {
 }
 impl Said {
     pub fn new() -> Self {
-        Said { traits: Table::new(), impls: Table::new(), types: Table::new(), heads_of_types: Table::new(), fns: Table::new() }
+        Said {
+            traits: Table::new(),
+            impls: Table::new(),
+            types: Table::new(),
+            heads_of_types: Table::new(),
+            fns: Table::new(),
+        }
     }
 }
 
@@ -35,7 +41,8 @@ impl G {
         self.answers().said.heads_of_types.get(a.bits(), read)
     }
     pub(super) fn header_of_type(&self, a: AdtId) -> &(Header, Vec<Term>) {
-        self.fields_of_type(a).expect("only a body that computes a length in this type asks while it is read")
+        self.fields_of_type(a)
+            .expect("only a body that computes a length in this type asks while it is read")
     }
     /// The same. `None`: this thread is reading the fields already, for a length in one of them whose body names the
     /// very type, or its rows, on which this stands.
@@ -109,8 +116,8 @@ impl G {
         }
         all
     }
-    /// A term of a declaration that numbers its parameters as `from`, for whoever has those of `to`: a fn that is not in
-    /// a trait counts no lifetimes there, and those that have no number are erased.
+    /// A term of a declaration that numbers its parameters as `from`, for whoever has those of `to`: a fn that is not
+    /// in a trait counts no lifetimes there, and those that have no number are erased.
     pub(super) fn renumbered(&self, term: Term, from: &[ParamKind], to: &[ParamKind]) -> Term {
         if from == to {
             return term;
@@ -124,6 +131,19 @@ impl G {
             _ => None,
         })
     }
+    /// The same, but only types and constants are renumbered: lifetimes keep the numbers that they have in the text.
+    pub(super) fn types_renumbered(&self, term: Term, from: &[ParamKind], to: &[ParamKind]) -> Term {
+        if from == to {
+            return term;
+        }
+        Terms::new(&self.answers().terms).map(term, &mut |terms, part, _| match terms.kind(part) {
+            Kind::Param(n) => {
+                let n = params::number_among(to, params::number_in_rows(from, n));
+                Some(terms.make(Kind::Param(n), &[]))
+            }
+            _ => None,
+        })
+    }
     /// The parameters of fn `f`, which has a text, and its result behind them, for its parameters as `kinds` has them.
     /// The lifetimes that a call chooses are erased.
     pub(super) fn types_of_fn(&self, f: FnId, kinds: &[ParamKind]) -> Vec<Term> {
@@ -131,6 +151,63 @@ impl G {
         let read = self.signature_of_fn(f);
         let parts = w.children(read.pointer).iter();
         parts.map(|part| self.type_in_fn(read, *part, kinds)).collect()
+    }
+    /// The same for a borrow checker: with all lifetimes, and for all parameters of the text.
+    pub(super) fn all_said(&self, f: FnId) -> Option<bi::Said<'_>> {
+        if !self.has_text(f) {
+            return None;
+        }
+        let Signature { header, pointer, late, gives, .. } = self.signature_of_fn(f);
+        let Header { kinds, clauses, me, of, .. } = header;
+        let of = of.map(|(_, goal)| goal);
+        let pointer = &self.with_captures(f, *pointer);
+        Some(bi::Said { kinds, clauses, me: *me, of, pointer: *pointer, late, gives: *gives, env: None })
+    }
+    /// The pointer to fn `f` with the lifetimes that its opaque types capture behind the types of these.
+    fn with_captures(&self, f: FnId, pointer: Term) -> Term {
+        let captures = &self.signature_of_fn(f).captures;
+        if captures.is_empty() {
+            return pointer;
+        }
+        // The innermost ones first, so that one within another has them, too.
+        fn add(g: &G, terms: &mut Terms, f: FnId, captures: &[(Term, Term)], of: Term, depth: u16) -> Term {
+            let kind = terms.kind(of);
+            let inside = depth + u16::from(kind.binds());
+            let children = terms.children(of).to_vec();
+            let mut children: Vec<Term> = children
+                .into_iter()
+                .map(|child| add(g, terms, f, captures, child, inside))
+                .collect();
+            let is_its = |id: ids::OpaqueId| g.atys[ATyId::at(id.0)].of.peek().get() == Giver::Fn(f);
+            if matches!(kind, Kind::Opaque(id) if is_its(id)) {
+                children.extend(captures.iter().map(|(of, _)| terms.inwards(*of, depth)))
+            }
+            terms.make(kind, &children)
+        }
+        let mut terms = Terms::new(&self.answers().terms);
+        let parts = self.answers().terms.children(pointer);
+        let parts: Vec<Term> = parts.iter().map(|part| add(self, &mut terms, f, captures, *part, 0)).collect();
+        self.answers().terms.make(self.answers().terms.kind(pointer), &parts)
+    }
+    /// How many lifetimes an opaque type captures, which stand behind its types for a borrow checker.
+    pub(super) fn captured_by(&self, id: ids::OpaqueId) -> usize {
+        match self.atys[ATyId::at(id.0)].of.peek().get() {
+            Giver::Fn(f) if self.has_text(f) => self.signature_of_fn(f).captures.len(),
+            _ => 0,
+        }
+    }
+    /// The names of the lifetimes of fn `f` for its body: those that a call chooses are numbered behind all parameters.
+    pub(super) fn lifetimes_in(&self, f: FnId) -> Vec<(Space, Symbol, BodyDef)> {
+        if !self.has_text(f) {
+            return vec![];
+        }
+        let Signature { header, late, .. } = self.signature_of_fn(f);
+        let named = header.names.iter().filter(|name| name.0 == Space::Lifetimes).copied();
+        let late = (header.kinds.len() as u32..).zip(late).filter_map(|(n, name)| {
+            let is = self.answers().terms.make(Kind::Named(n), &[]);
+            name.map(|name| (Space::Lifetimes, name, BodyDef::Lifetime(is)))
+        });
+        named.chain(late).collect()
     }
     /// What the future of `async fn` `f` gives.
     pub(super) fn given_by_fn(&self, f: FnId, kinds: &[ParamKind]) -> Option<Term> {
@@ -156,8 +233,8 @@ impl G {
             .collect();
         self.schemes(&goals)
     }
-    /// What an impl demands that `#[derive]` makes of trait `tr` for type `a`: what the type does, and the trait for each
-    /// type among its parameters and for the associated types of these in its fields.
+    /// What an impl demands that `#[derive]` makes of trait `tr` for type `a`: what the type does, and the trait for
+    /// each type among its parameters and for the associated types of these in its fields.
     pub(super) fn demands_of_derive(&self, a: AdtId, tr: TraitId) -> Vec<Scheme> {
         let w = &self.answers().terms;
         let (header, fields) = self.header_of_type(a);
@@ -177,7 +254,8 @@ impl G {
         let rows = self.fields.slice(self.adts[a].f0, fields.len());
         for (field, _) in fields.iter().zip(rows).filter(|(_, row)| names_item(row.tok)) {
             Terms::new(w).visit(*field, &mut |part| {
-                let of_param = matches!(w.kind(part), Kind::Assoc(_)) && matches!(w.kind(w.children(part)[0]), Kind::Param(_));
+                let of_param =
+                    matches!(w.kind(part), Kind::Assoc(_)) && matches!(w.kind(w.children(part)[0]), Kind::Param(_));
                 if of_param && !asked.contains(&part) {
                     asked.push(part)
                 }
@@ -186,14 +264,23 @@ impl G {
         }
         // `T: PartialEq` is `T: PartialEq<T>`.
         let args = |ty: Term| vec![ty; self.trait_kinds(tr).len()];
-        goals.extend(asked.into_iter().map(|ty| w.make(Kind::Trait(ids::TraitId(tr.bits())), &args(ty))));
+        goals.extend(
+            asked
+                .into_iter()
+                .map(|ty| w.make(Kind::Trait(ids::TraitId(tr.bits())), &args(ty))),
+        );
         self.schemes(&goals)
     }
 
     /// What the result of fn `f`, which has a text, says of `me`: an opaque type, or in a trait the item without a name
-    /// that stands for one, whose parameters are of these `kinds`. With what is said of types within it, and whether it has a
-    /// size.
-    pub(super) fn said_of_unnamed(&self, f: FnId, me: &dyn Fn(Kind) -> bool, kinds: &[ParamKind]) -> Option<(Term, Vec<Scheme>)> {
+    /// that stands for one, whose parameters are of these `kinds`. With what is said of types within it, and whether it
+    /// has a size.
+    pub(super) fn said_of_unnamed(
+        &self,
+        f: FnId,
+        me: &dyn Fn(Kind) -> bool,
+        kinds: &[ParamKind],
+    ) -> Option<(Term, Vec<Scheme>)> {
         let w = &self.answers().terms;
         let read = self.signature_of_fn(f);
         let itself = |term: Term| {
@@ -214,10 +301,8 @@ impl G {
             // The future gives what stands in the text.
             let tr = self.lang_trait(Self::flow_tr(self.flow_of(&self.fns[f])))?;
             let output = w.make(Kind::Assoc(ids::AssocId(self.traits[tr].t0.bits())), &[result]);
-            goals = vec![
-                w.make(Kind::Trait(ids::TraitId(tr.bits())), &[result]),
-                w.make(Kind::Equal, &[output, gives]),
-            ];
+            goals =
+                vec![w.make(Kind::Trait(ids::TraitId(tr.bits())), &[result]), w.make(Kind::Equal, &[output, gives])];
             (found, is_relaxed) = (Some(result), false);
         }
         // The lifetimes that a call chooses are not told apart in what its result is.
@@ -231,7 +316,32 @@ impl G {
             self.renumbered(term, &read.header.kinds, kinds)
         };
         let itself = to_own(found?);
-        let mut all = self.schemes(&goals.into_iter().map(to_own).collect::<Vec<_>>());
+        // Those that it captures have places behind its types.
+        let with_captures = |term: Term| {
+            Terms::new(w).map(term, &mut |terms, part, depth| {
+                if !terms.kind(part).is_lifetime() {
+                    return None;
+                }
+                // The value of a future stands in the signature, bounds are apart from it.
+                let is_it = |terms: &mut Terms, (inside, said): (Term, Term)| match read.gives {
+                    Some(_) => terms.inwards(inside, depth) == part,
+                    None => said == part,
+                };
+                let place = read.captures.iter().position(|of| is_it(terms, *of));
+                Some(match (terms.kind(part), place) {
+                    (_, Some(place)) => w.make(Kind::Named((kinds.len() + place) as u32), &[]),
+                    (Kind::Static | Kind::Bound(..), None) => part,
+                    (_, None) => w.erased(),
+                })
+            })
+        };
+        let to_own_with = |term: Term| self.types_renumbered(with_captures(term), &read.header.kinds, kinds);
+        let goals: Vec<Term> = if read.captures.is_empty() {
+            goals.into_iter().map(to_own).collect()
+        } else {
+            goals.into_iter().map(to_own_with).collect()
+        };
+        let mut all = self.schemes(&goals);
         if !is_relaxed {
             all.extend(self.is_sized(itself));
         }
@@ -292,7 +402,11 @@ impl G {
         let im = &self.timpls[i];
         let x = &self.traits[im.tr];
         let is_it = |term: Term| w.kind(term) == Kind::Assoc(ids::AssocId(it.bits()));
-        let result = |f: FnId| *w.children(self.signature_of_fn(f).pointer).last().expect("the result comes last");
+        let result = |f: FnId| {
+            *w.children(self.signature_of_fn(f).pointer)
+                .last()
+                .expect("the result comes last")
+        };
         for n in 0..x.nf {
             let of_trait = x.f0.nth(n);
             if im.items == 0 || !self.has_text(of_trait) {
@@ -306,7 +420,9 @@ impl G {
             if !self.has_text(own) {
                 continue;
             }
-            let Some(value) = self.part_beside(result(of_trait), result(own), &is_it) else { continue };
+            let Some(value) = self.part_beside(result(of_trait), result(own), &is_it) else {
+                continue;
+            };
             // The parameters of the impl, then those of the fn, which are the item's own.
             let around = self.trait_kinds(im.tr).len();
             let kinds = &self.header_of_impl(id).kinds;
@@ -323,13 +439,17 @@ impl G {
         let w = &self.answers().terms;
         let (parts, beside) = (w.children(pattern), w.children(term));
         let sides = parts.iter().zip(beside).filter(|_| parts.len() == beside.len());
-        sides.into_iter().find_map(|(part, beside)| self.part_beside(*part, *beside, is_it))
+        sides
+            .into_iter()
+            .find_map(|(part, beside)| self.part_beside(*part, *beside, is_it))
     }
     /// What the body in the trait itself makes such an item: its own opaque type, for the parameters of the item.
     pub(super) fn default_of_unnamed(&self, it: ATyId) -> Option<Scheme> {
         let own = self.atys[it].defines.get()?;
         let w = &self.answers().terms;
-        let types = (0..).zip(self.assoc_kinds(it)).filter(|(_, kind)| **kind != ParamKind::Lifetime);
+        let types = (0..)
+            .zip(self.assoc_kinds(it))
+            .filter(|(_, kind)| **kind != ParamKind::Lifetime);
         let types: Vec<Term> = types.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
         Some(same(w.make(Kind::Opaque(ids::OpaqueId(own.bits())), &types)))
     }
@@ -368,7 +488,11 @@ impl G {
             if let Some(at) = found.filter(|_| !is_cut_out) {
                 return Some(at + 2);
             }
-            q += if self.tok(q).kind() == k::LC { self.tok(q).payload() + 1 } else { 1 };
+            q += if self.tok(q).kind() == k::LC {
+                self.tok(q).payload() + 1
+            } else {
+                1
+            };
         }
         // A macro in it writes the type, as in those of `Pattern`: that stands beside the fns, which are known.
         let x = &self.timpls[im.id];
@@ -416,19 +540,15 @@ impl G {
         let mut all = [inside];
         if terms.kind(goal) != terms.kind(inside) {
             all[0] = terms.map(inside, &mut |terms, part, depth| match terms.kind(part) {
-                Kind::Bound(outwards, n) if outwards == depth + 1 => {
-                    Some(terms.make(Kind::Bound(depth, own + n), &[]))
-                }
-                Kind::Bound(outwards, n) if outwards > depth + 1 => {
-                    Some(terms.make(Kind::Bound(outwards - 1, n), &[]))
-                }
+                Kind::Bound(outwards, n) if outwards == depth + 1 => Some(terms.make(Kind::Bound(depth, own + n), &[])),
+                Kind::Bound(outwards, n) if outwards > depth + 1 => Some(terms.make(Kind::Bound(outwards - 1, n), &[])),
                 _ => None,
             });
         }
         if own + count == 0 {
             return all[0];
         }
-        match terms.in_order(&mut all) {
+        match terms.in_order(&mut all).len() as u16 {
             0 => all[0],
             named => terms.make(Kind::ForAll(named), &all),
         }

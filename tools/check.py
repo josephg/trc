@@ -429,7 +429,8 @@ def run_step(setup, step):
     name, command, environment = step
     started = time.time()
     file = os.path.abspath(f"{setup.folder}/crashes-{name}")
-    done = setup.shell(command, **{"DERUST_STRICT": file, **environment})
+    # What compiles and runs programs is not about loans: tests/borrowck.py has the tests of the borrow checker.
+    done = setup.shell(command, **{"DERUST_STRICT": file, "DERUST_BORROWCK": "no", **environment})
     crashed = crashes(file)
     if crashed:
         done = subprocess.CompletedProcess(done.args, 1, crashed + done.stdout)

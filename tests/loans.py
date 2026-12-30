@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tests/loans.py COMPILER: loans that go a long way before they count, one fn per line of tests/loans/*.txt.
 
-A line is `VERDICT: body`, or `VERDICT / VERDICT: body` where `-C borrowck=nll` has another one than the default: `valid`, or what rustc says of it.
+A line is `VERDICT: body`, or `VERDICT / VERDICT: body` where the default, NLL, has another one than `-Z polonius`, which comes first: `valid`, or what
+rustc says of it.
 Only whether the fn is rejected counts, not the code. What the fns call is the prelude of tools/loanfuzz.py, which also finds new ones.
 `tests/loans.py --write FILE < BODIES` asks rustc: the nightly one with -Zpolonius=next, and that of PATH.
 """
@@ -11,14 +12,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-import borrowcheck  # noqa: E402
 import loanfuzz  # noqa: E402
 
-NLL = ["-C", "borrowck=nll"]
+POLONIUS = ["-Z", "polonius"]
 
 
 def parsed(line):
-    """The verdicts, by default and of NLL, and the body."""
+    """The verdicts, by Polonius and by NLL, and the body."""
     verdicts, body = line.split(": ", 1)
     both = verdicts.split(" / ")
     return both[0], both[-1], body
@@ -27,7 +27,7 @@ def parsed(line):
 def failures(compiler, path, fns):
     """The lines about which the compiler says something else."""
     loanfuzz.write(path, [body for _, _, body in fns])
-    for name, options, column in (("default", [], 0), ("nll", NLL, 1)):
+    for name, options, column in (("polonius", POLONIUS, 0), ("nll", [], 1)):
         found = loanfuzz.derust(compiler, path, options)
         for i, fn in enumerate(fns):
             if bool(found.get(i)) != (fn[column] != "valid"):
@@ -50,7 +50,6 @@ def main():
             bodies = list(dict.fromkeys(line.strip() for line in sys.stdin if line.strip()))
             Path(sys.argv[2]).write_text("\n".join(written(path, bodies)) + "\n")
             return 0
-        borrowcheck.or_not_run()
         failed = False
         for source in sorted(Path(__file__).with_name("loans").glob("*.txt")):
             fns = [parsed(line) for line in source.read_text().splitlines()]

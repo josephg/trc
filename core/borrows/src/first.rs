@@ -105,7 +105,7 @@ impl<'a> First<'a> {
                 self.is_live = false
             }
             // rustc looks at the place only when something is taken out of it.
-            Step::Look(..) | Step::Open(_) | Step::Close => {}
+            Step::Look(..) | Step::Open(_) | Step::Close | Step::Runs(_) | Step::Type(_) => {}
         }
     }
     fn is_same(&self, a: Place, b: Place) -> bool {

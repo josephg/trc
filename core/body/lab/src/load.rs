@@ -888,6 +888,7 @@ fn fill(
             },
             own_trait,
             own: own.collect(),
+            aliases: Default::default(),
             closures,
         });
         items_of_bodies.push(body.d);

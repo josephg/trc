@@ -112,6 +112,49 @@ impl Log {
         self.outer.clear();
     }
 
+    /// A new region, with loans that go both ways. `universal`: see `UNIVERSAL`.
+    pub fn add_region(&mut self, universal: bool) -> u32 {
+        let flags = FORWARD | BACKWARD | if universal { UNIVERSAL } else { 0 };
+        self.regions
+            .push(Region { rel: NONE, vars: [NONE; 2], more: NONE, flags: flags.into() });
+        self.regions.len() as u32 - 1
+    }
+    pub fn is_universal(&self, region: u32) -> bool {
+        self.regions[region as usize].flags & u32::from(UNIVERSAL) != 0
+    }
+    pub fn make_universal(&mut self, region: u32) {
+        self.regions[region as usize].flags |= u32::from(UNIVERSAL)
+    }
+    /// A new variable, which is there from this place on.
+    pub fn add_var(&mut self, declared: u32) -> u32 {
+        self.vars.push(Var { mention: NONE, last_use: 0, declared });
+        self.vars.len() as u32 - 1
+    }
+    /// The type of the variable has this region, which is alive while the variable is.
+    pub fn belongs(&mut self, region: u32, var: u32) {
+        let row = &mut self.regions[region as usize];
+        if row.flags & u32::from(UNIVERSAL) != 0 || row.vars.contains(&var) {
+            return;
+        }
+        if let Some(free) = row.vars.iter_mut().find(|v| **v == NONE) {
+            *free = var;
+            return;
+        }
+        if row.more == NONE {
+            row.more = self.more.len() as u32;
+            self.more.push(vec![])
+        }
+        self.more[row.more as usize].push(var)
+    }
+    pub fn add_loan(&mut self, region: u32, place: u32) {
+        self.loans.push(Loan { region, place, conflict: NONE, kill: NONE, first: NONE })
+    }
+    /// Region `from` flows into `to` wherever it is.
+    pub fn relate_always(&mut self, from: u32, to: u32) {
+        self.relate(from, to, EVERYWHERE);
+        self.always.push((from, to))
+    }
+
     /// Region `from` flows into `to` at a place, or EVERYWHERE; say that also in `always`.
     #[inline]
     pub fn relate(&mut self, from: u32, to: u32, at: u32) {

@@ -5,7 +5,7 @@ use super::*;
 use crate::lex::{kw, Token as _};
 use derust_body::index::Tape;
 use derust_body::problem::{Missing, Problem};
-use derust_body::ty_parse::{listed_params, Around, Declarations, Demands, TyParser};
+use derust_body::ty_parse::{listed_params, Around, Declarations, Demands, Signed, TyParser};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -21,7 +21,7 @@ pub struct Header {
     /// See `Demands`.
     pub relaxed: Vec<Term>,
     pub implied: Vec<Term>,
-    names: Vec<(Space, Symbol, BodyDef)>,
+    pub names: Vec<(Space, Symbol, BodyDef)>,
     /// In an impl of a trait: that trait for its type.
     pub of: Option<(ids::TraitId, Term)>,
     /// `Self`.
@@ -31,6 +31,11 @@ pub struct Signature {
     pub header: Header,
     /// A pointer to it. It binds the lifetimes that each call chooses anew.
     pub pointer: Term,
+    /// The names of those lifetimes, `None` where one is left out, and then of those that it does not name.
+    pub late: Vec<Option<Symbol>>,
+    /// The lifetimes that the opaque types in the result capture, for the inside of the pointer: each with what it is
+    /// in `of_opaques`, where one that is left out is erased.
+    pub captures: Vec<(Term, Term)>,
     /// Of an `async fn` the type in its text, which its future gives.
     pub gives: Option<Term>,
     /// What is said of the opaque types in the result.
@@ -164,7 +169,11 @@ impl<'g> Reader<'g> {
         let place = |at: u32| (at != 0).then(|| self.reader.place_of(at));
         let has_supers = matches!(g.tok(x.tok).kind(), k::COLON | k::EQ);
         let supers = has_supers.then(|| self.reader.place_of(x.tok) + 1);
-        let where_ = if x.is_alias() { g.where_behind_eq(x.tok) } else { g.where_of_header(x.tok) };
+        let where_ = if x.is_alias() {
+            g.where_behind_eq(x.tok)
+        } else {
+            g.where_of_header(x.tok)
+        };
         Ok([supers, place(list), place(where_)])
     }
     /// A trait for its own parameters.
@@ -425,7 +434,11 @@ impl<'g> Reader<'g> {
         let named = params.iter().filter(|param| param.0 == ParamKind::Lifetime).count() as u32;
         let scope = self.scope(&header, im.module, vec![]);
         // Not by its token: what a macro got as a whole may stand there without its brackets.
-        let at = if list == 0 { 0 } else { listed_params(self.reader.tape(), 0).1 };
+        let at = if list == 0 {
+            0
+        } else {
+            listed_params(self.reader.tape(), 0).1
+        };
         let me_at = self.reader.place_of(im.for_tok) + 1;
         let read = |p: &mut TyParser<'_, 'g, G>| {
             if im.for_tok == 0 {
@@ -624,7 +637,9 @@ impl<'g> Reader<'g> {
         let unnamed = impls.len() as u32;
         let mut future = None;
         // One of a trait's fn stands for what an impl says, also if there is a body.
-        for it in std::iter::successors(fun.opaques.get(), |it| g.atys[*it].before()).filter(|_| fun.of_trait().is_none()) {
+        for it in
+            std::iter::successors(fun.opaques.get(), |it| g.atys[*it].before()).filter(|_| fun.of_trait().is_none())
+        {
             let is = w.make(Kind::Opaque(ids::OpaqueId(it.bits())), &own);
             impls.push((g.atys[it].tok, is));
             if g.atys[it].tok == fun.sig {
@@ -649,20 +664,45 @@ impl<'g> Reader<'g> {
                 }
             }
         }
+        let is_opaque = !impls.is_empty() && fun.of_trait().is_none() && fun.opaques.get().is_some();
+        // What is said of the result may name those that a call chooses, though no binder is around it.
+        let (first, names) = (header.kinds.len() as u32, header.names.len());
+        for (n, name) in (first..).zip(&late) {
+            header
+                .names
+                .push((Space::Lifetimes, *name, BodyDef::Lifetime(self.lifetime(n))))
+        }
         let scope = self.scope(&header, fun.module, impls);
+        header.names.truncate(names);
         self.add_demands(&mut header, scope, list, where_)?;
         let how = terms::header_of(w, fun);
         // Of an `unsafe fn` in the text; that of one with features is safe for its own type.
         let abi = if g.rust_call(fun) { w.text("rust-call") } else { how.abi };
         let how = FnHeader { safe: !fun.unsaf, abi, ..how };
         let me = header.me;
-        let (pointer, more, of_opaques) = self.read((&header, scope), params_at, |p| {
-            let pointer = p.signature(how, late.clone(), me)?;
+        let (Signed { pointer, names, left_out }, more, of_opaques) = self.read((&header, scope), params_at, |p| {
+            let signed = p.signature(how, late.clone(), me)?;
             p.end_of_header()?;
-            Ok((pointer, p.demands_of_unnamed(true)?, p.demands_of_unnamed(false)?))
+            Ok((signed, p.demands_of_unnamed(true)?, p.demands_of_unnamed(false)?))
         })?;
         header.add(more);
-        let mut signature = Signature { header, pointer, gives: None, of_opaques, has_self, names_type_of_self, unnamed };
+        let captures = if is_opaque {
+            let result = params_end..result_end;
+            self.captured(fun, result, &header, &names, &late, left_out, &of_opaques)
+        } else {
+            vec![]
+        };
+        let mut signature = Signature {
+            header,
+            pointer,
+            late: names,
+            captures,
+            gives: None,
+            of_opaques,
+            has_self,
+            names_type_of_self,
+            unnamed,
+        };
         // The value of a call of an `async fn` is a type without a name; what stands in the text is what that gives.
         if let Some(future) = future.filter(|_| fun.asyn) {
             let mut parts = w.children(pointer).to_vec();
@@ -670,6 +710,73 @@ impl<'g> Reader<'g> {
             signature.pointer = w.make(w.kind(pointer), &parts);
         }
         Ok((signature, late))
+    }
+    /// See `Signature::captures`. From edition 2024 on that is all lifetimes, and those of an `async fn` always;
+    /// before, those that the bounds name; and where there is a `use<..>`, what stands there.
+    #[allow(clippy::too_many_arguments)]
+    fn captured(
+        &self,
+        fun: &Func,
+        result: std::ops::Range<usize>,
+        header: &Header,
+        names: &[Option<Symbol>],
+        late: &[Symbol],
+        left_out: Option<Term>,
+        said: &Demands,
+    ) -> Vec<(Term, Term)> {
+        use derust_body::token::Kind as T;
+        let w = &self.g.answers().terms;
+        let (first, erased) = (header.kinds.len() as u32, w.erased());
+        // All that there are, as they are within the pointer and in what is said.
+        let early = (0..).zip(&header.kinds).filter(|(_, kind)| **kind == ParamKind::Lifetime);
+        let mut all: Vec<(Term, Term)> = early.map(|(n, _)| (self.lifetime(n), self.lifetime(n))).collect();
+        for (k, name) in (0..).zip(names) {
+            let bound = w.make(Kind::Bound(0, k), &[]);
+            let place = name.and_then(|name| late.iter().position(|other| *other == name));
+            all.push((bound, place.map_or(erased, |n| self.lifetime(first + n as u32))))
+        }
+        let left_out_is = |of: &(Term, Term)| Some(of.0) == left_out;
+        let toks = &self.reader.tape().toks[result];
+        if let Some(at) = toks.windows(2).position(|two| two[0].kind == T::Use && two[1].kind == T::Lt) {
+            let listed = toks[at..]
+                .iter()
+                .take_while(|tok| tok.kind != T::Gt)
+                .filter(|tok| tok.kind == T::Lifetime);
+            let listed: Vec<Term> = listed
+                .map(|tok| {
+                    let early = header.names.iter().find(|name| name.0 == Space::Lifetimes && name.1 == tok.sym);
+                    let late = late.iter().position(|name| *name == tok.sym);
+                    match (early, late) {
+                        (Some((_, _, BodyDef::Lifetime(is))), _) => *is,
+                        (_, Some(n)) => self.lifetime(first + n as u32),
+                        // `'_`
+                        _ => erased,
+                    }
+                })
+                .collect();
+            all.retain(|of| listed.contains(&of.1) && (of.1 != erased || left_out_is(of)));
+            return all;
+        }
+        if fun.asyn || self.g.edition_of(fun.sig).parse().is_ok_and(|edition: u32| edition >= 2024) {
+            return all;
+        }
+        let mut named = vec![];
+        for clause in &said.clauses {
+            Terms::new(w).visit(*clause, &mut |part| {
+                if w.kind(part).is_lifetime() {
+                    named.push(part)
+                }
+                true
+            })
+        }
+        all.retain(|of| {
+            if of.1 == erased {
+                left_out_is(of) && named.contains(&erased)
+            } else {
+                named.contains(&of.1)
+            }
+        });
+        all
     }
     /// The places of all `impl` in the result of a fn, each of which is an opaque type.
     pub fn impls_in_result(&mut self, f: FnId) -> Result<Vec<u32>, Unread> {
@@ -681,7 +788,12 @@ impl<'g> Reader<'g> {
             return Ok(vec![]);
         }
         let tape = self.begin(fun.module, first..end)?;
-        Ok(tape.toks.iter().filter(|tok| tok.kind == derust_body::token::Kind::Impl).map(|tok| tok.at).collect())
+        Ok(tape
+            .toks
+            .iter()
+            .filter(|tok| tok.kind == derust_body::token::Kind::Impl)
+            .map(|tok| tok.at)
+            .collect())
     }
     /// An associated type of a trait, whose header is `around`.
     pub fn of_item(&mut self, it: ATyId, around: &Header) -> Result<OfItem, Unread> {
@@ -714,7 +826,11 @@ impl<'g> Reader<'g> {
         let first = if list == 0 { at } else { list };
         let sign = g.end_of_header(at);
         // `type A<T>= u8`: `at` may be behind that.
-        let sign = if list != 0 && g.ends_list_before_sign(at - 1) { at - 1 } else { sign };
+        let sign = if list != 0 && g.ends_list_before_sign(at - 1) {
+            at - 1
+        } else {
+            sign
+        };
         let is_given = g.tok(sign) == k::EQ || g.ends_list_before_sign(sign);
         let end = if is_given { g.end_of_header(sign + 1) } else { sign };
         self.begin(module, first..end)?;
@@ -724,7 +840,11 @@ impl<'g> Reader<'g> {
         }
         let place = |at: u32| (at != 0).then(|| self.reader.place_of(at));
         let supers = (g.tok(at) == k::COLON).then(|| self.reader.place_of(at) + 1);
-        let before = place(if is_given && sign < at { 0 } else { g.where_of_header(at) });
+        let before = place(if is_given && sign < at {
+            0
+        } else {
+            g.where_of_header(at)
+        });
         let behind = place(if is_given { g.where_of_header(sign + 1) } else { 0 });
         let is_sign = |tok: &Tok| tok.at == sign && tok.kind == derust_body::token::Kind::Eq;
         let value_at = is_given.then(|| self.reader.tape().toks.iter().position(is_sign)).flatten();
@@ -733,16 +853,17 @@ impl<'g> Reader<'g> {
         let w = &g.answers().terms;
         let own = (0..).zip(&header.kinds).filter(|(_, kind)| **kind != ParamKind::Lifetime);
         let own: Vec<Term> = own.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
-        let is_here = |it: &ATyId| {
-            matches!(g.atys[*it].stands.get(), Stands::Impl(_)) && (first..end).contains(&g.atys[*it].tok)
-        };
+        let is_here =
+            |it: &ATyId| matches!(g.atys[*it].stands.get(), Stands::Impl(_)) && (first..end).contains(&g.atys[*it].tok);
         let opaques = g.own_atys().filter(is_here);
         let impls = opaques.map(|it| (g.atys[it].tok, w.make(Kind::Opaque(ids::OpaqueId(it.bits())), &own)));
         let scope = self.scope(&header, module, impls.collect());
         let mut needs = self.read((&header, scope), 0, |p| p.demands(None, list, before))?;
         if behind.is_some() {
             header.clauses.extend(&needs.clauses);
-            needs.clauses.extend(self.read((&header, scope), 0, |p| p.demands(None, None, behind))?.clauses);
+            needs
+                .clauses
+                .extend(self.read((&header, scope), 0, |p| p.demands(None, None, behind))?.clauses);
         }
         header.clauses.truncate(around.clauses.len());
         header.clauses.extend(&needs.clauses);
@@ -755,7 +876,14 @@ impl<'g> Reader<'g> {
         let value = value_at.map(|at| self.read((&header, scope), at + 1, read)).transpose()?;
         let (value, of_opaques) = value.unzip();
         let relaxed = !said.relaxed.is_empty();
-        Ok(OfItem { header, needs: needs.clauses, bounds: said.clauses, relaxed, value, of_opaques: of_opaques.unwrap_or_default() })
+        Ok(OfItem {
+            header,
+            needs: needs.clauses,
+            bounds: said.clauses,
+            relaxed,
+            value,
+            of_opaques: of_opaques.unwrap_or_default(),
+        })
     }
     /// The type that begins at `at`, in an item with this header.
     pub fn type_at(&mut self, header: &Header, module: ModId, at: u32) -> Result<Term, Unread> {

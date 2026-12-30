@@ -126,6 +126,27 @@ pub struct Func {
     pub sized: Vec<u32>,
 }
 
+/// What a fn says of itself with all its lifetimes. Its parameters are all of its text, those of the impl or trait
+/// first, and in each of the two lists the lifetimes first: more than `Func::generics` has.
+#[derive(Clone, Copy)]
+pub struct Said<'a> {
+    pub kinds: &'a [ParamKind],
+    pub clauses: &'a [Ty],
+    /// `Self`
+    pub me: Option<Ty>,
+    /// In an impl of a trait: that trait for its type.
+    pub of: Option<Ty>,
+    /// A pointer to it, which binds the lifetimes that each call chooses.
+    pub pointer: Ty,
+    /// Their names, `None` where one is left out, and those that the pointer does not have. A body has the `n`-th of
+    /// these as `Named` with that number behind all parameters.
+    pub late: &'a [Option<Symbol>],
+    /// Of an `async fn` the type in its text.
+    pub gives: Option<Ty>,
+    /// Asked for its body: the bounds in scope with their lifetimes.
+    pub env: Option<EnvId>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shape {
     Unit,

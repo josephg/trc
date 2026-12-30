@@ -1,5 +1,6 @@
-"""Is there a borrow checker to be tested? Not since the first one was deleted on 28 December 2026. Its tests have the verdicts of rustc and wait for the
-next one: then ON becomes True."""
+"""Do the tests that compile and run code have the borrow checker on? No: they are about something else, and what it refuses wrongly must not hold them
+up. `DERUST_BORROWCK=no` leaves out loans and lifetimes there; what is moved, and what is changed, is always looked at. tests/borrowck.py has the tests
+of the borrow checker itself."""
 
 import re
 import sys
@@ -19,5 +20,5 @@ def alone_tells(said):
 def or_not_run():
     """Ends a test of the borrow checker where there is none."""
     if not ON:
-        print("NOT RUN: derust has no borrow checker for now")
+        print("NOT RUN: with the borrow checker only, see tests/borrowck.py")
         sys.exit(0)
