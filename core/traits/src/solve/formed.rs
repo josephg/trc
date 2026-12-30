@@ -1,6 +1,6 @@
 //! What must hold for a type to make sense.
 use super::{builtin::closure_parts, Asker, Pending};
-use crate::{items::*, known::Rules, reads::Rows, term::*};
+use crate::{ids::EnvId, items::*, known::Rules, reads::Rows, term::*};
 use rustc_hash::FxHashSet;
 
 /// The types that were looked at already. Mostly few.
@@ -38,6 +38,12 @@ pub(super) fn demands<'w, I: Items>(items: &Rows<'w, I>, kind: Kind) -> &'w [Sch
 }
 
 impl<I: Items> Asker<'_, I> {
+    /// All that must hold for the type `term` to make sense, for whoever tells which of it does not.
+    pub fn demands_of_type(&mut self, term: Term, env: EnvId) -> Vec<Term> {
+        let mut all = vec![];
+        self.well_formed(term, &Pending::new(term, env), &mut all);
+        all.into_iter().map(|pending| pending.goal).collect()
+    }
     pub(super) fn well_formed(&mut self, term: Term, p: &Pending, out: &mut Vec<Pending>) {
         self.well_formed_in(term, p, out, &mut Seen::default());
     }

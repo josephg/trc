@@ -127,6 +127,13 @@ impl Build<'_> {
     fn run<C: Gen + 'static>(mut self, len: usize, at: image::Free) -> Result<(), Stop> {
         let (g, job, o) = (self.g, self.job, self.job.o);
         let size = self.declarations(len, at)?;
+        let errs = Errors::default();
+        for wrong in std::mem::take(&mut *g.wrong.lock().unwrap()) {
+            errs.add(g, wrong);
+        }
+        if job.only_lib || job.win.no != 0 {
+            errs.tell(g)?;
+        }
         if job.only_lib {
             return for_others::<C>(g, job);
         }
@@ -142,7 +149,7 @@ impl Build<'_> {
                 return end;
             }
         }
-        let (errs, first) = (Errors::default(), AtomicUsize::new(g.base.insts as usize));
+        let first = AtomicUsize::new(g.base.insts as usize);
         let bodies = self.bodies::<C>(&size, &first, &errs)?;
         if bodies.only_check {
             self.write_checked(&size, lib)

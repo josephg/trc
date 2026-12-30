@@ -71,9 +71,10 @@ impl si::Items for G {
                     clauses.push(*above)
                 }
             }
-            let relaxed = |i: u32| x.gt & !GC != 0 && crate::fx::relaxed_in(self, x.gt, 0, i);
-            let relaxed = (1..x.np.min(64)).filter(|i| relaxed(i - 1)).fold(1, |r, i| r | 1 << i);
-            self.sized_params(&kinds, relaxed, &mut clauses);
+            let mut sized = vec![];
+            self.sized_by_header(self.header_of_trait(tr), &mut sized);
+            let me = self.answers().terms.make(Kind::Param(0), &[]);
+            clauses.extend(sized.into_iter().filter(|clause| self.subject(clause.erased) != me));
             let is_sized = matches!(lang, Some(LangTrait::Sized | LangTrait::MetaSized));
             let is_auto = x.auto && lang != Some(LangTrait::FnPtr);
             si::Trait {

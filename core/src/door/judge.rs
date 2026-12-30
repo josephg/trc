@@ -1,0 +1,162 @@
+//! Asks the solver whether what a declaration needs holds within it, and gathers what does not. Only a clear no is an
+//! error: what can't be said yet is accepted.
+use super::*;
+use derust_traits::known::Verdict;
+
+pub struct Judge<'g> {
+    pub(super) g: &'g G,
+    pub(super) asker: Asker<'g, G>,
+    /// The bounds in force, and whose parameters they speak of.
+    env: ids::EnvId,
+    pub(super) kinds: Vec<ParamKind>,
+    said: Vec<Scheme>,
+    pub wrong: Vec<CompileError>,
+}
+
+/// Why a goal does not hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    No,
+    TooDeep,
+}
+
+impl<'g> Judge<'g> {
+    pub fn new(g: &'g G) -> Self {
+        let env = g.within_nothing().env();
+        Judge {
+            g,
+            asker: Asker::new(g, Rules::Old, Mode::Check),
+            env,
+            kinds: vec![],
+            said: vec![],
+            wrong: vec![],
+        }
+    }
+    /// From here on these bounds hold, for parameters of these kinds.
+    pub(super) fn assume(&mut self, kinds: &[ParamKind], said: Vec<Scheme>) {
+        self.asker.next_body();
+        self.kinds = kinds.to_vec();
+        self.said.clone_from(&said);
+        self.env = self.g.env_of(said);
+    }
+    /// Looks at one declaration; an error in reading it is one like the others. What can't be read yet says nothing
+    /// against the declaration: whoever has to compile it tells of that.
+    pub(super) fn look(&mut self, at: u32, f: impl FnOnce(&mut Self)) {
+        if let Err(mut error) = guard(|| f(self)) {
+            if error.is_not_yet {
+                return;
+            }
+            if error.tok == 0 {
+                error.tok = at;
+            }
+            self.tell(error);
+        }
+    }
+    /// Each place is told of once.
+    pub(super) fn tell(&mut self, error: CompileError) {
+        if !self.wrong.iter().any(|known| (known.tok, &known.msg) == (error.tok, &error.msg)) {
+            self.wrong.push(error);
+        }
+    }
+    /// The parameters and, last, the result in the type of a fn, whose lifetimes are of no interest here.
+    pub(super) fn parts_of_pointer(&mut self, pointer: Term) -> Vec<Term> {
+        let w = &self.g.answers().terms;
+        let count = match w.kind(pointer) {
+            Kind::FnPointer(_, count) => count as usize,
+            _ => 0,
+        };
+        let any = vec![w.erased(); count];
+        let parts = w.children(pointer).iter();
+        parts.map(|part| self.g.as_written(self.asker.terms.open(*part, &any)).erased).collect()
+    }
+    fn failure(verdict: Verdict) -> Option<Failure> {
+        match verdict {
+            Verdict::Yes | Verdict::Maybe => None,
+            Verdict::No => Some(Failure::No),
+            Verdict::TooDeep => Some(Failure::TooDeep),
+        }
+    }
+    /// Why `goal` does not hold here, if that is sure.
+    pub(super) fn fails(&mut self, goal: Term) -> Option<Failure> {
+        let is_said = |known: &Scheme| known.erased == goal || known.written == goal;
+        if self.said.iter().any(is_said) {
+            return None;
+        }
+        Self::failure(self.asker.try_all(vec![Pending::new(goal, self.env)]).verdict)
+    }
+    /// Can `a` and `b` be the same type here?
+    pub(super) fn are_same(&mut self, a: Term, b: Term) -> bool {
+        if a == b {
+            return true;
+        }
+        let mut open = vec![];
+        let mut settled = |judge: &mut Self, ty: Term| {
+            let ty = judge.asker.normalize(ty, &Pending::new(ty, judge.env), &mut open);
+            judge.asker.resolve(ty)
+        };
+        let (a, b) = (settled(self, a), settled(self, b));
+        self.asker.unify(a, b) && Self::failure(self.asker.try_all(open).verdict).is_none()
+    }
+    /// What must hold for `term` to make sense.
+    pub(super) fn needs_of(&mut self, term: Term) -> Vec<Term> {
+        if self.g.answers().terms.children(term).is_empty() {
+            return vec![];
+        }
+        self.asker.demands_of_type(term, self.env)
+    }
+    pub(super) fn demand_formed(&mut self, term: Term, at: u32) {
+        for goal in self.needs_of(term) {
+            self.demand(goal, at);
+        }
+    }
+    /// `goal` must hold; else that is an error at `at`.
+    pub(super) fn demand(&mut self, goal: Term, at: u32) {
+        if let Some(failure) = self.fails(goal) {
+            let error = self.unmet(goal, failure, at);
+            self.tell(error);
+        }
+    }
+    /// The error of a goal that fails.
+    #[cold]
+    pub(super) fn unmet(&mut self, goal: Term, failure: Failure, at: u32) -> CompileError {
+        let site = Written::at(at);
+        let goal = self.asker.resolve(goal);
+        let inside = self.asker.terms.inside_for(goal);
+        let kind = self.asker.terms.kind(inside);
+        let parts = self.asker.terms.children(inside).to_vec();
+        let has_name = |part: &&Term| !self.asker.terms.kind(**part).is_lifetime();
+        let names: Vec<String> = parts.iter().filter(has_name).map(|part| self.name_of(*part)).collect();
+        match kind {
+            _ if failure == Failure::TooDeep => {
+                let what = match (kind, &names[..]) {
+                    (Kind::Trait(tr), [me, args @ ..]) => self.bound_text(tr, me, args),
+                    (_, names) => names.join(" == "),
+                };
+                CompileError::on(site, format!("overflow evaluating the requirement `{what}`")).with_code(275)
+            }
+            Kind::Trait(tr) => {
+                let (me, args) = names.split_first().expect("a trait has a `Self`");
+                self.g.unmet_error(site, TraitId::at(tr.0), me, args)
+            }
+            Kind::Equal => {
+                CompileError::on(site, format!("type mismatch resolving `{}`", names.join(" == "))).with_code(271)
+            }
+            Kind::DynCompatible(tr) => {
+                let name = self.g.name(self.g.traits[TraitId::at(tr.0)].name);
+                CompileError::on(site, format!("the trait `{name}` is not dyn compatible")).with_code(38)
+            }
+            _ => CompileError::on(site, "mismatched types").with_code(308),
+        }
+    }
+    fn bound_text(&self, tr: ids::TraitId, me: &str, args: &[String]) -> String {
+        format!("{me}: {}{}", self.g.name(self.g.traits[TraitId::at(tr.0)].name), crate::wording::listed(args))
+    }
+    /// A type as messages have it.
+    #[cold]
+    pub(super) fn name_of(&self, term: Term) -> String {
+        match types::Types::new(self.g, &self.kinds).of(term, &mut |ty| ty) {
+            Ok(ty) => self.g.tyname(ty),
+            Err(_) => self.asker.terms.show(term, &|item| si::Items::name(self.g, item)),
+        }
+    }
+}
