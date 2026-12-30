@@ -361,7 +361,8 @@ impl<T: Target> Pass<'_, T> {
                 if row.class == Class::Unit {
                     Way::Nothing
                 } else {
-                    self.repeated(id, value)?
+                    let room = (self.w.new_memory(row.ty), 0);
+                    self.repeated(id, value, room)?
                 }
             }
             Const::Call { of, args, parts } => {
