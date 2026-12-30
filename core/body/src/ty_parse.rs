@@ -414,7 +414,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             } else {
                 let names = self.for_lifetimes()?;
                 self.binders.push(Binder::new(names));
-                let read = self.trait_ref(None);
+                let mut read = self.trait_ref(None);
+                // Whatever order they are written in, it is one type.
+                if let Ok((.., assocs)) = &mut read {
+                    assocs.sort_by_key(|assoc| assoc.0)
+                }
                 // All parts have the same lifetimes, counted from the arguments of the trait on.
                 let mut all = Vec::new();
                 if let Ok((_, args, assocs)) = &read {
@@ -424,8 +428,6 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 }
                 let count = self.end_binder(&mut all);
                 let (of, mut args, mut assocs) = read?;
-                // Whatever order they are written in, it is one type.
-                assocs.sort_by_key(|assoc| assoc.0);
                 let mut all = all.into_iter();
                 args.iter_mut().zip(&mut all).for_each(|(to, ty)| *to = ty);
                 assocs.iter_mut().zip(&mut all).for_each(|(assoc, ty)| assoc.2 = ty);
