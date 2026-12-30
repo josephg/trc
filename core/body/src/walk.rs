@@ -10,14 +10,13 @@ use crate::flow::Struct;
 use crate::items::*;
 use crate::pat::{Pat, PatOf};
 use crate::path::Path0;
-use crate::problem::{Missing, Wrong};
+use crate::problem::Wrong;
 use crate::sem::Call;
 use crate::solve::Tri;
 use crate::token::{Kind, Tok, NO_MARK};
 use crate::told::{Level, Tell};
 use crate::types::{IntTy, Ty, TyKind};
 use derust_traits::term::Kind as TermKind;
-use std::ops::Range;
 
 /// What the surroundings of an expression say of it.
 #[derive(Clone, Copy)]

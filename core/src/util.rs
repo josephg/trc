@@ -16,7 +16,8 @@ use std::sync::Arc;
 /// not share its cache line.
 pub struct VArr<T, K = usize> {
     ptr: *mut T,
-    cap: usize,
+    /// It becomes less only once: `ends_at`.
+    cap: AtomicUsize,
     /// How many there are: before the first one, or where the crate that has this part counts, see shared.rs.
     n: &'static AtomicUsize,
     /// Where it lies, with what is before the first row.
@@ -79,7 +80,7 @@ impl<T: Zeroed, K> VArr<T, K> {
         const { assert!(std::mem::align_of::<T>() <= FRONT) };
         VArr {
             ptr: all.start().wrapping_add(FRONT) as *mut T,
-            cap,
+            cap: AtomicUsize::new(cap),
             n: &crate::memory::all(all.cut(0, std::mem::size_of::<usize>()))[0],
             all,
             table: 0,
@@ -107,8 +108,8 @@ impl<T: Zeroed, K: Key> VArr<T, K> {
     #[track_caller]
     pub fn row(&self, i: K) -> &T {
         let i = i.row();
-        if i >= self.cap {
-            behind(i, self.cap);
+        if i >= self.cap() {
+            behind(i, self.cap());
         }
         // SAFETY: there is room for it, and what is not written is all 0, a value of `T`.
         unsafe { &*self.ptr.add(i) }
@@ -117,7 +118,7 @@ impl<T: Zeroed, K: Key> VArr<T, K> {
 impl<T: Zeroed> VArr<T, usize> {
     /// The first `n` rows, written or not.
     pub fn first(&self, n: usize) -> &[T] {
-        assert!(n <= self.cap);
+        assert!(n <= self.cap());
         // SAFETY: as in `row`.
         unsafe { std::slice::from_raw_parts(self.ptr, n) }
     }
@@ -128,7 +129,7 @@ impl<T, K: Key> VArr<T, K> {
     #[cold]
     #[inline(never)]
     fn full(&self) -> ! {
-        self.count().store(self.cap, Release);
+        self.count().store(self.cap(), Release);
         if self.table != 0 {
             crate::glob::fail(0, FULL)
         }
@@ -139,19 +140,19 @@ impl<T, K: Key> VArr<T, K> {
     #[inline]
     pub fn has_room(&self) {
         const AT_ONCE: usize = 1 << 10;
-        if self.len() + AT_ONCE > self.cap {
+        if self.len() + AT_ONCE > self.cap() {
             crate::limits::is_full(FULL);
         }
     }
     #[inline]
     pub fn len(&self) -> usize {
         // Who finds the table full has counted its rows for a moment, though it has none.
-        self.count().load(Acquire).min(self.cap)
+        self.count().load(Acquire).min(self.cap())
     }
     #[inline]
     pub fn push(&self, v: T) -> K::New {
         let n = self.count().load(Relaxed);
-        if n >= self.cap {
+        if n >= self.cap() {
             self.full();
         }
         // SAFETY: there is room, and nobody looks at the row before the number below says that it is there.
@@ -163,7 +164,7 @@ impl<T, K: Key> VArr<T, K> {
     #[inline]
     pub fn add(&self, v: T) -> K::New {
         let n = self.count().fetch_add(1, AcqRel);
-        if n >= self.cap {
+        if n >= self.cap() {
             self.full();
         }
         // SAFETY: there is room, and no other thread has this number.
@@ -179,7 +180,7 @@ impl<T, K: Key> VArr<T, K> {
             return K::new(self.len());
         }
         let n = self.count().fetch_add(v.len(), AcqRel);
-        if v.len() > self.cap.saturating_sub(n) {
+        if v.len() > self.cap().saturating_sub(n) {
             self.full();
         }
         for (i, x) in v.iter().enumerate() {
@@ -191,7 +192,7 @@ impl<T, K: Key> VArr<T, K> {
     /// Claims `n` consecutive rows, which are all 0, to be filled by the caller. Thread-safe like `extend`.
     pub fn claim(&self, n: usize) -> K::New {
         let i = self.count().fetch_add(n, AcqRel);
-        if i + n > self.cap {
+        if i + n > self.cap() {
             self.full();
         }
         K::new(i)
@@ -203,7 +204,7 @@ impl<T, K: Key> VArr<T, K> {
         T: Zeroed,
     {
         let i = self.count().fetch_add(n, AcqRel);
-        if i + n > self.cap {
+        if i + n > self.cap() {
             self.full();
         }
         // SAFETY: there is room, all 0, a value of `T`; nobody else has these numbers, and a table stays.
@@ -216,8 +217,8 @@ impl<T, K: Key> VArr<T, K> {
     #[inline]
     pub fn set(&self, i: K, v: T) {
         let i = i.row();
-        if i >= self.cap {
-            behind(i, self.cap);
+        if i >= self.cap() {
+            behind(i, self.cap());
         }
         // SAFETY: there is room for it.
         unsafe { self.ptr.add(i).write(v) }
@@ -240,8 +241,8 @@ impl<T, K: Key> VArr<T, K> {
     pub fn slice(&self, s: K, n: usize) -> &[T] {
         let s = s.row();
         debug_assert!(s + n <= self.len());
-        if s > self.cap || n > self.cap - s {
-            behind(s.saturating_add(n), self.cap);
+        if s > self.cap() || n > self.cap() - s {
+            behind(s.saturating_add(n), self.cap());
         }
         // SAFETY: there is room for so many, and what is not written is all 0, a value of `T`.
         unsafe { std::slice::from_raw_parts(self.ptr.add(s), n) }
@@ -253,7 +254,7 @@ impl<T, K: Key> VArr<T, K> {
     }
     pub fn set_len(&self, n: usize) {
         self.count().store(n, Release);
-        if n > self.cap {
+        if n > self.cap() {
             self.full();
         }
     }
@@ -265,8 +266,9 @@ impl<T, K: Key> VArr<T, K> {
     }
 }
 impl<T, K> VArr<T, K> {
+    #[inline(always)]
     pub fn cap(&self) -> usize {
-        self.cap
+        self.cap.load(Relaxed)
     }
     /// The same rows for somebody else, who counts with `n` and may go up to `cap`.
     /// # Safety
@@ -275,20 +277,20 @@ impl<T, K> VArr<T, K> {
         VArr {
             ptr: self.ptr,
             all: self.all,
-            cap,
+            cap: AtomicUsize::new(cap),
             n,
             table,
             room: self.room.clone(),
             key: PhantomData,
         }
     }
-    /// The same table, which ends at row `end` if that is before its end.
-    pub fn up_to(self, end: usize) -> Self {
-        VArr { cap: self.cap.min(end), ..self }
+    /// The table ends at row `end` if that is before its end.
+    pub fn ends_at(&self, end: usize) {
+        self.cap.fetch_min(end, Relaxed);
     }
     /// The same table, with all that is and will be in it.
     pub fn shared(&self) -> Self {
-        VArr { room: self.room.clone(), ..*self }
+        VArr { room: self.room.clone(), cap: AtomicUsize::new(self.cap()), ..*self }
     }
     /// Stops the compiler if there is no room for a row `i`: a number of something else, or with a flag still in it,
     /// must not give what lies behind the table. It is the room and not the length that counts, as that lies beside the
@@ -299,8 +301,8 @@ impl<T, K> VArr<T, K> {
     #[track_caller]
     fn has(&self, i: usize) {
         debug_assert!(i < self.count().load(Relaxed));
-        if i >= self.cap {
-            behind(i, self.cap);
+        if i >= self.cap() {
+            behind(i, self.cap());
         }
     }
     #[inline]
