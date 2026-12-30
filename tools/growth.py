@@ -229,7 +229,7 @@ def unmet_bound(n):
 def addresses_that_wait(n):
     """An address in what a variable points to waits until it is needed, and the variable changes after each."""
     return main_of("f(&(1, 2), &(3, 4));", "#[inline(never)] fn g(x: &u32) -> u32 { *x }\n"
-                   f"fn f(mut r: &(u32, u32), q: &(u32, u32)) -> u32 {{ let mut s = 0u32; {lines(n, lambda i: 's = s.wrapping_add(g(&r.1)); r = q;')} s }}")
+                   f"fn f<'a>(mut r: &'a (u32, u32), q: &'a (u32, u32)) -> u32 {{ let mut s = 0u32; {lines(n, lambda i: 's = s.wrapping_add(g(&r.1)); r = q;')} s }}")
 
 
 def values_in_far_locals(n):

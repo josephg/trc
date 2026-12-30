@@ -10,6 +10,7 @@ use crate::pointers::Access;
 use crate::rows::{Form, RowId};
 use crate::target::{no, Refused, Target};
 use derust_body::code::{By, DropId, DropState, Inst, InstId, Op, Operand, PlaceId, Proj};
+use rustc_hash::FxHashMap;
 
 /// `Path::field` of a root: it is there from the start.
 const THERE: u32 = 1;
@@ -31,6 +32,10 @@ pub(crate) struct Owned {
     rows: Vec<RowId>,
     parts: Vec<Vec<u32>>,
     flags: Vec<u32>,
+    /// The part of a path that a field is.
+    by_field: FxHashMap<(u32, u32), u32>,
+    /// By path: what a drop says of it, while that is looked at.
+    told: Vec<Option<Is>>,
     /// By `DropId`, its node.
     nodes: Vec<Option<u32>>,
 }
@@ -56,15 +61,16 @@ impl<T: Target> Pass<'_, T> {
         owned.rows.push(row);
         owned.parts.push(Vec::new());
         owned.flags.push(NONE);
+        owned.told.push(None);
         owned.rows.len() as u32 - 1
     }
     fn part_of(&mut self, path: u32, field: u32, row: RowId) -> u32 {
-        let of = &self.s.owned.parts[path as usize];
-        if let Some(part) = of.iter().find(|part| self.w.b.paths[**part as usize].field == field) {
+        if let Some(part) = self.s.owned.by_field.get(&(path, field)) {
             return *part;
         }
         let part = self.new_path(path, field, row);
         self.s.owned.parts[path as usize].push(part);
+        self.s.owned.by_field.insert((path, field), part);
         part
     }
     /// The paths of a place: several for a run of elements, none if it is behind a reference. `only_known`: none
@@ -146,6 +152,8 @@ impl<T: Target> Pass<'_, T> {
         owned.rows.clear();
         owned.parts.clear();
         owned.flags.clear();
+        owned.by_field.clear();
+        owned.told.clear();
         let mut asked = vec![];
         for node in &self.fun.drops {
             self.asked(node.place, node.state, node.parts, &mut asked)?;
@@ -266,7 +274,7 @@ impl<T: Target> Pass<'_, T> {
 
     /// What is left of a value, as a `DROP` says it. `None`: nothing.
     fn left_of(&mut self, place: PlaceId, state: DropState, parts: (u32, u32)) -> Res<Option<Left>> {
-        let mut told = vec![];
+        let mut told: Vec<(u32, Is)> = vec![];
         let is = match state {
             DropState::Empty => return Ok(None),
             DropState::Full => return Ok(Some(ALL)),
@@ -287,8 +295,15 @@ impl<T: Target> Pass<'_, T> {
         let Some(path) = self.paths_of(place, false)?.first().copied() else {
             return no(Refused::FlagBehindReference);
         };
+        for (path, is) in &told {
+            // The first that is said of a path holds.
+            self.s.owned.told[*path as usize].get_or_insert(*is);
+        }
         let mut list = vec![];
-        self.walk(path, is, &told, &mut list);
+        self.walk(path, is, &mut list);
+        for (path, _) in &told {
+            self.s.owned.told[*path as usize] = None;
+        }
         Ok(match list[..] {
             [(_, left::DEAD)] => None,
             [(_, left::LIVE)] => Some(ALL),
@@ -301,9 +316,9 @@ impl<T: Target> Pass<'_, T> {
             }
         })
     }
-    fn walk(&self, path: u32, is: Is, told: &[(u32, Is)], list: &mut Vec<(u32, u32)>) {
-        let is = told.iter().find(|(other, _)| *other == path).map_or(is, |(_, is)| *is);
+    fn walk(&self, path: u32, is: Is, list: &mut Vec<(u32, u32)>) {
         let owned = &self.s.owned;
+        let is = owned.told[path as usize].unwrap_or(is);
         let said = match is {
             Is::There => left::LIVE,
             Is::Gone => left::DEAD,
@@ -314,7 +329,7 @@ impl<T: Target> Pass<'_, T> {
         for part in &owned.parts[path as usize] {
             // Without a flag nobody moves it, so it is as what it is in.
             if is != Is::Asked || owned.flags[*part as usize] != NONE {
-                self.walk(*part, is, told, list);
+                self.walk(*part, is, list);
             }
         }
         if is != Is::Asked && list[first..].iter().all(|(_, other)| *other == said) {
@@ -480,15 +495,7 @@ impl<T: Target> Pass<'_, T> {
     pub fn set_due(&mut self, node: u32) {
         self.chain = None;
         self.w.due = node;
-        self.w.kept.clear();
-        let mut next = node;
-        while next != NONE {
-            let Node { at, up, .. } = self.w.b.nodes[next as usize];
-            if let Some(local) = self.w.findable(at) {
-                self.w.kept.push(local);
-            }
-            next = up;
-        }
+        self.w.keep_all_of(node);
     }
     /// The node for a place in a chain. It and what is behind it are made when they are first asked for.
     fn node_of(&mut self, chain: Option<DropId>) -> Res<u32> {
