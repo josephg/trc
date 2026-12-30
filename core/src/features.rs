@@ -309,6 +309,7 @@ impl G {
             .position(|n| has(n))
             .map_or(0, |i| 7 - i as u32)
             | (has("fma") as u32) << 3
+            | (has("avx512fp16") as u32) << 4
     }
     #[cold]
     pub fn has_feature(&self, f: Option<FnId>, n: &str) -> bool {

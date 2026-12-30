@@ -82,11 +82,6 @@ impl Asked<'_, '_> {
                     self.detail = g.llvm_name(fun).unwrap_or(g.name(fun.name)).into();
                     return Err(Refused::Intrinsic);
                 }
-                let how = if is_instruction {
-                    crate::ir::SIMDC | self.fx.level()
-                } else {
-                    0
-                };
                 let (number, generic) = (f.bits(), fun.np != 0);
                 let is_clone = false;
                 return Ok(Callee {
@@ -98,7 +93,7 @@ impl Asked<'_, '_> {
                     has_body: is_instruction,
                     takes_result: false,
                     foreign: None,
-                    how,
+                    is_instruction,
                 });
             };
             return self.callee_of(body);
@@ -125,7 +120,8 @@ impl Asked<'_, '_> {
                 by_signature: self.fx.c_open(fun),
                 is_method: fun.has_self && fun.of_trait().is_some(),
             }),
-            how: 0,
+            // The bodies of `lib/simd.rs` are for vectors of which there is no instruction.
+            is_instruction: g.in_vectors(fun),
         })
     }
     /// Those of which `core/lower` knows the instructions.
@@ -567,6 +563,9 @@ impl Target for Asked<'_, '_> {
         }
         let types = |list: &[li::Ty]| list.iter().map(|ty| back(*ty)).collect::<Vec<_>>();
         Ok(assembly.lowered(g, &types(inputs), is_symbol, &types(outputs)))
+    }
+    fn as_instruction(&mut self) -> u32 {
+        crate::ir::SIMDC | self.fx.level()
     }
     fn runs_assembly(&mut self) -> Asks<(u32, u32)> {
         let found = self.fx.g.core_fn_at("intrinsics_", "asm_");

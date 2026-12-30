@@ -439,7 +439,7 @@ pub const GRET: u32 = 1 << 31;
 /// There too: the callee is a certain `extern "C"` fn. `NARGS`: the number itself.
 pub const CCALL: u32 = 1 << 30;
 /// A constant calls the next one of `gcalls` instead, see `Fx::choice`.
-pub const CHOICE: u32 = 1 << 24;
+pub const CHOICE: u32 = 1 << 23;
 pub const NARGS: u32 = CHOICE - 1;
 /// There too: an intrinsic for which `Emit::simd` may have code.
 pub const SIMDC: u32 = 1 << 29;
@@ -447,9 +447,9 @@ pub const SIMDC: u32 = 1 << 29;
 /// have such branches for values of other sizes, which are never taken. Only the verifier looks at it: what the
 /// compiler copies by itself has to fit.
 pub const PAST: u32 = 1;
-/// Four bits from here on, on x86-64: which vector instructions the fn may use that calls an intrinsic. See
+/// Five bits from here on, on x86-64: which vector instructions the fn may use that calls an intrinsic. See
 /// `Fx::level`.
-pub const LEVEL: u32 = 25;
+pub const LEVEL: u32 = 24;
 pub const TUPLE: u32 = u32::MAX;
 /// `CALL`: the callee is generic, see `Body::gcalls`.
 pub const GENF: u32 = 1 << 29;

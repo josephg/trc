@@ -139,6 +139,12 @@ impl G {
             _ => self.name(name),
         }
     }
+    /// May the target have instructions for a call of the intrinsic `f`, which has a body for when it has none? See
+    /// `SIMDC`.
+    #[cold]
+    pub fn in_vectors(&self, f: &Func) -> bool {
+        f.intr == intr::OTHER && self.name(f.name).starts_with("simd_")
+    }
     /// LLVM's name of a fn that `llvm` found.
     pub fn llvm_name(&self, f: &Func) -> Option<&str> {
         match f.code.get() {
