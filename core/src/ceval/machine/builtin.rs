@@ -67,7 +67,8 @@ impl Machine<'_> {
         p
     }
     /// `intrinsics::type_*`, of the types whose names the first arguments point to.
-    fn about_type(&self, what: &str, args: &[Value]) -> Option<Value> {
+    fn about_type(&mut self, what: &str, args: &[Value]) -> Option<Value> {
+        use crate::reflect::{Fact, Name, Part};
         let g = self.g;
         let ty = |i: usize| {
             let named = args[i].as_pointer().filter(|p| p.at == 0).and_then(|p| match p.to.get() {
@@ -76,14 +77,30 @@ impl Machine<'_> {
             });
             named.unwrap_or_else(|| self.bad("this `TypeId` does not name a type"))
         };
-        let part = || g.dyn_parts(ty(0))[args[1].bits() as usize];
-        Some(match what {
-            "about" => Value::number(g.facts_of(args[1].bits(), ty(0))),
-            "part" => Value::object(g.name_obj(part().0).0),
-            "auto" => Value::number(part().1 as i64),
-            "vtable" => g.vtable_if(ty(0), ty(1)).map_or(Value::default(), Value::object),
-            _ => return None,
-        })
+        if what == "vtable" {
+            return Some(g.vtable_if(ty(0), ty(1)).map_or(Value::default(), Value::object));
+        }
+        if !matches!(what, "about" | "part" | "text" | "text_len") {
+            return None;
+        }
+        let [which, i, j] = [1, 2, 3].map(|n| args[n].bits() as usize);
+        let known = "lib/intrins.rs asks by the numbers in reflect.rs";
+        let answer = match what {
+            "about" => g
+                .fact_of(Fact::at(which).expect(known), ty(0), i)
+                .map(|fact| Value::number(fact.unwrap_or(-1))),
+            "part" => g
+                .part_of(Part::at(which).expect(known), ty(0), i, j)
+                .map(|part| part.map_or(Value::default(), |part| Value::object(g.name_obj(part).0))),
+            _ => g.name_of(Name::at(which).expect(known), ty(0), i).map(|name| {
+                if what == "text_len" {
+                    Value::number(name.len() as i64)
+                } else {
+                    Value::object(g.text_obj(name))
+                }
+            }),
+        };
+        Some(answer.unwrap_or_else(|error| self.bad(error.to_string())))
     }
     /// A routine for `f16` and `f128` that core only declares, see soft.rs.
     #[cold]

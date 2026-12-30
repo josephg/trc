@@ -473,7 +473,7 @@ impl<T: Target> Pass<'_, T> {
                 self.w.copy(ty, at, offset, from, before);
             }
             (Spot::Registers(n), Way::One(r)) => self.set(n, r),
-            (Spot::Registers(n), Way::Two(a, b)) => {
+            (Spot::Registers(n), Way::Two(a, b)) if class == Class::Two => {
                 self.set(n, a);
                 self.set(n + 1, b);
             }

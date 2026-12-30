@@ -1053,11 +1053,16 @@ impl<'a, T: Target> Pass<'a, T> {
         let forms = (self.s.rows.row(from).form, self.s.rows.row(to).form);
         let in_box = match forms {
             (Form::Pointer, Form::Pointer) => None,
-            (Form::Box { offset, wide }, Form::Box { offset: to, wide: true }) => Some((offset, to, wide)),
+            (Form::Box { offset, wide }, Form::Box { offset: to, .. }) => Some((offset, to, wide)),
             (Form::Fields, Form::Fields) => return self.unsize_field(value, to, room),
             _ => return no(Refused::Unsize),
         };
         let (sized, unsized_) = (self.s.rows.inner(self.t, from)?, self.s.rows.inner(self.t, to)?);
+        // `T: Unsize<U>`. No `U` has a size, and for such types the body is written once more: nobody runs this one, in
+        // which a pointer to a `U` is thin.
+        if self.s.rows.row(unsized_).form == Form::Param {
+            return Ok(value.way);
+        }
         // The address, and what comes with it already.
         let (at, had) = match (in_box, value.way) {
             (None, Way::Two(at, more)) => (at, Some(more)),
@@ -1079,6 +1084,11 @@ impl<'a, T: Target> Pass<'a, T> {
                     return no(Refused::Unsize);
                 }
                 self.step_in_table(table, ends)
+            }
+            // `T: Unsize<[U]>`: only an instance knows the length.
+            (Form::Param, Form::Slice) if had.is_none() => {
+                let both = self.t.tuple(&[ends.0, ends.1]);
+                self.w.raw(Out::SIZEOF, 0, both, self.k.asks_length, 0)
             }
             (Form::Unsized | Form::Slice, _) | (_, Form::Slice) => return no(Refused::Unsize),
             (_, Form::Unsized) if self.t.is_object(ends.1) => {

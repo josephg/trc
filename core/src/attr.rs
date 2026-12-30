@@ -99,7 +99,6 @@ const RUSTC_IGNORED: &[&str] = &[
     "assert_variance",
     "clean",
     "coherence_is_core",
-    "comptime",
     "confusables",
     "const_stable_indirect",
     "conversion_suggestion",
@@ -440,6 +439,10 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
             }
         }
         "track_caller" => r.add(Attribute::TrackCaller),
+        "rustc_comptime" => {
+            g.needs(p, Feature::RustcAttrs);
+            r.add(Attribute::Comptime);
+        }
         "target_feature" => {
             r.add(Attribute::TargetFeature);
             if g.tok(p + 1).kind() == k::LP {

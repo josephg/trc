@@ -679,10 +679,10 @@ pub struct TImpl {
     pub neg: bool,  // `impl !Trait`, of an auto trait: others are not listed
     pub part: bool, // `default impl`: implements nothing and is not listed; those that specialize it have its items
     pub konst: bool,
-    pub rlx: u64,            // parameters with `?Sized`
-    pub dfl: bool,           // some items are `default`: behind `items` is one more word for each, 1 if it is
-    pub par: Maybe<TImplId>, // the impl it specializes most closely
-    pub shown: bool,         // the copy of one for an opaque type, for what is behind that: see `reveal_impls`
+    pub rlx: u64,                  // parameters with `?Sized`
+    pub dfl: bool,                 // some items are `default`: behind `items` is one more word for each, 1 if it is
+    pub par: Maybe<TImplId>,       // the impl it specializes most closely
+    pub shown: bool,               // the copy of one for an opaque type, for what is behind that: see `reveal_impls`
     pub written: Maybe<WrittenId>, // where its text is, if it has one
 }
 impl TImpl {
@@ -1031,6 +1031,19 @@ pub struct Obj {
     pub val: bool,                    // the value of a constant, or what one points to: see `link::equal_constants`
 }
 impl Obj {
+    /// A text, which has no value of its own.
+    pub fn text(bytes: Vec<u8>) -> Obj {
+        Obj {
+            unset: vec![],
+            bytes,
+            relocs: vec![],
+            align: 1,
+            cst: false,
+            own: None,
+            var: false,
+            val: false,
+        }
+    }
     /// These bytes, all set and without addresses: the value of a constant, or what that points to.
     pub fn constant(bytes: Vec<u8>, align: u32) -> Obj {
         Obj {
