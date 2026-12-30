@@ -677,6 +677,10 @@ impl G {
     /// The slot of the vtable of `dyn` type `from` that leads to that of `to`, for a supertrait. 0: it begins with it.
     pub fn up_slot(&self, from: Ty, to: Ty) -> u32 {
         let Some(want) = self.dyn_ref(to, from) else { return 0 };
+        // What says only how to drop it and how large it is stands at the front of each: `dyn MetaSized`.
+        if self.slots(want).is_empty() {
+            return 0;
+        }
         let b = self.dyn_ref(from, from).unwrap();
         if self.begins(b, want) {
             return 0;

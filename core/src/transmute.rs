@@ -44,6 +44,10 @@ impl G {
             return false;
         };
         let l = self.tuple_of(Ty::of_bits(l));
+        // The constant may be of a type other than `Assume`, which is an error of its own.
+        if l.len() != 4 {
+            return false;
+        }
         let is = |i: usize| self.num(l[i]) != 0;
         self.reads_as(src, dst, Assume { align: is(0), safe: is(2), valid: is(3) }, &mut vec![])
     }

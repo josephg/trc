@@ -85,18 +85,18 @@ impl Judge<'_> {
     /// The parameters of a fn without a body are names and no patterns.
     fn params_named(&mut self, fun: &Func) {
         let g = self.g;
+        let patterns = g.param_patterns(fun.sig).unwrap_or_default();
+        // Until edition 2018 a trait may say only the type of a parameter.
+        if fun.of_trait().is_none() || g.edition(fun.sig) != "2015" {
+            if let Some(unnamed) = patterns.iter().find(|pattern| pattern.is_empty()) {
+                let msg = "expected one of `:`, `@`, or `|` behind the name of a parameter";
+                self.tell(CompileError::new(unnamed.start, msg));
+            }
+        }
         if fun.has_body() {
             return;
         }
-        let patterns = g.param_patterns(fun.sig);
-        if patterns.is_none() && fun.of_trait().is_some() && g.edition(fun.sig) != "2015" {
-            let end = fun.sig + g.tok(fun.sig).payload();
-            // `fn f(a: u8, ...)`
-            if !(fun.sig..end).any(|q| g.tok(q) == k::DOT2) {
-                self.tell(CompileError::new(fun.sig + 1, "expected one of `:`, `@`, or `|` behind the name of a parameter"));
-            }
-        }
-        for pattern in patterns.unwrap_or_default() {
+        for pattern in patterns.into_iter().filter(|pattern| !pattern.is_empty()) {
             let is_mut = g.tok(pattern.start) == kw(s::MUT);
             let is_name = pattern.len() == 1 + usize::from(is_mut);
             if is_name && is_mut {

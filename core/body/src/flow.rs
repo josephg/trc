@@ -924,13 +924,7 @@ impl<W: Door> Check<'_, '_, W> {
                 } else {
                     self.sol.ty.a.declared_facts(ty).into_iter().map(|f| f.fact).collect()
                 };
-                for mut goal in goals {
-                    let is_of_trait = matches!(self.sol.ty.a.terms.kind(self.sol.ty.a.terms.inside_for(goal)), TermKind::Trait(_));
-                    if is_of_trait {
-                        // `F: for<'a> FnMut(Self::Item<'a>)`: types that are open may have hidden what that is.
-                        goal = self.sol.normal(goal);
-                        self.flush()
-                    }
+                for goal in goals {
                     let ts = &self.sol.ty.a.terms;
                     let (count, inner) = match ts.kind(goal) {
                         TermKind::ForAll(n) => (n, ts.child(goal, 0)),
