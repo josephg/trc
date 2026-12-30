@@ -1,9 +1,10 @@
 //! Arithmetic that surely overflows and indexing that surely panics, by the numbers that a body itself writes. rustc:
-//! `KnownPanicsLint`. Only what is certain counts: code that is not reached for these numbers says nothing.
+//! `KnownPanicsLint`. Only what is certain counts: code that is not reached for these numbers says nothing. It is an
+//! error by default, so it must see no further than rustc's does: see `Kept`.
 use super::*;
 use crate::fx::denied::found;
 use crate::lint::l;
-use derust_body::code::{BinOp, Borrow, Code, Const, FnCode, Inst, Op, Operand, View};
+use derust_body::code::{BinOp, By, Code, Const, FnCode, Inst, Op, Operand, Place, Proj, View};
 
 /// An integer type of less than 128 bits.
 #[derive(Clone, Copy)]
@@ -29,6 +30,18 @@ impl IntType {
     }
 }
 
+/// How long the value of a variable is known. rustc: `ConstPropMode`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Unwritten,
+    /// Written at one place only.
+    Always,
+    /// To the end of the block that writes it: whatever may panic ends one, as `a + b` does.
+    InBlock,
+    /// Somebody has a reference to it, if only `println!`.
+    Never,
+}
+
 struct Follow<'a> {
     g: &'a G,
     code: &'a Code,
@@ -36,8 +49,9 @@ struct Follow<'a> {
     results: Vec<Option<i128>>,
     /// By variable: its value now.
     locals: Vec<Option<i128>>,
-    /// How often each is written; one that is lent for changes counts as written often.
-    writes: Vec<u32>,
+    kept: Vec<Kept>,
+    /// Those that are known until the end of the block.
+    in_block: Vec<usize>,
 }
 
 impl G {
@@ -49,35 +63,55 @@ impl G {
         if !code.fns.iter().flat_map(|f| &f.insts).any(may_panic) {
             return;
         }
-        let mut writes = vec![0u32; code.locals.len()];
+        let mut kept = vec![Kept::Unwritten; code.locals.len()];
+        if let Some(own) = code.fns.first() {
+            // The caller has written them.
+            kept[..own.params as usize].fill(Kept::Always)
+        }
         for inst in code.fns.iter().flat_map(|f| &f.insts) {
-            let to = match inst.op {
-                Op::Store => code.places[inst.a as usize],
-                Op::Join => code.places[code.joins[inst.a as usize].place.index()],
-                Op::Borrow if Borrow::of_byte(inst.flags) != Some(Borrow::Shared) => {
-                    let place = code.places[inst.a as usize];
-                    writes[place.local.index()] += 2;
-                    continue;
-                }
+            let (place, is_lent) = match inst.op {
+                Op::Store => (code.places[inst.a as usize], false),
+                Op::Join => (code.places[code.joins[inst.a as usize].place.index()], false),
+                Op::Borrow => (code.places[inst.a as usize], true),
                 _ => continue,
             };
-            writes[to.local.index()] += if to.len == 0 && inst.op == Op::Store { 1 } else { 2 }
-        }
-        for capture in code.fns.iter().flat_map(|f| &f.captures) {
-            // A closure may change it, whenever that runs.
-            if capture.by != derust_body::code::By::Ref {
-                writes[code.places[capture.place.index()].local.index()] += 2
+            if is_behind_pointer(code, place) {
+                continue;
+            }
+            let kept = &mut kept[place.local.index()];
+            *kept = match *kept {
+                _ if is_lent => Kept::Never,
+                Kept::Unwritten if place.len == 0 && inst.op == Op::Store => Kept::Always,
+                Kept::Never => Kept::Never,
+                _ => Kept::InBlock,
             }
         }
-        let mut follow = Follow { g: self, code, results: vec![], locals: vec![None; code.locals.len()], writes };
+        for capture in code.fns.iter().flat_map(|f| &f.captures) {
+            let place = code.places[capture.place.index()];
+            if capture.by != By::Move && !is_behind_pointer(code, place) {
+                kept[place.local.index()] = Kept::Never
+            }
+        }
+        let locals = vec![None; code.locals.len()];
+        let mut follow = Follow { g: self, code, results: vec![], locals, kept, in_block: vec![] };
         for f in &code.fns {
             follow.body(f, place)
         }
     }
 }
+/// `(*a).b`: this reads `a` and says nothing of its value.
+fn is_behind_pointer(code: &Code, place: Place) -> bool {
+    place.len > 0 && code.projs[place.from as usize] == Proj::Deref
+}
 impl Follow<'_> {
     fn body(&mut self, f: &FnCode, place: &dyn Fn(u32) -> u32) {
+        // As in rustc, whose coroutines are left out.
+        if f.coroutine.is_some() {
+            return;
+        }
         self.results = vec![None; f.insts.len()];
+        // What a closure has captured is not known in it.
+        self.locals.fill(None);
         let mut labels: Vec<(u32, u32)> = (0..).zip(&f.labels).map(|(n, label)| (label.at, n)).collect();
         labels.sort();
         let mut reached = vec![false; f.labels.len()];
@@ -93,12 +127,7 @@ impl Follow<'_> {
                 is_live |= reached[*n as usize];
             }
             if is_label {
-                // Somebody may come from below.
-                for (value, writes) in self.locals.iter_mut().zip(&self.writes) {
-                    if *writes > 1 {
-                        *value = None
-                    }
-                }
+                self.end_block()
             }
             if !is_live {
                 continue;
@@ -138,17 +167,54 @@ impl Follow<'_> {
                 Op::Store => {
                     let to = self.code.places[inst.a as usize];
                     let is = self.value(Operand::of_bits(inst.b)).filter(|_| to.len == 0);
-                    self.locals[to.local.index()] = is
+                    self.write(to, is)
                 }
                 Op::Join => {
                     let to = self.code.places[self.code.joins[inst.a as usize].place.index()];
-                    self.locals[to.local.index()] = None
+                    self.write(to, None)
                 }
                 _ => {
                     let at = || place(f.at[i as usize]);
                     self.results[i as usize] = self.result(inst, &at)
                 }
             }
+            if self.ends_block(inst) {
+                self.end_block()
+            }
+        }
+    }
+    fn write(&mut self, to: Place, is: Option<i128>) {
+        if is_behind_pointer(self.code, to) {
+            return;
+        }
+        let local = to.local.index();
+        self.locals[local] = is.filter(|_| self.kept[local] != Kept::Never);
+        if is.is_some() && self.kept[local] == Kept::InBlock {
+            self.in_block.push(local)
+        }
+    }
+    fn end_block(&mut self) {
+        for local in self.in_block.drain(..) {
+            self.locals[local] = None
+        }
+    }
+    /// Does a block of rustc's code end with it? Its checks for overflow count as if they were always on.
+    fn ends_block(&self, inst: &Inst) -> bool {
+        let is_float = || {
+            !inst.ty.is_local()
+                && matches!(
+                    self.g.answers().terms.kind(inst.ty),
+                    Kind::Primitive(Primitive::F16 | Primitive::F32 | Primitive::F64 | Primitive::F128)
+                )
+        };
+        match inst.op {
+            Op::Bin => {
+                use BinOp::*;
+                [Add, Sub, Mul, Div, Rem, Shl, Shr].iter().any(|op| inst.flags == *op as u8) && !is_float()
+            }
+            Op::Un => inst.flags == Inst::NEGATE && !is_float(),
+            Op::Call | Op::Format | Op::Bounds | Op::Drop | Op::Unless | Op::Switch => true,
+            _ => false,
         }
     }
     fn result(&self, inst: &Inst, at: &dyn Fn() -> u32) -> Option<i128> {
