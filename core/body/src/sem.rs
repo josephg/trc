@@ -1587,6 +1587,15 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// The operands of the fields wait in the order in which they were written; `fields` says which each is for.
     pub fn struct_done(&mut self, ty: Ty, variant: u32, fields: &[u32], count: usize, base: Option<Val>) -> Val {
+        if !fields.is_sorted() {
+            // The instruction reads them in the order of the declaration: `S { count: self.count, of: self }` has to
+            // read the first one before.
+            let waits = &self.s.f.waits[self.s.f.waits.len() - fields.len()..];
+            let has = |is: fn(View) -> bool| waits.iter().any(|wait| is(wait.op.view()));
+            if has(|view| matches!(view, View::Copy(_))) && has(|view| matches!(view, View::Move(_))) {
+                self.flush_waits()
+            }
+        }
         let ops = self.unwait_many(fields.len());
         let mut all: Vec<Option<Operand>> = vec![None; count];
         for (op, field) in ops.into_iter().zip(fields) {

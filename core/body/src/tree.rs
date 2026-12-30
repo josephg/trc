@@ -520,6 +520,12 @@ impl<W: Door> Check<'_, '_, W> {
         self.go(id);
         let is_place = !matches!(val.is, Is::Op(_));
         let mut val = self.question(val);
+        // It is what an arm of a `match` gives, which becomes what is wanted.
+        if self.sol.ty.is_open(val.ty)
+            && let Some(ty) = self.wanted(cx.want)
+        {
+            val = self.fit(val, ty, false)
+        }
         // It is a value, moved out of what was asked. That shows if this is a variable, and if the value lives longer
         // than the statement.
         if (is_place || cx.hold.or(cx.extend).is_some()) && matches!(val.is, Is::Place(_)) {
