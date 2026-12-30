@@ -66,15 +66,29 @@ impl G {
         f >= NBF && self.fns[f].is_written() && self.fns[f].sig != 0
     }
 
+    /// `T: Sized` for each type among the parameters of this header that does not say otherwise.
+    pub(super) fn sized_by_header(&self, header: &Header, out: &mut Vec<Scheme>) {
+        let w = &self.answers().terms;
+        let types = (0..).zip(&header.kinds).filter(|(_, kind)| **kind == ParamKind::Type);
+        for param in types.map(|(n, _)| w.make(Kind::Param(n), &[])) {
+            // `T: ?Sized`, or as std says it, `T: PointeeSized`.
+            let is_plain = |goal: &Term| {
+                matches!(w.kind(*goal), Kind::Trait(id) if self.is_plain_trait(id)) && w.children(*goal)[0] == param
+            };
+            if !header.relaxed.contains(&param) && !header.clauses.iter().any(is_plain) {
+                out.extend(self.is_sized(param));
+            }
+        }
+    }
+    /// One that all types have which this compiler knows.
+    fn is_plain_trait(&self, id: ids::TraitId) -> bool {
+        matches!(self.traits[TraitId::at(id.0)].lang.get(), Some(La::MSIZED | La::PSIZED))
+    }
     /// Goals as they are written, each once.
     pub(super) fn schemes(&self, goals: &[Term]) -> Vec<Scheme> {
         let mut all: Vec<Scheme> = vec![];
-        // All that this compiler has as a type has these.
-        let is_plain = |id: ids::TraitId| {
-            matches!(self.traits[TraitId::at(id.0)].lang.get(), Some(La::MSIZED | La::PSIZED))
-        };
         for goal in goals {
-            if matches!(self.answers().terms.kind(*goal), Kind::Trait(id) if is_plain(id)) {
+            if matches!(self.answers().terms.kind(*goal), Kind::Trait(id) if self.is_plain_trait(id)) {
                 continue;
             }
             let scheme = self.as_written(*goal);

@@ -93,12 +93,7 @@ impl Judge<'_> {
             let header = g.header_of_impl(id);
             let me = header.me.expect("an impl is for a type");
             let mut said = g.schemes(&header.clauses);
-            for (n, _) in (0..).zip(&header.kinds).filter(|(_, kind)| **kind == ParamKind::Type) {
-                let param = g.answers().terms.make(Kind::Param(n), &[]);
-                if !header.relaxed.contains(&param) {
-                    said.extend(g.is_sized(param));
-                }
-            }
+            g.sized_by_header(header, &mut said);
             judge.assume(&header.kinds, said);
             judge.clauses_formed(&header.clauses, im.ty_tok);
             let parts = match header.of {
