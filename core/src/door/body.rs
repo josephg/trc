@@ -1024,6 +1024,7 @@ impl Door for G {
             let generics = self.generics_at(module, None, [igt, 0]);
             let written = match numbers::impl_row(id) {
                 ImplRow::OfFn(f) => self.fns[f].imp.get(),
+                ImplRow::OfConst(c) => self.consts[c].imp.get(),
                 _ => None,
             };
             let needs = match written {
