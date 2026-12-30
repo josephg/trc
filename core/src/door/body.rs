@@ -709,6 +709,9 @@ impl Door for G {
     fn adt(&self, id: ids::AdtId) -> &bi::Adt {
         let t = self.answers();
         let a = AdtId::at(id.0);
+        // Not within the row: a length in a field may be computed by a body that names this very type.
+        let is_written = self.adts[a].is_written() && self.adts[a].state == FieldsAre::Read;
+        let written = heads::while_reading_fields(a, || is_written.then(|| &self.header_of_type(a).1)).flatten();
         self.row_of_type(a, &t.body_adts, &t.unfinished.1, |x| {
             let own = a >= self.base.adts;
             let mut generics = self.generics_at(x.module, None, [x.gt, 0]);
@@ -727,6 +730,7 @@ impl Door for G {
                 Form::Unit => bi::Shape::Unit,
             };
             let fields = |first: FieldId, n: u32, is_enum: bool, is_tuple: bool| -> Vec<bi::Field> {
+                let before = first.row() - x.f0.row();
                 let l = self.fields.slice(first, n as usize).iter();
                 l.enumerate()
                     .map(|(n, f)| bi::Field {
@@ -736,7 +740,10 @@ impl Door for G {
                         } else {
                             tokens::name(f.name)
                         },
-                        ty: same(self.numbered(self.term(f.ty), &kinds)),
+                        ty: match written {
+                            Some(types) => self.as_written(types[before + n]),
+                            None => same(self.numbered(self.term(f.ty), &kinds)),
+                        },
                         within: within(f.vis.module()).filter(|_| !is_enum),
                     })
                     .collect()

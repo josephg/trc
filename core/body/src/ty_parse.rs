@@ -794,6 +794,16 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     self.at += 2
                 }
                 let ty = self.declared_self(ty);
+                // `Self::Name` in an impl of a trait is first of all what that trait has: `impl A<B<T>> for T where T: A<T>`.
+                if first.kind == Kind::SelfType
+                    && self.peek() == Kind::PathSep
+                    && self.peek_at(1) == Kind::Ident
+                    && let Some((assoc, args)) = self.assoc_of_own(ty, self.tape.toks[self.at + 1].sym)
+                {
+                    self.at += 2;
+                    let is = self.assoc_with(assoc, args)?;
+                    return self.assoc_after(is);
+                }
                 self.assoc_after(ty)
             }
             Some(Def::Adt(adt)) => {
@@ -853,7 +863,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 return Some((assoc, self.sol.ty.kids(goal)));
             }
         }
-        // `Self::Name` in an impl: the trait is known by the scope.
+        self.assoc_of_own(ty, name)
+    }
+    /// The same if the trait of the impl that this stands in tells it, for the very type that the impl is for.
+    fn assoc_of_own(&mut self, ty: Ty, name: Symbol) -> Option<(AssocId, Tys)> {
         let trait_ref = self.sol.own_trait?;
         let (assoc, pattern) = self.sol.door.assoc_named(trait_ref.0, name)?;
         if self.sol.ty.a.terms.child(trait_ref.1, 0) != ty {
