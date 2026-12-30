@@ -30,7 +30,7 @@ impl si::Items for G {
         Some(self.answers().traits.get(id.0, || {
             let tr = TraitId::at(id.0);
             let x = self.trait_ready(tr);
-            let kinds = Self::only_kinds(self.trait_params(tr));
+            let kinds: Box<[ParamKind]> = self.trait_kinds(tr).into();
             let la = x.lang.get();
             let lang = match tr {
                 COPY => Some(LangTrait::Copy),
@@ -69,9 +69,7 @@ impl si::Items for G {
             let mut clauses = supers.clone();
             self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut clauses);
             let relaxed = |i: u32| x.gt & !GC != 0 && crate::fx::relaxed_in(self, x.gt, 0, i);
-            let relaxed = (1..kinds.len().min(64) as u32)
-                .filter(|i| relaxed(i - 1))
-                .fold(1, |r, i| r | 1 << i);
+            let relaxed = (1..x.np.min(64)).filter(|i| relaxed(i - 1)).fold(1, |r, i| r | 1 << i);
             self.sized_params(&kinds, relaxed, &mut clauses);
             let is_sized = matches!(lang, Some(LangTrait::Sized | LangTrait::MetaSized));
             let is_auto = x.auto && lang != Some(LangTrait::FnPtr);
@@ -112,17 +110,11 @@ impl si::Items for G {
             let of = self.trait_of(it);
             let tr = self.trait_ready(of);
             let x = &self.atys[it];
-            let mut kinds = self.trait_params(of).to_vec();
-            let of_trait = kinds.len();
-            kinds.extend(self.listed_params(false, &[x.gt]));
-            // An `impl Trait` in the result of a trait's fn has the parameters of that fn, and no list of its own.
-            let mut kinds = Self::only_kinds(&kinds).into_vec();
-            kinds.resize(kinds.len().max(of_trait + x.np as usize), ParamKind::Type);
-            let kinds = kinds.into_boxed_slice();
+            let kinds: Box<[ParamKind]> = self.assoc_kinds(it).into();
             let w = &self.answers().terms;
             let mut all = vec![];
             self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut all);
-            let me = w.make(Kind::Assoc(id), &self.identity(kinds.len() as u32));
+            let me = w.make(Kind::Assoc(id), &self.declared_args(&kinds));
             if !x.rlx {
                 all.extend(self.is_sized(me));
             }
@@ -137,7 +129,7 @@ impl si::Items for G {
             if kinds.contains(&ParamKind::Const) {
                 let all = crate::fx::parameters(self, self.traits[of].module, [self.traits[of].gt, x.gt], true);
                 let of_constant = |(n, param): (usize, &(u32, Option<Ty>))| {
-                    let n = w.make(Kind::Param(n as u32), &[]);
+                    let n = w.make(Kind::Param(params::number_among(&kinds, n as u32)), &[]);
                     Some(same(w.make(Kind::ConstHasType, &[n, self.term(param.1?)])))
                 };
                 clauses.extend(all.iter().enumerate().filter_map(of_constant));
@@ -171,10 +163,11 @@ impl si::Items for G {
     fn adt(&self, id: ids::AdtId) -> Option<&si::Adt> {
         let (t, a) = (self.answers(), AdtId::at(id.0));
         Some(self.row_of_type(a, &t.adts, &t.unfinished.0, |x| {
-            let kinds = Self::only_kinds(self.adt_kinds(a));
+            let kinds = self.kinds_of_type(a);
+            let term = |ty: Ty| same(self.numbered(self.term(ty), &kinds));
             let mut fields: Vec<Scheme> = vec![];
             for f in self.fields.slice(x.f0, x.nf as usize) {
-                let f = same(self.term(f.ty));
+                let f = term(f.ty);
                 if !fields.contains(&f) {
                     fields.push(f);
                 }
@@ -182,23 +175,17 @@ impl si::Items for G {
             let last = if x.kind == Form::Enum || x.nfields == 0 {
                 None
             } else {
-                Some(same(self.term(self.fields[x.fields.nth(x.nfields - 1)].ty)))
+                Some(term(self.fields[x.fields.nth(x.nfields - 1)].ty))
             };
             let tail = x.tail;
             let may = last.is_some()
                 && mods(tail) == 0
                 && (tail == t::STR
                     || matches!(self.tys[tail], Tk::Param(_) | Tk::Proj(..) | Tk::Slice(_) | Tk::Dyn(..)));
-            let sized = may.then(|| same(self.term(tail)));
+            let sized = may.then(|| term(tail));
             let mut clauses = vec![];
             self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut clauses);
             self.sized_params(&kinds, self.relaxed_type(a), &mut clauses);
-            let lifetimes = self.adt_lifes(a);
-            let behind = |x: Scheme| same(self.behind_lifetimes(x.erased, lifetimes));
-            self.all_behind(&mut fields, lifetimes);
-            self.all_behind(&mut clauses, lifetimes);
-            let kinds = self.kinds_with_lifetimes(a, &kinds);
-            let sized = sized.map(behind);
             si::Adt {
                 is_struct: !x.is_enum(),
                 is_phantom: x.is(La::PHANTOM),
@@ -219,7 +206,7 @@ impl si::Items for G {
                 sized,
                 meta_sized: sized,
                 discriminant: x.is_enum().then(|| self.term(x.int_type().unwrap_or(t::ISIZE))),
-                last: last.map(behind),
+                last,
                 fields,
                 clauses,
             }
@@ -257,6 +244,7 @@ impl si::Items for G {
         Some(self.answers().fns.get(id, || {
             let f = Door::func(self, id);
             let w = &self.answers().terms;
+            let f_kinds = &f.generics.kinds;
             let mut l = f.params.clone();
             l.push(f.ret);
             let mut lifetimes = 0;
@@ -273,7 +261,8 @@ impl si::Items for G {
                         signature.push(fun.ret);
                         let pointer = self.term(self.intern(Tk::FnPtr(self.intern_tuple(&signature), mark)));
                         if let Kind::FnPointer(_, count) = w.kind(pointer) {
-                            (lifetimes, l) = (count, w.children(pointer).to_vec());
+                            lifetimes = count;
+                            l = w.children(pointer).iter().map(|ty| self.numbered(*ty, f_kinds)).collect();
                         }
                     }
                     (terms::header_of(w, fun), !fun.unsaf && !fun.feat)
@@ -389,12 +378,13 @@ impl si::Items for G {
                 l.push((ids::AssocId(it.bits()), si::AssocValue { value, is_final, is_own: own.is_some() }));
             }
             let of = ids::TraitId(im.tr.bits());
-            let head = self.terms_of(self.trargs(im.tr, &im.args));
+            let head = self.trait_args(im.tr, &im.args);
             let head = w.make(if im.neg { Kind::NotTrait(of) } else { Kind::Trait(of) }, &head);
             let (head, lifetimes) = self.with_own_lifetimes(head, kinds.len() as u32);
             // The own parameters of an associated type come behind all those of the impl.
-            for (_, si::AssocValue { value, .. }) in &mut l {
-                *value = value.map(|value| same(self.moved_params(value.erased, kinds.len() as u32, lifetimes)));
+            for (it, si::AssocValue { value, .. }) in &mut l {
+                let own = lifetimes + self.own_life_count(ATyId::at(it.0));
+                *value = value.map(|value| same(self.moved_params(value.erased, kinds.len() as u32, own)));
             }
             let lifetimes = std::iter::repeat_n(ParamKind::Lifetime, lifetimes as usize);
             let kinds = kinds.iter().copied().chain(lifetimes).collect();

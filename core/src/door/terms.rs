@@ -44,7 +44,7 @@ impl G {
         if self.marked(ty) {
             self.bound_slots(ty, &mut 0, &mut bound);
         }
-        Slots { g: self, bound, next: 0, types: 0, around: vec![], seen: vec![], hidden: vec![] }.term(ty)
+        Slots { g: self, bound, next: 0, types: 0, around: vec![], seen: vec![] }.term(ty)
     }
     /// What a constant argument with 128 bits is worth, whose row has two others for its halves.
     fn wide_value(&self, ty: Ty) -> Option<u128> {
@@ -55,7 +55,8 @@ impl G {
     }
     /// The arguments of the trait, then its own.
     pub(super) fn proj_args(&self, it: ATyId, args: Ty) -> Vec<Term> {
-        self.with_identity(it, self.terms_of(&self.types_of_item(it, args)))
+        let types = self.with_identity(it, self.terms_of(&self.types_of_item(it, args)));
+        self.among_lifetimes(self.assoc_kinds(it), &types)
     }
     fn types_of_item(&self, it: ATyId, args: Ty) -> Vec<Ty> {
         let (of, own) = self.own_split(it, args);
@@ -71,10 +72,6 @@ impl G {
         let all = self.traits[self.trait_of(it)].np + self.atys[it].np;
         l.extend((l.len() as u32..all).map(|n| self.answers().terms.make(Kind::Param(n), &[])));
         l
-    }
-    /// Of a type in the declaration of something with so many lifetimes: `Param(0)` is the number of the first of them.
-    pub(super) fn behind_lifetimes(&self, term: Term, count: u32) -> Term {
-        self.moved_params(term, 0, count)
     }
     /// The parameters from `first` on get a number that is higher by `count`.
     pub(super) fn moved_params(&self, term: Term, first: u32, count: u32) -> Term {
@@ -105,9 +102,6 @@ struct Slots<'g> {
     around: Vec<u32>,
     /// Which of their lifetimes have turned up in a term, in that order.
     seen: Vec<(u32, u32)>,
-    /// Of an object whose trait has lifetimes as parameters the terms don't tell these. Where one of them is bound, the
-    /// type that binds it counts one more, by which it is known on the way back: see `Types::mark`.
-    hidden: Vec<u32>,
 }
 impl Slots<'_> {
     fn lifetime(&mut self) -> Term {
@@ -127,13 +121,6 @@ impl Slots<'_> {
         let which = self.seen.iter().filter(|seen| seen.0 == *of).position(|seen| *seen == one);
         w.make(Kind::Bound(outwards as u16, which.expect("it is there") as u16), &[])
     }
-    /// The next `count` places belong to the trait of an object.
-    fn hide(&mut self, count: u32) {
-        let places = self.next..self.next + count;
-        self.hidden
-            .extend(self.bound.iter().filter(|bound| places.contains(&bound.0)).map(|bound| bound.1));
-        self.next = places.end;
-    }
     fn part(&mut self, ty: Ty) -> Term {
         if self.bound.is_empty() {
             self.g.term(ty)
@@ -151,9 +138,7 @@ impl Slots<'_> {
     }
     /// How many lifetimes it binds, when all of it is read.
     fn count(&self, number: u32) -> u16 {
-        let seen = self.seen.iter().filter(|seen| seen.0 == number).count();
-        let hidden = self.hidden.iter().filter(|hidden| **hidden == number).count();
-        (seen + hidden) as u16
+        self.seen.iter().filter(|seen| seen.0 == number).count() as u16
     }
     fn term(&mut self, ty: Ty) -> Term {
         let g = self.g;
@@ -220,7 +205,8 @@ impl Slots<'_> {
                     g.own_life_count(it) + g.trait_life_count(it)
                 };
                 let l = self.parts(&g.types_of_item(it, args));
-                w.make(Kind::Assoc(ids::AssocId(it.bits())), &g.with_identity(it, l))
+                let l = g.among_lifetimes(g.assoc_kinds(it), &g.with_identity(it, l));
+                w.make(Kind::Assoc(ids::AssocId(it.bits())), &l)
             }
             Tk::FnDef(f, args) => {
                 let (id, lifetimes) = match g.fns[f].constructs() {
@@ -321,18 +307,20 @@ impl Slots<'_> {
         let mut parts = vec![self.lifetime()];
         if let Some(tr) = tr {
             self.around.push(number);
-            self.hide(g.lifes_of(g.traits[tr].lt).len() as u32);
-            let of_trait = self.parts(args);
+            let lifetimes = g.lifes_of(g.traits[tr].lt);
+            let mut of_trait: Vec<Term> = lifetimes.map(|_| self.lifetime()).collect();
+            of_trait.extend(self.parts(args));
             let mut values_of = vec![];
             for (it, value) in items.iter().zip(values) {
                 // The arguments of the trait that has the item, which may be one above.
                 let of = g.trait_of(*it);
                 let me = g.dyn_bounds(ty).iter().find(|b| b.tr == of).map(|b| b.args);
                 let above = me.map_or(vec![], |a| g.trargs(of, &a)[1..].to_vec());
-                let mut l = if above == args {
+                let mut l = if above == args && g.trait_kinds(of).len() == g.trait_kinds(tr).len() {
                     of_trait.clone()
                 } else {
-                    g.terms_of(&above)
+                    // Which lifetimes the trait above gets, today's rows don't say.
+                    g.among_lifetimes(&g.trait_kinds(of)[1..], &g.terms_of(&above))
                 };
                 l.push(self.part(*value));
                 values_of.push((*it, l));
