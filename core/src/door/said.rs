@@ -74,15 +74,29 @@ impl G {
         f >= NBF && self.fns[f].is_written() && self.fns[f].sig != 0
     }
 
+    /// `T: Sized` for each type among the parameters of this header that does not say otherwise.
+    pub(super) fn sized_by_header(&self, header: &Header, out: &mut Vec<Scheme>) {
+        let w = &self.answers().terms;
+        let types = (0..).zip(&header.kinds).filter(|(_, kind)| **kind == ParamKind::Type);
+        for param in types.map(|(n, _)| w.make(Kind::Param(n), &[])) {
+            // `T: ?Sized`, or as std says it, `T: PointeeSized`.
+            let is_plain = |goal: &Term| {
+                matches!(w.kind(*goal), Kind::Trait(id) if self.is_plain_trait(id)) && w.children(*goal)[0] == param
+            };
+            if !header.relaxed.contains(&param) && !header.clauses.iter().any(is_plain) {
+                out.extend(self.is_sized(param));
+            }
+        }
+    }
+    /// One that all types have which this compiler knows.
+    fn is_plain_trait(&self, id: ids::TraitId) -> bool {
+        matches!(self.traits[TraitId::at(id.0)].lang.get(), Some(La::MSIZED | La::PSIZED))
+    }
     /// Goals as they are written, each once.
     pub(super) fn schemes(&self, goals: &[Term]) -> Vec<Scheme> {
         let mut all: Vec<Scheme> = vec![];
-        // All that this compiler has as a type has these.
-        let is_plain = |id: ids::TraitId| {
-            matches!(self.traits[TraitId::at(id.0)].lang.get(), Some(La::MSIZED | La::PSIZED))
-        };
         for goal in goals {
-            if matches!(self.answers().terms.kind(*goal), Kind::Trait(id) if is_plain(id)) {
+            if matches!(self.answers().terms.kind(*goal), Kind::Trait(id) if self.is_plain_trait(id)) {
                 continue;
             }
             let scheme = self.as_written(*goal);
@@ -261,8 +275,56 @@ impl G {
         let read = Reader::new(self).of_value(self.impl_at(id), at, self.header_of_impl(id));
         read_or_fail(read).value.map(|value| self.as_written(value))
     }
+    /// The same for the item without a name that stands for an `impl Trait` in the result of one of the trait's fns:
+    /// what the impl's fn has at that place. rustc: `collect_return_position_impl_trait_in_trait_tys`.
+    pub(super) fn value_of_unnamed(&self, i: TImplId, id: WrittenId, it: ATyId) -> Option<Scheme> {
+        let w = &self.answers().terms;
+        let im = &self.timpls[i];
+        let x = &self.traits[im.tr];
+        let is_it = |term: Term| w.kind(term) == Kind::Assoc(ids::AssocId(it.bits()));
+        let result = |f: FnId| *w.children(self.signature_of_fn(f).pointer).last().expect("the result comes last");
+        for n in 0..x.nf {
+            let of_trait = x.f0.nth(n);
+            if im.items == 0 || !self.has_text(of_trait) {
+                continue;
+            }
+            let own = self.iitems[(im.items + n) as usize];
+            if own.is_none() {
+                continue;
+            }
+            let own = FnId::of(own.def());
+            if !self.has_text(own) {
+                continue;
+            }
+            let Some(value) = self.part_beside(result(of_trait), result(own), &is_it) else { continue };
+            // The parameters of the impl, then those of the fn, which are the item's own.
+            let around = self.trait_kinds(im.tr).len();
+            let kinds = &self.header_of_impl(id).kinds;
+            let to: Vec<ParamKind> = kinds.iter().chain(&self.assoc_kinds(it)[around..]).copied().collect();
+            return Some(self.as_written(self.type_in_fn(self.signature_of_fn(own), value, &to)));
+        }
+        None
+    }
+    /// Where a part of `pattern` is what is looked for, `term` has this. The two are alike around it.
+    fn part_beside(&self, pattern: Term, term: Term, is_it: &dyn Fn(Term) -> bool) -> Option<Term> {
+        if is_it(pattern) {
+            return Some(term);
+        }
+        let w = &self.answers().terms;
+        let (parts, beside) = (w.children(pattern), w.children(term));
+        let sides = parts.iter().zip(beside).filter(|_| parts.len() == beside.len());
+        sides.into_iter().find_map(|(part, beside)| self.part_beside(*part, *beside, is_it))
+    }
+    /// What the body in the trait itself makes such an item: its own opaque type, for the parameters of the item.
+    pub(super) fn default_of_unnamed(&self, it: ATyId) -> Option<Scheme> {
+        let own = self.atys[it].defines.get()?;
+        let w = &self.answers().terms;
+        let types = (0..).zip(self.assoc_kinds(it)).filter(|(_, kind)| **kind != ParamKind::Lifetime);
+        let types: Vec<Term> = types.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
+        Some(same(w.make(Kind::Opaque(ids::OpaqueId(own.bits())), &types)))
+    }
     /// Behind the name of associated type `name` in impl `id`.
-    fn item_in_impl(&self, id: WrittenId, name: u32) -> Option<u32> {
+    pub(super) fn item_in_impl(&self, id: WrittenId, name: u32) -> Option<u32> {
         let im = self.impl_at(id);
         if id >= self.base.impls {
             let mut items = self.items(im).iter();
@@ -277,12 +339,25 @@ impl G {
         let end = q + self.tok(q).payload();
         q += 1;
         while q < end {
-            if is_it(q) {
-                return Some(q + 2);
+            let (first, is_cut_out) = if self.tok(q) == k::HASH {
+                let (first, attributes) = crate::collect::attrs(self, q);
+                (first, attributes.cut_out())
+            } else {
+                (q, false)
+            };
+            // To the end of this item.
+            q = first;
+            while q < end && self.tok(q) != k::SEMI && self.tok(q).kind() != k::LC {
+                let token = self.tok(q);
+                let is_group = matches!(token.kind(), k::LP | k::LB | k::NTO);
+                q += if is_group { token.payload() + 1 } else { 1 };
             }
-            let token = self.tok(q);
-            let is_group = matches!(token.kind(), k::LP | k::LB | k::LC | k::NTO);
-            q += if is_group { token.payload() + 1 } else { 1 };
+            // It may begin with `default`.
+            let found = (first..first + 2).find(|q| is_it(*q));
+            if let Some(at) = found.filter(|_| !is_cut_out) {
+                return Some(at + 2);
+            }
+            q += if self.tok(q).kind() == k::LC { self.tok(q).payload() + 1 } else { 1 };
         }
         // A macro in it writes the type, as in those of `Pattern`: that stands beside the fns, which are known.
         let x = &self.timpls[im.id];

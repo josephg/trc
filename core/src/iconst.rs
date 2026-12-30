@@ -65,6 +65,7 @@ impl Fx<'_> {
             b0: BoundId::default(),
             nb: 0,
             vis: Told::new(ModId::TOP),
+            imp: Maybe::NONE,
             tls: false,
         })
     }

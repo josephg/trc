@@ -367,7 +367,18 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
         let e = g.names.get(Owner::of_trait(tr), name);
         let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
         let at = || item_at(g, x);
-        if of_trait.is_none() || dk(of_trait) != dk(x) {
+        let other = if dk(x) == d::ATYPE { e.val } else { e.ty };
+        if of_trait.is_none() && other.is_some() || of_trait.is_some() && dk(of_trait) != dk(x) {
+            let (kind, code) = match dk(x) {
+                d::CONST => ("const", 323),
+                d::FN => ("method", 324),
+                _ => ("type", 325),
+            };
+            let (name, tr) = (g.name(name), g.name(t.name));
+            let msg = format!("item `{name}` is an associated {kind}, which doesn't match its trait `{tr}`");
+            CompileError::new(at(), msg).with_code(code).raise();
+        }
+        if of_trait.is_none() {
             let kind = match dk(x) {
                 d::FN => "method",
                 d::CONST => "const",

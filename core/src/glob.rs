@@ -866,6 +866,8 @@ pub struct Konst {
 
     pub import: ExternalBits, // `val` 1: see `G::weaks`
 
+    /// The impl that it is in, as `Func::imp` has it.
+    pub imp: Maybe<WrittenId>,
     /// `#[thread_local]`: `obj` has the value that the copy of each thread begins with.
     pub tls: bool,
 }
@@ -1483,6 +1485,8 @@ pub struct G {
     /// See `Fx::lax`.
     pub lax: std::sync::OnceLock<bool>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated.
+    /// Errors in declarations, with which all else can be read. They are told with those of the bodies.
+    pub wrong: Mutex<Vec<CompileError>>,
     /// Errors that rustc only looks for if there are no others.
     pub lasts: Mutex<Vec<CompileError>>,
 
@@ -1600,7 +1604,7 @@ crate::zeroed! {
         unsaf asyn inner konst track anon opaques intr inl imp gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst written }
     Clo { tok st caps inner at real kind params ret kept konst up asy within sibling whole lends }
-    Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls }
+    Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls imp }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
     AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }

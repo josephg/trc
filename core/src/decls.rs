@@ -482,7 +482,7 @@ pub fn signatures(g: &G, lib: bool) {
     }
     subt("overlaps");
     check_impls(g);
-    check_types(g, traits);
+    check_types(g);
     if !inside() && g.main.peek().is_some() && g.mac.limit.load(Relaxed) == 0 {
         fail(0, "queries overflow the depth limit!");
     }
@@ -729,8 +729,12 @@ fn layouts(g: &G) {
     subt("layouts");
 }
 
-/// Have the impls what their traits ask for? Whether signatures and types fit is not asked yet.
+/// Do the impls fit their traits, and the types the bounds of what they are made of?
 fn check_impls(g: &G) {
+    // Those of std are right.
+    if !inside() && !g.old.making {
+        g.wrong.lock().unwrap().extend(g.wrong_declarations());
+    }
     if g.feat(Feature::ConstTraitImpl) {
         fx::cond::places(g);
     }
@@ -740,8 +744,8 @@ fn check_impls(g: &G) {
     subt("check impls");
 }
 
-/// Drop, `Copy`, unions and coercions. Whether types meet the bounds of what they are made of is not asked yet.
-fn check_types(g: &G, _traits: bool) {
+/// Drop, `Copy`, unions and coercions.
+fn check_types(g: &G) {
     if g.packed.load(Relaxed) {
         for a in own_adts(g).iter().filter(|a| a.repr & attr::PACKED != 0 && a.tail != t::UNIT) {
             packed_tail(g, a);
