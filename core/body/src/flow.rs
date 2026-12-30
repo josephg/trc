@@ -1420,6 +1420,14 @@ impl<W: Door> Check<'_, '_, W> {
                 .repeats
                 .push(Repeated { ty: val.ty, len, tok: self.s.tape.tok(val.first).at })
         }
+        // Nobody asks for the value of the block in `[const { panic!() }; 0]`.
+        if count == 0
+            && let View::Const(at) = op.view()
+            && let Const::Block(_) = self.s.out.consts[at.index()].1
+        {
+            self.s.f.code.required.retain(|other| *other != at);
+            return self.make(ty, 0, 0);
+        }
         if count == 0 && !item && self.sol.drops(val.ty) != Tri::No {
             // It is made all the same, and dropped at once.
             self.open_scope();
