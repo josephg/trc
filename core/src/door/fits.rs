@@ -78,7 +78,8 @@ impl Judge<'_> {
         let g = self.g;
         let im = &g.timpls[own.id];
         let row = si::Items::trait_(g, ids::TraitId(im.tr.bits())).expect("each has a row");
-        for clause in &row.clauses {
+        // Also what stands above those above: bounds of impls may take that from each other, and nobody has it.
+        for clause in &g.elaborated(row.clauses.clone()) {
             let goal = self.asker.instantiate(*clause, &own.args);
             if let Some(failure) = self.fails(goal) {
                 let is_of_self = g.subject(clause.erased) == g.answers().terms.make(Kind::Param(0), &[]);
@@ -132,6 +133,28 @@ impl Judge<'_> {
         self.tell(CompileError::new(at, msg).with_code(195));
         false
     }
+    /// Have the constant parameters of an item, whose lists are at these places, the types that the trait says?
+    fn consts_fit(&mut self, what: (&str, u32), at: u32, own: (&Impl, u32), asked: (TraitId, u32)) -> bool {
+        let g = self.g;
+        let (im, list) = own;
+        let (tr, asked) = asked;
+        let own = g.generics_at(im.module, None, [im.gt, list]);
+        let first = own.kinds.len() - g.listed_params(false, &[list]).len();
+        let asked = g.generics_at(g.traits[tr].module, Some(tr), [g.traits[tr].gt, asked]);
+        let of_trait = g.trait_kinds(tr).len();
+        let own = own.consts.iter().filter(|param| param.number as usize >= first);
+        let asked = asked.consts.iter().filter(|param| param.number as usize >= of_trait);
+        for (own, asked) in own.zip(asked) {
+            let has_params = |ty: Term| g.answers().terms.has(ty, derust_traits::term::Flags::PARAM);
+            if own.ty != asked.ty && !has_params(own.ty) && !has_params(asked.ty) {
+                let (kind, name, tr) = (what.0, g.name(what.1), g.name(g.traits[tr].name));
+                let msg = format!("{kind} `{name}` has an incompatible generic parameter for trait `{tr}`");
+                self.tell(CompileError::new(at, msg).with_code(53));
+                return false;
+            }
+        }
+        true
+    }
     fn type_fits(&mut self, own: &OfImpl, it: ATyId) {
         let g = self.g;
         let im = &g.timpls[own.id];
@@ -154,24 +177,35 @@ impl Judge<'_> {
         if !self.counts_fit(what, name_end, counts, asked) || !self.lifetimes_fit(what, name_end, counts, asked) {
             return;
         }
-        let args = self.args_of_item(own, &row.params, &read.header.kinds);
-        let mut said = own.said.clone();
-        for clause in &row.clauses {
-            let goal = self.asker.instantiate(*clause, &args);
-            if !goal.is_local() {
-                said.push(same(goal));
-            }
+        let at_list = if g.tok(name_end) == k::LT { name_end | GC } else { 0 };
+        let of_type = (im.tr, g.atys[it].gt);
+        if counts.consts != 0 && !self.consts_fit(what, name_end, (g.impl_at(written), at_list), of_type) {
+            return;
         }
-        // Its own parameters have a size, if nothing else is said: that is not compared.
+        let args = self.args_of_item(own, &row.params, &read.header.kinds);
+        // Said of its own parameters: that those of the impl have a size is known.
         let mut sized = vec![];
-        g.sized_params(&read.header.kinds, 0, &mut sized);
-        let numbers = own.kinds.len() as u32..read.header.kinds.len() as u32;
-        let is_own = |of: Term| numbers.clone().any(|n| g.answers().terms.make(Kind::Param(n), &[]) == of);
-        said.extend(sized.into_iter().filter(|clause| is_own(g.subject(clause.erased))));
-        self.assume(&read.header.kinds, said);
-        for need in g.schemes(&read.needs) {
-            if self.fails(need.erased).is_some() {
-                self.tell(stricter(name_end - 1));
+        g.sized_by_header(&read.header, &mut sized);
+        let is_own = |of: Term| {
+            matches!(g.answers().terms.kind(of), Kind::Param(n) if n as usize >= own.kinds.len())
+        };
+        let sized = sized.into_iter().filter(|clause| is_own(g.subject(clause.erased)));
+        let needs: Vec<Scheme> = g.schemes(&read.needs).into_iter().chain(sized).collect();
+        if !(needs.is_empty() && row.clauses.is_empty()) {
+            // The impl may ask for no more than the trait does, ..
+            let asked: Vec<Term> = row.clauses.iter().map(|clause| self.asker.instantiate(*clause, &args)).collect();
+            let with = |more: Vec<Scheme>| own.said.iter().copied().chain(more).collect::<Vec<_>>();
+            self.assume(&read.header.kinds, with(asked.iter().filter(|goal| !goal.is_local()).copied().map(same).collect()));
+            for need in &needs {
+                if self.fails(need.erased).is_some() {
+                    return self.tell(stricter(name_end - 1));
+                }
+            }
+            // .. and has to repeat what does not hold by itself.
+            self.assume(&read.header.kinds, with(needs));
+            for clause in &row.clauses {
+                let goal = self.asker.instantiate(*clause, &args);
+                self.demand(goal, name_end - 1);
             }
         }
         // Said of the type itself, for whatever the impl gives as it: that is this value.
@@ -233,6 +267,10 @@ impl Judge<'_> {
             return;
         }
         if !self.param_count_fits(fun, of_trait) || !self.lifetimes_fit(what, generics, counts, needed) {
+            return;
+        }
+        let (im, tr) = (g.timpls[own.id].written.get().expect("this impl has a text"), g.timpls[own.id].tr);
+        if counts.consts != 0 && !self.consts_fit(what, generics, (g.impl_at(im), fun.gt), (tr, of_trait.gt)) {
             return;
         }
         let args = self.args_of_item(own, &wanted.header.kinds, &is.header.kinds);
@@ -336,14 +374,31 @@ impl Judge<'_> {
                 return self.tell(stricter(fun.sig - 1));
             }
         }
+        // An `impl Trait` in the result of a trait's fn is whatever the impl gives there.
+        let mut unnamed = vec![];
         for (i, (asked, given)) in asked_parts.into_iter().zip(given).enumerate() {
             let wanted = self.asker.instantiate(asked, args);
-            let wanted = self.with_open_result(wanted);
+            for part in self.unnamed_in(wanted) {
+                unnamed.push((part, self.asker.variable(VarKind::Type)));
+            }
+            let wanted = self.with_given(wanted, &unnamed);
             if !self.are_same(wanted, given) {
                 let msg = format!("method `{}` has an incompatible type for trait", g.name(fun.name));
                 let at = crate::spans::sig_type(g, fun.sig, i as u32);
                 let error = CompileError::new(at, msg).with_code(53).label(self.label(wanted, given));
                 return self.tell(error);
+            }
+        }
+        let at = crate::spans::sig_type(g, fun.sig, fun.params.len() as u32);
+        for (part, _) in &unnamed {
+            let Kind::Assoc(id) = self.asker.terms.kind(*part) else { continue };
+            let args = self.asker.terms.children(*part).to_vec();
+            let row = si::Items::assoc(g, id).expect("a trait has it");
+            for clause in row.bounds.iter().chain(&row.inner_bounds) {
+                let goal = self.asker.instantiate(*clause, &args);
+                let goal = self.with_given(goal, &unnamed);
+                let goal = self.asker.resolve(goal);
+                self.demand(goal, at);
             }
         }
     }
@@ -363,12 +418,13 @@ impl Judge<'_> {
     pub(super) fn has_unnamed(&self, ty: Term) -> bool {
         !self.unnamed_in(ty).is_empty()
     }
-    /// An `impl Trait` in the result of a trait's fn is whatever the impl gives there.
-    fn with_open_result(&mut self, ty: Term) -> Term {
-        self.unnamed_in(ty).into_iter().fold(ty, |ty, part| {
-            let any = self.asker.variable(VarKind::Type);
-            self.asker.terms.map(ty, &mut |_, at, _| (at == part).then_some(any))
-        })
+    /// `ty` with what stands beside these parts in place of them.
+    fn with_given(&mut self, ty: Term, given: &[(Term, Term)]) -> Term {
+        if given.is_empty() {
+            return ty;
+        }
+        let of = |part: Term| given.iter().find(|pair| pair.0 == part).map(|pair| pair.1);
+        self.asker.terms.map(ty, &mut |_, part, _| of(part))
     }
 }
 

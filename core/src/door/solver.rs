@@ -126,6 +126,11 @@ impl si::Items for G {
                 let read = declared::Reader::new(self).of_item(it, self.header_of_trait(of));
                 let read = declared::read_or_fail(read);
                 clauses = self.schemes(&read.needs);
+                let mut sized = vec![];
+                self.sized_by_header(&read.header, &mut sized);
+                let own = self.trait_kinds(of).len();
+                let is_own = |of: Term| matches!(w.kind(of), Kind::Param(n) if n as usize >= own);
+                clauses.extend(sized.into_iter().filter(|clause| is_own(self.subject(clause.erased))));
                 self.schemes(&read.bounds)
             };
             let me = w.make(Kind::Assoc(id), &self.declared_args(&kinds));

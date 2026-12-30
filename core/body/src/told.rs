@@ -24,6 +24,7 @@ use crate::drops::{in_order, Piece};
 use crate::emit::{FnCx, Is, Pl, Position, ScopeNo, Val, What};
 use crate::items::Generics;
 use crate::pat::PatId;
+use crate::ty_parse::Takes;
 use crate::types::Ty;
 use rustc_hash::FxHashMap;
 
@@ -194,7 +195,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// The arguments that were just read from `start` on, for the parameters from `from` on.
     pub fn tell_args(&mut self, start: u32, part: fn(u32) -> PathPart, generics: &Generics, from: usize) {
         if self.tells_here()
-            && let Some(args) = self.as_written(start, |p| p.generic_args(generics, from))
+            && let Some(args) = self.as_written(start, |p| p.generic_args(generics, from, Takes::OfTrait))
         {
             let args = (from as u32..).zip(args).map(|(n, ty)| (part(n), ty));
             self.s.path_types.extend(args)

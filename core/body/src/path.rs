@@ -10,6 +10,7 @@ use crate::items::*;
 use crate::problem::Wrong;
 use crate::solve::Tri;
 use crate::token::{Kind, Symbol, Tok};
+use crate::ty_parse::Takes;
 use crate::told::{PathPart, PathTo};
 use crate::types::{Ty, TyKind, Tys};
 use crate::write::ListAt;
@@ -212,7 +213,7 @@ impl<W: Door> Check<'_, '_, W> {
             Some(Def::Trait(of)) => {
                 let generics = &self.sol.door.trait_(of).generics;
                 let from = self.at;
-                let written = self.with_types(|p| p.generic_args(generics, 1));
+                let written = self.with_types(|p| p.generic_args(generics, 1, Takes::OfTrait));
                 self.tell_args(from, PathPart::OfTrait, generics, 1);
                 let mut args = vec![self.sol.ty.var()];
                 args.extend(written);
@@ -239,7 +240,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let generics = &self.sol.door.adt(adt).generics;
                 let args = self.with_types(|p| {
                     p.in_expr = true;
-                    let args = p.generic_args(generics, 0)?;
+                    let args = p.generic_args(generics, 0, Takes::OfType)?;
                     p.fill_up(Defaults::Adt(adt), generics, args, 0)
                 });
                 let ty = self.sol.ty.mk(TermKind::Adt(adt), &args);
@@ -253,7 +254,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let alias = self.sol.door.alias(d);
                 let args = self.with_types(|p| {
                     p.in_expr = true;
-                    let args = p.generic_args(&alias.generics, 0)?;
+                    let args = p.generic_args(&alias.generics, 0, Takes::OfType)?;
                     p.fill_up(Defaults::Alias(d), &alias.generics, args, 0)
                 });
                 let args = self.sol.ty.make_list(&args);
@@ -345,7 +346,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.jump(own);
         let mut args = self.with_types(|p| {
             p.in_expr = true;
-            let args = p.generic_args(generics, from)?;
+            let args = p.generic_args(generics, from, if defaults.is_some() { Takes::OfType } else { Takes::OfFn })?;
             match defaults {
                 Some(of) => p.fill_up(of, generics, args, from),
                 None => Ok(args),

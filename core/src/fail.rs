@@ -305,6 +305,15 @@ pub fn moved<R>(from: u32, to: impl FnOnce() -> u32, f: impl FnOnce() -> R) -> R
         std::panic::resume_unwind(Box::new(e))
     })
 }
+/// Runs `f`, which looks at one declaration. An error in it is told with all others: what comes behind it can go on.
+pub fn gather(g: &crate::glob::G, f: impl FnOnce()) {
+    if let Err(error) = guard(f) {
+        if error.is_internal() {
+            error.raise();
+        }
+        g.wrong.lock().unwrap().push(error);
+    }
+}
 /// Is this the error of a type without a layout, because of its size?
 #[cold]
 pub fn too_big(msg: &str) -> bool {

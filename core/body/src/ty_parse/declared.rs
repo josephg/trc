@@ -270,9 +270,12 @@ impl<W: Door> TyParser<'_, '_, W> {
             self.at += 1;
             while matches!(self.peek(), Kind::Colon | Kind::Plus) {
                 self.at += 1;
-                self.skip_one()
+                // `T: Clone + = u8`
+                if !matches!(self.peek(), Kind::Eq | Kind::Comma | Kind::Plus) && !self.at_close_angle() {
+                    self.skip_one()
+                }
             }
-            if self.eat(Kind::Eq) {
+            if self.eat(Kind::Eq) || self.eat(Kind::PlusEq) {
                 if is_it {
                     return match of_const {
                         Some(ty) => self.constant(Some(ty), Unnamed::Argument),
