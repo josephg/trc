@@ -1,6 +1,6 @@
 //! What a constant holds must be a value that its type allows, and so must all that it refers to (E0080).
 use super::{place::Place, *};
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 
 pub const NO_OFFSET: &str = "`extern type` field does not have a known offset";
 
@@ -39,13 +39,13 @@ struct Checker<'g> {
     tk: u32,
     todo: Vec<Task<'g>>,
     /// The places that references lead to, each with the type that it has for them.
-    seen: HashSet<(u32, u32, Ty, Meta)>,
+    seen: FxHashSet<(u32, u32, Ty, Meta)>,
 }
 
 #[inline(never)]
 fn check_all(value: Place, tk: u32) {
     let first = Task { value, is_loose: false, meta: Meta::None };
-    let mut checker = Checker { g: value.g, tk, todo: vec![first], seen: HashSet::new() };
+    let mut checker = Checker { g: value.g, tk, todo: vec![first], seen: FxHashSet::default() };
     while let Some(task) = checker.todo.pop() {
         if mods(task.value.ty) != 0 {
             checker.pointer(task);
