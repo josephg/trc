@@ -4,6 +4,7 @@
 //! `m!() * 2` multiplies all of it. What a macro wrote itself has a mark, by which the reader keeps its variables apart
 //! from others of the same name. `panic!` and the like, which today's reader knows itself, become the calls of core
 //! that rustc makes of them.
+use super::flatten::Format;
 use super::*;
 use crate::door::tokens::{literal, name, Marks};
 use crate::itemattrs;
@@ -42,6 +43,8 @@ pub(super) struct Unfolder<'a, 'g> {
     /// By the number that the text has for them.
     pub(super) assemblies: &'a mut Vec<assembly::Assembly>,
     marks: Marks,
+    /// The `format_args!` that are arguments of what is being written.
+    pub(super) formats: Vec<Format>,
     /// How often a `cfg` has cut something out.
     cuts: u32,
 }
@@ -64,7 +67,8 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         text.scopes.clear();
         text.toks.reserve(of.len());
         (x.module, x.live) = (whose.module, 0);
-        let mut unfolder = Unfolder { g, x, whose, text, assemblies, marks: Marks::default(), cuts: 0 };
+        let mut unfolder =
+            Unfolder { g, x, whose, text, assemblies, marks: Marks::default(), formats: vec![], cuts: 0 };
         for param in params {
             unfolder.tokens(param, Around::Other)?;
             unfolder.sign(Kind::End, 0);
@@ -485,20 +489,57 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             text.push(b'\n');
         }
         let numbered = fmtc::numbered(g, args.start, &text, names, &starts);
+        let whole = self.text.toks.len();
         self.push(Kind::Ident, name(g.syms.find("format_args").expect("core has this name")), q);
         self.sign(Kind::Not, q);
         self.sign(Kind::OpenParen, q);
+        let from = self.text.toks.len();
         self.string(q, &numbered.text);
-        for arg in given {
+        let mut parts = vec![];
+        let captured = numbered.captured.iter().map(|name| {
+            let (first, end) = self.x.word(args.start, name);
+            first..end
+        });
+        for arg in given.into_iter().chain(captured.collect::<Vec<_>>()) {
             self.sign(Kind::Comma, q);
+            let start = self.text.toks.len();
             self.tokens(arg, Around::Other)?;
+            parts.push(start..self.text.toks.len());
         }
-        for captured in &numbered.captured {
-            let (first, end) = self.x.word(args.start, captured);
-            self.sign(Kind::Comma, q);
-            self.tokens(first..end, Around::Other)?;
+        if let Some(text) = self.flattened(&numbered.text, &mut parts) {
+            let before = self.text.toks.split_off(from);
+            let was = parts.clone();
+            self.string(q, &text);
+            for part in &mut parts {
+                self.sign(Kind::Comma, q);
+                let start = self.text.toks.len();
+                self.text.toks.extend_from_slice(&before[part.start - from..part.end - from]);
+                *part = start..self.text.toks.len();
+            }
+            // Blocks and macros in the arguments are known by the number of their token.
+            let moved = |at: &mut u32| {
+                let of = was.iter().zip(&parts).find(|(was, _)| was.contains(&(*at as usize)));
+                if let Some((was, is)) = of {
+                    *at = *at - was.start as u32 + is.start as u32
+                }
+            };
+            self.text
+                .scopes
+                .iter_mut()
+                .rev()
+                .map(|scope| &mut scope.0)
+                .take_while(|at| **at as usize >= from)
+                .for_each(moved);
+            self.text
+                .expansions
+                .iter_mut()
+                .filter_map(|of| of.defined_at.as_mut())
+                .for_each(moved);
         }
         self.sign(Kind::CloseParen, q);
+        // Those within it can't be asked for any longer.
+        self.formats.retain(|format| format.whole.start < whole);
+        self.formats.push(Format { whole: whole..self.text.toks.len(), args: parts });
         Ok(())
     }
 }

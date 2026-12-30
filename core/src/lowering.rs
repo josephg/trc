@@ -25,6 +25,8 @@ mod closures;
 mod constness;
 #[path = "lowering/destructors.rs"]
 mod destructors;
+#[path = "lowering/flatten.rs"]
+mod flatten;
 #[path = "lowering/form.rs"]
 mod form;
 #[path = "lowering/made.rs"]
@@ -214,7 +216,16 @@ impl<'g> Fx<'g> {
             None => g.made_body(f),
         };
         match made {
-            Some(made) => made.tokens(g, open, &mut core.text),
+            // rustc says of what a derive wrote that it stands at the trait's name.
+            Some(made) => made.tokens(
+                g,
+                if fun.code.get() == FnCode::Derived {
+                    g.derive_of(f)
+                } else {
+                    open
+                },
+                &mut core.text,
+            ),
             None => Unfolder::unfold(
                 g,
                 &mut self.x,

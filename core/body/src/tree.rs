@@ -163,7 +163,7 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Assign { op: None, lhs, rhs, .. } if self.is_pattern(lhs) => self.take_apart(id, lhs, rhs),
             Node::Assign { op, sign, lhs, rhs } => self.walk_assign(id, op, sign, lhs, rhs),
             Node::Cast { of, to, sign } => self.walk_cast(id, of, to, sign, cx),
-            Node::Question(of) => self.walk_question(id, of),
+            Node::Question(of) => self.walk_question(id, of, cx),
             Node::Index { of, index } => self.walk_index(id, of, index, cx),
             Node::Field { of, name } => self.walk_field(id, of, name, cx),
             Node::Method { receiver, name, args } => self.walk_method(id, receiver, name, args, cx, own),
@@ -492,10 +492,14 @@ impl<W: Door> Check<'_, '_, W> {
         self.tell_value(&val, written);
         self.node_done(id, val)
     }
-    fn walk_question(&mut self, id: NodeId, of: NodeId) -> Val {
+    fn walk_question(&mut self, id: NodeId, of: NodeId, cx: Cx) -> Val {
         let val = self.walk(of, Cx::NONE);
         self.go(id);
-        let val = self.question(val);
+        let mut val = self.question(val);
+        // It is a value, moved out of what was asked. That shows only if it lives longer than the statement.
+        if cx.hold.or(cx.extend).is_some() && matches!(val.is, Is::Place(_)) {
+            val.is = Is::Op(self.use_val(val));
+        }
         // rustc has two expressions here: the `match`, and what comes out of it.
         self.node_done(id, val);
         self.node_done(id, val)

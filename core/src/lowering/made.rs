@@ -69,6 +69,8 @@ struct Shape<'g> {
     name: &'g str,
     is_named: bool,
     fields: Vec<String>,
+    /// Its first field.
+    first: FieldId,
 }
 impl Shape<'_> {
     /// Its fields as the variables `{by}0`, `{by}1` ..
@@ -88,7 +90,7 @@ impl Shape<'_> {
 
 /// Something that is called, as the first type parameter, and what it takes as those behind.
 struct Callee {
-    /// Its type: the parameter, or a box with that in it.
+    /// Its type: the parameter, or a box with that in it, also behind references.
     is: Ty,
     of: Vec<Ty>,
     takes: Vec<Ty>,
@@ -96,12 +98,19 @@ struct Callee {
 }
 impl Callee {
     fn new(g: &G, t: Ty, takes: Ty) -> Callee {
+        let (mut inner, mut references) = (t, vec![]);
+        while mods(inner) != 0 {
+            let (kind, to) = g.deref(inner);
+            references.push(kind);
+            inner = to;
+        }
         // The reader has to know of a box, as a call by value leaves its memory to free.
-        let (is, t) = match g.itself(t) {
-            Some(Tk::App(a, l)) if g.is_box(t) => {
+        let (is, t) = match g.itself(inner) {
+            Some(Tk::App(a, l)) if g.is_box(inner) => {
                 let mut args = g.list(l).to_vec();
                 args[0] = Ty::param(0);
-                (g.intern_app(a, &args), g.boxed(t))
+                let whole = g.intern_app(a, &args);
+                (references.iter().rev().fold(whole, |to, kind| g.ptr_to(to, *kind)), g.boxed(inner))
             }
             _ => (Ty::param(0), t),
         };
@@ -111,12 +120,17 @@ impl Callee {
         Callee { is, of, takes, bounds: vec![] }
     }
     /// What leads from it to what is in the box: a box itself would only be called by the impl that comes here again.
-    fn star(&self) -> &'static str {
+    fn star(&self, g: &G) -> String {
         if self.is.is_param() {
-            ""
-        } else {
-            "*"
+            return String::new();
         }
+        let mut references = 0;
+        let mut inner = self.is;
+        while mods(inner) != 0 {
+            inner = g.deref(inner).1;
+            references += 1;
+        }
+        "*".repeat(references + 1)
     }
     /// What it takes, as one type: an empty list of arguments is another one than `()`.
     fn tuple(&self, g: &G) -> Ty {
@@ -160,7 +174,7 @@ impl Fx<'_> {
         let text = match by {
             // A call would come back here.
             _ if of.len() == 3 => {
-                let star = callable.star();
+                let star = callable.star(g);
                 let (method, me) = match by {
                     CallBy::Fn => ("Fn::call", format!("&*{star}a0")),
                     CallBy::FnMut => ("FnMut::call_mut", format!("&mut *{star}a0")),
@@ -170,9 +184,9 @@ impl Fx<'_> {
                 format!("{{ unsafe {{ {CORE}::ops::{method}({me}, ({args}{comma})) }} }}")
             }
             CallBy::FnOnce => {
-                format!("{{ let mut f = unsafe {{ {CORE}::ptr::read(a0) }}; ({}f)({args}) }}", callable.star())
+                format!("{{ let mut f = unsafe {{ {CORE}::ptr::read(a0) }}; ({}f)({args}) }}", callable.star(g))
             }
-            _ => format!("{{ unsafe {{ (*{}a0)({args}) }} }}", callable.star()),
+            _ => format!("{{ unsafe {{ (*{}a0)({args}) }} }}", callable.star(g)),
         };
         let gives = callable.meets(g, by);
         let made = Made { params: names, text, names: vec![] };
@@ -196,7 +210,7 @@ impl Fx<'_> {
         let through = if by == CallBy::FnOnce { "" } else { "*" };
         let made = Made {
             params: vec!["mut a0".into(), "a1".into()],
-            text: format!("{{ ({}{through}a0)({}) }}", callable.star(), args.join(", ")),
+            text: format!("{{ ({}{through}a0)({}) }}", callable.star(g), args.join(", ")),
             names: vec![],
         };
         let takes = callable.tuple(g);
@@ -361,7 +375,7 @@ impl G {
                 n.to_string()
             }
         });
-        Shape { path, name: self.name(name), is_named, fields: fields.collect() }
+        Shape { path, name: self.name(name), is_named, fields: fields.collect(), first }
     }
     /// With `r#`, if it is a word of the language.
     fn written_name(&self, name: u32) -> String {
@@ -372,16 +386,82 @@ impl G {
         format!("{}{name}", if is_name { "" } else { "r#" })
     }
 
-    fn made_derive(&self, f: FnId) -> Made {
-        let fun = &self.fns[f];
-        let (Tk::Struct(of) | Tk::Enum(of) | Tk::App(of, _)) = self.tys[fun.self_ty] else {
+    /// The type that `f` is derived for.
+    fn derives_for(&self, f: FnId) -> AdtId {
+        let (Tk::Struct(of) | Tk::Enum(of) | Tk::App(of, _)) = self.tys[self.fns[f].self_ty] else {
             unreachable!("only a struct, enum or union derives")
         };
-        let a = &self.adts[of];
+        of
+    }
+    /// Constants and lifetimes are none.
+    fn has_type_parameters(&self, a: &crate::glob::Adt) -> bool {
+        let mut any = false;
+        if a.np != 0 {
+            self.generics(a.gt, |_, at| any |= self.tok(at - 1) != kw(s::CONST));
+        }
+        any
+    }
+    /// Where the trait is named that `f` is derived by.
+    pub fn derive_of(&self, f: FnId) -> u32 {
+        let a = &self.adts[self.derives_for(f)];
+        let of = match self.fns[f].home.get() {
+            Home::Impl(of) => self.timpls[of].tr,
+            // There are no impls of it: see `derives::asks`.
+            Home::Trait(_) | Home::Own => CLONE,
+        };
+        crate::attr::derive_at(self, crate::attr::name_at(self, a), self.traits[of].name)
+    }
+    /// The order in which a derived `==` looks at the fields: first those whose type is the name of a number, `bool`,
+    /// `char` or `()` as it is written, whatever that stands for, or a pointer
+    /// to one. rustc: `maybe_scalar`.
+    fn order_of_equal(&self, a: &crate::glob::Adt, x: &Shape) -> Vec<usize> {
+        let is_name = |name: &str| {
+            const NAMES: [&str; 16] = [
+                "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f16", "f32", "f64", "f128",
+                "char", "bool",
+            ];
+            NAMES.contains(&name)
+        };
+        let count = x.fields.len();
+        let mut order: Vec<usize> = (0..count).collect();
+        // Most types need no look at the text.
+        let may_be_first = |n: &usize| {
+            let mut ty = self.fields[x.first.nth(*n as u32)].ty;
+            while is_ptr(ty) {
+                ty = self.deref(ty).1;
+            }
+            ty == t::UNIT || is_name(&self.tyname(ty))
+        };
+        if order.is_sorted_by_key(|n| !may_be_first(n)) {
+            return order;
+        }
+        let is_first = |n: &usize| {
+            let at = x.first.bits() - a.f0.bits() + *n as u32;
+            let mut at = crate::attr::field_at(self, a, at).1;
+            let is_before = |tok: u32| {
+                matches!(tok.kind(), k::NTO | k::AND | k::ANDAND | k::STAR | k::LIFE)
+                    || tok == kw(s::MUT)
+                    || tok == kw(s::CONST)
+            };
+            while is_before(self.tok(at)) {
+                at += 1;
+            }
+            let tok = self.tok(at);
+            let ends = !matches!(self.tok(at + 1).kind(), k::PATH | k::LT | k::BANG);
+            tok.kind() == k::IDENT && ends && is_name(self.name(tok.payload()))
+                || tok.kind() == k::LP && tok.payload() == 1
+        };
+        order.sort_by_cached_key(|n| !(may_be_first(n) && is_first(n)));
+        order
+    }
+
+    fn made_derive(&self, f: FnId) -> Made {
+        let fun = &self.fns[f];
+        let a = &self.adts[self.derives_for(f)];
         let shapes: Vec<Shape> = if a.is_enum() {
             a.variants.run(a.nvariants).map(|v| self.shape_of(v.def())).collect()
         } else {
-            vec![self.shape_of(mkdef(d::CTOR, of.bits()))]
+            vec![self.shape_of(mkdef(d::CTOR, self.derives_for(f).bits()))]
         };
         let is_packed = a.repr & PACKED != 0;
         // What a packed one has may lie where no reference can lead, so its fields are copied out.
@@ -419,7 +499,9 @@ impl G {
             }
             "eq" => {
                 let same = |x: &Shape| {
-                    let fields: Vec<String> = (0..x.fields.len())
+                    let fields: Vec<String> = self
+                        .order_of_equal(a, x)
+                        .into_iter()
                         .map(|n| {
                             let (a, b) = (part(format!("a{n}")), part(format!("b{n}")));
                             format!("*{a} == *{b}")
@@ -478,8 +560,12 @@ impl G {
                 } else {
                     String::new()
                 };
+                let ord = DERIVES.iter().position(|(_, of)| *of == La::ORD).expect("it is one");
                 let text = if shapes.is_empty() {
                     "{ match *self {} }".into()
+                } else if is_partial && a.der >> ord & 1 != 0 && !self.has_type_parameters(a) {
+                    // The type has both.
+                    format!("{{ {CORE}::option::Option::Some({cmp}::Ord::cmp(self, other)) }}")
                 } else {
                     format!("{{ match ({}, {}) {{ {arms} {others} }} }}", look("self"), look("other"))
                 };
