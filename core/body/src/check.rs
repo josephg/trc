@@ -435,6 +435,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         s.clear();
         let item = sol.door.body(body);
         sol.begin(item.scope, item.env, item.own_trait);
+        sol.body = Some(body);
         sol.ty.a.own.extend_from_slice(&item.own);
         sol.ty.a.sees = Some(sol.door.sees_from(body));
         match text {

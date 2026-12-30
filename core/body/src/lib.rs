@@ -33,6 +33,7 @@ macro_rules! id_or_none {
     )* };
 }
 
+mod casts;
 mod check;
 pub mod code;
 mod coerce;

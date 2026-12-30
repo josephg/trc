@@ -45,6 +45,8 @@ pub mod judge;
 mod numbers;
 #[path = "door/opaque.rs"]
 mod opaque;
+#[path = "door/packed.rs"]
+mod packed;
 #[path = "door/params.rs"]
 mod params;
 #[path = "door/private.rs"]
@@ -66,6 +68,8 @@ mod terms;
 pub use terms::{FOREIGN, VARIADIC};
 #[path = "door/tokens.rs"]
 pub mod tokens;
+#[path = "door/transmutes.rs"]
+mod transmutes;
 #[path = "door/types.rs"]
 pub mod types;
 

@@ -808,8 +808,10 @@ impl<'g> Reader<'g> {
         } else {
             g.end_of_header(x.wh + 1)
         };
+        if list != 0 || x.wh != 0 {
+            self.begin(x.module, if list == 0 { x.wh } else { list }..end)?;
+        }
         if list != 0 {
-            self.begin(x.module, list..end)?;
             let params = listed_params(self.reader.tape(), 0).0;
             self.add_params(&mut header, &params, &[]);
         }
@@ -823,7 +825,7 @@ impl<'g> Reader<'g> {
             .collect();
         header.me = Some(w.make(Kind::Adt(ids::AdtId(a.bits())), &own));
         let scope = self.scope(&header, x.module, vec![]);
-        if list != 0 {
+        if list != 0 || x.wh != 0 {
             self.add_demands(&mut header, scope, list, x.wh)?;
         }
         Ok(header)

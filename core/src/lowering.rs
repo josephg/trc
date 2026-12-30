@@ -397,6 +397,12 @@ impl<'g> Fx<'g> {
                     CompileError::new(at, msg).raise();
                 }
             }
+            let (env, reader) = (row.env, &core.reader);
+            let wrong = g.wrong_transmute(&core.code, params, env, |n| reader.place(n), &mut |ty| self.with_items(ty));
+            let wrong = wrong.or_else(|| g.borrow_of_packed(&core.code, params, env, |n| reader.place(n)));
+            if let Some(wrong) = wrong {
+                wrong.raise();
+            }
             g.unstable_callee(&core.code, |n| core.reader.place(n));
             let begins = row.toks.start;
             let private = g.private_type_of_body(&core.code, self.module, begins, |n| core.reader.place(n));

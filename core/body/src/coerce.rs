@@ -180,6 +180,17 @@ impl<W: Door> Solver<'_, W> {
             if let TyKind::FnPtr(sig) = kb {
                 match ka {
                     TyKind::FnDef(id, tys) => {
+                        let mut own = self.header_of_fn(id);
+                        let func = self.func(id);
+                        if func.has_features
+                            && !func.is_unsafe
+                            && let (Some(own), Some(body)) = (&mut own, self.body)
+                        {
+                            own.safe = !self.door.lacks_features_of(body, id)
+                        }
+                        if !self.is_header_for(own, b) {
+                            return None;
+                        }
                         let all = self.sig_of(id, tys);
                         return self.fits_sig(&all, sig, Coercion::FnPointer);
                     }
@@ -187,6 +198,9 @@ impl<W: Door> Solver<'_, W> {
                         if let Some(c) = self.closure(d)
                             && !c.mentions =>
                     {
+                        if !self.is_header_for(Some(self.ty.plain.rust_fn), b) {
+                            return None;
+                        }
                         let (params, ret) = (c.params, c.ret);
                         let TyKind::Tuple(params) = self.ty.kind(params) else {
                             return None;
@@ -226,6 +240,21 @@ impl<W: Door> Solver<'_, W> {
         }
     }
 
+    fn header_of_fn(&mut self, id: FnId) -> Option<FnHeader> {
+        match self.door.global().kind(self.door.signature(id)?.signature.erased) {
+            TermKind::FnPointer(header, _) => Some(header),
+            _ => None,
+        }
+    }
+    /// Can a fn of this kind be behind a pointer of type `to`? A safe one can be taken for an unsafe one.
+    fn is_header_for(&self, of: Option<FnHeader>, to: Ty) -> bool {
+        match (of, self.ty.a.terms.kind(to)) {
+            (Some(of), TermKind::FnPointer(to, _)) => {
+                (of.abi, of.variadic) == (to.abi, to.variadic) && (of.safe || !to.safe)
+            }
+            _ => true,
+        }
+    }
     fn becomes_unsafe(&self, a: Ty, b: Ty) -> bool {
         let is_safe = |ty| matches!(self.ty.a.terms.kind(ty), TermKind::FnPointer(FnHeader { safe: true, .. }, _));
         is_safe(a) && !is_safe(b)

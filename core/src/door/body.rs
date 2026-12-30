@@ -1068,6 +1068,14 @@ impl Door for G {
     fn may_call_drop(&self, body: bi::BodyId) -> bool {
         self.in_lib(self.scope(Door::body(self, body).scope).module)
     }
+    fn lacks_features_of(&self, body: bi::BodyId, id: ids::FnId) -> bool {
+        let FnRow::Fn(callee) = self.fn_row(id) else { return false };
+        let caller = match body_row(body) {
+            BodyRow::Fn(f) => Some(f),
+            BodyRow::Constant(_) => None,
+        };
+        !self.has_all_features_of(caller, callee)
+    }
     fn body(&self, id: bi::BodyId) -> &bi::Body {
         &self.entered(id).body
     }

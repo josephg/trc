@@ -1191,21 +1191,21 @@ impl<W: Door> Check<'_, '_, W> {
             self.need_unsafe(at)
         }
     }
-    fn call_allowed(&mut self, func: &Func, args: Tys, at: u32) {
+    fn call_allowed(&mut self, id: FnId, func: &Func, args: Tys, at: u32) {
         if func.container == Container::Trait(self.sol.lang.drop) {
             let of = self.sol.ty.item(args, 0);
             self.s.destroyed.push((of, self.s.tape.tok(at).at))
         }
         if func.is_unsafe && !(func.was_safe && self.is_before_2024(at)) {
             self.need_unsafe(at)
-        } else if func.has_features && !self.in_unsafe {
-            self.error(Missing::FeaturesOfFn, at)
+        } else if func.has_features && !self.in_unsafe && self.sol.door.lacks_features_of(self.body, id) {
+            self.need_unsafe(at)
         }
     }
     /// The same for the parameters after the first `skip`, which are given already.
     fn call_after(&mut self, id: FnId, args: Tys, want: Want, skip: usize, first: u32, fact: (u32, u32)) -> Call {
         let func = self.sol.func(id);
-        self.call_allowed(func, args, first);
+        self.call_allowed(id, func, args, first);
         let params = self.sol.inst_all(&func.params[skip..], args);
         let ret = self.sol.inst(func.ret, args);
         self.flush();
@@ -1789,32 +1789,6 @@ impl<W: Door> Check<'_, '_, W> {
         };
         self.value(to, inst)
     }
-    /// What is wrong, if there is no such cast between a number, `bool` or `char` and another type.
-    pub fn bad_cast(&self, from: Ty, to: Ty) -> Option<Wrong> {
-        match (self.sol.ty.kind(from), self.sol.ty.kind(to)) {
-            _ if self.sol.ty.shallow(from) == self.sol.ty.shallow(to) => None,
-            (TyKind::Bool | TyKind::Char, TyKind::Float(_) | TyKind::Ptr { .. }) => Some(Wrong::CastNeedsStep),
-            (TyKind::Float(_) | TyKind::Int(_), TyKind::Float(_))
-            | (
-                TyKind::Bool
-                | TyKind::Char
-                | TyKind::Int(_)
-                | TyKind::Float(_)
-                | TyKind::Ptr { .. }
-                | TyKind::FnPtr(_)
-                | TyKind::FnDef(..),
-                TyKind::Int(_),
-            ) => None,
-            (TyKind::Int(_) | TyKind::Ptr { .. } | TyKind::FnPtr(_) | TyKind::FnDef(..), TyKind::Ptr { .. }) => None,
-            // `&mut [T; N] as *const T` and the like.
-            (TyKind::Ref { .. }, TyKind::Ptr { .. }) => None,
-            (_, TyKind::Bool) => Some(Wrong::NoSuchCastToBool),
-            (TyKind::Int(IntTy::U8), TyKind::Char) => None,
-            (_, TyKind::Char) => Some(Wrong::CastToChar),
-            _ => Some(Wrong::NoSuchCast),
-        }
-    }
-
     /// The function `name` of a trait of the language, called on operands that wait.
     pub fn call_lang(&mut self, of: TraitId, n: usize, args: &[Ty], count: u32, ret: Ty) -> Val {
         let id = self.sol.trait_fn(of, n);

@@ -34,7 +34,7 @@ pub struct Around<'a> {
 }
 /// `Item<'a>=&'a T`, `B<T = Vec<u8>>= T`: what ends a list there and the `=` behind it become two tokens.
 fn part_ends_of_lists(text: &mut Text) {
-    if !text.toks.iter().any(|tok| matches!(tok.kind, Kind::Ge | Kind::ShrEq)) {
+    if !text.toks.iter().any(|tok| matches!(tok.kind, Kind::Ge | Kind::ShrEq | Kind::PlusEq)) {
         return;
     }
     // How many lists `<..>` are open, within each pair of brackets that is.
@@ -47,8 +47,13 @@ fn part_ends_of_lists(text: &mut Text) {
             Kind::Shl => *lists += 2,
             Kind::Gt => *lists -= 1,
             Kind::Shr => *lists -= 2,
-            Kind::Ge | Kind::ShrEq if *lists > 0 => {
-                let (kind, count) = if tok.kind == Kind::Ge { (Kind::Gt, 1) } else { (Kind::Shr, 2) };
+            // `T: Clone += u8` in a list, too.
+            Kind::Ge | Kind::ShrEq | Kind::PlusEq if *lists > 0 => {
+                let (kind, count) = match tok.kind {
+                    Kind::Ge => (Kind::Gt, 1),
+                    Kind::ShrEq => (Kind::Shr, 2),
+                    _ => (Kind::Plus, 0),
+                };
                 *lists -= count;
                 text.toks[at].kind = kind;
                 text.toks.insert(at + 1, Tok { kind: Kind::Eq, ..tok });
@@ -275,7 +280,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                     self.skip_one()
                 }
             }
-            if self.eat(Kind::Eq) || self.eat(Kind::PlusEq) {
+            if self.eat(Kind::Eq) {
                 if is_it {
                     return match of_const {
                         Some(ty) => self.constant(Some(ty), Unnamed::Argument),
@@ -442,7 +447,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                 Kind::Shl => (2, 0),
                 Kind::Gt => (0, 1),
                 Kind::Shr => (0, 2 - i32::from(self.half)),
-                Kind::Comma | Kind::Plus | Kind::PlusEq | Kind::Eq | Kind::OpenBrace | Kind::Semi | Kind::Where if depth == 0 => {
+                Kind::Comma | Kind::Plus | Kind::Eq | Kind::OpenBrace | Kind::Semi | Kind::Where if depth == 0 => {
                     return
                 }
                 Kind::End => return,

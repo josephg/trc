@@ -414,6 +414,9 @@ impl<W: Door> Check<'_, '_, W> {
         let by_ref = self.eat(Kind::Ref);
         let mutable = self.eat(Kind::Mut);
         let tok = self.tok();
+        if (by_ref || mutable) && tok.kind == Kind::Ident && self.names_ctor(tok) {
+            self.error(Wrong::BindsLikeStatic, self.at)
+        }
         self.expect(Kind::Ident);
         let sub = if self.eat(Kind::At) {
             Some(self.read_one())
