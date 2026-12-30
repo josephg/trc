@@ -867,6 +867,14 @@ impl<'a, T: Target> Pass<'a, T> {
         self.gives(way, id);
         Ok(())
     }
+    /// A word of a pointer as one of a number of 128 bits.
+    fn as_long(&mut self, word: Ref) -> Ref {
+        if self.k.pointer_bits == 64 || self.w.known(word).is_some() {
+            word
+        } else {
+            self.w.one(Out::CAST, self.k.ints[3], word, self.k.usize_.0)
+        }
+    }
     /// An operator on two scalars, or on what has no content.
     pub fn operate(&mut self, op: Out, left: Value, right: Value) -> Res<Way> {
         let id = left.row()?;
@@ -881,6 +889,7 @@ impl<'a, T: Target> Pass<'a, T> {
         }
         // By address, then by what comes with it.
         if let (Way::Two(at, tail), Way::Two(other, other_tail)) = (left.way, right.way) {
+            let [tail, at, other_tail, other] = [tail, at, other_tail, other].map(|r| self.as_long(r));
             return Ok(Way::One(self.compare(op, (tail, at), (other_tail, other), false)));
         }
         let (left, right) = (self.one(left)?, self.one(right)?);
