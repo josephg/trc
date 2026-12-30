@@ -4,6 +4,7 @@
 //! A bound may name an associated type that another one tells of, before or behind it: `T: Add<T::Rest>, T: Split`. So
 //! what can't be read yet waits until the others are, and is an error only if nothing more is found.
 use super::*;
+use crate::items::ConstParam;
 
 /// What a declaration demands of its parameters.
 #[derive(Clone, Default, Debug)]
@@ -141,6 +142,123 @@ impl<W: Door> TyParser<'_, '_, W> {
             self.bounds_of_where(&mut due)?
         }
         self.all_of(due, demands)
+    }
+    /// The bounds of a trait on `Self`: those behind the `:` at `supers`, and `where Self: ..`. rustc:
+    /// `explicit_super_predicates_of`.
+    fn bounds_on_self(&mut self, me: Ty, supers: Option<usize>, where_: Option<usize>) -> Res<Vec<Due>> {
+        let mut due = Vec::new();
+        if let Some(at) = supers {
+            self.at = at;
+            self.bounds_from_here(Subject::Known(me), &[], &mut due)
+        }
+        if let Some(at) = where_ {
+            let first = due.len();
+            self.at = at;
+            self.expect(Kind::Where)?;
+            self.bounds_of_where(&mut due)?;
+            let toks = &self.tape.toks;
+            let is_self = |one: &Due| match one.subject {
+                Subject::Known(_) => true,
+                Subject::At(at) => toks[at].kind == Kind::SelfType && toks[at + 1].kind == Kind::Colon,
+            };
+            let of_where = due.split_off(first);
+            due.extend(of_where.into_iter().filter(is_self))
+        }
+        due.retain(|one| {
+            let mut at = one.at;
+            while matches!(self.tape.toks[at].kind, Kind::OpenParen) {
+                at += 1
+            }
+            !matches!(self.tape.toks[at].kind, Kind::Lifetime | Kind::Question | Kind::Use)
+        });
+        Ok(due)
+    }
+    /// Only which traits a trait has above it. That hangs on nothing but names.
+    pub fn traits_above(&mut self, me: Ty, supers: Option<usize>, where_: Option<usize>) -> Res<Vec<TraitId>> {
+        let due = self.bounds_on_self(me, supers, where_)?;
+        due.iter()
+            .map(|one| {
+                (self.at, self.half) = (one.at, false);
+                self.eat(Kind::OpenParen);
+                self.modifiers();
+                self.eat(Kind::Not);
+                self.for_lifetimes()?;
+                self.trait_named()
+            })
+            .collect()
+    }
+    /// What bound `n` of these says.
+    pub fn bound_above(&mut self, me: Ty, supers: Option<usize>, where_: Option<usize>, n: usize) -> Res<Vec<Ty>> {
+        let due = self.bounds_on_self(me, supers, where_)?;
+        let mut demands = Demands::default();
+        self.one_bound(&due[n], &mut demands)?;
+        Ok(demands.clauses)
+    }
+    /// The types of the constants in the list `<..>` that begins at `list`, with the number of each.
+    pub fn const_types(&mut self, list: usize) -> Res<Vec<ConstParam>> {
+        let mut found = Vec::new();
+        self.at = list;
+        self.open_angle();
+        while !self.at_close_angle() && self.peek() != Kind::End {
+            if self.eat(Kind::Const) {
+                let name = self.tape.toks[self.at];
+                self.at += 1;
+                self.expect(Kind::Colon)?;
+                let ty = self.ty()?;
+                let Some(Def::ConstParam(number)) = self.ask(Space::Values, name) else {
+                    return Err(Wrong::NoSuchName.into());
+                };
+                found.push(ConstParam { number, ty });
+                if self.eat(Kind::Eq) {
+                    self.at = self.end_of_constant(Unnamed::Argument)
+                }
+            } else {
+                self.at += 1;
+                while matches!(self.peek(), Kind::Colon | Kind::Plus | Kind::Eq) {
+                    self.at += 1;
+                    self.skip_one()
+                }
+            }
+            if !self.eat(Kind::Comma) {
+                break;
+            }
+        }
+        Ok(found)
+    }
+    /// What parameter `name` in this list is if it is left out: the type or constant behind its `=`.
+    pub fn default_in(&mut self, list: usize, name: Symbol, of_const: Option<Ty>) -> Res<Option<Ty>> {
+        self.at = list;
+        self.open_angle();
+        while !self.at_close_angle() && self.peek() != Kind::End {
+            self.eat(Kind::Const);
+            let is_it = self.peek() == Kind::Ident && self.tape.toks[self.at].sym == name;
+            self.at += 1;
+            while matches!(self.peek(), Kind::Colon | Kind::Plus) {
+                self.at += 1;
+                self.skip_one()
+            }
+            if self.eat(Kind::Eq) {
+                if is_it {
+                    return match of_const {
+                        Some(ty) => self.constant(Some(ty), Unnamed::Argument),
+                        None => self.ty(),
+                    }
+                    .map(Some);
+                }
+                self.skip_one()
+            }
+            if !self.eat(Kind::Comma) {
+                break;
+            }
+        }
+        Ok(None)
+    }
+    /// `const`, `[const]`
+    fn modifiers(&mut self) {
+        self.eat(Kind::Const);
+        if self.peek() == Kind::OpenBracket && self.peek_at(1) == Kind::Const {
+            self.at += 3
+        }
     }
     /// The bounds that can be read before it is known what `Self` is.
     pub fn demands_so_far(&mut self, list: Option<usize>, where_: Option<usize>) -> Res<Vec<Ty>> {
@@ -310,10 +428,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         let paren = self.eat(Kind::OpenParen);
         // `T: ?Sized`, `T: const A`, `T: [const] A`
         let is_relaxed = self.eat(Kind::Question);
-        self.eat(Kind::Const);
-        if self.peek() == Kind::OpenBracket && self.peek_at(1) == Kind::Const {
-            self.at += 3
-        }
+        self.modifiers();
         if self.peek() == Kind::Use {
             // What an opaque type captures is no demand.
             return Ok(());
@@ -436,8 +551,22 @@ impl<W: Door> TyParser<'_, '_, W> {
     /// `ty::name` by the bounds that are known by now, in which lifetimes are as they are written.
     pub(super) fn assoc_assumed(&mut self, ty: Ty, name: Symbol) -> Option<(AssocId, Tys)> {
         let own = self.sol.own_trait.map(|(_, goal)| goal);
-        let of_type = self.sol.ty.a.declared_facts(ty).into_iter().map(|declared| declared.fact);
-        let goals: Vec<Ty> = self.assumed.iter().copied().chain(own).chain(of_type).collect();
+        let mut goals: Vec<Ty> = self.assumed.iter().copied().chain(own).collect();
+        // That of the type, and those of the types that it is of: `type A: Tr<B: X>` says something of `T::A::B`.
+        let mut of = ty;
+        while matches!(self.sol.ty.a.terms.kind(of), TermKind::Assoc(_) | TermKind::Opaque(_)) {
+            let args = self.sol.ty.a.terms.children(of).to_vec();
+            let mut said = Vec::new();
+            self.sol.door.said_of(of, &mut said);
+            for fact in said {
+                let fact = Scheme { erased: fact.written, ..fact };
+                goals.push(self.sol.ty.a.instantiate(fact, &args))
+            }
+            match args.first() {
+                Some(outer) => of = *outer,
+                None => break,
+            }
+        }
         for goal in goals {
             let ts = &self.sol.ty.a.terms;
             let TermKind::Trait(of) = ts.kind(ts.inside_for(goal)) else {

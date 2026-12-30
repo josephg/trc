@@ -31,6 +31,8 @@ use body::Scope;
 pub use body::{Around, Constant, NotShown};
 #[path = "door/declared.rs"]
 pub mod declared;
+#[path = "door/heads.rs"]
+mod heads;
 #[path = "door/numbers.rs"]
 mod numbers;
 #[path = "door/opaque.rs"]
@@ -72,6 +74,7 @@ pub struct Answers {
     /// Traits of which some impl is for some of the types of another one.
     special: HashSet<ids::TraitId>,
 
+    heads: heads::Heads,
     by_type: Found<Ty, Term>,
     /// How a field of a tuple is named.
     numbers: Found<u32, String>,
@@ -203,6 +206,7 @@ impl Answers {
             edition: g.crates.last().and_then(|c| c.edition.parse().ok()).unwrap_or(2021),
             features: g.mac.named.lock().unwrap().iter().copied().collect(),
             special: special.map(|im| trait_id(im.tr)).collect(),
+            heads: heads::Heads::new(),
             by_type: Found::new(),
             numbers: Found::new(),
             type_params: Table::new(),

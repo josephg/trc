@@ -402,7 +402,11 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             return Ok(after);
         }
         if self.in_declaration && g.tok(q + 1).payload() == 8 {
-            return Err(NotTaken::Lacks(derust_body::problem::Missing::PatternType, q));
+            self.sign(Kind::PatternMark, q);
+            self.sign(Kind::OpenParen, open);
+            self.tokens(args, Around::Other)?;
+            self.sign(Kind::CloseParen, after - 1);
+            return Ok(after);
         }
         const ENTERED: &str = "internal error: entered unreachable code";
         match g.tok(q + 1).payload() {

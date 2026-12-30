@@ -28,16 +28,11 @@ impl G {
             }
             None => Self::only_kinds(&self.listed_params(false, &lists)),
         };
-        let consts = if kinds.contains(&ParamKind::Const) {
-            let all = crate::fx::parameters(self, module, lists, of_trait.is_some());
-            let numbered = all.iter().zip(0..);
-            numbered
-                .filter_map(|(p, n)| Some(bi::ConstParam { number: number_among(&kinds, n), ty: self.term(p.1?) }))
-                .collect()
-        } else {
-            Box::default()
-        };
-        bi::Generics { kinds, outer: 0, unnamed: 0, consts }
+        if !kinds.contains(&ParamKind::Const) {
+            return bi::Generics { kinds, ..Default::default() };
+        }
+        let mut reader = declared::Reader::new(self);
+        declared::read_or_fail(reader.params_in(module, of_trait, lists)).1
     }
     /// All parameters of a trait as the new parts number them: `Self`, its lifetimes, then the others.
     pub(super) fn trait_kinds(&self, tr: TraitId) -> &[ParamKind] {
