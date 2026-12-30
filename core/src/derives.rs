@@ -280,28 +280,17 @@ pub fn derived_bounds(g: &G, from: TImplId) {
 
 /// What is `Copy` must be `Clone`, have no `drop`, and only fields that are `Copy`. For what is derived, only the first
 /// is checked here.
-pub fn copies(g: &G, fx: &mut fx::Fx) {
+pub fn copies(g: &G) {
     for i in g.own_adts() {
         let a = &g.adts[i];
-        if a.derive & 3 == 1 << CLONE.bits() && a.repr & attr::PACKED != 0 {
-            fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-            fx.assume_all(
-                &(0..a.np)
-                    .map(|i| Bound { tr: COPY.into(), args: Ty::param(i) })
-                    .collect::<Vec<_>>(),
-            );
-            attr::each_field(g, a, false, |f| {
-                let t = fx.nz(f.ty);
-                fx.demand(COPY.into(), t, a.tok - 1);
-            });
-        }
         if a.derive & 3 != 1 << COPY.bits() {
             continue;
         }
         let l = params(a.np);
-        fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-        fx.assume_all(&l.iter().map(|t| Bound { tr: COPY.into(), args: *t }).collect::<Vec<_>>());
-        fx.demand(CLONE.into(), if a.np == 0 { a.ty } else { g.intern_app(i, &l) }, a.tok - 1);
+        let me = if a.np == 0 { a.ty } else { g.intern_app(i, &l) };
+        if g.is_refused(g.within_derive(i, &[COPY], &[]), CLONE, me) {
+            g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, me).raise();
+        }
     }
     for i in g.own_timpls() {
         let im = g.timpls[i];
@@ -319,11 +308,11 @@ pub fn copies(g: &G, fx: &mut fx::Fx) {
         } else {
             &[]
         };
-        fx.enter_wf(im.b0, im.nb, None, im.tok);
+        let within = g.within_impl(i);
         let mut lacking = vec![];
         for (number, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
-            let t = fx.nz(g.subst(f.ty, l));
-            if fx.builtin(COPY, t) != Answer::Yes {
+            let t = g.subst(f.ty, l);
+            if g.is_refused(within, COPY, t) {
                 lacking.push(number);
             }
         }
@@ -334,7 +323,7 @@ pub fn copies(g: &G, fx: &mut fx::Fx) {
 }
 
 /// Where `Copy` or `Clone` is derived, all fields must have it if the parameters do.
-pub fn copy_fields(g: &G, fx: &mut fx::Fx) {
+pub fn copy_fields(g: &G) {
     // Most fields, without `Fx`: they derive what is asked for themselves.
     let easy = |t: Ty, d: u8| {
         if mods(t) != 0 {
@@ -345,7 +334,8 @@ pub fn copy_fields(g: &G, fx: &mut fx::Fx) {
                     if g.adts[a].derive & (d | 3 << HAND) == d)
         }
     };
-    for a in g.adts.slice(g.base.adts, g.own_adts().len()) {
+    for id in g.own_adts() {
+        let a = &g.adts[id];
         let d = a.derive & 3;
         if d == 0 {
             continue;
@@ -359,9 +349,8 @@ pub fn copy_fields(g: &G, fx: &mut fx::Fx) {
             if a.derive >> tr.bits() & 1 == 0 || tr == CLONE && a.repr & attr::UNION != 0 {
                 continue;
             }
-            fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
             // As in `derived_bounds`.
-            let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr: tr.into(), args: Ty::param(i) }).collect();
+            let mut l: Vec<Bound> = vec![];
             for (k, f) in fs.iter().enumerate().filter(|_| a.np != 0) {
                 let mut told = None;
                 projs(g, f.ty, &mut |t| {
@@ -370,7 +359,7 @@ pub fn copy_fields(g: &G, fx: &mut fx::Fx) {
                     }
                 });
             }
-            fx.assume_all(&l);
+            let within = g.within_derive(id, &[tr], &l);
             let mut lacking = vec![];
             let mut number = 0;
             attr::each_field(g, a, false, |f| {
@@ -378,14 +367,14 @@ pub fn copy_fields(g: &G, fx: &mut fx::Fx) {
                 if easy(f.ty, d) {
                     return;
                 }
-                let t = fx.nz(f.ty);
+                let t = f.ty;
                 if tr == CLONE {
-                    if fx.builtin(CLONE, t) != Answer::Yes {
+                    if g.is_refused(within, CLONE, t) {
                         g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, t).raise();
                     }
                     return;
                 }
-                if fx.builtin(tr, t) != Answer::Yes {
+                if g.is_refused(within, tr, t) {
                     lacking.push(number - 1);
                 }
             });

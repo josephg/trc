@@ -15,7 +15,7 @@ use derust_traits::heads::Bucket;
 use derust_traits::ids;
 use derust_traits::items::{self as si, LangAssoc, LangTrait, ParamKind, Scheme, Variance};
 use derust_traits::known::{Known, Mode, Rules};
-use derust_traits::solve::{Asker, Own};
+use derust_traits::solve::{Asker, Own, Pending};
 use derust_traits::term::{FnHeader, Global, Kind, Mutability, Primitive, Term};
 use derust_traits::terms::Terms;
 use numbers::ImplRow;
@@ -29,6 +29,8 @@ use table::{Found, Table};
 mod body;
 use body::Scope;
 pub use body::{Around, Constant, NotShown};
+#[path = "door/checks.rs"]
+pub mod checks;
 #[path = "door/declared.rs"]
 pub mod declared;
 #[path = "door/heads.rs"]

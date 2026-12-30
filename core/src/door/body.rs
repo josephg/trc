@@ -863,7 +863,7 @@ impl Door for G {
     fn constant_term(&self, id: ids::ConstId) -> Option<Term> {
         let c = ConstId::at(id.0);
         let x = &self.consts[c];
-        if x.np != 0 || x.kind.is_static() || !x.ty.peek().is_prim() {
+        if x.np != 0 || x.kind.is_static() || !x.ty.peek().is_prim() || rows::puts_constant_off() {
             return None;
         }
         crate::ceval::need(self, c);
@@ -883,6 +883,9 @@ impl Door for G {
         text: &mut derust_body::token::Text,
         ty: Term,
     ) -> Result<Term, derust_body::problem::Missing> {
+        if rows::puts_constant_off() {
+            return Err(derust_body::problem::Missing::ConstantOfType);
+        }
         let ty = types::Types::new(self, &[]).of(ty, &mut |ty| ty);
         let ty = ty.map_err(|_| derust_body::problem::Missing::ConstantOfType)?;
         let scope = self.scope(from);
@@ -925,11 +928,6 @@ impl Door for G {
         impls.iter().find(|(token, _)| *token == at).map(|(_, is)| *is)
     }
     fn alias(&self, id: ids::AliasId) -> &bi::Alias {
-        let x = &self.aliases[AliasId::at(id.0)];
-        if x.state.peek() == AliasIs::Unread {
-            // A constant asks that is needed before the aliases are read, as the length of an array in a field.
-            crate::ceval::Evaluator::new(self).read_first(AliasId::at(id.0));
-        }
         self.answers().aliases.get(id.0, || {
             let (header, ty) = declared::read_or_fail(declared::Reader::new(self).of_alias(AliasId::at(id.0)));
             let consts =

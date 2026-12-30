@@ -29,7 +29,7 @@ pub fn header_of(w: &Global, fun: &Func) -> FnHeader {
 }
 
 impl G {
-    pub(super) fn term(&self, ty: Ty) -> Term {
+    pub(crate) fn term(&self, ty: Ty) -> Term {
         let t = self.answers();
         if ty.is_param() && mods(ty) == 0 {
             return t.terms.make(Kind::Param(ty.param_number()), &[]);

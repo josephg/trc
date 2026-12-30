@@ -1,6 +1,6 @@
 //! Impls that are for the same type: errors, but for specialization, where one goes before the other.
 use crate::lex::Token;
-use crate::{decls::has_init, fx::Fx, glob::*, lex, lint, mac, structs::same_bounds};
+use crate::{decls::has_init, glob::*, lex, lint, mac};
 
 impl G {
     /// Of the head of the impl whose type is at `tok`: 1 there are lifetimes in what it is for, 2 `'static` is
@@ -28,40 +28,14 @@ impl G {
         }
         r
     }
-    /// Is the impl whose type is at `tok` for something called with a reference of any lifetime, as `&dyn Fn(&A)`?
-    #[cold]
-    fn takes_any_life(&self, tok: u32) -> bool {
-        use lex::k;
-        let mut p = tok;
-        while !matches!(self.tok(p).kind(), k::LC | k::SEMI | k::EOF) && self.tok(p) != lex::kw(lex::s::WHERE) {
-            let called = self.tok(p) == lex::kw(lex::s::FN)
-                || self.tok(p).kind() == k::IDENT
-                    && matches!(self.name(self.tok(p).payload()), "Fn" | "FnMut" | "FnOnce");
-            if called && self.tok(p + 1).kind() == k::LP {
-                return (p + 2..p + 1 + self.tok(p + 1).payload())
-                    .any(|q| matches!(self.tok(q), k::AND | k::ANDAND) && self.tok(q + 1).kind() != k::LIFE);
-            }
-            p += 1;
-        }
-        false
-    }
 }
 
-/// `Fx::denied`, by impls that ask for no lifetime: whether `impl<'a, T: 'a> !Tr for &'a T` is for all `&T` is not
-/// known.
-#[cold]
-fn denied_for_all(g: &G, fx: &mut Fx, a: &TImpl, b: &TImpl) -> bool {
-    fx.denied(a, b)
-        && !g
-            .own_timpls()
-            .any(|i| g.timpls[i].neg && g.head_lifes(g.timpls[i].tok) & 4 != 0)
-}
 /// Pairs of impls, by their numbers in `G::timpls`: one that specializes, and the other.
 type Pairs = Vec<(TImplId, TImplId)>;
 
 /// Rejects impls of one trait that could apply to the same type. With specialization it finds instead which impl goes
 /// before which.
-pub fn overlaps(g: &G, fx: &mut Fx) {
+pub fn overlaps(g: &G) {
     let special = g.feat(Feature::MinSpecialization);
     let first = g.base.timpls;
     let of_self = |x: &TImpl| g.trargs(x.tr, &x.args)[0];
@@ -78,34 +52,12 @@ pub fn overlaps(g: &G, fx: &mut Fx) {
             continue;
         }
         if a.neg && !g.is_auto(a.tr) {
-            negative(g, fx, i);
+            negative(g, i);
             continue;
-        }
-        if a.neg {
-            if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.kind(a.args)) {
-                same_bounds(g, fx, &g.adts[d], &a);
-            }
-        }
-        // The library says of `&T` that it is no `DerefMut`, also for a `T` from here.
-        let me = of_self(&a);
-        if !a.neg && a.tr < g.base.traits && (mods(me) != 0 || g.is_box(me)) {
-            for j in g.impls_of(a.tr).into_iter().filter(|j| *j < first) {
-                let b = g.timpls[j];
-                if b.neg && !g.is_auto(a.tr) && fx.conflict(&a, &b) {
-                    fail(
-                        a.tok,
-                        format!(
-                            "found both positive and negative implementation of trait `{}` for type `{}`",
-                            g.name(g.traits[a.tr].name),
-                            g.tyname(me)
-                        ),
-                    );
-                }
-            }
         }
         let mut one = |j: TImplId| {
             if !g.timpls[j].part {
-                compare(g, fx, special, &mut pairs, i, j);
+                compare(g, special, &mut pairs, i, j);
             }
         };
         let mut l = g.rivals(i, many);
@@ -137,19 +89,11 @@ pub fn overlaps(g: &G, fx: &mut Fx) {
             for j in g.all_impls() {
                 let b = g.timpls[j];
                 if j != i && b.tr == g.timpls[i].tr && !b.neg && (!b.part || j < i) && i.max(j) >= first {
-                    compare(g, fx, special, &mut pairs, i, j);
+                    compare(g, special, &mut pairs, i, j);
                 }
             }
         }
         inherit(g, &pairs);
-        if !g.feat(Feature::Specialization) {
-            for i in g.own_timpls() {
-                let (a, t) = (g.timpls[i], &g.traits[g.timpls[i].tr]);
-                if !a.neg && !t.may_overlap() && (a.par.is_some() || t.is_always()) {
-                    fx.applies_always(&a);
-                }
-            }
-        }
     } else if g.feat(Feature::RustcAttrs) {
         for a in g.timpls.slice(first, g.own_timpls().len()) {
             if g.traits[a.tr].is_always() {
@@ -160,7 +104,7 @@ pub fn overlaps(g: &G, fx: &mut Fx) {
 }
 
 /// Is negative impl `i` for a type that another impl is for? It is in no list, so this looks at all.
-fn negative(g: &G, fx: &mut Fx, i: TImplId) {
+fn negative(g: &G, i: TImplId) {
     let a = g.timpls[i];
     let conflict = |later: &TImpl, first: Option<&TImpl>| {
         let name = g.name(g.traits[a.tr].name);
@@ -184,7 +128,7 @@ fn negative(g: &G, fx: &mut Fx, i: TImplId) {
             if j < i && a.args == b.args {
                 conflict(&a, Some(&b));
             }
-        } else if fx.conflict(&a, &b) && !fx.denied(&a, &b) {
+        } else if g.may_overlap(i, j) {
             conflict(&g.timpls[i.max(j)], Some(&g.timpls[i.min(j)]));
         }
     }
@@ -227,16 +171,12 @@ pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
 
 /// Fails if impls `i` and `j` of one trait may be for the same type, unless one goes before the other: that is noted in
 /// `pairs`, or for lifetimes alone in `TImpl::par`. `special`: the crate has specialization.
-fn compare(g: &G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: TImplId, j: TImplId) {
+fn compare(g: &G, special: bool, pairs: &mut Pairs, i: TImplId, j: TImplId) {
     let (a, b) = (g.timpls[i], g.timpls[j]);
     let t = &g.traits[a.tr];
     let later = g.timpls[i.max(j)];
     let conflict = || conflict_text(g, &a, &b);
-    if !fx.conflict(&a, &b) {
-        if !t.may_overlap() && fx.near(&a, &b) && !denied_for_all(g, fx, &a, &b) {
-            // rustc only warns: types that bind other lifetimes are different ones.
-            g.lint.note(g, later.tok, lint::l::coherence_leak_check, conflict());
-        }
+    if a.neg != b.neg && g.is_auto(a.tr) || !g.may_overlap(i, j) {
         return;
     }
     if t.may_overlap() && !a.neg && !b.neg {
@@ -248,7 +188,7 @@ fn compare(g: &G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: TImplId, j: 
         return;
     }
     if special && a.neg == b.neg {
-        let (a_first, b_first) = (fx.specializes(&a, &b), fx.specializes(&b, &a));
+        let (a_first, b_first) = (g.is_within_impl(i, j), g.is_within_impl(j, i));
         if a_first != b_first {
             let (child, parent) = if a_first { (i, j) } else { (j, i) };
             let (c, p) = (&g.timpls[child], &g.timpls[parent]);
@@ -258,23 +198,6 @@ fn compare(g: &G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: TImplId, j: 
                 pairs.push((child, parent));
                 return;
             }
-        }
-    }
-    if fx.denied(&a, &b) {
-        return;
-    }
-    // `&dyn Fn(A)` is for no `&dyn Fn(&u8)`, in which the lifetime is any. As types have none, that is one of the first
-    // here; so the other goes before it.
-    let (a_any, b_any) = (g.takes_any_life(a.tok), g.takes_any_life(b.tok));
-    if a_any != b_any && !a.neg && !b.neg {
-        let (child, parent) = if a_any { (i, j) } else { (j, i) };
-        if fx.holds_all_of(&g.timpls[parent], &g.timpls[child]) {
-            if g.timpls[child].par.is_none() {
-                g.timpls.at(child).par = Some(parent).into();
-            }
-            // Who asks for it is looked at later.
-            g.lint.note(g, later.tok, lint::l::coherence_leak_check, conflict());
-            return;
         }
     }
     let earlier = &g.timpls[i.min(j)];
@@ -351,10 +274,9 @@ fn inherit(g: &G, l: &[(TImplId, TImplId)]) {
 }
 
 /// Items of one name on one type are fine if they are for different arguments. Which of them got into the table first
-/// depends on the threads, so nothing may depend on the order of the lists made here. The result: items for types that
-/// overlap unless the bounds of one of the impls rule it out, see `twins`; and the name.
-pub fn cands(g: &G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, Def, u32)> {
-    let mut twins = vec![];
+/// depends on the threads, so nothing may depend on the order of the lists made here. An error are only two of one name
+/// for the very same type, without bounds that could tell them apart.
+pub fn cands(g: &G, clash: &[(Ty, u32, Def)]) {
     let mut bad = vec![];
     for &(owner, n, x) in clash {
         let old = g.names.get(Owner::of_type(owner), n).val;
@@ -384,18 +306,10 @@ pub fn cands(g: &G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, Def, u32
         loop {
             let Cand { def, next } = g.cands[c as usize];
             let o = of(def);
-            if fx.overlap_sized(o.0, ty) {
-                if [def, x].iter().any(|x| {
-                    dk(*x) == d::FN && g.fns[FnId::of(*x)].nib != 0
-                        || dk(*x) == d::CONST && g.consts[ConstId::of(*x)].nb != 0
-                }) {
-                    twins.push((def, x, n));
-                    if next == 0 {
-                        break;
-                    }
-                    c = next - 1;
-                    continue;
-                }
+            let has_bounds = |x: Def| {
+                dk(x) == d::FN && g.fns[FnId::of(x)].nib != 0 || dk(x) == d::CONST && g.consts[ConstId::of(x)].nb != 0
+            };
+            if o.0 .0 == ty.0 && !has_bounds(def) && !has_bounds(x) {
                 let q = which(g, o.1, tok);
                 bad.push((g.order(q), n, q, if q == o.1 - 1 { tok } else { o.1 } - 1));
             }
@@ -415,7 +329,6 @@ pub fn cands(g: &G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, Def, u32
     for (_, name, at, other) in bad.into_iter().filter(|x| !is_other(x.2, x.3)) {
         duplicate(g, name, at, other).raise();
     }
-    twins
 }
 
 /// Was token `q` written by a `macro m() {}`, and not by a `macro_rules!`?
@@ -492,34 +405,4 @@ pub fn twice_at(g: &G, p: u32, n: u32) -> u32 {
         .filter(is)
         .nth(1)
         .unwrap_or(p)
-}
-
-/// Do the impls that `l` are of overlap? As for impls of a trait, once all of these are known.
-#[cold]
-#[inline(never)]
-pub fn twins(g: &G, fx: &mut Fx, l: &[(Def, Def, u32)]) {
-    // What each stands for, as an impl of a trait that has the type as its argument.
-    let of = |x: Def| {
-        let (args, np, b0, nb, tok) = if dk(x) == d::FN {
-            let f = &g.fns[FnId::of(x)];
-            (f.self_ty, f.np as u32, f.b0, f.nib as u32, f.sig)
-        } else {
-            let c = &g.consts[ConstId::of(x)];
-            (c.self_ty, c.np, c.b0, c.nb, c.tok)
-        };
-        TImpl { args, np, b0, nb, tok, rlx: u64::MAX, ..Default::default() }
-    };
-    let bad = l
-        .iter()
-        .filter_map(|&(x, y, n)| {
-            let (a, b) = (of(x), of(y));
-            (fx.conflict(&a, &b) || fx.near(&a, &b)).then(|| {
-                let q = which(g, a.tok, b.tok);
-                (g.order(q), n, q, if q == a.tok - 1 { b.tok } else { a.tok } - 1)
-            })
-        })
-        .min_by_key(|x| x.0);
-    if let Some((_, name, at, other)) = bad {
-        duplicate(g, name, at, other).raise();
-    }
 }

@@ -3,7 +3,7 @@
 use crate::lex::Token;
 use crate::{
     attr, attrform, cabi,
-    ceval::{self, Evaluator},
+    ceval,
     collect,
     derives::{copies, copy_fields, derived_bounds, derives},
     entry, fx,
@@ -11,56 +11,12 @@ use crate::{
     glob::{self, *},
     impls::{coercions, for_proj, impl_types, inherent_impl, link_impl, plain_heads, trait_impl},
     inside, lex, life,
-    overlaps::{cands, overlaps, twins},
+    overlaps::{cands, overlaps},
     structs::{discs, drop_bounds, finite, laid, occur, occur_lifetimes, packed_tail, unions},
     subt,
 };
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
-/// Resolves some signatures and publishes their parameter lists. Returns the deferred ones.
-pub fn sig_batch(g: &G, fx: &mut Fx, fs: impl Iterator<Item = FnId>, lazy: bool) -> Vec<FnId> {
-    let mut out = Vec::with_capacity(1024);
-    // Of each fn, where its parameters are there.
-    let mut lists = vec![];
-    let mut late = vec![];
-    for f in fs {
-        let before = (out.len(), fx.sigb.len(), fx.sigf.len());
-        out.truncate(before.0);
-        fx.reset_sig();
-        fx.puts_off = if lazy {
-            PutsOff::ConstantsAndAliases
-        } else {
-            PutsOff::Nothing
-        };
-        fx.deferred = false;
-        fx.signature(f, &mut out);
-        lists.push((f, before.0, out.len() - before.0));
-        // It is read again, from the bounds that it had, and finds out again whether it leaks.
-        if fx.deferred {
-            late.push(f);
-            let vis = &mut g.fns.at(f).vis;
-            *vis = vis.leaking(false);
-            if fx.sigf.last().is_some_and(|x| x.0 == f) {
-                fx.sigf.pop();
-            }
-        }
-    }
-    fx.puts_off = PutsOff::Nothing;
-    let all = g.add_list(&out);
-    for (f, from, n) in lists {
-        g.fns.at(f).params = all.part(from as u32, n as u32);
-    }
-    if !fx.sigf.is_empty() {
-        let base = g.bounds.extend(&fx.sigb);
-        for &(f, b, n) in &fx.sigf {
-            let f = g.fns.at(f);
-            (f.b0, f.nb) = (base.nth(b), n as u16);
-        }
-        fx.sigb.clear();
-        fx.sigf.clear();
-    }
-    late
-}
 /// Reads the signature of `f`, for a constant that comes before all are read. That happens again later, with the same
 /// result.
 #[cold]
@@ -84,25 +40,25 @@ pub fn early_sig(g: &G, f: FnId) {
     }
     READING.with(|all| all.borrow_mut().push(f));
     let _read = Read;
-    let mut fx = Evaluator::new(g);
-    crate::image::within(g, g.fns[f].module, || sig_batch(g, &mut fx, f.run(1), false));
+    crate::image::within(g, g.fns[f].module, || Rows::new(g).signature(f));
 }
 
-/// Reads the signatures of all fns. Aliases come first; whatever needs a constant evaluated comes last, as that may ask
-/// for signatures.
-fn fn_signatures(g: &G, fx: &mut Fx) {
-    let own = g.own_fns().filter(|f| *f < g.dfn0.peek());
-    fx.resolve_aliases();
+/// Reads the signatures of all fns, and the aliases, also those that nobody uses.
+fn fn_signatures(g: &G) {
+    let mut rows = Rows::new(g);
+    for a in g.own_aliases() {
+        alias(g, &mut rows, a);
+    }
     subt(" aliases");
-    let late = sig_batch(g, fx, own, true);
-    late_signatures(g, fx, late);
+    for f in g.own_fns().filter(|f| *f < g.dfn0.peek()) {
+        rows.signature(f);
+    }
 }
-
-/// Those with constants. Each is finished before the next begins, as such a constant may read signatures too, also one
-/// that has been read.
-fn late_signatures(g: &G, fx: &mut Fx, late: Vec<FnId>) {
-    for f in late {
-        sig_batch(g, fx, f.run(1), false);
+fn alias(g: &G, rows: &mut Rows, a: AliasId) {
+    let x = &g.aliases[a];
+    if x.state.peek() == AliasIs::Unread {
+        x.ty.set(rows.alias(a));
+        x.state.set(AliasIs::Read);
     }
 }
 
@@ -113,65 +69,31 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         return;
     }
     g.traits.at(i).state = BoundsAre::Reading;
-    let mut fx = Evaluator::new(g);
-    (fx.rlx, fx.szd, fx.sized) = (0, 0, false);
-    fx.implied.clear();
-    fx.enter_trait(i, &t);
-    let mut l = vec![];
-    let (t0, me) = (t, fx.identity(i));
-    fx.super_bounds(t.tok, &mut l);
-    if fx.rlx & 1 != 0 && fx.relaxes && !g.in_core(t.module) {
-        fail(t.tok, "relaxed bounds are not permitted in the bounds of a trait or trait alias");
-    }
-    // Those on `Self` in a `where` are supertraits too.
-    let (mut sup, rest): (Vec<Bound>, Vec<Bound>) = l.into_iter().partition(|b| g.bself(b) == t::PARAM0);
-    let ns = sup.len() as u32;
-    // So is what is said of an associated type of one of its own: `<Self::A as B>::C: D`.
-    let inner = |b: &Bound| {
-        let (mut t, mut n) = (g.bself(b), 0);
-        while let Tk::Proj(a, x) = g.kind(t) {
-            if mods(t) != 0 || t.is_local() {
-                return false;
+    /// After an error it is as if nobody had asked.
+    struct Reading<'g>(&'g G, TraitId);
+    impl Drop for Reading<'_> {
+        fn drop(&mut self) {
+            let x = self.0.traits.at(self.1);
+            if x.state == BoundsAre::Reading {
+                x.state = BoundsAre::Unread;
             }
-            let (of, x) = (g.atys[a].of.peek(), g.own_split(a, x).0);
-            if t0.t0.run(t0.nt).any(|i| i == a) {
-                return n > 0 && x == me;
-            }
-            let Some(tr) = of.as_trait() else { return false };
-            n += 1;
-            t = g.trargs(tr, &x)[0];
         }
-        false
-    };
-    let (mut imp, mut rest): (Vec<Bound>, Vec<Bound>) =
-        rest.into_iter().partition(|b| fx.implied.contains(b) || inner(b));
-    // All that is said in an alias is implied by it.
-    if t.is_alias() {
-        imp.append(&mut rest);
     }
-    if imp.iter().any(|b| b.tr == i) {
+    let _reading = Reading(g, i);
+    let mut rows = Rows::new(g);
+    let row = rows.trait_(i);
+    if row.implied.iter().any(|b| b.tr == i) {
         fail(t.tok, format!("cycle detected when computing the super clauses of `{}`", g.name(t.name)));
     }
-    sup.extend(imp);
-    let na = sup.len() as u32;
-    // And those on the associated types are as good as written there.
-    let own = |b: &Bound| {
-        let t = g.bself(b);
-        if mods(t) != 0 || t.is_local() {
-            return None;
-        }
-        match g.tys[t] {
-            Tk::Proj(a, x) if t0.t0.run(t0.nt).any(|i| i == a) && x == me => Some(a),
-            _ => None,
-        }
-    };
-    let (its, rest): (Vec<Bound>, Vec<Bound>) = rest.into_iter().partition(|b| own(b).is_some());
-    let own: Vec<(ATyId, Bound)> = its.into_iter().map(|b| (own(&b).unwrap(), b)).collect();
-    sup.extend(rest);
-    fx.param_bounds(t.gt, &mut sup, true);
+    let mut all = row.supers;
+    let ns = all.len() as u32;
+    all.extend(row.implied);
+    let na = all.len() as u32;
+    all.extend(row.others);
+    let own = row.of_items;
     let x = g.traits.at(i);
     (x.b0, x.ns, x.na, x.nb, x.state, x.sized) =
-        (g.bounds.extend(&sup), ns, na, sup.len() as u32, BoundsAre::Read, fx.sized);
+        (g.bounds.extend(&all), ns, na, all.len() as u32, BoundsAre::Read, row.is_sized);
     if let Some(m) = sup_cycle(g, i, i, i, &mut Default::default()) {
         let t = g.traits[m];
         fail(t.tok, format!("cycle detected when computing the super clauses of `{}`", g.name(t.name)));
@@ -179,7 +101,8 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     // An alias holds for whatever has all of it.
     if t.is_alias() {
         let x = *x;
-        let rlx = (fx.rlx & !fx.szd) & !1 | !x.sized as u64;
+        let rlx = row.relaxed & !1 | !x.sized as u64;
+        let me = g.on_self(t::PARAM0, &params(t.np)[1..]);
         let id = g.timpls.push(TImpl {
             shown: false,
             tr: i,
@@ -215,7 +138,16 @@ pub fn trait_bounds(g: &G, i: TraitId) {
             continue;
         }
         if x.np != 0 || g.tok(x.tok) != lex::k::SEMI {
-            fx.gat_decl(i, a);
+            let row = rows.item(a);
+            let x = g.atys.at(a);
+            (x.b0, x.nb, x.rlx) = (g.bounds.extend(&row.bounds), row.bounds.len() as u32, row.relaxed);
+            let needs = &row.needs.bounds;
+            (x.w0, x.nw) = (g.bounds.extend(needs), needs.len() as u32);
+            x.sized = row.needs_size_of_self;
+            if let Some(default) = row.value {
+                g.gate(x.tok, "associated_type_defaults");
+                x.hid.set(Some(default));
+            }
         }
         if own.iter().any(|x| x.0 == a) {
             let x = g.atys.at(a);
@@ -344,285 +276,23 @@ fn self_by_value(g: &G) {
     }
 }
 
-/// Checks the defaults of associated types: what their traits ask of the types must hold for them, whatever `Self` is.
-#[cold]
-fn default_types(g: &G, fx: &mut Fx, tr: TraitId) {
-    /// `t` with `new` in the place of `old`, as one of the types in a trait reference.
-    fn put(g: &G, t: Ty, old: Ty, new: Ty) -> Ty {
-        if t == old {
-            return new;
-        }
-        match g.kind(t) {
-            Tk::Tuple(a) if mods(t) == 0 => {
-                g.intern_tuple(&g.list(a).iter().map(|t| put(g, *t, old, new)).collect::<Vec<_>>())
-            }
-            _ => t,
-        }
-    }
-    let t = g.traits[tr];
-    for it in t.t0.run(t.nt) {
-        let x = g.atys[it].clone();
-        let Some(new) = x.hid.get() else {
-            continue;
-        };
-        // Behind the `=`.
-        let at = g.skip_eq(x.tok).map_or(x.tok - 1, |q| q + 1);
-        fx.enter_wf(BoundId::default(), 0, None, at);
-        fx.assume_self(tr);
-        fx.assume_all(g.bounds.slice(t.b0, t.nb as usize));
-        let args = if x.np == 0 {
-            fx.identity(tr)
-        } else {
-            fx.assume_all(g.bounds.slice(x.w0, x.nw as usize));
-            let own: Vec<Ty> = (0..x.np as u32).map(|i| Ty::param(t.np as u32 + i)).collect();
-            g.intern_tuple(&[fx.identity(tr), g.intern_tuple(&own)])
-        };
-        let me = g.intern(Tk::Proj(it, args));
-        let nobody_knows = new == t::PARAM0 && !g.self_sized(tr);
-        if !x.rlx && (nobody_knows || g.lacking(new) || fx.unsized_(new)) {
-            fail(at, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(new)));
-        }
-        let real = fx.nz(new);
-        fx.wf(real, at);
-        for b in g.bounds.slice(x.b0, x.nb as usize) {
-            let a = fx.nz(put(g, b.args, me, new));
-            fx.demand(b.tr, a, at);
-        }
-    }
-}
-
-/// Checks that types outside of bodies meet the bounds of the structs and enums they apply (if `full`), that the traits
-/// of which they name associated types are implemented, and that the bounds of items meet those of the traits in them.
-fn well_formed(g: &G, fx: &mut Fx, full: bool) {
-    // Hardly any trait asks for something other than its supertraits.
-    let ask = |t: &Trait| t.nb > t.ns;
-    // What is asked of an associated type of a trait of its own may lead back to where it is asked.
-    let knot = |b: &Bound| {
-        let t = g.bself(b);
-        mods(t) == 0 && matches!(g.itself(t), Some(Tk::Proj(i, _)) if i >= g.base.atys)
-    };
-    let more = full
-        || g.traits.slice(g.base.traits, g.own_traits().len()).iter().any(ask)
-        || g.bounds
-            .slice(g.base.bounds, g.bounds.len() - g.base.bounds.row())
-            .iter()
-            .any(|b| match b.tr.as_trait() {
-                Some(tr) => ask(&g.traits[tr]) || knot(b) || g.hasj(b.args),
-                None => b.tr.as_item().is_some_and(|it| g.atys[it].asks_of_own()),
-            });
-    let j = |t: &Ty| *t != Ty::NONE && g.hasj(*t);
-    let own = g.all(&g.atys).map(|i| &g.atys[i]).any(|x| x.sized || x.nw != 0);
-    for (it, a, tk) in std::mem::take(&mut *g.gats.lock().unwrap()) {
-        fx.enter_wf(BoundId::default(), 0, None, tk);
-        let a = fx.nz(a);
-        fx.own_where(it, a, tk);
-    }
-    for (b0, nb, ty, tk) in std::mem::take(&mut *g.no_fns.lock().unwrap()) {
-        if more {
-            fx.enter_wf(b0, nb, None, tk);
-            fx.wf_bounds(b0, nb, tk);
-            let ty = fx.nz(ty);
-            fx.wf(ty, tk);
-        }
-    }
-    for i in g.own_fns() {
-        let f = &g.fns[i];
-        let l = g.list(f.params);
-        // A body looks at the types itself, but not at what associated types ask for.
-        let a = if full {
-            l.iter()
-                .chain([&f.ret, &f.self_ty])
-                .any(|t| *t != Ty::NONE && !t.base().is_prim())
-        } else {
-            (!f.has_body() || own) && l.iter().chain([&f.ret]).any(j)
-        };
-        let b = more && f.nb != 0;
-        if !(a || b) {
-            continue;
-        }
-        fx.enter_wf(BoundId::default(), 0, Some(f), f.sig);
-        fx.cur = Some(i);
-        if a {
-            for (i, t) in l.iter().chain([&f.ret]).enumerate() {
-                if *t != Ty::NONE {
-                    let place = || crate::spans::sig_type(g, f.sig, i as u32);
-                    crate::fail::moved(f.sig, place, || {
-                        fx.wf_own(*t, f.sig);
-                        let t = fx.nz(*t);
-                        fx.wf(t, f.sig);
-                    });
-                }
-            }
-        }
-        let around = || {
-            g.impls
-                .slice(ImplId::default(), g.impls.len())
-                .iter()
-                .find(|m| g.items(m).iter().any(|x| x.1 == i.def()))
-                .map_or(f.sig, |m| m.ty_tok)
-        };
-        if a && f.self_ty != Ty::NONE {
-            crate::fail::moved(f.sig, around, || {
-                let t = fx.nz(f.self_ty);
-                fx.wf(t, f.sig);
-            });
-        }
-        if b {
-            fx.wf_bounds(f.b0, f.nb as u32, f.sig);
-        }
-    }
-    for i in g.own_adts() {
-        let a = &g.adts[i];
-        let l = g.fields.slice(a.f0, a.nf as usize);
-        if a.np == 0 && a.wh != 0 && l.iter().any(|f| j(&f.ty)) {
-            continue;
-        } // its bounds never hold
-        if !(full || more && a.nb != 0 || l.iter().any(|f| j(&f.ty))) {
-            continue;
-        }
-        fx.enter_wf_adt(i);
-        attr::each_field(g, a, true, |f| {
-            fx.wf_own(f.ty, a.tok - 1);
-            let t = fx.nz(f.ty);
-            fx.wf(t, a.tok - 1);
-        });
-        if more {
-            fx.wf_bounds(a.b0, a.nb, a.tok - 1);
-        }
-    }
-    if full {
-        for i in g.own_consts() {
-            let c = &g.consts[i];
-            if c.kind == ConstKind::Static && c.ty.peek() != Ty::NONE {
-                fx.enter_wf(BoundId::default(), 0, None, c.tok + 1);
-                fx.wf(c.ty.peek(), c.tok + 1);
-            }
-        }
-    }
-    if more {
-        for i in g.own_traits() {
-            let t = &g.traits[i];
-            if t.nb == 0 && !t.t0.run(t.nt).any(|a| g.atys[a].nb != 0) {
-                continue;
-            }
-            fx.enter_wf(BoundId::default(), 0, None, t.tok - 1);
-            // What is wrong with the bounds may show here already, where nobody knows a place.
-            glob::moved(
-                0,
-                || t.tok - 1,
-                || {
-                    fx.assume_self(i);
-                    fx.assume_all(g.bounds.slice(t.b0, t.nb as usize));
-                },
-            );
-            fx.wf_bounds(t.b0, t.nb, t.tok - 1);
-            for x in g.atys.slice(t.t0, t.nt as usize) {
-                // One that stands for `impl Trait` in a fn names the parameters of that.
-                if let Some(f) = Some(x.name).filter(|n| *n == lex::s::IMPL).and_then(|_| g.fn_around(t, x)) {
-                    let f = &g.fns[f];
-                    fx.assume_all(g.bounds.slice(f.b0, f.nb as usize));
-                }
-                fx.assume_all(g.bounds.slice(x.w0, x.nw as usize));
-                fx.wf_bounds(x.b0, x.nb, x.tok - 1);
-            }
-        }
-    }
-    for i in g.own_timpls() {
-        let m = g.timpls[i];
-        if m.neg || !(full || more && m.nb != 0) {
-            continue;
-        }
-        let t = g.traits[m.tr];
-        fx.enter_wf_impl(&m);
-        fx.wf_bounds(m.b0, m.nb, m.tok);
-        if !full {
-            continue;
-        }
-        for (i, t) in g.trargs(m.tr, &m.args).iter().enumerate() {
-            let place = || {
-                if i == 0 {
-                    crate::spans::self_type(g, m.tok)
-                } else {
-                    m.tok
-                }
-            };
-            crate::fail::moved(m.tok, place, || {
-                let t = fx.nz(*t);
-                fx.wf(t, m.tok);
-            });
-        }
-        for (k, v) in g
-            .iitems
-            .slice((m.items + t.nf + t.nc) as usize, t.nt as usize)
-            .iter()
-            .enumerate()
-        {
-            let it = t.t0.nth(k as u32);
-            crate::fail::moved(
-                m.tok,
-                || g.given_at(&m, it),
-                || {
-                    if g.atys[it].np != 0 {
-                        fx.enter_wf_impl(&m);
-                        fx.gat_impl(i, &m, it);
-                    }
-                    if v.is_none() {
-                        return;
-                    } // inherited, or not needed
-                    let x = &g.atys[it];
-                    let own = if x.name == lex::s::IMPL {
-                        g.fn_around(&t, x)
-                            .map_or(Def::NONE, |f| g.iitems[(m.items + f.behind(t.f0)) as usize].def())
-                    } else {
-                        Def::NONE
-                    };
-                    if own.is_some() {
-                        let f = &g.fns[FnId::of(own)];
-                        fx.assume_all(g.bounds.slice(f.b0, f.nb as usize));
-                    }
-                    let t = fx.nz(v.ty());
-                    fx.wf(t, m.tok);
-                    if own.is_some() || x.np != 0 {
-                        fx.enter_wf_impl(&m);
-                    }
-                },
-            );
-        }
-    }
-}
-
-/// `f(fx, i, out)` for all `i < n`. What needs a constant evaluated or an alias resolved (`Fx::deferred`: `f` must then
-/// write nothing) comes after the others; `before` gets the numbers of these first.
+/// `f(rows, i, out)` for all `i < n`. What needs a constant evaluated comes after the others; `before` gets the numbers
+/// of these first.
 fn each<R>(
-    g: &G,
-    fx: &mut Fx,
     n: usize,
-    f: impl Fn(&mut fx::Fx, usize, &mut Vec<R>),
+    rows: &mut Rows,
+    f: impl Fn(&mut Rows, usize, &mut Vec<R>),
     before: impl FnOnce(&[usize]),
 ) -> Vec<R> {
     let (mut out, mut late) = (vec![], vec![]);
-    let mut own = Fx::new(g);
     for i in 0..n {
-        let r = guard(|| {
-            (own.puts_off, own.deferred) = (PutsOff::ConstantsAndAliases, false);
-            f(&mut own, i, &mut out);
-        });
-        if own.deferred {
+        if without_constants(|| f(rows, i, &mut out)).is_none() {
             late.push(i);
         }
-        if let Err(e) = r {
-            // What went wrong after a wrong guess does not count.
-            if !own.deferred {
-                e.raise();
-            }
-            own = Fx::new(g);
-        }
     }
-    fx.puts_off = PutsOff::Nothing;
     before(&late);
     for i in late {
-        fx.deferred = false;
-        f(fx, i, &mut out);
+        f(rows, i, &mut out);
     }
     out
 }
@@ -680,13 +350,12 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
 ///
 /// `G::ready` says how far this is, for those who ask from within a constant. `lib`: there is no `main`.
 pub fn signatures(g: &G, lib: bool) {
-    let mut fx = Fx::new(g);
     let own_traits = g.traits.len() > NBT.row();
     let impls = g.impls.all();
     if own_traits {
         traits(g);
     }
-    let same_names = impl_headers(g, &mut fx, impls);
+    impl_headers(g, impls);
     let first_derived = TImplId::new(g.timpls.len());
     if g.has_our_core() {
         subt(" headers");
@@ -701,18 +370,18 @@ pub fn signatures(g: &G, lib: bool) {
 
     g.ready.put(1);
     if traits {
-        associated_types(g, &mut fx, impls);
+        associated_types(g, impls);
     }
     g.ready.put(2);
     if traits {
-        plain_heads(g, &mut fx, impls);
+        plain_heads(g, impls);
     }
-    plain_owners(g, &mut fx);
-    adt_bounds(g, &mut fx);
+    plain_owners(g);
+    adt_bounds(g);
     // What a constant means may depend on which impl goes before the other.
     let special = traits && g.feat(Feature::MinSpecialization);
     if special {
-        overlaps(g, &mut fx);
+        overlaps(g);
     }
     subt("impls");
 
@@ -728,20 +397,19 @@ pub fn signatures(g: &G, lib: bool) {
         }
     }
 
-    let mut fx = Fx::new(g);
     collect::within_check(g);
-    fn_signatures(g, &mut fx);
+    fn_signatures(g);
     if g.bigs.load(Relaxed) {
         big_signatures(g, lib);
     }
     g.sigs.put(true);
     if traits {
         for i in g.own_timpls().take_while(|i| *i < first_derived) {
-            fx.opaque_rets(&g.timpls[i]);
+            fx::opaque::given_by_fns(g, i);
         }
     }
-    if g.aliased.load(Relaxed) || !g.definers.lock().unwrap().is_empty() {
-        fx::opaque::link(g, &mut fx);
+    if let Some(at) = g.definers.lock().unwrap().first() {
+        CompileError::not_yet(*at, "opaque types of aliases").raise()
     }
     g.check_dyns();
     g.check_odds();
@@ -751,23 +419,19 @@ pub fn signatures(g: &G, lib: bool) {
     if traits {
         self_by_value(g);
         if !special {
-            overlaps(g, &mut fx);
+            overlaps(g);
         }
     }
-    if !same_names.is_empty() {
-        twins(g, &mut fx, &same_names);
-    }
     subt("overlaps");
-    check_impls(g, &mut fx, first_derived, traits);
-    check_types(g, &mut fx, traits);
-    check_flat_bounds(g, &mut fx);
+    check_impls(g);
+    check_types(g, traits);
     if !inside() && g.main.peek().is_some() && g.mac.limit.load(Relaxed) == 0 {
         fail(0, "queries overflow the depth limit!");
     }
 
-    let needs_std = entry::check(g, &mut fx, lib);
+    let needs_std = entry::check(g, lib);
     g.nstr0.put(g.objs.len() as u32);
-    constants(g, &mut fx, lib, needs_std, traits);
+    constants(g, lib, needs_std);
     subt("consts");
     life::check(g);
     subt("lifetimes");
@@ -832,18 +496,9 @@ pub fn impls_early(g: &G) {
     }
     let impls = g.impls.all();
     let mut early = EarlyImpls { read: vec![false; impls.len()], clash: vec![] };
-    let mut fx = Fx::new(g);
+    let mut rows = Rows::new(g);
     for (i, im) in impls.iter().enumerate() {
-        (fx.puts_off, fx.deferred) = (PutsOff::Constants, false);
-        let read = guard(|| impl_header(g, &mut fx, i, im, &mut early.clash));
-        early.read[i] = !fx.deferred;
-        if let Err(e) = read {
-            // What went wrong after a wrong guess does not count.
-            if !fx.deferred {
-                e.raise();
-            }
-            fx = Fx::new(g);
-        }
+        early.read[i] = without_constants(|| impl_header(g, &mut rows, i, im, &mut early.clash)).is_some();
     }
     for i in (0..impls.len()).filter(|i| early.read[*i]) {
         link_header(g, impls, i);
@@ -851,19 +506,14 @@ pub fn impls_early(g: &G) {
     *g.headers.lock().unwrap() = HeadersOfImpls::Early(early);
 }
 
-/// Reads the header of impl `i`, which is `im`, unless that has to wait (`Fx::deferred`).
-fn impl_header(g: &G, fx: &mut Fx, i: usize, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
-    let before = clash.len();
-    fx.lf = 0;
-    clash.truncate(before);
+/// Reads the header of impl `i`, which is `im`.
+fn impl_header(g: &G, rows: &mut Rows, i: usize, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
     if im.for_tok != 0 {
-        trait_impl(g, fx, im);
+        trait_impl(g, rows, im);
     } else {
-        inherent_impl(g, fx, im, clash);
+        inherent_impl(g, rows, im, clash);
     }
-    if fx.lf != 0 || im.lt != 0 {
-        g.note_life(LifeIn::Impl, i);
-    }
+    g.note_life(LifeIn::Impl, i);
 }
 
 /// Lets others find impl `i`, whose header has been read, if it is one of a trait.
@@ -874,39 +524,32 @@ fn link_header(g: &G, impls: &[Impl], i: usize) {
     }
 }
 
-/// Reads the headers of all impls that have not been read early. Returns the items of one name in inherent impls that
-/// may be for the same type.
-fn impl_headers(g: &G, fx: &mut Fx, impls: &[Impl]) -> Vec<(Def, Def, u32)> {
+/// Reads the headers of all impls that have not been read early.
+fn impl_headers(g: &G, impls: &[Impl]) {
     let early = g.headers.lock().unwrap().begin();
     let is_early = |i: usize| early.read.get(i).is_some_and(|read| *read);
-    let deferred = std::cell::RefCell::new(vec![]);
-    let mut clash = early.clash;
+    let deferred = RefCell::new(vec![]);
+    let mut clash = early.clash.clone();
     clash.extend(each(
-        g,
-        fx,
         impls.len(),
-        |fx, i, clash| {
+        &mut Rows::new(g),
+        |rows, i, clash| {
             if !is_early(i) {
-                impl_header(g, fx, i, &impls[i], clash);
+                impl_header(g, rows, i, &impls[i], clash);
             }
         },
-        |l| {
+        |late| {
             // What the deferred ones run, for constants in their headers, may need the others.
-            let mut l = l.iter().peekable();
-            for i in 0..impls.len() {
-                if l.next_if_eq(&&i).is_some() {
-                    deferred.borrow_mut().push(i);
-                } else if !is_early(i) {
-                    link_header(g, impls, i);
-                }
+            for i in (0..impls.len()).filter(|i| !late.contains(i) && !is_early(*i)) {
+                link_header(g, impls, i);
             }
+            deferred.borrow_mut().extend_from_slice(late);
         },
     ));
-    let twins = cands(g, fx, &clash);
+    cands(g, &clash);
     for i in deferred.into_inner() {
         link_header(g, impls, i);
     }
-    twins
 }
 
 /// Finds out whether bodies must care about drops, `G::mayd`.
@@ -923,30 +566,24 @@ fn what_drops(g: &G) {
     }
 }
 
-fn associated_types(g: &G, fx: &mut Fx, impls: &[Impl]) {
-    for (i, im) in impls.iter().enumerate().filter(|x| x.1.for_tok != 0) {
-        fx.lf = 0;
-        impl_types(g, fx, im, im.id);
-        if fx.lf != 0 {
-            g.note_life(LifeIn::Impl, i);
-        }
+fn associated_types(g: &G, impls: &[Impl]) {
+    let mut rows = Rows::new(g);
+    for im in impls.iter().filter(|im| im.for_tok != 0) {
+        impl_types(g, &mut rows, im, im.id);
     }
 }
 
 /// `impl Bar<<Foo as T>::A>`: now it is known what type that is.
-fn plain_owners(g: &G, fx: &mut Fx) {
+fn plain_owners(g: &G) {
     for x in std::mem::take(&mut *g.selfj.lock().unwrap()) {
-        fx.reset();
         match dk(x) {
             d::FN => {
                 let f = g.fns.at(FnId::of(x));
-                (fx.p, fx.module) = (f.sig, f.module);
-                f.self_ty = fx.nz(f.self_ty);
+                f.self_ty = g.settled(f.self_ty);
             }
             d::CONST => {
                 let c = g.consts.at(ConstId::of(x));
-                (fx.p, fx.module) = (c.tok, c.module);
-                c.self_ty = fx.nz(c.self_ty);
+                c.self_ty = g.settled(c.self_ty);
             }
             // A type: only an impl of a trait has some, so that is an error, which is told already.
             kind => assert_eq!(kind, d::ATYPE),
@@ -955,36 +592,19 @@ fn plain_owners(g: &G, fx: &mut Fx) {
 }
 
 /// Reads the bounds of structs and enums.
-fn adt_bounds(g: &G, fx: &mut Fx) {
+fn adt_bounds(g: &G) {
+    let mut rows = Rows::new(g);
     for i in g.own_adts() {
-        let a = *g.adts.at(i);
+        let a = g.adts[i];
         if a.np == 0 && a.wh == 0 {
             continue;
         }
-        let mut l = vec![];
-        {
-            l.clear();
-            fx.lf = 0;
-            fx.enter_adt(&a);
-            if a.wh != 0 {
-                (fx.p, fx.own_adt) = (a.wh, Some(i));
-                fx.where_bounds(&mut l);
-                fx.own_adt = None;
-            }
-            fx.param_bounds(a.gt, &mut l, true);
-        }
-        if fx.lf != 0 {
-            g.note_life(LifeIn::Adt, i.row());
-        }
+        let l = rows.bounds_of_type(i);
         if l.is_empty() {
             continue;
         }
         let x = g.adts.at(i);
         (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
-        // One without parameters that names a lifetime counts within the type, also if it never holds, and is asked
-        // where the type is used.
-        g.adtb.put(true);
-        g.wfs.store(true, Relaxed);
     }
 }
 
@@ -1050,20 +670,8 @@ fn layouts(g: &G) {
     subt("layouts");
 }
 
-/// Have the impls what their traits ask for? Derived ones begin at `first_derived`.
-fn check_impls(g: &G, fx: &mut Fx, first_derived: TImplId, traits: bool) {
-    // What a trait says of its own is wrong there, not where an impl takes it.
-    if traits {
-        for i in g.own_atys() {
-            let x = &g.atys[i];
-            if x.hid.get().is_some() && !x.of.peek().is_opaque() {
-                default_types(g, fx, x.of.peek().expect_trait());
-            }
-        }
-    }
-    for i in g.own_timpls().take_while(|i| *i < first_derived) {
-        fx.check_impl(i, &g.timpls[i]);
-    }
+/// Have the impls what their traits ask for? Whether signatures and types fit is not asked yet.
+fn check_impls(g: &G) {
     if g.feat(Feature::ConstTraitImpl) {
         fx::cond::places(g);
     }
@@ -1071,26 +679,17 @@ fn check_impls(g: &G, fx: &mut Fx, first_derived: TImplId, traits: bool) {
         attrform::staged(g);
     }
     subt("check impls");
-    if first_derived.row() != g.timpls.len() {}
-    subt("derived fields");
 }
 
-/// Do types meet the bounds of what they are made of?
-fn check_types(g: &G, fx: &mut Fx, traits: bool) {
+/// Drop, `Copy`, unions and coercions. Whether types meet the bounds of what they are made of is not asked yet.
+fn check_types(g: &G, traits: bool) {
     if g.packed.load(Relaxed) {
         for a in own_adts(g).iter().filter(|a| a.repr & attr::PACKED != 0 && a.tail != t::UNIT) {
             packed_tail(g, a);
         }
     }
-    // For core alone it is hardly ever needed; an alias of another crate may hide one.
-    if !inside() {
-        fx.open_decls();
-    }
-    if traits {
-        well_formed(g, fx, g.adtb.peek() && (g.wfs.load(Relaxed) || !g.only_std()));
-    }
     if g.mayd.peek() {
-        drop_bounds(g, fx);
+        drop_bounds(g);
     }
     if traits && !inside() {
         for i in g.own_timpls() {
@@ -1101,42 +700,19 @@ fn check_types(g: &G, fx: &mut Fx, traits: bool) {
         }
     }
     if g.lang[La::COERCE as usize].peek() != 0 {
-        coercions(g, fx);
+        coercions(g);
     }
-    copy_fields(g, fx);
+    copy_fields(g);
     if g.unions.load(Relaxed) {
-        unions(g, fx);
+        unions(g);
     }
     if g.hc.peek() || g.packed.load(Relaxed) {
-        copies(g, fx);
+        copies(g);
     }
-}
-
-/// Bounds without a parameter in them, `where u8: Tr`, must hold.
-fn check_flat_bounds(g: &G, fx: &mut Fx) {
-    let mut flats = std::mem::take(&mut *g.flats.lock().unwrap());
-    flats.sort_by_key(|x| x.0);
-    for (at, b) in flats {
-        placed(at, || check_flat_bound(g, fx, at, b));
-    }
-}
-
-fn check_flat_bound(g: &G, fx: &mut Fx, at: u32, b: Bound) {
-    fx.reset();
-    let args = fx.nz(b.args);
-    if g.holds(b.tr, args, 0) {
-        return;
-    }
-    if !b.tr.is_trait() {
-        let (x, t) = g.pair(b.args);
-        let of = g.tyname(g.intern(Tk::Proj(b.tr.expect_item(), x)));
-        fail(at, format!("type mismatch resolving `{of} == {}`", g.tyname(t)));
-    }
-    g.unmet(Written::at(at), b.tr.expect_trait(), args).raise();
 }
 
 /// Evaluates the constants and statics, and checks them. `needs_std`: see `entry::check`.
-fn constants(g: &G, fx: &mut Fx, lib: bool, needs_std: bool, traits: bool) {
+fn constants(g: &G, lib: bool, needs_std: bool) {
     ceval::all(g);
     for c in own_consts(g) {
         if c.kind.is_static() && c.ty.peek() >= t::NEVER && mods(c.ty.peek()) == 0 && g.lx(c.ty.peek()).un {
@@ -1170,11 +746,6 @@ fn constants(g: &G, fx: &mut Fx, lib: bool, needs_std: bool, traits: bool) {
                 let msg = format!("`{}` cannot be shared between threads safely", g.tyname(c.ty.peek()));
                 CompileError::new(c.tok + 1, msg).raise();
             }
-        }
-    }
-    if traits {
-        for c in g.own_consts() {
-            fx.check_const(c);
         }
     }
 }

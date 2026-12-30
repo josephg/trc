@@ -1,7 +1,7 @@
 //! The parameters of items and what is asked of them. Today's rows count no lifetimes among them, the new parts do, as
 //! rustc does: `numbered` leads from one to the other.
 use super::*;
-use derust_traits::{solve::Pending, term::Flags};
+use derust_traits::term::Flags;
 
 impl G {
     /// Of the lists at these `<`, names and kinds. `me`: the first is the `Self` of a trait.

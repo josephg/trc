@@ -1,4 +1,5 @@
 //! Whether structs, enums and unions are allowed as they are declared: parameters, fields, discriminants and `Drop`.
+use crate::door::checks::Within;
 use crate::lex::Token;
 use crate::{
     attr, fx,
@@ -6,43 +7,6 @@ use crate::{
     lex,
 };
 use std::sync::atomic::Ordering::*;
-
-/// Fails if impl `im`, for all types of kind `a`, has bounds that the definition of `a` does not have.
-pub fn same_bounds(g: &G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
-    if im.nb == 0 {
-        return;
-    }
-    // From the parameters of the impl to those of the type.
-    let mut to = vec![Ty::NONE; im.np as usize];
-    if let Some(Tk::App(_, s)) = g.itself(im.args) {
-        for (i, t) in g.list(s).iter().enumerate() {
-            to[t.param_number() as usize] = Ty::param(i as u32);
-        }
-    }
-    let l = g.bounds.slice(im.b0, im.nb as usize);
-    // Those that the type does not have are what a bound says.
-    while to.contains(&Ty::NONE) {
-        let n = to.iter().filter(|t| **t == Ty::NONE).count();
-        for b in l.iter().filter(|b| b.tr.as_item().is_some()) {
-            let (x, t) = g.pair(b.args);
-            let t = t.param_number() as usize;
-            if t < to.len() && to[t] == Ty::NONE && !g.mentions(x, &|i| to[i as usize] == Ty::NONE) {
-                to[t] = g.intern(Tk::Proj(b.tr.expect_item(), g.subst(x, &to)));
-            }
-        }
-        if n == to.iter().filter(|t| **t == Ty::NONE).count() {
-            return;
-        }
-    }
-    fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-    for b in l {
-        let t = g.subst(b.args, &to);
-        let t = fx.nz(t);
-        if let Err(e) = guard(|| fx.demand(b.tr, t, im.tok)) {
-            stricter_drop(g, fx, a, im, b.tr, t).unwrap_or(e).raise();
-        }
-    }
-}
 
 /// A parameter that needs no size in type `a` needs none in the impl of `Drop` either.
 fn same_sizes(g: &G, a: AdtId, im: &TImpl) {
@@ -66,16 +30,16 @@ fn same_sizes(g: &G, a: AdtId, im: &TImpl) {
 /// The fields of unions are what needs no drop as one can see: `Copy`, `ManuallyDrop`, references, or tuples and arrays
 /// of these.
 #[cold]
-pub fn unions(g: &G, fx: &mut fx::Fx) {
-    fn fits(g: &G, fx: &mut fx::Fx, t: Ty) -> bool {
+pub fn unions(g: &G) {
+    fn fits(g: &G, within: Within, t: Ty) -> bool {
         if mods(t) != 0 {
             return true;
         }
         match g.tys[t] {
-            Tk::Tuple(a) => g.list(a).iter().all(|i| fits(g, fx, *i)),
-            Tk::Array(e, _) => fits(g, fx, e),
+            Tk::Tuple(a) => g.list(a).iter().all(|i| fits(g, within, *i)),
+            Tk::Array(e, _) => fits(g, within, e),
             Tk::App(a, ..) if g.is_lang(a, La::MANUALLY) => true,
-            _ => fx.builtin(COPY, t) == Answer::Yes,
+            _ => !g.is_refused(within, COPY, t),
         }
     }
     for i in g.own_adts() {
@@ -86,24 +50,14 @@ pub fn unions(g: &G, fx: &mut fx::Fx) {
         if a.nf == 0 {
             fail(a.tok - 1, "unions cannot have zero fields");
         }
-        fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
+        let within = g.within_type(i);
         for (n, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
-            let t = fx.nz(f.ty);
-            if !fits(g, fx, t) {
+            let t = f.ty;
+            if !fits(g, within, t) {
                 let wrapped = "or be wrapped in `ManuallyDrop<...>` to be used in a union";
                 let (name, _) = attr::field_at(g, a, n as u32);
                 CompileError::new(name, format!("field must implement `Copy` {wrapped}")).raise();
             }
-        }
-        // What `derive(Clone)` makes for a union is a copy.
-        if a.derive & 3 == 1 << CLONE.bits() {
-            let l = params(a.np);
-            fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE.into(), args: *t }).collect::<Vec<_>>());
-            fx.demand(
-                COPY.into(),
-                if a.np == 0 { a.ty } else { g.intern_app(i, &l) },
-                attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE),
-            );
         }
     }
 }
@@ -386,30 +340,8 @@ pub fn finite(g: &G) {
     }
 }
 
-/// The bounds of an impl of `Drop` must follow from those of the type.
-/// The error of an impl of `Drop` that asks for `tr` of `args`, which the type `a` does not.
-#[cold]
-fn stricter_drop(g: &G, fx: &fx::Fx, a: &Adt, im: &TImpl, tr: Asks, args: Ty) -> Option<CompileError> {
-    if im.tr != DROP || !g.mine(im.tok) || im.tok >= crate::X0 {
-        return None;
-    }
-    let (name, asked) = if let Some(item) = tr.as_item() {
-        let (of, given) = g.pair(args);
-        let whole = g.tyname(g.intern(Tk::Proj(item, of)));
-        (g.atys[item].name, format!("{whole} == {}", g.tyname(given)))
-    } else {
-        let tr = tr.as_trait()?;
-        (g.traits[tr].name, fx.bound_text(tr, args))
-    };
-    let start = crate::spans::impl_start(g, im.tok);
-    let end = (start..).find(|q| g.tok(*q).kind() == lex::k::LC)?;
-    // Where it is asked for, not `Drop` itself.
-    let is_bound = |q: &u32| g.tok(*q) == lex::tok(lex::k::IDENT, name) && g.tok(q + 1) != lex::kw(lex::s::FOR);
-    let place = (start..end).find(is_bound)?;
-    Some(crate::outlive::drop_asks_more(g, a, place, &asked))
-}
-
-pub fn drop_bounds(g: &G, fx: &mut fx::Fx) {
+/// Of types with an impl of `Drop`. That its bounds must follow from those of the type is not asked yet.
+pub fn drop_bounds(g: &G) {
     for i in g.own_adts() {
         let a = &g.adts[i];
         if a.derive >> COPY.bits() & 1 != 0
@@ -423,7 +355,6 @@ pub fn drop_bounds(g: &G, fx: &mut fx::Fx) {
         }
         if let Some(im) = a.drop.get() {
             let im = &g.timpls[im];
-            same_bounds(g, fx, a, im);
             same_sizes(g, i, im);
         }
     }

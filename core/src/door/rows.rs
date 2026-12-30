@@ -3,8 +3,41 @@
 use super::declared::{read_or_fail, Header, OfItem, Reader};
 use super::types::Types;
 use super::*;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+thread_local! {
+    static CONSTANTS: Cell<Constants> = const { Cell::new(Constants::Told) };
+}
+/// Whether the reader is told what a constant in a type is that has to be evaluated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Constants {
+    Told,
+    PutOff,
+    /// Somebody has asked for one.
+    Asked,
+}
+/// Runs `f` unless that needs a constant evaluated, which may ask for what is still to be read: `None`.
+pub fn without_constants<R>(f: impl FnOnce() -> R) -> Option<R> {
+    let around = CONSTANTS.replace(Constants::PutOff);
+    let done = guard(f);
+    let was_asked = CONSTANTS.replace(around) == Constants::Asked;
+    match done {
+        // What went wrong without the constant does not count.
+        _ if was_asked => None,
+        Ok(done) => Some(done),
+        Err(error) => error.raise(),
+    }
+}
+/// For who evaluates one. `true`: not now.
+pub fn puts_constant_off() -> bool {
+    let is_put_off = CONSTANTS.get() != Constants::Told;
+    if is_put_off {
+        CONSTANTS.set(Constants::Asked)
+    }
+    is_put_off
+}
 
 /// What an item asks of its parameters.
 #[derive(Default)]
@@ -26,6 +59,8 @@ pub struct ImplHead {
 pub struct ItemRow {
     pub bounds: Vec<Bound>,
     pub needs: Asked,
+    /// `where Self: Sized`
+    pub needs_size_of_self: bool,
     pub relaxed: bool,
     pub value: Option<Ty>,
     /// How many types and constants it has as own parameters.
@@ -236,6 +271,7 @@ impl<'g> Rows<'g> {
         ItemRow {
             bounds: self.bounds(&item.bounds, kinds, at),
             needs: self.asked(&item.header, &item.needs, at),
+            needs_size_of_self: item.needs.iter().any(|need| self.param_with(*need, &[La::TSIZED], kinds) == Some(0)),
             relaxed: item.relaxed || item.bounds.iter().any(is_relaxing),
             value: item.value.map(|value| self.ty(value, kinds, at)),
             own: kinds[around..].iter().filter(|kind| **kind != ParamKind::Lifetime).count() as u32,
@@ -427,7 +463,7 @@ fn not_told(why: types::NoType, at: u32) -> ! {
 }
 impl G {
     /// An associated type, as far as it can be told from the impls that are known by now.
-    fn settled(&self, ty: Ty) -> Ty {
+    pub fn settled(&self, ty: Ty) -> Ty {
         self.subst(ty, &crate::types::params(t::params()))
     }
 }

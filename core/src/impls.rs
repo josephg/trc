@@ -3,8 +3,8 @@ use crate::lex::Token;
 use crate::{
     attr, collect,
     decls::has_init,
-    fx,
-    fx::Fx,
+    door::rows::{Asked, Rows},
+    fail::Written,
     glob::{self, *},
     inside, lex, lint, load, mac,
     overlaps::twice_at,
@@ -192,39 +192,16 @@ fn is_projection(g: &G, im: &Impl, n: usize) -> bool {
 
 /// Reads the header of trait impl `im`, checks what can be told without knowing the other impls, and matches its items
 /// with those of the trait. The result is in `G::timpls`; `link_impl` lets others find it.
-pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
-    use lex::{k, kw, s};
-    fx.reset();
-    // First the type, as `Self` may be in the arguments of the trait, which stand in front of it.
-    (fx.p, fx.module, fx.self_ty) = (im.for_tok + 1, im.module, Ty::NONE);
-    let np = if im.gt != 0 { fx.generics(im.gt, 0, false).1 } else { 0 };
-    fx.enter_impl(im, None, t::UNIT);
-    let ty = fx.ty_unsized();
-    fx.self_ty = ty;
-    let behind = fx.p;
-    if g.tok(behind).kind() != k::LC && g.tok(behind) != kw(s::WHERE) {
-        fail(behind, "expected `{`");
-    }
-    fx.p = im.ty_tok;
-    let (tr, args) = fx.trait_of_ref(ty);
-    if fx.constrained() {
-        fail(im.ty_tok, "associated item constraints are not allowed here");
-    }
+pub fn trait_impl(g: &G, rows: &mut Rows, im: &Impl) {
+    let head = rows.impl_head(im);
+    let (Some((tr, args)), ty, np) = (head.of, head.me, head.np) else {
+        unreachable!("it is one of a trait")
+    };
     only_by_compiler(g, im, tr);
-    if fx.p != im.for_tok {
-        fail(fx.p, "expected `for`");
-    }
-    if !fx.deferred && !g.hasj(args) {
+    if !g.hasj(args) {
         orphan(g, tr, args, im);
     }
-    fx.enter_impl(im, Some(tr), args);
-    fx.p = behind;
-    let mut bounds = vec![];
-    (fx.rlx, fx.szd) = (0, 0);
-    fx.impl_bounds(im.gt, &mut bounds);
-    if fx.deferred {
-        return;
-    }
+    let Asked { mut bounds, relaxed } = head.asked;
     if let Some(i) = g.unsettled(args, np, &bounds) {
         unconstrained(g, im.gt, i);
     }
@@ -267,17 +244,6 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     });
     let items: Vec<ImplItem> = given.chain(marks.iter().flatten().copied()).collect();
 
-    fx.rlx &= !fx.szd;
-    fx.sized_bounds(&bounds, 0, im.ty_tok);
-    if fx.rlx != 0 {
-        let l = g.trargs(tr, &args);
-        for t in l {
-            fx.sized_args(*t, &bounds, im.ty_tok, false);
-        }
-        if !inside() {
-            fx.open_head(tr, l, &bounds, im.ty_tok);
-        }
-    }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
     g.timpls.set(
         im.id,
@@ -294,7 +260,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
             neg: im.neg,
             part: im.part,
             konst: im.konst || g.in_core(im.module) && !inside(),
-            rlx: fx.rlx,
+            rlx: relaxed,
             dfl: marks.is_some(),
             par: Maybe::NONE,
         },
@@ -379,23 +345,6 @@ fn qualifiers(g: &G, im: &Impl, tr: TraitId, t: &Trait) {
     if own && g.feat(Feature::ImplRestriction) && !collect::may_impl(g, t, im.module) {
         fail(im.ty_tok, format!("trait `{}` cannot be implemented here: its `impl` restriction says where", name()));
     }
-}
-
-/// The types `A` of each `<A as Trait>::Item` in the value from `at` to the cursor have to be as public as the value:
-/// of that itself nothing shows them any more.
-#[cold]
-fn check_projected(g: &G, fx: &mut Fx, ti: &TImpl, at: u32) {
-    let end = fx.p;
-    for q in at..end {
-        let opens = matches!(g.tok(q), lex::k::LT | lex::k::SHL) && g.tok(q + 1).kind() != lex::k::LIFE;
-        if !opens || !guard(|| g.skip_ty(q + 1)).is_ok_and(|to| to < end && g.tok(to) == lex::kw(lex::s::AS)) {
-            continue;
-        }
-        fx.p = q + 1;
-        let ty = fx.ty_unsized();
-        g.check_area(ti.tr, ti.args, ty, end - 1);
-    }
-    fx.p = end;
 }
 
 /// Where item `x` of an impl is, for messages: its name, or the end of its generics. Of a type only as long as `x` has
@@ -555,7 +504,7 @@ pub fn for_proj(g: &G, im: &Impl) -> bool {
 
 /// `plain_head` for all of them. What is in one may depend on others, as in `impl A<<X as B<Self>>::T> for S`, where
 /// `X` is `B<S>` if another impl makes `S` an `A<Y>`.
-pub fn plain_heads(g: &G, fx: &mut Fx, impls: &[Impl]) {
+pub fn plain_heads(g: &G, impls: &[Impl]) {
     let mut todo: Vec<(&Impl, Ty)> = impls
         .iter()
         .filter(|im| im.for_tok != 0)
@@ -578,7 +527,7 @@ pub fn plain_heads(g: &G, fx: &mut Fx, impls: &[Impl]) {
     }
     while !todo.is_empty() {
         let (n, mut bad) = (todo.len(), None);
-        todo.retain(|(im, args)| match guard(|| plain_head(g, fx, im, *args)) {
+        todo.retain(|(im, args)| match guard(|| plain_head(g, im, *args)) {
             Ok(()) => false,
             Err(e) => {
                 bad.get_or_insert(e);
@@ -593,27 +542,13 @@ pub fn plain_heads(g: &G, fx: &mut Fx, impls: &[Impl]) {
 }
 
 /// Puts in place of the associated types in the header of trait impl `im`, whose types are `args`, what they are.
-fn plain_head(g: &G, fx: &mut Fx, im: &Impl, args: Ty) {
+fn plain_head(g: &G, im: &Impl, args: Ty) {
     let x = g.timpls.at(im.id);
-    fx.reset();
-    fx.module = im.module;
-    if im.gt != 0 {
-        fx.generics(im.gt, 0, false);
-    }
-    fx.enter_impl(im, None, t::UNIT);
-    fx.p = im.for_tok + 1;
     let new = for_proj(g, im);
     if new && x.tr == DROP {
         fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums");
     }
-    x.args = fx.nz(args);
-    if g.hasj(x.args) && g.hasp(x.args) {
-        // One of a type with parameters, as far as the bounds of the impl tell.
-        let t = fx.head_as_bound(x);
-        if !t.is_local() {
-            x.args = t;
-        }
-    }
+    x.args = g.settled_within(args, g.within_impl(im.id));
     orphan(g, x.tr, x.args, im);
     let ty = g.trargs(x.tr, &x.args)[0];
     for &(_, i, _) in g.items(im) {
@@ -744,7 +679,7 @@ fn hand_impl(g: &G, tr: TraitId, ty: Ty, im: &Impl) {
 
 /// Impls of `CoerceUnsized` and `DispatchFromDyn` say that a struct can become another of its kind: one of its fields
 /// does, which must be able to.
-pub fn coercions(g: &G, fx: &mut Fx) {
+pub fn coercions(g: &G) {
     for i in g.own_timpls() {
         let im = &g.timpls[i];
         let l = g.traits[im.tr].lang;
@@ -771,13 +706,13 @@ pub fn coercions(g: &G, fx: &mut Fx) {
         };
         let mut new = vec![];
         for f in g.fields.slice(a.fields, a.nfields as usize) {
-            let (x, y) = (fx.nz(g.subst(f.ty, args(from))), fx.nz(g.subst(f.ty, args(to))));
+            let (x, y) = (g.subst(f.ty, args(from)), g.subst(f.ty, args(to)));
             if adt_no(g, x).is_some_and(|a| g.is_lang(a, La::PHANTOM)) {
                 continue;
             }
             if x != y {
                 new.push((x, y));
-            } else if disp && (x.is_local() || g.layout(x).size != 0 || g.layout(x).lg != 0) {
+            } else if disp && g.plain(x) && (g.layout(x).size != 0 || g.layout(x).lg != 0) {
                 fail(
                     im.tok,
                     "the trait `DispatchFromDyn` may only be implemented for structs containing the field being \
@@ -798,87 +733,44 @@ pub fn coercions(g: &G, fx: &mut Fx) {
                 ),
             )
         };
-        fx.enter_wf(im.b0, im.nb, None, im.tok - 1);
-        fx.demand(im.tr.into(), g.intern_tuple(&[x, y]), im.tok);
+        let args = g.intern_tuple(&[x, y]);
+        if g.is_refused(g.within_impl(i), im.tr, args) {
+            g.unmet(Written::at(im.tok), im.tr, args).raise();
+        }
     }
 }
 
 /// Reads the associated types of impl `id`, once all impls are entered.
-pub fn impl_types(g: &G, fx: &mut Fx, im: &Impl, id: TImplId) {
-    if !g.items(im).iter().any(|x| dk(x.1) == d::ATYPE) {
-        return;
-    }
+pub fn impl_types(g: &G, rows: &mut Rows, im: &Impl, id: TImplId) {
     let ti = g.timpls[id];
-    fx.reset();
-    (fx.module, fx.self_ty) = (im.module, g.trargs(ti.tr, &ti.args)[0]);
-    if im.gt != 0 {
-        fx.generics(im.gt, 0, false);
-    }
-    fx.enter_impl(im, Some(ti.tr), ti.args);
     for &(n, x, _) in g.items(im) {
         if dk(x) != d::ATYPE {
             continue;
         }
-        fx.p = g.type_at[di(x)];
         // One that the trait does not have was told: as number 0 it would get the place of an item of another impl.
         let of_trait = g.names.get(Owner::of_trait(ti.tr), n).ty;
         if dk(of_trait) != d::ATYPE {
             continue;
         }
         let it = ATyId::of(of_trait);
-        fx.same_lifetimes(it);
-        let plain = g.tok(fx.p) == lex::k::EQ && g.atys[it].np == 0;
-        if plain {
-            fx.p += 1;
-        } else {
-            fx.gat_value(im, id, it);
+        let at = g.type_at[di(x)];
+        let row = rows.value(im, at);
+        if row.own != g.atys[it].np {
+            fail(
+                at - 1,
+                format!(
+                    "type `{}` has {} generic parameters but its trait declaration has {}",
+                    g.name(g.atys[it].name),
+                    row.own,
+                    g.atys[it].np
+                ),
+            );
         }
-        (fx.impls, fx.stands) = (
-            if fx.has_feat(Feature::ImplTraitInAssocType) || inside() {
-                fx::opaque::RET | fx::opaque::ALI
-            } else {
-                0
-            },
-            Stands::Impl(id),
-        );
-        let at = fx.p;
-        let ty = fx.ty_unsized();
-        fx.impls = 0;
-        g.check_area(ti.tr, ti.args, ty, fx.p - 1);
-        if g.mine(at) && (at..fx.p).any(|q| g.tok(q) == lex::kw(lex::s::AS)) {
-            check_projected(g, fx, &ti, at);
+        let Some(ty) = row.value else { fail(at, "expected `=`") };
+        if g.lacking(ty) && !g.atys[it].rlx {
+            fail(at, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty)));
         }
-        if !ty.is_local() && g.lacking(ty) && !g.atys[it].rlx && !fx.granted(g.lang_tr(glob::La::TSIZED), ty) {
-            let msg = format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty));
-            fail(at, msg);
-        }
-        let own = if plain {
-            None
-        } else {
-            g.wheres
-                .lock()
-                .unwrap()
-                .last()
-                .filter(|w| (w.0, w.1) == (id, it) && w.3 != 0)
-                .map(|w| (w.3, w.2.clone()))
-        };
-        if ti.rlx != 0 && ti.rlx != !0 || own.is_some() {
-            let (r, l) = own.unwrap_or_default();
-            fx.open_value(&ti, it, ty, r, &l);
-        }
-        if plain && g.tok(fx.p) == lex::kw(lex::s::WHERE) {
-            fx.p = g.type_at[di(x)];
-            fx.gat_value(im, id, it);
-            fx.ty_unsized();
-        } else if g.tok(fx.p) != lex::k::SEMI && plain {
-            fail(fx.p, "expected `;`");
-        }
-        if g.atys[it].np != 0 {
-            fx.generics(im.gt, 0, false);
-            fx.gat = 0;
-        }
-        g.iitems
-            .set((ti.items + g.iitem(g.names.get(Owner::of_trait(ti.tr), n).ty, ti.tr)) as usize, ImplItem::of_ty(ty));
+        g.iitems.set((ti.items + g.iitem(of_trait, ti.tr)) as usize, ImplItem::of_ty(ty));
     }
 }
 
@@ -981,28 +873,10 @@ fn allowed(g: &G, im: &Impl) -> bool {
 
 /// Resolves the header of an inherent impl and enters its items. Those whose name is taken go to `clash`: owner, name,
 /// item.
-pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
-    fx.reset();
-    (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, Ty::NONE);
-    (fx.rlx, fx.szd) = (0, 0);
-    let np = if im.gt != 0 {
-        fx.enter_impl(im, None, t::UNIT);
-        fx.generics(im.gt, 0, false).1
-    } else {
-        0
-    };
+pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
+    let head = rows.impl_head(im);
+    let (ty, np, l) = (head.me, head.np, head.asked.bounds);
     let mut own = g.is_core() || g.feat(Feature::RustcAttrs) && allowed(g, im);
-    let ty = if own || g.feat(Feature::ExternTypes) || g.edition(fx.p) < "2021" || {
-        let mut q = fx.p;
-        while g.tok(q).kind() == lex::k::NTO {
-            q += 1;
-        }
-        g.tok(q) == lex::kw(lex::s::DYN) || g.tok(q).kind() == lex::k::LP
-    } {
-        fx.ty_unsized()
-    } else {
-        fx.ty()
-    };
     let object = mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Dyn(..)));
     if own && !g.is_core() && mods(ty) == 0 {
         if let Some((n, q)) = match g.tys[ty] {
@@ -1022,19 +896,6 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
         if object && !own && g.shape(d).0.is_some_and(|tr| tr < g.base.traits) {
             fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
         }
-    }
-    if g.tok(fx.p).kind() != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) {
-        fail(fx.p, "expected `{`");
-    }
-    let mut l = vec![];
-    fx.self_ty = ty;
-    if im.gt != 0 {
-        fx.impl_bounds(im.gt, &mut l);
-    } else {
-        fx.where_bounds(&mut l);
-    }
-    if fx.deferred {
-        return;
     }
     let (b0, nb) = if l.is_empty() {
         (BoundId::default(), 0)
@@ -1066,15 +927,6 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     }
     if let Some(i) = g.unsettled(ty, np, &l) {
         unconstrained(g, im.gt, i);
-    }
-    fx.rlx &= !fx.szd;
-    fx.sized_bounds(&l, 0, im.ty_tok);
-    if fx.rlx != 0 {
-        fx.sized_args(ty, &l, im.ty_tok, false);
-    }
-    let has_args = matches!(g.kind(ty), Tk::App(..));
-    if (nb != 0 || has_args) && !g.items(im).iter().any(|x| dk(x.1) == d::FN) {
-        g.no_fns.lock().unwrap().push((b0, nb as u32, ty, im.ty_tok));
     }
     let owner = g.owner(ty);
     if np == 0 && g.hasj(ty) {
