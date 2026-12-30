@@ -3,7 +3,7 @@
 //! pointer, a length or the table of an object, and the drop gets the address before that.
 
 use crate::calls::CallAs;
-use crate::ir::{Body, NONE, Node, Op as Out, Ref, Shape, Ty};
+use crate::ir::{Body, Node, Op as Out, Ref, Shape, Ty, NONE};
 use crate::lower::{Lowerer, Pass, Res};
 use crate::places::Way;
 use crate::rows::RowId;
@@ -138,7 +138,11 @@ impl<T: Target> Pass<'_, T> {
                     self.s.args.extend([(at, Ty::NONE), (tail, Ty::NONE)]);
                     let first = self.w.b.gargs.len() as u32;
                     self.w.b.gargs.extend(args);
-                    let target = if args.is_empty() { *number } else { self.generic(*number, first) };
+                    let target = if args.is_empty() {
+                        *number
+                    } else {
+                        self.generic(*number, first)
+                    };
                     self.emit_to(target, unit, CallAs::PLAIN, None)?;
                 }
                 for (offset, ty) in &of.parts {

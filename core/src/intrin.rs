@@ -51,4 +51,3 @@ pub fn fold_ror(v: i64, n: i64, k: u8) -> i64 {
         (v as u32).rotate_right(n as u32 & 31) as i64
     }
 }
-

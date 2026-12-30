@@ -8,4 +8,3 @@ use super::*;
 pub fn found(g: &G, q: u32, lint: u8, m: impl Into<String>) {
     g.lint.note(g, q, lint, m.into());
 }
-

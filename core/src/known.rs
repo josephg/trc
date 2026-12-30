@@ -2,7 +2,7 @@
 //! by propagating constants through its MIR, and denies them (`unconditional_panic`, `arithmetic_overflow`). Here each
 //! operation asks, when it is written, what its operands were last set to. Only if that would fail is the body looked
 //! at: was it surely that value? In doubt nothing is said.
-use crate::glob::{Ty};
+use crate::glob::Ty;
 use crate::ir::{Op, Ref};
 
 /// Such an operation: instruction `at`, written at token `q`, of `a` and `b`, which hold `x` and `y`; `a` is `NOREF` if
@@ -17,4 +17,3 @@ pub struct Odd {
     x: i64,
     y: i64,
 }
-

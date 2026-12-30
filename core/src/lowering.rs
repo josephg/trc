@@ -9,9 +9,9 @@ use derust_body::problem::Missing;
 use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
-    CallBy as By, Callee, Check, Class, Constants, Convention, Ends, Field, Glue, LastField, Unsized, ForeignAbi, Form, FormatArg, Intrinsic, Known,
-    Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags, Tail, Target, Tells, Unary,
-    Variant, Wanted,
+    CallBy as By, Callee, Check, Class, Constants, Convention, Ends, Field, ForeignAbi, Form, FormatArg, Glue,
+    Intrinsic, Known, LastField, Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags,
+    Tail, Target, Tells, Unary, Unsized, Variant, Wanted,
 };
 use derust_traits::items::{CoroutineKind, ParamKind};
 use derust_traits::{ids, term::Term};

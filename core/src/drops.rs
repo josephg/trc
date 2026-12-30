@@ -190,8 +190,8 @@ pub struct Drops {
     /// How to get from the variable to the path of each captured value.
     pub chains: Vec<Vec<(u32, Ty)>>,
 }
- // `Path::fld` of a root: there from the start
- // may never come to be
+// `Path::fld` of a root: there from the start
+// may never come to be
 
 impl Fx<'_> {
     #[inline]
