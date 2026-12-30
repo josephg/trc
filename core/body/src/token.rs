@@ -70,6 +70,8 @@ macro_rules! kinds {
             Reserved,
             /// `#[coroutine]`, the only attribute that says what an expression is.
             CoroutineMark,
+            /// Before the brackets of a pattern type: `(u32 is 1..)`.
+            PatternMark,
             $($word,)* $($sign,)*
         }
         const WORDS: &[(&str, Kind)] = &[$(($text, Kind::$word)),*];

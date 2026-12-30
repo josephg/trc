@@ -12,6 +12,8 @@ use derust_traits::term::{FnHeader, Kind as TermKind};
 
 #[path = "ty_parse/declared.rs"]
 mod declared;
+#[path = "ty_parse/pattern.rs"]
+mod pattern;
 pub use declared::{listed_params, Around, Declarations, Demands};
 
 pub struct TyParser<'a, 'w, W> {
@@ -318,6 +320,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             Kind::Fn | Kind::Unsafe | Kind::Extern => self.fn_ptr(Vec::new()),
             Kind::Dyn => self.dyn_ty(),
+            Kind::PatternMark => self.pattern_ty(),
             Kind::Impl if self.in_declaration => self.impl_trait(),
             Kind::Lt | Kind::Shl => {
                 self.open_angle();
@@ -785,7 +788,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.assoc_after(ty)
             }
             Some(Def::Adt(adt)) => {
-                let generics = &self.sol.adt(adt).generics;
+                let generics = self.sol.door.generics_of(Defaults::Adt(adt));
                 let args = self.args_of(Some(Defaults::Adt(adt)), generics, 0)?;
                 let args = self.fill_up(Defaults::Adt(adt), generics, args, 0)?;
                 let ty = self.sol.ty.mk(TermKind::Adt(adt), &args);
@@ -946,10 +949,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         Ok(args)
     }
 
-    /// `Trait<A, Name = B>` or `Fn(A) -> B`: the trait, its arguments with `Self` first, and what was said of its
-    /// associated types, each with the arguments of the trait that has it.
-    #[allow(clippy::type_complexity)]
-    pub fn trait_ref(&mut self, self_ty: Option<Ty>) -> Res<(TraitId, Vec<Ty>, Vec<(AssocId, Vec<Ty>, Ty)>)> {
+    /// The trait at the end of the path here, without its arguments.
+    fn trait_named(&mut self) -> Res<TraitId> {
         let mut def = self.first_of_path();
         while let Some(Def::Module(module)) = def {
             self.expect(Kind::PathSep)?;
@@ -963,8 +964,15 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let Some(Def::Trait(of)) = def else {
             return Err(Wrong::NoSuchTrait.into());
         };
+        Ok(of)
+    }
+    /// `Trait<A, Name = B>` or `Fn(A) -> B`: the trait, its arguments with `Self` first, and what was said of its
+    /// associated types, each with the arguments of the trait that has it.
+    #[allow(clippy::type_complexity)]
+    pub fn trait_ref(&mut self, self_ty: Option<Ty>) -> Res<(TraitId, Vec<Ty>, Vec<(AssocId, Vec<Ty>, Ty)>)> {
+        let of = self.trait_named()?;
         let placeholder = self_ty.unwrap_or(self.sol.ty.plain.erased);
-        let generics = &self.sol.trait_(of).generics;
+        let generics = self.sol.door.generics_of(Defaults::Trait(of));
         let mut args = vec![placeholder];
         let mut assocs = Vec::new();
         if self.eat(Kind::OpenParen) {
@@ -985,7 +993,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 binder.end_of_params()
             }
             let ret = self.result()?;
-            let output = self.sol.trait_assoc(self.sol.lang.fn_once, 0);
+            let output = self.sol.door.output_of_fn();
             assocs.push((output, args.clone(), ret));
         } else if self.open_angle() {
             let (mut named, mut bounded) = (Vec::new(), Vec::new());

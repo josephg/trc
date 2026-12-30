@@ -17,14 +17,10 @@ mod asmx;
 mod block;
 #[path = "body.rs"]
 mod body;
-#[path = "bounds.rs"]
-mod bounds;
 #[path = "branch.rs"]
 mod branch;
 #[path = "call.rs"]
 mod call;
-#[path = "convert.rs"]
-mod convert;
 #[path = "emit.rs"]
 mod emit;
 #[path = "lowering.rs"]
@@ -32,27 +28,13 @@ pub mod lowering;
 #[path = "reading.rs"]
 mod reading;
 pub use reading::BodyForm;
-#[path = "implcheck.rs"]
-mod implcheck;
-#[path = "infer.rs"]
-mod infer;
-#[path = "literals.rs"]
-mod literals;
 #[path = "methods.rs"]
 mod methods;
-#[path = "operate.rs"]
-mod operate;
 #[path = "paths.rs"]
 mod paths;
-#[path = "postfix.rs"]
-mod postfix;
-#[path = "prove.rs"]
-mod prove;
 #[path = "scope.rs"]
 mod scope;
-#[path = "written.rs"]
-mod written;
-pub use asmx::Entries;
+use asmx::Entries;
 #[path = "alike.rs"]
 pub mod alike;
 #[path = "annotations.rs"]
@@ -67,8 +49,6 @@ pub mod drops;
 pub mod fmtc;
 #[path = "fxmac.rs"]
 mod fxmac;
-#[path = "missing.rs"]
-pub mod missing;
 #[path = "names.rs"]
 mod names;
 #[path = "object.rs"]
@@ -78,14 +58,8 @@ pub mod operands;
 #[path = "question_mark.rs"]
 pub mod question_mark;
 use operands::{ASSIGNS, SIGNS};
-#[path = "lay.rs"]
-mod lay;
-#[path = "nomethod.rs"]
-mod nomethod;
 #[path = "resting.rs"]
 mod resting;
-#[path = "said.rs"]
-pub mod said;
 #[path = "say.rs"]
 pub mod say;
 #[path = "shapes.rs"]
@@ -94,8 +68,6 @@ mod shapes;
 pub mod sizes;
 #[path = "soft.rs"]
 pub mod soft;
-#[path = "unsatisfied.rs"]
-mod unsatisfied;
 #[path = "wide.rs"]
 pub mod wide;
 use wide::{is_odd, is_wide};
@@ -127,8 +99,6 @@ pub mod lifetimes;
 mod nearby;
 #[path = "opaque.rs"]
 pub mod opaque;
-#[path = "ops.rs"]
-mod ops;
 #[path = "pat.rs"]
 mod pat;
 #[path = "promotable.rs"]
