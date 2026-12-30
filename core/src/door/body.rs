@@ -1103,6 +1103,24 @@ impl Door for G {
     fn may_call_drop(&self, body: bi::BodyId) -> bool {
         self.in_lib(self.scope(Door::body(self, body).scope).module)
     }
+    fn is_structural(&self, id: ids::AdtId) -> bool {
+        let a = AdtId::at(id.0);
+        // Those of the library are, but for what can't stand in a constant.
+        if a < self.base.adts {
+            return true;
+        }
+        // What this compiler derives has no impl of the mark.
+        let bit = crate::builtin::DERIVES.iter().position(|(_, lang)| *lang == La::EQ);
+        if bit.is_some_and(|bit| self.adts[a].der >> bit & 1 != 0) {
+            return true;
+        }
+        let mark = self.lang_trait(La::STRUCTEQ);
+        mark.is_none_or(|tr| {
+            let args = (0..self.adts[a].np).map(Ty::param).collect::<Vec<_>>();
+            let ty = if args.is_empty() { self.adts[a].ty } else { self.intern_app(a, &args) };
+            !self.is_refused(&self.within_type(a), tr, ty)
+        })
+    }
     fn lacks_features_of(&self, body: bi::BodyId, id: ids::FnId) -> bool {
         let FnRow::Fn(callee) = self.fn_row(id) else { return false };
         let caller = match body_row(body) {
@@ -1143,10 +1161,11 @@ impl Door for G {
     fn reaches(&self, from: bi::ScopeId, module: ModuleId) -> bool {
         let scope = self.scope(from);
         let vis = ModId::at(module.0);
-        // What the compiler adds to core gives values of types whose fields only their own module sees.
+        // What the compiler adds to core and alloc looks into types whose fields only their own module sees.
         let is_added = || {
-            let of = &self.modules[scope.module];
-            of.parent == self.core.peek().first && self.name(of.name) == "intrinsics_" && self.in_core(vis)
+            self.in_lib(scope.module)
+                && matches!(self.name(self.modules[scope.module].name), "intrinsics_" | "boxes_")
+                && self.crate_of(vis) == self.crate_of(scope.module)
         };
         self.sees(vis, scope.module) || is_added() || scope.blocks.iter().any(|block| self.sees(vis, *block))
     }

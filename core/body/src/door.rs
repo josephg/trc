@@ -149,6 +149,10 @@ pub trait Door: Items {
     fn may_call_drop(&self, _: BodyId) -> bool {
         false
     }
+    /// Is `==` derived for this type?
+    fn is_structural(&self, _: AdtId) -> bool {
+        true
+    }
     /// Does the body lack features of the processor that this fn asks for? Then a call needs `unsafe`.
     fn lacks_features_of(&self, _: BodyId, _: FnId) -> bool {
         true
@@ -258,6 +262,13 @@ impl Seen {
             1
         })
     }
+}
+
+/// Where a name stands: in a body, and in a module if a `macro` of that has written it.
+#[derive(Clone, Copy)]
+pub struct Scopes {
+    pub around: ScopeId,
+    pub of_macro: Option<ScopeId>,
 }
 
 /// The door as a body has it: what goes through it is noted here and nowhere else, each question once, in order.
@@ -410,6 +421,11 @@ impl<'w, W: Door> Noted<'w, W> {
         self.note(Question::Within(from, module, space, name));
         self.door.within(from, module, space, name)
     }
+    /// May the item `name` of the trait `of` be named as one of any type?
+    pub fn is_in_scope(&mut self, of: TraitId, scope: Scopes, name: Symbol) -> bool {
+        self.traits_with(scope.around, name).contains(&of)
+            || scope.of_macro.is_some_and(|scope| self.traits_with(scope, name).contains(&of))
+    }
     pub fn traits_with(&mut self, from: ScopeId, name: Symbol) -> &'w [TraitId] {
         self.note(Question::TraitsWith(from, name));
         self.door.traits_with(from, name)
@@ -457,6 +473,10 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn qualities(&mut self, id: ConstId) -> Result<Qualities, Missing> {
         self.note(Question::Qualities(id));
         self.door.qualities(id)
+    }
+    /// The type that this is depends on it, so that is noted already.
+    pub fn needs_of_assoc(&self, id: AssocId) -> &'w [Scheme] {
+        self.door.assoc(id).map_or(&[], |assoc| &assoc.clauses)
     }
     pub fn constant_term(&mut self, id: ConstId) -> Option<Ty> {
         self.note(Question::Const(id));
@@ -557,6 +577,12 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn may_call_drop(&self, body: BodyId) -> bool {
         self.door.may_call_drop(body)
+    }
+    pub fn has_named_feature(&self, of: ScopeId, name: &str) -> bool {
+        self.door.symbol(name).is_some_and(|name| self.door.has_feature(of, name))
+    }
+    pub fn is_structural(&self, id: AdtId) -> bool {
+        self.door.is_structural(id)
     }
     pub fn lacks_features_of(&self, body: BodyId, id: FnId) -> bool {
         self.door.lacks_features_of(body, id)

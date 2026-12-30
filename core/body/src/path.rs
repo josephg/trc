@@ -4,7 +4,7 @@ use crate::check::*;
 use crate::code::Const;
 use crate::code::*;
 use crate::coerce::{Round, Source};
-use crate::door::{Defaults, Door};
+use crate::door::{Defaults, Door, Scopes};
 use crate::emit::*;
 use crate::items::*;
 use crate::problem::Wrong;
@@ -422,9 +422,9 @@ impl<W: Door> Check<'_, '_, W> {
         let mut by_bound: Option<(Member, Tys)> = None;
         // Only a parameter has the items of its bounds as its own: for `T::Item` their trait has to be in scope.
         let is_own = matches!(self.sol.ty.kind(ty), TyKind::Param(_));
-        let scope = self.scope_id();
+        let scope = self.scopes_of(name);
         for (of, goal) in self.sol.bounds_on(ty) {
-            if !is_own && !self.sol.door.traits_with(scope, name.sym).contains(&of) {
+            if !is_own && !self.sol.door.is_in_scope(of, scope, name.sym) {
                 continue;
             }
             let Some(found) = item_named(self.sol.door.trait_(of), name.sym) else {
@@ -495,11 +495,17 @@ impl<W: Door> Check<'_, '_, W> {
         }
         None
     }
+    /// Where the traits are looked up of which this may be an item.
+    pub fn scopes_of(&self, name: Tok) -> Scopes {
+        Scopes { around: self.scope_id(), of_macro: self.s.tape.scope_of(name.mark) }
+    }
     /// An item of a trait in scope that the type has.
     fn member_of_scope(&mut self, ty: Ty, name: Tok, round: &mut Round) -> Result<(Member, Source, Option<Ty>), Wrong> {
-        let scope = self.scope_id();
+        let scope = self.scopes_of(name);
         let mut found = None;
-        for &of in self.sol.door.traits_with(scope, name.sym) {
+        let around = self.sol.door.traits_with(scope.around, name.sym);
+        let of_macro = scope.of_macro.map_or(&[][..], |scope| self.sol.door.traits_with(scope, name.sym));
+        for &of in around.iter().chain(of_macro.iter().filter(|of| !around.contains(of))) {
             let item = self.sol.trait_(of);
             let Some(is) = item_named(item, name.sym) else { continue };
             let mut args = vec![ty];

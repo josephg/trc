@@ -9,6 +9,9 @@ impl G {
     pub(crate) fn needs_feature(&self, f: FnId) -> bool {
         *self.answers().marked.get(f.bits(), || crate::stability::mark(self, f.def()).is_some())
     }
+    pub(crate) fn is_deprecated(&self, f: FnId) -> bool {
+        *self.answers().deprecated.get(f.bits(), || crate::fx::advice::may_be_old(self, f.def()))
+    }
     /// Is there a type in this crate that not all of it may name?
     pub(crate) fn has_private_types(&self) -> bool {
         *self.answers().has_private_types.get_or_init(|| self.own_adts().any(|a| self.is_private(a)))

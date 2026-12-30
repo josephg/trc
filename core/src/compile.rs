@@ -22,7 +22,7 @@ use crate::{
     shared, subt,
     util::*,
 };
-use declare::{declare, RUNTIME};
+use declare::{declare, BOXES, RUNTIME};
 use enter::enter;
 use files::{outputs, read};
 use library::{library, makes_image};
@@ -166,7 +166,12 @@ impl Build<'_> {
         subt("setup");
 
         let enter = || guard(|| enter(g, job, &self.plan, at));
-        let runtime = if job.base.is_none() && inside() { RUNTIME } else { "" };
+        let runtime = match &job.o.name[..] {
+            _ if !inside() => "",
+            _ if job.base.is_none() => RUNTIME,
+            "alloc" => BOXES,
+            _ => "",
+        };
         let more = self.plan.free && !self.plan.in_order;
         let threads = &mut self.threads;
         let chunks = guard(|| load::load(g, enter, at, len, runtime, threads, more)).and_then(|r| r);

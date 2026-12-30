@@ -352,8 +352,10 @@ impl<W: Door> Check<'_, '_, W> {
             {
                 // The one that was noted last is that of the number itself.
                 let at = self.s.tape.tok((val.first + val.last) / 2).at;
-                if let Some(large) = self.s.lints.large.last_mut().filter(|large| large.at == at) {
-                    large.is_negative = true
+                match self.s.lints.large.last_mut().filter(|large| large.at == at) {
+                    Some(large) => large.is_negative = true,
+                    None if self.sol.ty.has_open(ty) => self.note_number(ty, Number::Int(n), true, at),
+                    None => {}
                 }
                 let op = self.constant(ty, Const::Int(n.wrapping_neg()));
                 return self.val(ty, Is::Op(op));
@@ -919,7 +921,7 @@ impl<W: Door> Check<'_, '_, W> {
             now = next;
         }
         let ty = self.sol.ty.shallow(val.ty);
-        let scope = self.scope_id();
+        let scope = self.scopes_of(name);
         let edition = self.sol.door.edition_at(name.at);
         let code = match self.sol.ty.kind(ty) {
             _ if index.is_none() && self.sol.method(ty, name.sym, scope, edition).is_ok() => Wrong::MethodAsField,
@@ -1448,7 +1450,7 @@ impl<W: Door> Check<'_, '_, W> {
             ty = self.sol.ty.resolve(ty)
         }
         let first = recv.first;
-        let scope = self.scope_id();
+        let scope = self.scopes_of(name);
         let edition = self.sol.door.edition_at(name.at);
         let mut found = self.sol.method(ty, name.sym, scope, edition);
         // In the body that says what is behind an opaque type an impl may tell it.

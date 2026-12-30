@@ -46,6 +46,7 @@ never_type_fallback_flowing_into_unsafe DENY false
 ambiguous_associated_items DENY false bindings_with_variant_name DENY false invalid_atomic_ordering DENY false
 unstable_imports DENY false ambiguous_panic_imports WARN false macro_expanded_macro_exports_accessed_by_absolute_paths DENY false
 text_direction_codepoint_in_literal DENY false text_direction_codepoint_in_comment DENY false
+patterns_in_fns_without_body DENY false
 path_statements WARN true unused_comparisons WARN false unnameable_test_items WARN false
 unused_lifetimes ALLOW false single_use_lifetimes ALLOW false keyword_idents_2018 ALLOW false
 keyword_idents_2024 ALLOW false absolute_paths_not_starting_with_crate ALLOW false unused_attributes WARN true
@@ -84,7 +85,7 @@ const OTHERS: &str = " aarch64_softfloat_neon ambiguous_glob_imports binary_asm_
     invalid_from_utf8_unchecked invalid_macro_export_arguments invalid_runtime_symbol_definitions \
     invalid_type_param_default legacy_derive_helpers long_running_const_eval  named_asm_labels \
     no_link_attributes out_of_scope_macro_calls \
-    patterns_in_fns_without_body proc_macro_derive_resolution_fallback pub_use_of_private_extern_crate \
+    proc_macro_derive_resolution_fallback pub_use_of_private_extern_crate \
     semicolon_in_expressions_from_macros uninhabited_static unknown_crate_types unstable_imports \
     useless_deprecated varargs_without_pattern x86_softfloat_sse \
 ambiguous_glob_imported_traits ambiguous_glob_reexports ambiguous_import_visibilities \

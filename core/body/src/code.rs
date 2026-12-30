@@ -710,6 +710,8 @@ pub struct Checked<'a> {
     /// feature and the place in the text. rustc: E0658, which is not told here. Paths like `core::f` are not among
     /// them.
     pub unstable: &'a [(Symbol, u32)],
+    /// Where the text names a lifetime, or where the parameters of a type of fns begin.
+    pub lifetimes: &'a [u32],
     /// What hangs on types that other bodies tell. Whoever reads the bodies asks it when all are read.
     pub later: &'a [AskLater],
     /// What rustc has lints for, with the place in the text.

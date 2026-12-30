@@ -673,7 +673,7 @@ impl G {
                         .unwrap()
                         .1
                         .get(&i)
-                        .is_some_and(|o| self.galloc.load(Relaxed) == 0 || self.inst(*o as usize).depth & GALLOC == 0))
+                        .is_some_and(|o| self.old.mask.load(Relaxed) & GALLOC == 0 || self.inst(*o as usize).depth & GALLOC == 0))
     }
     /// The code `target` as the image names it.
     pub fn as_named(&self, target: CodeRef) -> CodeRef {
@@ -1159,7 +1159,7 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
         f.as_fn()
             .filter(|f| *f >= NBF)
             .map(|f| &g.fns[f])
-            .is_some_and(|x| matches!(x.code.get(), FnCode::Alloc(_)))
+            .is_some_and(|x| x.code.is_of_alloc())
     };
     for i in i0..n {
         let x = &g.insts[i];

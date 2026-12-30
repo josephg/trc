@@ -6,6 +6,7 @@ use crate::door::Door;
 use crate::emit::{Is, Val};
 use crate::items::{AdtId, ConstId, Value};
 use crate::pat::{End, Lit, Pat, PatField, PatId, PatList, PatNode};
+use crate::problem::Wrong;
 use crate::solve::Within;
 use crate::types::{IntTy, Ty, TyKind, Tys};
 use std::collections::BTreeMap;
@@ -25,7 +26,51 @@ enum P {
     Or(Vec<P>),
 }
 
+/// The patterns of an arm, one for each column.
+#[derive(Clone)]
+struct Row {
+    parts: Vec<P>,
+    /// It is the arm that is asked about.
+    is_asked: bool,
+}
+impl Row {
+    /// The same arm with other columns.
+    fn with(&self, parts: Vec<P>) -> Row {
+        Row { parts, is_asked: self.is_asked }
+    }
+}
+impl std::ops::Deref for Row {
+    type Target = Vec<P>;
+    fn deref(&self) -> &Vec<P> {
+        &self.parts
+    }
+}
+impl std::ops::DerefMut for Row {
+    fn deref_mut(&mut self) -> &mut Vec<P> {
+        &mut self.parts
+    }
+}
+
 impl P {
+    fn is_wild(&self) -> bool {
+        matches!(self, P::Wild)
+    }
+    /// It takes one variant or range, which `are_apart` compares by sorting.
+    fn is_simple(&self) -> bool {
+        matches!(self, P::Variant(..) | P::Range(..))
+    }
+    /// What takes no less: what can't be listed counts as all there is.
+    fn at_most(&self) -> P {
+        let all = |parts: &[P]| parts.iter().map(P::at_most).collect();
+        match self {
+            P::Wild | P::Other => P::Wild,
+            P::One(parts) => P::One(all(parts)),
+            P::Variant(n, parts) => P::Variant(*n, all(parts)),
+            P::Range(a, b) => P::Range(*a, *b),
+            P::Slice(a, b, dots) => P::Slice(all(a), all(b), *dots),
+            P::Or(parts) => P::Or(all(parts)),
+        }
+    }
     fn of_value(value: Value) -> P {
         let all = |list: Vec<Value>| list.into_iter().map(P::of_value).collect();
         match value {
@@ -95,6 +140,58 @@ struct Column {
 }
 
 impl<W: Door> Check<'_, '_, W> {
+    /// A constant in a pattern is compared part by part: its types must have the `==` that is derived. rustc:
+    /// `const_to_pat`.
+    pub fn check_constants(&mut self) {
+        for n in self.s.pats.all() {
+            let PatNode { pat: Pat::Const(id, args), ty, tok, .. } = self.s.pats[n] else { continue };
+            let ty = self.sol.ty.resolve(ty);
+            let is_simple = !matches!(self.sol.ty.kind(ty), TyKind::Adt(..) | TyKind::Tuple(_) | TyKind::Array(..))
+                && !matches!(self.sol.ty.kind(ty), TyKind::Slice(_) | TyKind::Ref { .. } | TyKind::FnPtr(_));
+            if is_simple {
+                continue;
+            }
+            if let Some(value) = self.value_of(id, args)
+                && let Some(wrong) = self.not_structural(ty, &value)
+            {
+                self.error_at(wrong, tok)
+            }
+        }
+        self.sol.s.fresh.clear()
+    }
+    fn not_structural(&mut self, ty: Ty, value: &Value) -> Option<Wrong> {
+        let ty = self.sol.ty.shallow(ty);
+        match (self.sol.ty.kind(ty), value) {
+            (TyKind::FnPtr(_), _) => Some(Wrong::PointerInPattern),
+            (TyKind::Adt(adt, _), _) if !self.sol.door.is_structural(adt) => Some(Wrong::NotStructural),
+            (TyKind::Adt(..) | TyKind::Tuple(_) | TyKind::Ref { .. }, Value::One(parts)) => {
+                let types = self.fields(ty, 0);
+                types.into_iter().zip(parts).find_map(|(ty, part)| self.not_structural(ty, part))
+            }
+            (TyKind::Adt(..), Value::Variant(n, parts)) => {
+                let types = self.fields(ty, *n);
+                types.into_iter().zip(parts).find_map(|(ty, part)| self.not_structural(ty, part))
+            }
+            (TyKind::Array(of, _) | TyKind::Slice(of), Value::Elements(parts)) => {
+                parts.first().and_then(|part| self.not_structural(of, part))
+            }
+            _ => None,
+        }
+    }
+    /// Ranges in patterns begin below their end.
+    pub fn check_ranges(&mut self) {
+        for n in self.s.pats.all() {
+            let PatNode { pat: Pat::Range { from: Some(from), to: Some(to), closed }, ty, tok, .. } = self.s.pats[n] else {
+                continue;
+            };
+            let (Some(from), Some(to)) = (self.number_of_end(from, ty), self.number_of_end(to, ty)) else { continue };
+            if closed && from > to {
+                self.error_at(Wrong::RangeWithoutEnd, tok)
+            } else if !closed && from >= to {
+                self.error_at(Wrong::EmptyRange, tok)
+            }
+        }
+    }
     pub fn is_covered(&mut self, pats: &[PatId], ty: Ty, is_there: bool) -> bool {
         // Without arms the type alone says that there is no value.
         let is_there = is_there || pats.is_empty();
@@ -104,10 +201,45 @@ impl<W: Door> Check<'_, '_, W> {
         if self.variants_taken(pats, &mut taken) || !is_open && !taken.is_empty() && !taken.contains(&false) {
             return true;
         }
-        let rows = pats.iter().map(|pat| vec![self.lower(*pat)]).collect();
-        let covered = self.covers(rows, vec![Column { ty, is_there }], 0);
+        let rows = pats.iter().map(|pat| Row { parts: vec![self.lower(*pat)], is_asked: false }).collect();
+        let covered = self.covers(rows, vec![Column { ty, is_there }], false, 0);
         self.sol.s.fresh.clear();
         covered
+    }
+    /// The arms that no value gets to, as those before take all that they are for. `arms`: each with whether a guard
+    /// may refuse. In doubt an arm is reached.
+    pub fn unreached_arms(&mut self, arms: &[(PatId, bool)], ty: Ty, is_there: bool) -> Vec<PatId> {
+        /// More arms that are not simply different from each other are not looked at.
+        const MOST: usize = 100;
+        let lowered: Vec<P> = arms.iter().map(|(pat, _)| self.lower(*pat)).collect();
+        let column = Column { ty, is_there };
+        let last = lowered.last().is_some_and(P::is_wild);
+        let (firsts, rest) = lowered.split_at(lowered.len() - usize::from(last));
+        // As nearly always, no value fits two arms, but for the last one that takes whatever is left.
+        let mut asked: Vec<usize> = Vec::new();
+        if !firsts.iter().all(P::is_simple) || !are_apart(firsts) {
+            if arms.len() > MOST {
+                return vec![];
+            }
+            asked.extend(0..firsts.len())
+        }
+        asked.extend((!rest.is_empty()).then_some(firsts.len()));
+        let mut unreached = Vec::new();
+        for n in asked {
+            let is_taken = |(i, _): &(usize, &P)| *i == n || !arms[*i].1;
+            let rows = lowered[..=n].iter().enumerate().filter(is_taken);
+            let row = |(i, p): (usize, &P)| Row {
+                parts: vec![if i == n { p.at_most() } else { p.clone() }],
+                is_asked: i == n,
+            };
+            let rows: Vec<Row> = rows.map(row).collect();
+            self.s.lints.steps_left = 5_000;
+            if rows.len() > 1 && self.covers(rows, vec![column], true, 0) {
+                unreached.push(arms[n].0)
+            }
+        }
+        self.sol.s.fresh.clear();
+        unreached
     }
 
     /// Whether the value of a place is one of its type. Behind a pointer or in a union it need not be. rustc:
@@ -348,9 +480,21 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    fn covers(&mut self, rows: Vec<Vec<P>>, tys: Vec<Column>, depth: u32) -> bool {
+    /// Is each value taken by some row? If one of the rows is asked about, only the values that this one takes count,
+    /// and only what the others take.
+    fn covers(&mut self, rows: Vec<Row>, tys: Vec<Column>, asks: bool, depth: u32) -> bool {
+        if asks {
+            if !rows.iter().any(|row| row.is_asked) {
+                return true;
+            }
+            // It may take very long, and nothing depends on it.
+            self.s.lints.steps_left = self.s.lints.steps_left.saturating_sub(1);
+            if self.s.lints.steps_left == 0 {
+                return false;
+            }
+        }
         let Some(&column) = tys.last() else {
-            return !rows.is_empty();
+            return rows.iter().any(|row| !row.is_asked);
         };
         let ty = column.ty;
         // The column that is looked at is the last one, as it is cheap to take away.
@@ -363,20 +507,20 @@ impl<W: Door> Check<'_, '_, W> {
             return true;
         }
         if depth > 200 {
-            return true;
+            return !asks;
         }
         let all_wild = flat.iter().all(|row| matches!(row.last(), Some(P::Wild)));
         if all_wild {
             for row in &mut flat {
                 row.pop();
             }
-            return self.covers(flat, rest.to_vec(), depth + 1);
+            return self.covers(flat, rest.to_vec(), asks, depth + 1);
         }
         match self.sol.ty.kind(ty) {
             TyKind::Error => true,
-            TyKind::Adt(adt, _) if self.sol.adt(adt).is_enum => self.covers_variants(adt, flat, column, rest, depth),
-            TyKind::Bool | TyKind::Char | TyKind::Int(_) => self.covers_numbers(flat, ty, rest, depth),
-            TyKind::Array(..) | TyKind::Slice(_) => self.covers_slices(flat, column, rest, depth),
+            TyKind::Adt(adt, _) if self.sol.adt(adt).is_enum => self.covers_variants(adt, flat, column, rest, asks, depth),
+            TyKind::Bool | TyKind::Char | TyKind::Int(_) => self.covers_numbers(flat, ty, rest, asks, depth),
+            TyKind::Array(..) | TyKind::Slice(_) => self.covers_slices(flat, column, rest, asks, depth),
             TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Ref { .. }
                 if flat.iter().any(|row| matches!(row.last(), Some(P::One(_)))) =>
             {
@@ -387,7 +531,7 @@ impl<W: Door> Check<'_, '_, W> {
                         _ => row.extend(vec![P::Wild; fields.len()]),
                     }
                 }
-                self.covers(flat, [rest, &fields].concat(), depth + 1)
+                self.covers(flat, [rest, &fields].concat(), asks, depth + 1)
             }
             // Texts and the like: only what takes all of them counts.
             _ => {
@@ -399,12 +543,12 @@ impl<W: Door> Check<'_, '_, W> {
                         row
                     })
                     .collect();
-                self.covers(rows, rest.to_vec(), depth + 1)
+                self.covers(rows, rest.to_vec(), asks, depth + 1)
             }
         }
     }
-    fn covers_variants(&mut self, adt: AdtId, flat: Vec<Vec<P>>, column: Column, rest: &[Column], depth: u32) -> bool {
-        let mut by_variant: BTreeMap<u32, Vec<Vec<P>>> = BTreeMap::new();
+    fn covers_variants(&mut self, adt: AdtId, flat: Vec<Row>, column: Column, rest: &[Column], asks: bool, depth: u32) -> bool {
+        let mut by_variant: BTreeMap<u32, Vec<Row>> = BTreeMap::new();
         let mut wild = Vec::new();
         for mut row in flat {
             match row.pop() {
@@ -416,7 +560,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         // Those that may come.
-        if self.sol.is_open_adt(adt) && !self.covers(wild.clone(), rest.to_vec(), depth + 1) {
+        if self.sol.is_open_adt(adt) && !self.covers(wild.clone(), rest.to_vec(), asks, depth + 1) {
             return false;
         }
         for n in 0..self.sol.adt(adt).variants.len() as u32 {
@@ -425,8 +569,8 @@ impl<W: Door> Check<'_, '_, W> {
             }
             let fields = self.columns(column, n);
             let mut rows = by_variant.remove(&n).unwrap_or_default();
-            rows.extend(wild.iter().map(|row| [&row[..], &vec![P::Wild; fields.len()]].concat()));
-            if !self.covers(rows, [rest, &fields].concat(), depth + 1) {
+            rows.extend(wild.iter().map(|row| row.with([&row[..], &vec![P::Wild; fields.len()]].concat())));
+            if !self.covers(rows, [rest, &fields].concat(), asks, depth + 1) {
                 return false;
             }
         }
@@ -434,9 +578,9 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// Each range that the patterns tell apart.
-    fn covers_numbers(&mut self, flat: Vec<Vec<P>>, ty: Ty, rest: &[Column], depth: u32) -> bool {
+    fn covers_numbers(&mut self, flat: Vec<Row>, ty: Ty, rest: &[Column], asks: bool, depth: u32) -> bool {
         let (low, high) = self.ends(ty);
-        let span = |row: &Vec<P>| match row.last() {
+        let span = |row: &Row| match row.last() {
             Some(P::Range(a, b)) => Some((*a, *b)),
             Some(P::Wild) => Some((low, high)),
             _ => None,
@@ -448,7 +592,7 @@ impl<W: Door> Check<'_, '_, W> {
             spans.push((0xD800, 0xDFFF))
         }
         spans.sort();
-        if rest.is_empty() {
+        if rest.is_empty() && !asks {
             let mut next = low;
             for (a, b) in spans {
                 if a > next {
@@ -476,12 +620,12 @@ impl<W: Door> Check<'_, '_, W> {
             if surrogates && a >= 0xD800 && b <= 0xDFFF {
                 continue;
             }
-            let rows: Vec<Vec<P>> = flat
+            let rows: Vec<Row> = flat
                 .iter()
                 .filter(|row| span(row).is_some_and(|(x, y)| x <= a && b <= y))
-                .map(|row| row[..row.len() - 1].to_vec())
+                .map(|row| row.with(row[..row.len() - 1].to_vec()))
                 .collect();
-            if !self.covers(rows, rest.to_vec(), depth + 1) {
+            if !self.covers(rows, rest.to_vec(), asks, depth + 1) {
                 return false;
             }
         }
@@ -489,7 +633,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// Each length that the patterns tell apart.
-    fn covers_slices(&mut self, flat: Vec<Vec<P>>, column: Column, rest: &[Column], depth: u32) -> bool {
+    fn covers_slices(&mut self, flat: Vec<Row>, column: Column, rest: &[Column], asks: bool, depth: u32) -> bool {
         let ty = column.ty;
         let (TyKind::Array(of, _) | TyKind::Slice(of)) = self.sol.ty.kind(ty) else {
             unreachable!("only for these")
@@ -515,8 +659,8 @@ impl<W: Door> Check<'_, '_, W> {
             let alike = len.is_some() || len_now > most;
             let mut rows = Vec::new();
             for row in &flat {
-                let (last, row) = row.split_last().expect("a column");
-                let mut row = row.to_vec();
+                let (last, before) = row.split_last().expect("a column");
+                let mut row = row.with(before.to_vec());
                 match last {
                     P::Wild => row.extend(vec![P::Wild; len_now]),
                     P::Slice(a, b, dots)
@@ -531,7 +675,7 @@ impl<W: Door> Check<'_, '_, W> {
                 }
                 rows.push(row);
             }
-            if !self.covers(rows, [rest, &vec![Column { ty: of, ..column }; len_now]].concat(), depth + 1) {
+            if !self.covers(rows, [rest, &vec![Column { ty: of, ..column }; len_now]].concat(), asks, depth + 1) {
                 return false;
             }
         }
@@ -540,7 +684,7 @@ impl<W: Door> Check<'_, '_, W> {
 }
 
 /// One row for each alternative of `|` in the last column.
-fn flatten(mut row: Vec<P>, out: &mut Vec<Vec<P>>) {
+fn flatten(mut row: Row, out: &mut Vec<Row>) {
     if !matches!(row.last(), Some(P::Or(_))) {
         return out.push(row);
     }

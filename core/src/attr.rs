@@ -765,8 +765,8 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
             }
         }
         "link_section" => section(g, p, end, r),
-        "alloc_error_handler"
-        | "ffi_const"
+        "alloc_error_handler" if lib || g.feature(n) => r.add(Attribute::Symbol(Symbol::OomHandler)),
+        "ffi_const"
         | "ffi_pure"
         | "linkage"
         | "panic_runtime"
@@ -1663,6 +1663,7 @@ pub fn symbol(g: &G, attributes: &Attributes, ext: bool, of: &mut dyn FnMut(u32)
     for s in attributes.symbols() {
         match s {
             Symbol::NoMangle | Symbol::OfStd if !ext && r.is_none() => r = Some(NONE),
+            Symbol::OomHandler if !ext => r = Some(crate::linknames::OOM_HANDLER),
             Symbol::PanicHandler if !ext => r = Some(crate::linknames::HANDLER),
             Symbol::Export(w) if !ext => r = Some(value(w)),
             Symbol::Link(w) if ext => r = Some(value(w)),

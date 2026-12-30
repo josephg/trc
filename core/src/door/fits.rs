@@ -108,6 +108,30 @@ impl Judge<'_> {
         }
         args
     }
+    /// The same with their lifetimes: `header` is that of the impl.
+    fn written_args_of_item(
+        &self,
+        header: &declared::Header,
+        of_trait: &[ParamKind],
+        kinds: &[ParamKind],
+    ) -> Vec<Term> {
+        let w = &self.g.answers().terms;
+        let mut args = w.children(header.of.expect("it is an impl of a trait").1).to_vec();
+        let first = header.kinds.len();
+        let of_kind = |is_lifetime: bool| {
+            let own = (first as u32..).zip(&kinds[first..]);
+            own.filter(move |(_, kind)| (**kind == ParamKind::Lifetime) == is_lifetime).map(|(n, _)| n)
+        };
+        let (mut lifetimes, mut others) = (of_kind(true), of_kind(false));
+        for kind in &of_trait[args.len()..] {
+            let own = match kind {
+                ParamKind::Lifetime => lifetimes.next().map(|n| w.make(Kind::Named(n), &[])),
+                _ => others.next().map(|n| w.make(Kind::Param(n), &[])),
+            };
+            args.extend(own)
+        }
+        args
+    }
     /// Has the item in the impl as many parameters as that of the trait? The error is told.
     fn counts_fit(&mut self, what: (&str, u32), at: u32, own: Counts, asked: Counts) -> bool {
         if (own.types, own.consts) == (asked.types, asked.consts) {
@@ -227,12 +251,17 @@ impl Judge<'_> {
         let ty = declared::read_or_fail(reader.type_at(g.header_of_impl(im), x.module, x.tok + 1));
         let around = g.header_of_trait(g.timpls[own.id].tr);
         let wanted = declared::read_or_fail(reader.type_at(around, of_trait.module, of_trait.tok + 1));
+        let written = (ty, wanted);
         let ty = g.as_written(ty).erased;
         let wanted = self.asker.instantiate(g.as_written(wanted), &own.args);
         if !self.is_subtype(ty, wanted) {
             let msg = format!("implemented const `{}` has an incompatible type for trait", g.name(x.name));
             let error = CompileError::new(x.tok + 1, msg).with_code(326).label(self.label(wanted, ty));
             self.tell(error);
+        } else {
+            let header = g.header_of_impl(im);
+            let args = self.written_args_of_item(header, &around.kinds, &header.kinds);
+            self.lifetimes_of_const_fit(header, written.0, written.1, &args, x.tok + 1);
         }
     }
     fn label(&self, wanted: Term, is: Term) -> String {
@@ -274,7 +303,13 @@ impl Judge<'_> {
             return;
         }
         let args = self.args_of_item(own, &wanted.header.kinds, &is.header.kinds);
+        let told = self.wrong.len();
         self.signature_fits(own, (f, is), (asked, wanted), &args);
+        if self.wrong.len() == told {
+            let header = g.header_of_impl(im);
+            let args = self.written_args_of_item(header, &wanted.header.kinds, &is.header.kinds);
+            self.lifetimes_of_fn_fit(header, is, wanted, &args, fun.sig - 1);
+        }
     }
     /// `unsafe`, `extern` and the like.
     fn marks_fit(&mut self, fun: &Func, of_trait: &Func) -> bool {

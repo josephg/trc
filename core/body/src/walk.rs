@@ -7,6 +7,7 @@ use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
 use crate::flow::Struct;
+use crate::lints::Lint;
 use crate::items::*;
 use crate::pat::{Pat, PatOf};
 use crate::path::Path0;
@@ -527,7 +528,13 @@ impl<W: Door> Check<'_, '_, W> {
     fn let_(&mut self, home: ScopeNo) {
         self.warn_unreached(self.at, "statement");
         self.next();
+        let start = self.at;
         let pat = self.read_pattern();
+        // `let A | B = ..` needs brackets.
+        let is_open = matches!(self.s.pats[pat].pat, Pat::Or { .. }) && self.s.pats[pat].tok == self.place_of(start);
+        if is_open || self.s.tape.kind(start) == Kind::Or {
+            self.error(Wrong::Syntax, start)
+        }
         let mut written = None;
         let declared = if self.eat(Kind::Colon) {
             let start = self.at;
@@ -564,6 +571,9 @@ impl<W: Door> Check<'_, '_, W> {
             None => val,
         };
         self.tell_value(&val, written);
+        if matches!(self.s.pats[pat].pat, Pat::Wild) && !val.place && self.sol.drops(val.ty) != Tri::No {
+            self.s.lints.found.push((Lint::LetNothing(val.ty), self.s.pats[pat].tok))
+        }
         if !has_else {
             self.let_value(pat, val, hold, PatOf::Let, home);
             return;
