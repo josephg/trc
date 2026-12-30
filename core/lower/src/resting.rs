@@ -567,6 +567,17 @@ impl Finder<'_> {
         });
         Resting { kept: kept.collect(), in_captures }
     }
+    /// The local that the next instruction gives what this one has made: it may be written there at once.
+    fn sets_next(&self, place: usize) -> Option<usize> {
+        let next = self.fun.insts[*self.run.get(place + 1)? as usize];
+        if next.op != Op::Store {
+            return None;
+        }
+        let made = Operand::of_bits(next.b).inst()?;
+        let is_it = made.index() == self.run[place] as usize;
+        let to = self.code.places[next.a as usize];
+        self.numbers.get(&What::Local(to.local)).copied().filter(|_| is_it)
+    }
     /// Pairs of what is there at the same moment, those that are in most pairs first.
     fn together(&self, live: &[Set], there: &[There], is_kept: &dyn Fn(usize) -> bool) -> Vec<(usize, usize)> {
         let mut pairs = std::collections::BTreeSet::new();
@@ -576,16 +587,21 @@ impl Finder<'_> {
             used.add(&now.lent);
             now.set.retain(&used);
             for place in block.from..block.to {
+                // Also with what it reads to make the value: that may be copied while the value is written.
+                let mut there = now.set.clone();
+                let mut set = vec![];
                 self.does(place, &mut |n, does| {
-                    let was = now.set.has(n);
                     self.step(&mut now, n, does);
-                    if !was && is_kept(n) && now.set.has(n) {
-                        for other in now.set.each().filter(|other| *other != n && is_kept(*other)) {
-                            pairs.insert((n, other));
-                            pairs.insert((other, n));
-                        }
-                    }
+                    set.extend(Some(n).filter(|_| does == Does::Sets));
                 });
+                set.extend(self.sets_next(place));
+                there.add(&now.set);
+                for n in set.into_iter().filter(|n| is_kept(*n)) {
+                    for other in there.each().filter(|other| *other != n && is_kept(*other)) {
+                        pairs.insert((n, other));
+                        pairs.insert((other, n));
+                    }
+                }
             }
         }
         let mut count: FxHashMap<usize, u32> = FxHashMap::default();
