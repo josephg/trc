@@ -524,7 +524,7 @@ impl<W: Door> Check<'_, '_, W> {
         };
         Some((id, self.const_args(id, source, known)))
     }
-    fn const_args(&mut self, id: ConstId, source: Source, known: Option<Ty>) -> Tys {
+    pub fn const_args(&mut self, id: ConstId, source: Source, known: Option<Ty>) -> Tys {
         let item = self.sol.const_(id);
         match (item.container, source) {
             (Container::Trait(of), Source::Known(args)) => {
@@ -733,7 +733,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         op
     }
-    fn const_val(&mut self, id: ConstId, args: Tys) -> Val {
+    pub fn const_val(&mut self, id: ConstId, args: Tys) -> Val {
         let item = self.sol.const_(id);
         let ty = self.sol.inst(item.ty.erased, args);
         self.flush();

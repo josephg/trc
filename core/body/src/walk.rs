@@ -234,11 +234,6 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.s.tape.kind(at) == Kind::Not && self.s.tape.kind(at + 1).is_open()
     }
-    /// `T::NAME(..)` calls what the constant is.
-    pub fn is_const_member(&self, path: &Path0) -> bool {
-        matches!(path, Path0::Member { name, .. } if self.sol.door.text(name.sym).chars().all(|c| !c.is_lowercase())
-            && self.sol.door.text(name.sym).len() > 1)
-    }
     /// Is there a value of this name, where something else is looked for?
     pub fn is_value(&mut self, at: u32) -> bool {
         let tok = self.s.tape.tok(at);
