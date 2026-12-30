@@ -24,14 +24,15 @@ use crate::steps::{Endless, Spot};
 use crate::{Found, What};
 pub use conflicts::Lent;
 use conflicts::{Access, Event, Loan};
-use derust_body::code::{ClosureId, Code};
+use derust_body::code::{ClosureId, Code, LocalId};
 use derust_body::door::Door;
 use derust_body::items::BodyId;
 use derust_traits::known::Mode;
 use derust_traits::solve::Asker;
 use derust_traits::term::{Kind, Term};
 use regions::{Point, Region, Regions, Why};
-use solve::Solver;
+use rustc_hash::FxHashMap;
+use solve::{ends::Ends, log::Log, Solver};
 
 /// What all functions of a body share: the types of its variables and closures with the lifetimes that they have here.
 struct Shared {
@@ -111,22 +112,37 @@ struct Seen {
 }
 
 impl Seen {
-    /// Gives for each conflict, loan and point, the event.
-    fn write_conflicts(&self, projs: &[derust_body::code::Proj], log: &mut solve::log::Log) -> Vec<Conflict> {
-        for loan in &self.loans {
-            log.add_loan(loan.region.0, loan.at.0)
+    /// Gives for each conflict, loan and point, the event. For a loan only those events are looked at that come before
+    /// the last use of all that it may have got into, as others can't matter: a body may have thousands of short loans.
+    fn write_conflicts(&self, projs: &[derust_body::code::Proj], log: &mut Log) -> Vec<Conflict> {
+        if self.loans.is_empty() {
+            return vec![];
         }
-        let mut found = vec![];
+        let mut of_local: FxHashMap<LocalId, Vec<usize>> = FxHashMap::default();
+        for loan in &self.loans {
+            log.add_loan(loan.region.0, loan.at.0);
+            of_local.entry(loan.place.local).or_default();
+        }
         for (e, event) in self.events.iter().enumerate() {
-            let of_it = self
-                .loans
-                .iter()
-                .enumerate()
-                .filter(|(_, loan)| loan.place.local == event.place.local);
-            for (n, loan) in of_it {
+            if let Some(events) = of_local.get_mut(&event.place.local) {
+                events.push(e)
+            }
+        }
+        let mut ends = Ends::default();
+        ends.begin(log);
+        let mut found = vec![];
+        for (n, loan) in self.loans.iter().enumerate() {
+            let at = loan.at.0;
+            let last = ends.of(log, loan.region.0).max(at);
+            // What lasts to the end of a loop is still there when that begins again.
+            let first = log.loop_around(at, |of| of.1 <= last).map_or(at, |of| of.0);
+            let events = &of_local[&loan.place.local];
+            let from = events.partition_point(|e| self.events[*e].at.0 < first);
+            for e in events[from..].iter().take_while(|e| self.events[**e].at.0 <= last) {
+                let event = &self.events[*e];
                 if conflicts::is_in_the_way(projs, n, loan, event) {
                     log.conflict(n as u32, event.at.0);
-                    found.push(Conflict { loan: n, event: e })
+                    found.push(Conflict { loan: n, event: *e })
                 }
                 if conflicts::ends_loan(projs, loan, event) {
                     log.kill(n as u32, event.at.0)

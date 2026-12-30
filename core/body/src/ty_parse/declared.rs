@@ -795,6 +795,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         let mut tys = Vec::new();
         // What is left out in the result is the lifetime with which `self` is lent, if it is lent once.
         let mut of_self = None;
+        let mut in_self = (vec![], vec![]);
         let mut header = header;
         while self.peek() != Kind::CloseParen {
             if self.eat(Kind::DotDotDot) {
@@ -807,25 +808,14 @@ impl<W: Door> TyParser<'_, '_, W> {
                 Some(me) => self.receiver(me)?,
                 None => None,
             };
-            // `self: &Alias` says nothing of what the result leaves out.
-            if ty.is_some() && !self.names_self(from, me) {
-                self.binders[0].inputs.clear();
-                self.binders[0].named.clear();
-                tys.extend(ty);
-                if !self.eat(Kind::Comma) {
-                    break;
-                }
-                continue;
-            }
             match ty {
                 Some(ty) => {
-                    let ts = &self.sol.ty.a.terms;
-                    of_self = match (&self.binders[0].inputs[..], ts.kind(ty)) {
-                        ([only], _) => Some(Elides::Input(Some(*only))),
-                        // In an impl for `&T` a plain `self` is not lent by its text.
-                        ([], TermKind::Ref(_)) if Some(ty) != me => Some(Elides::SelfLent(ts.child(ty, 0))),
-                        _ => None,
-                    };
+                    // What the result leaves out is what lends `Self`, whatever other lifetimes there are in it.
+                    if self.names_self(from, me) {
+                        of_self = me.and_then(|me| self.lends(ty, me))
+                    }
+                    let binder = &mut self.binders[0];
+                    in_self = (std::mem::take(&mut binder.inputs), std::mem::take(&mut binder.named));
                     tys.push(ty)
                 }
                 None => {
@@ -843,6 +833,10 @@ impl<W: Door> TyParser<'_, '_, W> {
             }
         }
         self.expect(Kind::CloseParen)?;
+        // Nobody else has one, so it is what the receiver has.
+        if self.binders[0].inputs.is_empty() && self.binders[0].named.is_empty() {
+            (self.binders[0].inputs, self.binders[0].named) = in_self
+        }
         self.binders[0].end_of_params();
         if let Some(of_self) = of_self {
             self.binders[0].elides = of_self
@@ -902,6 +896,25 @@ impl<W: Door> TyParser<'_, '_, W> {
             return self.ty().map(Some);
         }
         Ok(Some(me))
+    }
+    /// The lifetime of the only `&Self` in the type of a receiver.
+    fn lends(&self, ty: Ty, me: Ty) -> Option<Elides> {
+        let ts = &self.sol.ty.a.terms;
+        let mut found = vec![];
+        ts.visit(ty, &mut |part| {
+            if part != me && matches!(ts.kind(part), TermKind::Ref(_)) && ts.child(part, 1) == me {
+                found.push(ts.child(part, 0))
+            }
+            part != me
+        });
+        found.dedup();
+        match found[..] {
+            [only] => Some(match ts.kind(only) {
+                TermKind::Bound(_, which) => Elides::Input(Some(which)),
+                _ => Elides::SelfLent(only),
+            }),
+            _ => None,
+        }
     }
     /// Whether the receiver that begins at this token has its type by the name `Self`, or by that of the type itself.
     fn names_self(&mut self, from: usize, me: Option<Ty>) -> bool {
