@@ -104,7 +104,7 @@ impl<T: Target> Pass<'_, T> {
         }
         let callee = self.s.rows.callee(self.t, of)?;
         let target = self.named(callee, args, ret)?;
-        let inst = self.emit(target, ret, CallAs { flag: callee.how, ..CallAs::PLAIN })?;
+        let inst = self.emit(target, ret, CallAs::PLAIN)?;
         self.tell_call(inst, callee.told);
         Ok(())
     }
