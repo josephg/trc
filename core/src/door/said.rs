@@ -339,12 +339,25 @@ impl G {
         let end = q + self.tok(q).payload();
         q += 1;
         while q < end {
-            if is_it(q) {
-                return Some(q + 2);
+            let (first, is_cut_out) = if self.tok(q) == k::HASH {
+                let (first, attributes) = crate::collect::attrs(self, q);
+                (first, attributes.cut_out())
+            } else {
+                (q, false)
+            };
+            // To the end of this item.
+            q = first;
+            while q < end && self.tok(q) != k::SEMI && self.tok(q).kind() != k::LC {
+                let token = self.tok(q);
+                let is_group = matches!(token.kind(), k::LP | k::LB | k::NTO);
+                q += if is_group { token.payload() + 1 } else { 1 };
             }
-            let token = self.tok(q);
-            let is_group = matches!(token.kind(), k::LP | k::LB | k::LC | k::NTO);
-            q += if is_group { token.payload() + 1 } else { 1 };
+            // It may begin with `default`.
+            let found = (first..first + 2).find(|q| is_it(*q));
+            if let Some(at) = found.filter(|_| !is_cut_out) {
+                return Some(at + 2);
+            }
+            q += if self.tok(q).kind() == k::LC { self.tok(q).payload() + 1 } else { 1 };
         }
         // A macro in it writes the type, as in those of `Pattern`: that stands beside the fns, which are known.
         let x = &self.timpls[im.id];

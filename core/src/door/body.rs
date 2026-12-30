@@ -962,13 +962,20 @@ impl Door for G {
         impls.iter().find(|(token, _)| *token == at).map(|(_, is)| *is)
     }
     fn alias(&self, id: ids::AliasId) -> &bi::Alias {
-        self.answers().aliases.get(id.0, || {
+        let table = &self.answers().aliases;
+        if let Some(row) = table.there(id.0) {
+            return row;
+        }
+        let read = || {
             let (header, ty, _) = declared::read_or_fail(declared::Reader::new(self).of_alias(AliasId::at(id.0)));
             let consts =
                 bi::const_params(&self.answers().terms, &header.clauses.iter().map(|c| same(*c)).collect::<Vec<_>>());
             let generics = bi::Generics { kinds: header.kinds.into(), outer: 0, unnamed: 0, consts };
             bi::Alias { ty: self.as_written(ty), generics }
-        })
+        };
+        // Outside of the row, which would wait for itself.
+        let row = heads::while_reading_alias(self, AliasId::at(id.0), read);
+        table.get(id.0, || row)
     }
     fn generics_of(&self, of: Defaults) -> &bi::Generics {
         self.listed_generics(of)
