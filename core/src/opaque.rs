@@ -98,6 +98,7 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
             q += 1;
         }
     }
+    true
 }
 /// Does fn `f` define the opaque type of an alias?
 pub fn defines(g: &G, f: FnId) -> bool {
@@ -334,7 +335,6 @@ pub fn last_value(g: &G, body: u32) -> u32 {
         q += 1;
     }
     last
-    true
 }
 /// The associated type that the `impl` at `at`, in the result of a fn of trait `tr`, stands for.
 fn item_of_impl_trait(g: &G, tr: TraitId, at: u32) -> ATyId {
