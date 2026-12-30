@@ -326,6 +326,8 @@ impl<'a, 'g> Unfolder<'a, 'g> {
     fn belongs(&self, q: u32, behind: u32) {
         let g = self.g;
         let msg = match g.tok(behind).kind() {
+            // `#[allow(unused)] $s;` with a statement that is empty is right.
+            k::SEMI if q >= crate::load::X0 => return,
             k::SEMI | k::RC => "expected statement after outer attribute",
             k::RP | k::RB => "expected expression, found the end of a list",
             // The features of another crate, whose generic fn this may be, are its own.

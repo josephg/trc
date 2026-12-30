@@ -213,7 +213,6 @@ wrongs! {
     CapturesInArgument 0 "`use<...>` precise capturing syntax not allowed in argument-position `impl Trait`",
     CapturesLeaveOut 0 "`impl Trait` must mention all type parameters in scope in `use<...>`",
     NoSuchCaptured 800 "cannot find type or const parameter in this scope",
-    AmbiguousRange 0 "the range pattern here has ambiguous interpretation",
     CapturedNameTwice 0 "cannot capture parameter twice",
     BreakInCondition 590 "`break` or `continue` with no label in the condition of a `while` loop",
     TemporaryRaw 745 "cannot take address of a temporary",
