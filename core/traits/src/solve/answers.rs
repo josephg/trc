@@ -207,11 +207,15 @@ impl<'w, I: Items> Asker<'w, I> {
         }
         if let Some(i) = self.search.stack.iter().rposition(|asked| *asked == key) {
             self.search.lowest.include(Lowest(Some(i)));
+            if matches!(self.terms.kind(goal), Kind::Assoc(_)) {
+                self.note_costly();
+            }
             let all_hold = self.search.stack[i..].iter().all(|&(goal, _)| self.is_coinductive(goal));
             let holds = all_hold && matches!(self.terms.kind(goal), Kind::Trait(_) | Kind::ForAll(_));
             return without_reason(if holds { Verdict::Yes } else { Verdict::TooDeep });
         }
         if depth > self.settings.limit {
+            self.note_deep();
             return without_reason(Verdict::TooDeep);
         }
         self.work_out(key, is_own, depth, left)
@@ -241,6 +245,8 @@ impl<'w, I: Items> Asker<'w, I> {
             found.height <= left
         };
         if !serves {
+            // To find it out again takes twice as long at each level.
+            self.note_costly();
             return None;
         }
         self.counts.hits += 1;
@@ -455,7 +461,7 @@ impl<'w, I: Items> Asker<'w, I> {
             }
             Kind::Assoc(_) => match self.project(goal, p) {
                 Projected::Is(value, mut goals) => {
-                    let value = self.normalize(value, &p.deeper(), &mut goals);
+                    let value = self.normalize(value, &self.for_value(value, p), &mut goals);
                     (self.work_on(goals).0, None, Some(value))
                 }
                 Projected::Rigid => (Verdict::Yes, None, Some(goal)),

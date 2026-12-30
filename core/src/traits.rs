@@ -77,7 +77,16 @@ impl G {
     #[cold]
     pub fn unmet_for(&self, site: Written, tr: TraitId, t: Ty, outer: Vec<Step>, env: &[Bound]) -> CompileError {
         let first = tr;
-        let mut why = self.innermost(tr, t, env);
+        // To look for the reason may come upon the same again, where impls lead back to themselves.
+        thread_local!(static WITHIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        let is_within = WITHIN.replace(true);
+        let why = if is_within {
+            Ok(crate::unmet::Innermost { goal: crate::unmet::Goal { tr, args: t }, steps: vec![], root: None })
+        } else {
+            guard(|| self.innermost(tr, t, env))
+        };
+        WITHIN.set(is_within);
+        let mut why = why.unwrap_or_else(|error| error.raise());
         why.steps.extend(outer);
         let borrowed = crate::unmet::borrowed_instead(self, site, &mut why, env);
         let inner = if borrowed.is_none() {

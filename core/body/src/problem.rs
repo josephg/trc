@@ -203,6 +203,12 @@ wrongs! {
     ChainBefore2024 0 "let chains are only allowed in Rust 2024 or later",
     /// A constant without a name computes with a parameter of the item around it.
     GenericInConst 0 "generic parameters may not be used in const operations",
+    /// It lends a static that may change.
+    ChangeableInPattern 0 "constant cannot be used as pattern",
+    PatternTooComplex 0 "reached pattern complexity limit",
+    /// `S<if a {}>` or `S<|| ()>`.
+    NoConstArgument 0 "invalid const generic expression",
+    ConstArgumentWithoutBraces 0 "expressions must be enclosed in braces to be used as const generic arguments",
     NotStructural 0 "constant of non-structural type in a pattern",
     PointerInPattern 0 "function pointers and raw pointers not derived from integers in patterns behave unpredictably and should not be relied upon",
     RestOfUnion 0 "`..` cannot be used in union patterns",

@@ -79,7 +79,9 @@ impl<W: Door> Check<'_, '_, W> {
                 if self.is_covered(&pats, ty, is_there) {
                     continue;
                 }
-                if pats.iter().any(|pat| self.has_unknown_value(*pat)) {
+                if self.s.lints.cover_steps_left == 0 {
+                    self.error_at(Wrong::PatternTooComplex, tok)
+                } else if pats.iter().any(|pat| self.has_unknown_value(*pat)) {
                     self.error_at(Missing::ConstantInMatch, tok)
                 } else {
                     self.error_at(wrong, tok)
@@ -118,6 +120,10 @@ impl<W: Door> Check<'_, '_, W> {
             }
         };
         self.close_types(&hidden);
+        if let Some(at) = self.open_type() {
+            self.error_at(Wrong::TypeNotKnown, at);
+            return Some(self.refusal());
+        }
         for id in 0..self.s.done.len() {
             let mut done = self.s.done[id].take().expect("every function that was begun has ended");
             let told = crate::told::in_running_order(&done);
@@ -728,6 +734,17 @@ impl<W: Door> Check<'_, '_, W> {
                 }
             }
         }
+    }
+    /// Where a type has stayed open that nothing asked for. rustc: `WritebackCx::resolve`.
+    fn open_type(&self) -> Option<u32> {
+        let is_open = |ty: Ty| ty.is_local() && self.sol.ty.a.terms.has(ty, Flags::VAR);
+        let local = self.s.out.locals.iter().find(|local| is_open(local.ty) && local.name.is_some());
+        let in_code = || {
+            let codes = self.s.done.iter().flatten().map(|done| &done.code);
+            let mut insts = codes.flat_map(|code| code.insts.iter().zip(&code.at));
+            insts.find(|(inst, _)| is_open(inst.ty)).map(|(_, at)| self.place_of(*at))
+        };
+        local.map(|local| local.at).or_else(in_code)
     }
     /// Fills `Code::ways`.
     fn tell_ways(&mut self) {

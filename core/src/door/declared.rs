@@ -1002,7 +1002,7 @@ impl G {
         matches!(self.tok(q), k::GE | k::SHREQ)
     }
     /// Behind the list `<..>` that begins at `q`, with a `=` that is one token with its end.
-    fn end_of_list(&self, q: u32) -> u32 {
+    pub(super) fn end_of_list(&self, q: u32) -> u32 {
         let end = self.skip_angles(q);
         end + u32::from(matches!(self.tok(end), k::GE | k::SHREQ))
     }

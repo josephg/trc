@@ -308,6 +308,8 @@ pub struct Asker<'w, I> {
     nesting: u32,
     /// Something ran too deep since the goals above asked.
     ran_deep: bool,
+    /// How many steps are left for what is asked now, once a branch of it has gone as deep as it may.
+    left_after_deep: Option<u32>,
     pub counts: Counts,
 }
 
@@ -344,6 +346,7 @@ impl<'w, I: Items> Asker<'w, I> {
             is_direct: false,
             nesting: 0,
             ran_deep: false,
+            left_after_deep: None,
             counts: Counts::default(),
         }
     }
@@ -373,6 +376,7 @@ impl<'w, I: Items> Asker<'w, I> {
         self.items.clear();
         self.first = Choice::Undecided;
         self.ran_deep = false;
+        self.left_after_deep = None;
         self.counts = Counts::default();
     }
 

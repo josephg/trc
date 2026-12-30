@@ -132,6 +132,10 @@ impl G {
             self.halt.store(true, Relaxed);
             self.too_deep_fn(self.ftok(f), f);
         }
+        if depth > 12 && self.is_endless(args) {
+            self.halt.store(true, Relaxed);
+            self.too_deep_fn(self.ftok(f), f);
+        }
         let i = self.insts.claim(1);
         let row = self.insts.row(i as usize);
         row.f.put(f);
@@ -143,6 +147,26 @@ impl G {
             self.exploding(n);
         }
         i
+    }
+    /// Has the type more parts than any may have, if each counts as often as it is there? Those that hold themselves
+    /// twice at each level are that soon, long before they are too deep. rustc: `type_length`.
+    #[cold]
+    #[inline(never)]
+    fn is_endless(&self, t: Ty) -> bool {
+        const MOST: u64 = 1 << 24;
+        fn length(g: &G, t: Ty, known: &mut HashMap<Ty, u64, Bh>) -> u64 {
+            let t = t.base();
+            if t.is_prim() || t.is_local() {
+                return 1;
+            }
+            if let Some(there) = known.get(&t) {
+                return *there;
+            }
+            let all = g.parts_of(t).iter().fold(1, |sum: u64, part| sum.saturating_add(length(g, *part, known)));
+            known.insert(t, all);
+            all
+        }
+        length(self, t, &mut Default::default()) > MOST
     }
     /// Endless recursion that branches fills the memory long before it is deep. It is there if one fn makes up much of
     /// the instances and its arguments are in each other, level after level.

@@ -952,6 +952,10 @@ impl Cg<X64> {
         if sx < 4 || sr < 2 || g.layout(g.inner(ps[0])).kind != 0 || g.layout(g.inner(ret)).kind != 0 || sret == NOREF {
             return false;
         }
+        // Another count of numbers than of elements is an error, which the plain fn has.
+        if idx.len() < 4 * m as usize {
+            return false;
+        }
         // Where each byte is: in the first or in the second.
         let from: Vec<(u32, u32)> = (0..m * z)
             .map(|i| {

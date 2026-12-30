@@ -373,52 +373,12 @@ impl si::Items for G {
             }
             let i = TImplId::at(id.0);
             let im = &self.timpls[i];
-            let tr = self.trait_ready(im.tr);
             let (kinds, head, clauses) = self.said_by_impl(i);
             let mut wider = vec![];
             let mut up = im.par.get();
             while let Some(w) = up {
                 wider.push(ids::ImplId(w.bits()));
                 up = self.timpls[w].par.get();
-            }
-            let mut l: Vec<(ids::AssocId, si::AssocValue)> = vec![];
-            for n in 0..tr.nt {
-                let it = tr.t0.nth(n);
-                let at = im.items + tr.nf + tr.nc + n;
-                let own = if im.items == 0 {
-                    ImplItem::NONE
-                } else {
-                    self.iitems[at as usize]
-                };
-                let is_final = !im.dfl || self.iitems[(at + tr.nf + tr.nc + tr.nt) as usize] != ImplItem::DEFAULT;
-                // By the text, as this may be asked before the rows of the items are there.
-                let told = im.written.get().filter(|_| !im.shown).and_then(|id| {
-                    if self.atys[it].name == s::IMPL {
-                        self.value_of_unnamed(i, id, it)
-                    } else {
-                        self.value_in_impl(id, self.atys[it].name)
-                    }
-                });
-                let is_own = told.is_some() || own.is_some();
-                let value = if told.is_some() {
-                    told
-                } else if own.is_some() {
-                    // Of a copy for what is behind an opaque type.
-                    let own_lifetimes = self.own_life_count(it);
-                    let value = self.numbered(self.term(own.ty()), &kinds);
-                    Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
-                } else {
-                    let inherited = wider.iter().find_map(|w| {
-                        let w = &self.timpls[TImplId::at(w.0)];
-                        (w.items != 0 && self.iitems[(w.items + tr.nf + tr.nc + n) as usize].is_some()).then_some(())
-                    });
-                    // One of a wider impl speaks of that one's parameters.
-                    if inherited.is_some() {
-                        continue;
-                    }
-                    self.default_of_assoc(it).or_else(|| self.default_of_unnamed(it))
-                };
-                l.push((ids::AssocId(it.bits()), si::AssocValue { value, is_final, is_own }));
             }
             let of = ids::TraitId(im.tr.bits());
             si::Impl {
@@ -431,9 +391,18 @@ impl si::Items for G {
                 head,
                 clauses,
                 wider,
-                values: l.into_iter().collect(),
+                values: Default::default(),
             }
         })
+    }
+    fn value_of_impl(&self, id: ids::ImplId, of: ids::AssocId) -> Option<&si::AssocValue> {
+        let ImplRow::OfTrait(i) = numbers::impl_row(id) else { return None };
+        let value = self.answers().values.get((id, of), || {
+            let it = ATyId::at(of.0);
+            let _entered = heads::enter(heads::Part::Value(i, it)).unwrap_or_else(|| self.value_is_itself(i, it));
+            self.value_said(i, it)
+        });
+        value.as_ref()
     }
     fn impls(&self, of: ids::TraitId, head: Option<Head>) -> &Bucket {
         let t = self.answers();
@@ -539,5 +508,58 @@ impl G {
     fn default_of_assoc(&self, it: ATyId) -> Option<Scheme> {
         let default = self.atys[it].hid.get();
         default.map(|ty| same(self.numbered(self.term(ty), self.assoc_kinds(it))))
+    }
+}
+
+impl G {
+    #[cold]
+    fn value_is_itself(&self, i: TImplId, it: ATyId) -> ! {
+        let im = &self.timpls[i];
+        let at = im.written.get().and_then(|id| self.item_in_impl(id, self.atys[it].name));
+        let msg = format!("cycle detected when computing type of `{}`", self.name(self.atys[it].name));
+        CompileError::new(at.unwrap_or(im.tok), msg).with_code(391).raise()
+    }
+    /// What the associated type `it` is for impl `i`, by its text or by what the trait says. `None`: an impl that it
+    /// specialises has it.
+    fn value_said(&self, i: TImplId, it: ATyId) -> Option<si::AssocValue> {
+        let im = &self.timpls[i];
+        let tr = self.trait_ready(im.tr);
+        let n = (0..tr.nt).find(|n| tr.t0.nth(*n) == it)?;
+        let at = im.items + tr.nf + tr.nc + n;
+        let own = if im.items == 0 {
+            ImplItem::NONE
+        } else {
+            self.iitems[at as usize]
+        };
+        let is_final = !im.dfl || self.iitems[(at + tr.nf + tr.nc + tr.nt) as usize] != ImplItem::DEFAULT;
+        // By the text, as this may be asked before the rows of the items are there.
+        let told = im.written.get().filter(|_| !im.shown).and_then(|id| {
+            if self.atys[it].name == s::IMPL {
+                self.value_of_unnamed(i, id, it)
+            } else {
+                self.value_in_impl(id, self.atys[it].name)
+            }
+        });
+        let is_own = told.is_some() || own.is_some();
+        let value = if told.is_some() {
+            told
+        } else if own.is_some() {
+            // Of a copy for what is behind an opaque type.
+            let kinds = &si::Items::impl_(self, ids::ImplId(i.bits())).params;
+            let own_lifetimes = self.own_life_count(it);
+            let value = self.numbered(self.term(own.ty()), kinds);
+            Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
+        } else {
+            let says_it = |w: TImplId| {
+                let w = &self.timpls[w];
+                w.items != 0 && self.iitems[(w.items + tr.nf + tr.nc + n) as usize].is_some()
+            };
+            // One of a wider impl speaks of that one's parameters.
+            if std::iter::successors(im.par.get(), |w| self.timpls[*w].par.get()).any(says_it) {
+                return None;
+            }
+            self.default_of_assoc(it).or_else(|| self.default_of_unnamed(it))
+        };
+        Some(si::AssocValue { value, is_final, is_own })
     }
 }

@@ -4,6 +4,7 @@
 //! of these bounds says, what an associated type says of itself.
 use super::declared::{read_or_fail, Header, Reader, Unread};
 use super::*;
+use crate::lex::Token;
 use std::cell::RefCell;
 
 thread_local! {
@@ -12,21 +13,27 @@ thread_local! {
 }
 /// A part of a declaration.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Part {
+pub(super) enum Part {
     Above(TraitId, usize),
     OfItem(ATyId),
     Params(TraitId),
     Fields(AdtId),
     Alias(AliasId),
+    /// What the associated types in the header of an impl are.
+    Header(TImplId),
+    /// What an associated type is for an impl.
+    Value(TImplId, ATyId),
+    /// The types of the constant parameters.
+    Consts(Defaults),
 }
-struct Entered;
+pub(super) struct Entered;
 impl Drop for Entered {
     fn drop(&mut self) {
         READING.with(|all| all.borrow_mut().pop());
     }
 }
 /// `None`: this thread is reading just that already.
-fn enter(part: Part) -> Option<Entered> {
+pub(super) fn enter(part: Part) -> Option<Entered> {
     READING.with(|all| {
         let mut all = all.borrow_mut();
         (!all.contains(&part)).then(|| {
@@ -146,12 +153,26 @@ impl G {
                 Defaults::Alias(a) => self.alias_kinds(AliasId::at(a.0)),
             };
             let consts = if kinds.contains(&ParamKind::Const) {
+                let _entered = enter(Part::Consts(of)).unwrap_or_else(|| self.const_param_is_itself(of));
                 read_or_fail(Reader::new(self).consts_of(of)).into()
             } else {
                 Box::default()
             };
             bi::Generics { kinds, outer: 0, unnamed: 0, consts }
         })
+    }
+    /// `trait A<const N: dyn A>`: what may stand in the list hangs on the list.
+    #[cold]
+    fn const_param_is_itself(&self, of: Defaults) -> ! {
+        let (name, list) = match of {
+            Defaults::Trait(tr) => (self.traits[TraitId::at(tr.0)].name, self.traits[TraitId::at(tr.0)].gt),
+            Defaults::Adt(a) => (self.adts[AdtId::at(a.0)].name, self.adts[AdtId::at(a.0)].gt),
+            Defaults::Alias(a) => (self.tok(self.aliases[AliasId::at(a.0)].tok).payload(), self.aliases[AliasId::at(a.0)].gt),
+        };
+        let list = list & !GC;
+        let at = (list..self.end_of_list(list)).find(|at| self.tok(*at) == kw(s::CONST)).unwrap_or(list);
+        let msg = format!("cycle detected when computing type of `{}::{}`", self.name(name), self.name(self.tok(at + 1).payload()));
+        CompileError::new(at, msg).with_code(391).raise()
     }
     fn alias_kinds(&self, a: AliasId) -> Box<[ParamKind]> {
         let x = &self.aliases[a];

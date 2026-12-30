@@ -135,6 +135,7 @@ pub struct Answers {
     opaques: Table<si::Opaque>,
     fns: Found<ids::FnId, si::FnItem>,
     impls: Found<ids::ImplId, si::Impl>,
+    values: Found<(ids::ImplId, ids::AssocId), Option<si::AssocValue>>,
     buckets: Found<(ids::TraitId, Option<Head>), Bucket>,
     // For bodies.
     body_fns: Found<ids::FnId, bi::Func>,
@@ -271,6 +272,7 @@ impl Answers {
             opaques: Table::new(),
             fns: Found::new(),
             impls: Found::new(),
+            values: Found::new(),
             buckets: Found::new(),
             body_fns: Found::new(),
             body_adts: Table::new(),

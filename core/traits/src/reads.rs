@@ -509,6 +509,11 @@ impl<'w, I: Items> Rows<'w, I> {
         self.note_one(ReadKind::Impl, id.0);
         self.items.impl_(id)
     }
+    /// `Items::value_in`.
+    pub fn value_in(&self, id: ImplId, of: AssocId) -> Option<&'w AssocValue> {
+        self.note_one(ReadKind::Impl, id.0);
+        self.items.value_of_impl(id, of)
+    }
     pub fn header(&self, id: ImplId) -> Header {
         let &Impl { krate, is_negative, is_default, head, .. } = self.items.impl_(id);
         Header { krate, is_negative, is_default, head }

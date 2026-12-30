@@ -171,6 +171,7 @@ impl<I: Items> Asker<'_, I> {
 
     fn step(&mut self, p: Pending) -> Step {
         if self.nesting >= NESTING {
+            self.note_deep();
             self.trace(|a| format!("nested too deep: {}", a.show(p.goal)));
             self.gap(Gap::NestedTooDeep);
             return Step::TooDeep;
@@ -192,9 +193,37 @@ impl<I: Items> Asker<'_, I> {
         self.nesting -= 1;
         step
     }
+    /// For rustc the first branch that runs too deep is the end. Here a no may still beat it, but that is not looked for
+    /// without end.
+    pub(super) fn is_past_deep(&self) -> bool {
+        self.left_after_deep == Some(0)
+    }
+    /// It is as deep as anything may go.
+    pub(super) fn note_deep(&mut self) {
+        const STEPS_AFTER_DEEP: u32 = 300;
+        self.left_after_deep.get_or_insert(STEPS_AFTER_DEEP);
+    }
+    /// It may still come to an end, or take twice as long at each level: what an associated type is hangs on that type
+    /// itself, or something known is worked out anew as it lies too deep.
+    pub(super) fn note_costly(&mut self) {
+        const STEPS_LEFT: u32 = 20_000;
+        self.left_after_deep.get_or_insert(STEPS_LEFT);
+    }
+    pub(super) fn count_step(&mut self) {
+        self.counts.steps += 1;
+        if let Some(left) = &mut self.left_after_deep {
+            *left = left.saturating_sub(1)
+        }
+    }
     fn step_in(&mut self, mut p: Pending) -> Step {
         let is_first = std::mem::take(&mut self.wants_first);
-        self.counts.steps += 1;
+        if self.nesting == 1 && self.search.depth() == 0 && p.depth == 0 {
+            self.left_after_deep = None;
+        }
+        self.count_step();
+        if self.is_past_deep() {
+            return Step::TooDeep;
+        }
         if self.counts.steps > self.settings.fuel {
             self.gap(Gap::OutOfFuel);
             return Step::TooDeep;
@@ -240,6 +269,7 @@ impl<I: Items> Asker<'_, I> {
             goal = self.resolve(goal);
         }
         if p.depth > self.settings.limit {
+            self.note_deep();
             return Step::TooDeep;
         }
         self.trace(|a| format!("{}{} {}", " ".repeat(a.search.depth()), p.depth, a.show(goal)));

@@ -428,6 +428,10 @@ fn argument_of_call(g: &G, value: &Value, label: &str) -> Option<Reasons> {
 /// The bracket that `q` is in.
 pub fn opener(g: &G, mut q: u32) -> u32 {
     loop {
+        // What a macro has made may lie in no bracket.
+        if q == 0 {
+            return 0;
+        }
         q = match g.tok(q - 1).kind() {
             k::RP | k::RB | k::RC => attr::open_of(g, q - 1),
             k::LP | k::LB | k::LC | k::EOF => return q - 1,
