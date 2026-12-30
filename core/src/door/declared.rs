@@ -224,7 +224,7 @@ impl<'g> Reader<'g> {
         list: u32,
         is_named: bool,
     ) -> Result<Vec<bi::ConstParam>, Unread> {
-        self.begin(module, list..self.g.skip_angles(list))?;
+        self.begin(module, list..self.g.end_of_list(list))?;
         if !is_named {
             let params = listed_params(self.reader.tape(), 0).0;
             self.add_params(&mut header, &params, &[]);
@@ -251,7 +251,7 @@ impl<'g> Reader<'g> {
         let first = usize::from(of_trait.is_some());
         for list in lists[first..].iter().filter(|list| **list & !GC != 0) {
             // Of a list with lifetimes only the types count, see `G::generics_at`.
-            self.begin(module, *list & !GC..self.g.skip_angles(*list & !GC))?;
+            self.begin(module, *list & !GC..self.g.end_of_list(*list & !GC))?;
             let mut params = listed_params(self.reader.tape(), 0).0;
             params.retain(|param| param.0 != ParamKind::Lifetime);
             self.add_params(&mut header, &params, &[]);
@@ -298,7 +298,7 @@ impl<'g> Reader<'g> {
             list => list,
         };
         if list != 0 {
-            self.begin(module, list..g.skip_angles(list))?;
+            self.begin(module, list..g.end_of_list(list))?;
             let params = listed_params(self.reader.tape(), 0).0;
             self.add_params(&mut header, &params, &[]);
         }
@@ -353,7 +353,7 @@ impl<'g> Reader<'g> {
             return Ok(None);
         }
         let mut header = me.map(|tr| self.head_of_trait(tr)).transpose()?.unwrap_or_default();
-        self.begin(module, list..g.skip_angles(list))?;
+        self.begin(module, list..g.end_of_list(list))?;
         if me.is_none() {
             let params = listed_params(self.reader.tape(), 0).0;
             self.add_params(&mut header, &params, &[]);
@@ -388,7 +388,8 @@ impl<'g> Reader<'g> {
         // Those that are left out come behind the named ones. How many there are shows when all is read.
         let named = params.iter().filter(|param| param.0 == ParamKind::Lifetime).count() as u32;
         let scope = self.scope(&header, im.module, vec![]);
-        let at = self.reader.place_of(im.ty_tok);
+        // Not by its token: what a macro got as a whole may stand there without its brackets.
+        let at = if list == 0 { 0 } else { listed_params(self.reader.tape(), 0).1 };
         let me_at = self.reader.place_of(im.for_tok) + 1;
         let read = |p: &mut TyParser<'_, 'g, G>| {
             if im.for_tok == 0 {
@@ -670,8 +671,10 @@ impl<'g> Reader<'g> {
         let scope = self.scope(&header, module, vec![]);
         let mut needs = self.read((&header, scope), 0, |p| p.demands(None, list, before))?;
         if behind.is_some() {
+            header.clauses.extend(&needs.clauses);
             needs.clauses.extend(self.read((&header, scope), 0, |p| p.demands(None, None, behind))?.clauses);
         }
+        header.clauses.truncate(around.clauses.len());
         header.clauses.extend(&needs.clauses);
         header.relaxed = needs.relaxed;
         let mut said = Demands::default();
@@ -916,6 +919,11 @@ impl G {
             0
         }
     }
+    /// Behind the list `<..>` that begins at `q`, with a `=` that is one token with its end.
+    fn end_of_list(&self, q: u32) -> u32 {
+        let end = self.skip_angles(q);
+        end + u32::from(matches!(self.tok(end), k::GE | k::SHREQ))
+    }
     /// Where the `where` is, or the end of a header without one.
     fn where_or_end_of_header(&self, q: u32) -> u32 {
         match self.where_of_header(q) {
@@ -944,7 +952,7 @@ impl G {
                 }
                 _ if depth > 0 => {}
                 k::LC | k::SEMI | k::RC | k::RP | k::RB => return q,
-                k::COMMA | k::COLON | k::PLUS | k::EQ | k::BANG if !within(token) => return q,
+                k::COMMA | k::COLON | k::PLUS | k::EQ if !within(token) => return q,
                 k::KW if token == kw(s::WHERE) && !within(token) => return q,
                 _ => {}
             }

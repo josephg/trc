@@ -104,6 +104,10 @@ impl G {
         let w = &self.answers().terms;
         let (header, fields) = self.header_of_type(a);
         let mut goals = header.clauses.clone();
+        // The variant that an enum has by default has no fields.
+        if self.adts[a].is_enum() && self.traits[tr].is(La::DEFAULT) {
+            return self.schemes(&goals);
+        }
         let types = (0..).zip(&header.kinds).filter(|(_, kind)| **kind == ParamKind::Type);
         let mut asked: Vec<Term> = types.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
         for field in fields {
@@ -151,7 +155,16 @@ impl G {
             ];
             (found, is_relaxed) = (Some(result), false);
         }
-        let to_own = |term: Term| self.renumbered(term, &read.header.kinds, kinds);
+        // The lifetimes that a call chooses are not told apart in what its result is.
+        let count = match w.kind(read.pointer) {
+            Kind::FnPointer(_, count) => count,
+            _ => 0,
+        };
+        let any = vec![w.erased(); count as usize];
+        let to_own = |term: Term| {
+            let term = Terms::new(w).open(term, &any);
+            self.renumbered(term, &read.header.kinds, kinds)
+        };
         let itself = to_own(found?);
         let mut all = self.schemes(&goals.into_iter().map(to_own).collect::<Vec<_>>());
         if !is_relaxed {
@@ -180,6 +193,13 @@ impl G {
             };
             let mut clauses = self.schemes(&header.clauses);
             self.sized_params(&header.kinds, im.rlx_said(), &mut clauses);
+            // `impl A for <u8 as B>::C` is found under the type that this is.
+            let head = if w.has(head.written, derust_traits::term::Flags::ASSOC) {
+                let t = self.answers();
+                self.as_written(self.with_types_told(head.written, t.envs.add(w, clauses.clone())))
+            } else {
+                head
+            };
             return (header.kinds.clone().into(), head, clauses);
         }
         // Made by `#[derive]`.
