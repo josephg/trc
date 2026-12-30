@@ -10,16 +10,9 @@ bodies | * numbers of bodies, and hashes
 bodies-ui | * tells only how many
 body-order | * programs hang on the order in which bodies are read
 both-ways | * crashes in ceval/instances.rs and what follows from them
+both-ways-wasm | BAD tests/run_opt/rings.rs
 build-command | * 3 of its stories
 caught | * the crashes that other steps name
-core-traits | BAD check-out: 13 new trait: verdict N for M
-core-traits | BAD check-out: 13 old trait: verdict N for M
-core-traits | BAD check-out: app_web@0.0.0.play 1353 3 3 9 35
-core-traits | BAD check-out: axum@0.8.9.play 47367 3 3 26 318
-core-traits | BAD check-out: tokio@1.54.1.play 65644 7 7 188 851
-core-traits | BAD check-third-out: 7 new trait: verdict N for M
-core-traits | BAD check-third-out: 7 old trait: verdict N for M
-core-traits | BAD check-third-out: sqlx_core@0.9.1.play 18784 10 10 29 457
 cpus | * core/25_intrinsics.rs and run_opt/cpu.rs: other bytes without the code of the images
 crates | BAD 19_extern_statics.rs
 crates | BAD 28_decl_macros.rs
@@ -66,6 +59,7 @@ full-tables | * by chance: with -j8 a table that has to grow (tylist, insts) cra
 growth | GROWS closures
 growth | GROWS else_ifs
 growth | GROWS fields
+growth | GROWS long_pattern
 growth | GROWS long_pattern_moved
 growth | GROWS macro_made
 growth | GROWS questions

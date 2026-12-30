@@ -362,16 +362,15 @@ impl<T: Target> Pass<'_, T> {
             return Ok(());
         }
         let zero = self.w.number(0);
+        let mut used = || {
+            self.w.uses(zero);
+            zero
+        };
         let (first, second) = match class {
-            Class::One => (zero, Ref::NONE),
-            Class::Two => (zero, zero),
+            Class::One => (used(), Ref::NONE),
+            Class::Two => (used(), used()),
             Class::Unit | Class::Memory => (Ref::NONE, Ref::NONE),
         };
-        for r in [first, second] {
-            if r != Ref::NONE {
-                self.w.uses(r)
-            }
-        }
         self.w.raw(Out::RET, 0, self.k.unit, first.0, second.0);
         self.w.dead = true;
         Ok(())
