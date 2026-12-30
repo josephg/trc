@@ -130,7 +130,8 @@ impl Slots<'_> {
     /// The next `count` places belong to the trait of an object.
     fn hide(&mut self, count: u32) {
         let places = self.next..self.next + count;
-        self.hidden.extend(self.bound.iter().filter(|bound| places.contains(&bound.0)).map(|bound| bound.1));
+        self.hidden
+            .extend(self.bound.iter().filter(|bound| places.contains(&bound.0)).map(|bound| bound.1));
         self.next = places.end;
     }
     fn part(&mut self, ty: Ty) -> Term {
