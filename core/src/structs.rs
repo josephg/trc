@@ -31,7 +31,7 @@ fn same_sizes(g: &G, a: AdtId, im: &TImpl) {
 /// of these.
 #[cold]
 pub fn unions(g: &G) {
-    fn fits(g: &G, within: Within, t: Ty) -> bool {
+    fn fits(g: &G, within: &Within, t: Ty) -> bool {
         if mods(t) != 0 {
             return true;
         }
@@ -53,7 +53,7 @@ pub fn unions(g: &G) {
         let within = g.within_type(i);
         for (n, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
             let t = f.ty;
-            if !fits(g, within, t) {
+            if !fits(g, &within, t) {
                 let wrapped = "or be wrapped in `ManuallyDrop<...>` to be used in a union";
                 let (name, _) = attr::field_at(g, a, n as u32);
                 CompileError::new(name, format!("field must implement `Copy` {wrapped}")).raise();

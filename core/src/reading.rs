@@ -64,10 +64,16 @@ impl Fx<'_> {
     /// Is there a bound without parameters that does not hold?
     fn has_vain_bound(&self, fun: &Func) -> bool {
         let g = self.g;
-        let bounds = g.bounds.slice(fun.b0, fun.nb as usize).iter().filter(|bound| !g.hasp(bound.args));
+        let bounds = g.bounds.slice(fun.b0, fun.nb as usize).iter();
+        // `Self: Sized` in an impl for `dyn Trait<T>`.
+        let is_sized = |bound: &&Bound| bound.tr.as_trait().is_some_and(|tr| g.traits[tr].is(La::TSIZED));
+        if bounds.clone().filter(is_sized).any(|bound| g.no_size(bound.args)) {
+            return true;
+        }
+        let bounds = bounds.filter(|bound| !g.hasp(bound.args));
         let mut traits = bounds.filter_map(|bound| Some((bound.tr.as_trait()?, bound.args)));
-        let none = g.within_bounds(&[], 0, 0);
-        traits.any(|(tr, args)| g.is_refused(none, tr, args))
+        let none = g.within_nothing();
+        traits.any(|(tr, args)| g.is_refused(&none, tr, args))
     }
     fn instructions_of(&mut self, f: FnId) {
         self.reset();

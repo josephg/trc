@@ -37,8 +37,8 @@ pub fn given_by_fns(g: &G, id: TImplId) {
             continue;
         }
         let f = g.fns[FnId::of(x.def())];
-        let within = g.within_bounds(g.bounds.slice(f.b0, f.nb as usize), f.np as u32, im.rlx_said());
-        let mut todo = vec![(tf.ret, g.settled_within(f.ret, within))];
+        let within = g.within_fn(FnId::of(x.def()));
+        let mut todo = vec![(tf.ret, g.settled_within(f.ret, &within))];
         while let Some((p, v)) = todo.pop() {
             if !g.hasj(p) {
                 continue;
@@ -65,7 +65,7 @@ pub fn given_by_fns(g: &G, id: TImplId) {
                         let l2 = g.tuple_of(b.args);
                         if g.hasj(l2[1]) {
                             let a = g.subst(l2[0], &l);
-                            let v = g.settled_within(g.intern(Tk::Proj(b.tr.expect_item(), a)), within);
+                            let v = g.settled_within(g.intern(Tk::Proj(b.tr.expect_item(), a)), &within);
                             todo.push((l2[1], v));
                         }
                     }
@@ -282,10 +282,10 @@ pub fn link(g: &G) {
                 continue;
             }
             let y = g.fns[f];
-            let within = g.within_bounds(g.bounds.slice(y.b0, y.nb as usize), y.np as u32, u64::MAX);
+            let within = g.within_fn(f);
             let mut l = vec![];
             for t in g.list(y.params).iter().copied().chain([y.ret]) {
-                g.opaques_in(g.settled_within(t, within), 0, &mut |o| o == it, &mut l);
+                g.opaques_in(g.settled_within(t, &within), 0, &mut |o| o == it, &mut l);
             }
             if !l.is_empty() {
                 add(f, it);
