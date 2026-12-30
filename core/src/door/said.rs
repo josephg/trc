@@ -261,6 +261,54 @@ impl G {
         let read = Reader::new(self).of_value(self.impl_at(id), at, self.header_of_impl(id));
         read_or_fail(read).value.map(|value| self.as_written(value))
     }
+    /// The same for the item without a name that stands for an `impl Trait` in the result of one of the trait's fns:
+    /// what the impl's fn has at that place. rustc: `collect_return_position_impl_trait_in_trait_tys`.
+    pub(super) fn value_of_unnamed(&self, i: TImplId, id: WrittenId, it: ATyId) -> Option<Scheme> {
+        let w = &self.answers().terms;
+        let im = &self.timpls[i];
+        let x = &self.traits[im.tr];
+        let is_it = |term: Term| w.kind(term) == Kind::Assoc(ids::AssocId(it.bits()));
+        let result = |f: FnId| *w.children(self.signature_of_fn(f).pointer).last().expect("the result comes last");
+        for n in 0..x.nf {
+            let of_trait = x.f0.nth(n);
+            if im.items == 0 || !self.has_text(of_trait) {
+                continue;
+            }
+            let own = self.iitems[(im.items + n) as usize];
+            if own.is_none() {
+                continue;
+            }
+            let own = FnId::of(own.def());
+            if !self.has_text(own) {
+                continue;
+            }
+            let Some(value) = self.part_beside(result(of_trait), result(own), &is_it) else { continue };
+            // The parameters of the impl, then those of the fn, which are the item's own.
+            let around = self.trait_kinds(im.tr).len();
+            let kinds = &self.header_of_impl(id).kinds;
+            let to: Vec<ParamKind> = kinds.iter().chain(&self.assoc_kinds(it)[around..]).copied().collect();
+            return Some(self.as_written(self.type_in_fn(self.signature_of_fn(own), value, &to)));
+        }
+        None
+    }
+    /// Where a part of `pattern` is what is looked for, `term` has this. The two are alike around it.
+    fn part_beside(&self, pattern: Term, term: Term, is_it: &dyn Fn(Term) -> bool) -> Option<Term> {
+        if is_it(pattern) {
+            return Some(term);
+        }
+        let w = &self.answers().terms;
+        let (parts, beside) = (w.children(pattern), w.children(term));
+        let sides = parts.iter().zip(beside).filter(|_| parts.len() == beside.len());
+        sides.into_iter().find_map(|(part, beside)| self.part_beside(*part, *beside, is_it))
+    }
+    /// What the body in the trait itself makes such an item: its own opaque type, for the parameters of the item.
+    pub(super) fn default_of_unnamed(&self, it: ATyId) -> Option<Scheme> {
+        let own = self.atys[it].defines.get()?;
+        let w = &self.answers().terms;
+        let types = (0..).zip(self.assoc_kinds(it)).filter(|(_, kind)| **kind != ParamKind::Lifetime);
+        let types: Vec<Term> = types.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
+        Some(same(w.make(Kind::Opaque(ids::OpaqueId(own.bits())), &types)))
+    }
     /// Behind the name of associated type `name` in impl `id`.
     fn item_in_impl(&self, id: WrittenId, name: u32) -> Option<u32> {
         let im = self.impl_at(id);
