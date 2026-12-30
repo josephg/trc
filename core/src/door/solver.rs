@@ -292,11 +292,10 @@ impl si::Items for G {
         }))
     }
     fn coroutine(&self, id: ids::CoroutineId) -> Option<&si::Coroutine> {
-        let coroutines = &self.answers().coroutines;
         let Some(row) = numbers::row_of_coroutine(id) else {
-            return coroutines.there(id.0);
+            return self.answers().coroutines.there(id.0);
         };
-        Some(coroutines.get(id.0, || {
+        Some(self.answers().foreign_coroutines.get(row.bits(), || {
             let x = &self.clos[row];
             let kind = match x.kind.peek() {
                 CloKind::Gen => si::CoroutineKind::Gen,

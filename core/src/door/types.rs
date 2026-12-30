@@ -94,19 +94,14 @@ impl<'g> Types<'g> {
                 l.extend(std::iter::repeat_n(t::CABI, marks as usize));
                 g.intern(Tk::FnPtr(g.intern_tuple(&l), mark))
             }
+            Kind::Closure(id) if let Some(row) = numbers::row_of_closure(id) => {
+                self.closure_of_row(row, &kids[..kids.len() - 3], settle)?
+            }
             Kind::Closure(ids::ClosureId(id)) | Kind::AsyncClosure(ids::AsyncClosureId(id)) => {
                 *self.closures.get(&ids::ClosureId(id)).ok_or(NoType::Closure)?
             }
             Kind::Coroutine(id) => match numbers::row_of_coroutine(id) {
-                Some(row) => {
-                    let args = self.all(&kids[..kids.len() - 5], settle)?;
-                    let args = if args.is_empty() {
-                        t::UNIT
-                    } else {
-                        g.intern_tuple(&args)
-                    };
-                    g.intern(Tk::Closure(row, args))
-                }
+                Some(row) => self.closure_of_row(row, &kids[..kids.len() - 5], settle)?,
                 // It has a number as closures have one.
                 None => *self.closures.get(&ids::ClosureId(id.0)).ok_or(NoType::Closure)?,
             },
@@ -137,6 +132,16 @@ impl<'g> Types<'g> {
             Kind::Dyn => self.dyn_type(kids, settle)?,
             _ => return Err(NoType::Kind),
         })
+    }
+    /// One of another crate, in a fn with these arguments.
+    fn closure_of_row(&mut self, row: CloId, around: &[Term], settle: &mut dyn FnMut(Ty) -> Ty) -> Result<Ty, NoType> {
+        let args = self.all(around, settle)?;
+        let args = if args.is_empty() {
+            t::UNIT
+        } else {
+            self.g.intern_tuple(&args)
+        };
+        Ok(self.g.intern(Tk::Closure(row, args)))
     }
     fn pair(&mut self, kids: &[Term], settle: &mut dyn FnMut(Ty) -> Ty) -> Result<[Ty; 2], NoType> {
         Ok([self.of(kids[0], settle)?, self.of(kids[1], settle)?])

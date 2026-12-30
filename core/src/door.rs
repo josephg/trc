@@ -107,6 +107,8 @@ pub struct Answers {
     closures: AtomicU32,
     /// Those of bodies that are read here, and what they keep while they rest, told when their body has been read.
     coroutines: Table<si::Coroutine>,
+    /// Those of other crates, by row.
+    foreign_coroutines: Table<si::Coroutine>,
     resting: Table<Vec<Scheme>>,
     /// Those that keep others, with the place in the text where each begins.
     nested: Mutex<Vec<(ids::CoroutineId, u32)>>,
@@ -219,6 +221,7 @@ impl Answers {
             nested: Mutex::default(),
             resting: Table::new(),
             coroutines: Table::new(),
+            foreign_coroutines: Table::new(),
         })
     }
 }

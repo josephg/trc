@@ -86,6 +86,13 @@ pub fn of_row_of_coroutine(c: CloId) -> ids::CoroutineId {
     ids::CoroutineId(marked(1, c.bits()))
 }
 pub fn row_of_coroutine(id: ids::CoroutineId) -> Option<CloId> {
+    row_of_closure(ids::ClosureId(id.0))
+}
+/// The same for closures, which have their numbers from the same row.
+pub fn of_row_of_closure(c: CloId) -> ids::ClosureId {
+    ids::ClosureId(marked(1, c.bits()))
+}
+pub fn row_of_closure(id: ids::ClosureId) -> Option<CloId> {
     let Marked { mark, row } = Marked::new(id.0);
     (mark == 1).then(|| CloId::at(row))
 }
