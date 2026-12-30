@@ -241,10 +241,13 @@ impl G {
             Some(terms.make_with_children_of(Kind::Opaque(ids::OpaqueId(of_body.bits())), part))
         })
     }
-    /// The type of the value of an `async` fn, or of the items of a `gen` fn, by its result, which is the first of its
-    /// opaque types: `impl Future<Output = T>`.
-    fn value_of_async(&self, own: &[ATyId]) -> Term {
-        let future = &self.atys[*own.first().expect("its result is one")];
+    /// The type of the value of an `async` fn, or of the items of a `gen` fn, by its result as the body
+    /// sees it: `impl Future<Output = T>`.
+    fn value_of_async(&self, ret: Term) -> Term {
+        let Kind::Opaque(id) = self.answers().terms.kind(ret) else {
+            unreachable!("its result is opaque");
+        };
+        let future = &self.atys[ATyId::at(id.0)];
         let bounds = self.bounds.slice(future.b0, future.nb as usize);
         let output = bounds.last().expect("it says what the output is");
         self.term(self.pair(output.args).1)
@@ -298,20 +301,21 @@ impl G {
         let open = fun.body();
         let end = if made.is_some() { open } else { self.behind_tree(open) };
         let opaques = self.own_opaques(fun);
+        let ret = self.result_in_body(fun, &opaques);
         let body = bi::Body {
             owner: bi::Owner::Fn,
             is_unsafe: fun.unsaf,
             scope: bi::ScopeId(f.bits()),
             toks: open..end,
             params,
-            ret: same(self.result_in_body(fun, &opaques)),
+            ret: same(ret),
             coroutine: fun.asyn.then(|| {
                 let kind = match self.flow_of(fun) {
                     CloKind::Gen => CoroutineKind::Gen,
                     CloKind::AsyncGen => CoroutineKind::AsyncGen,
                     _ => CoroutineKind::Async,
                 };
-                (kind, same(self.value_of_async(&opaques)))
+                (kind, same(self.value_of_async(ret)))
             }),
             env,
             outlives: vec![],

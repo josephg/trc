@@ -120,7 +120,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn walk(&mut self, id: NodeId, cx: Cx) -> Val {
         let mut at = match self.node(id) {
-            Node::Method { name, .. } => name,
+            Node::Method { name, .. } | Node::Await { name, .. } => name,
             _ => self.first(id),
         };
         while self.s.tape.kind(at) == Kind::OpenNone {

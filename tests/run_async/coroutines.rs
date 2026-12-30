@@ -8,10 +8,14 @@ gen fn count(n: u32) -> u32 { let _d = D("count"); for i in 0..n { yield i } }
 async gen fn slow(n: u32) -> String { for i in 0..n { std::future::ready(()).await; yield format!("s{i}") } }
 fn unpin<T: Unpin>(_: &T) {}
 fn main() {
+    // Nothing catches a panic there.
+    if cfg!(target_family = "wasm") { return; }
     let mut c = #[coroutine] |mut x: u32| { let _d = D("c"); while x < 10 { x += yield x * 2; } let s = yield 100; format!("{s} {x}") };
     unpin(&c);
     for i in 3..9 { let r = Pin::new(&mut c).resume(i); println!("{r:?}"); if let CoroutineState::Complete(_) = r { break } }
     println!("{}", catch_unwind(AssertUnwindSafe(|| Pin::new(&mut c).resume(1))).is_err());
+    let mut e = #[coroutine] |x: u8| { let y: u8 = (yield x) + (yield x + 1); println!("sum {y}"); };
+    for i in 1..4 { println!("{:?}", Pin::new(&mut e).resume(i)) }
     let mut g = #[coroutine] |d: D| { println!("first {}", d.0); let e: D = yield 1; println!("second {}", e.0); yield 2; };
     println!("{:?}", Pin::new(&mut g).resume(D("one"))); println!("{:?}", Pin::new(&mut g).resume(D("two"))); drop(g);
     let mut s = pin!(#[coroutine] static || { let a = [1, 2, 3]; let r = &a; yield r[0]; yield r[2]; });

@@ -169,6 +169,12 @@ pub mod fmt {
     pub struct Arguments<'a> {
         pieces: &'a str,
     }
+    pub mod rt {
+        #[lang = "format_argument"]
+        pub struct Argument<'a> {
+            shown: &'a (),
+        }
+    }
 }
 pub mod mem {
     pub mod manually_drop {

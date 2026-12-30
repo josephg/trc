@@ -5,7 +5,7 @@
 
 use crate::ir::{self, left, Node, Op as Out, Path, Ref, NONE};
 use crate::lower::{moved, state_of, Pass, Res};
-use crate::places::{Spot, Way};
+use crate::places::{Lies, Spot, Way};
 use crate::pointers::Access;
 use crate::rows::{Form, RowId};
 use crate::target::{no, Refused, Target};
@@ -325,13 +325,19 @@ impl<T: Target> Pass<'_, T> {
         let Some((x, b)) = self.left_of(id, state, parts)? else {
             return Ok(());
         };
-        let place = self.place_for(id, Access::Value)?;
+        let (place, lies) = self.place_lying(id, Access::Value)?;
         let row = *self.s.rows.row(place.row);
         if !row.drops {
             return Ok(());
         }
         self.due_now()?;
         match place.spot {
+            // `drop` takes a reference, and none may lead there.
+            Spot::At(at, offset) if lies == Lies::InPacked => {
+                let aligned = self.w.new_memory(row.ty);
+                self.w.copy(row.ty, aligned, 0, at, offset);
+                self.w.drop_at(row.ty, aligned, 0, x, b)
+            }
             Spot::At(at, offset) => self.w.drop_at(row.ty, at, offset, x, b),
             Spot::Nothing => {}
             _ => return no(Refused::NotInMemory),
