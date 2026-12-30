@@ -43,6 +43,8 @@ mod heads;
 pub mod judge;
 #[path = "door/known_panics.rs"]
 mod known_panics;
+#[path = "door/lifetimes_fit.rs"]
+mod lifetimes_fit;
 #[path = "door/must_use.rs"]
 mod must_use;
 #[path = "door/numbers.rs"]
