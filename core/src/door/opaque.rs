@@ -91,13 +91,6 @@ impl G {
         }
         showing(true, || self.known(ty))
     }
-    /// The same for an opaque type itself, of which somebody has to know more than its bounds say.
-    pub fn told_at_once(&self, ty: Ty) -> Ty {
-        match self.itself(ty) {
-            Some(Tk::Proj(it, _)) if mods(ty) == 0 && self.opaque(it) => showing(true, || self.known(ty)),
-            _ => ty,
-        }
-    }
     /// For when all bodies are read.
     pub fn ask_later(&self, questions: &[AskLater]) {
         if !questions.is_empty() {

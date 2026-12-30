@@ -203,49 +203,6 @@ impl G {
             _ => v,
         }
     }
-    /// Rejects associated types of an impl that are visible in fewer places than the trait and the types it is for.
-    pub fn check_area(&self, tr: TraitId, args: Ty, ty: Ty, tk: u32) {
-        let t = &self.traits[tr];
-        if let Some(a) = self.not_pub(ty) {
-            if self.names.get(t.module, t.name).tvis == ModId::TOP
-                && self
-                    .trargs(tr, &args)
-                    .iter()
-                    .all(|t| self.not_pub(*t).is_none() && self.dyn_area(*t, ModId::TOP) == ModId::TOP)
-            {
-                fail(tk, format!("private type `{}` in public interface", self.name(a.name)));
-            }
-        }
-        if self.hasj(ty) {
-            if let Some(x) = self.private_proj(ty) {
-                if self.names.get(t.module, t.name).tvis == ModId::TOP
-                    && self
-                        .trargs(tr, &args)
-                        .iter()
-                        .all(|t| self.not_pub(*t).is_none() && self.private_proj(*t).is_none())
-                {
-                    fail(tk, format!("private trait `{}` in public interface", self.name(x.name)));
-                }
-            }
-        }
-        if !self.nature(ty.base()).has_any(Nature::HIDDEN) {
-            return;
-        }
-        let v = self.trargs(tr, &args).iter().fold(
-            if tr < NBT {
-                ModId::TOP
-            } else {
-                self.names.get(t.module, t.name).tvis
-            },
-            |v, t| self.area(*t, v),
-        );
-        if let Some(a) = self.hidden(ty, v) {
-            let v = self.trargs(tr, &args).iter().fold(v, |v, t| self.dyn_area(*t, v));
-            if self.hidden(ty, v).is_some() {
-                fail(tk, format!("private type `{}` in public interface", self.name(a.name)));
-            }
-        }
-    }
     /// Looks `sym` up in module `m`. `ns` 0 = types, 1 = values. Explicit names, then globs.
     #[inline]
     pub fn lookup(&self, m: ModId, sym: u32, ns: usize) -> Def {
@@ -339,21 +296,6 @@ impl G {
             }
         }
         false
-    }
-    /// Trait `tr` comes to module `m` through globs. Is it only by its name, which another trait has there because its
-    /// glob is the first?
-    #[inline(never)]
-    pub fn outrun(&self, m: ModId, tr: TraitId) -> bool {
-        let one = self.globs[self.modules[m].globs as usize - 1];
-        // Mostly there is one: `use super::*`.
-        if one.next == 0
-            && dk(one.target) == d::MOD
-            && self.names.get(ModId::of(one.target), SCOPE | tr.bits()).ty.is_some()
-        {
-            return false;
-        }
-        let r = self.first_glob(m, self.traits[tr].name);
-        dk(r) == d::TRAIT && r != mkdef(d::TRAIT, tr.bits()) && !self.renamed_glob(m, tr, &mut vec![])
     }
     /// The globs of module `m`, in the order written.
     pub fn globs_of(&self, m: ModId) -> Vec<Def> {

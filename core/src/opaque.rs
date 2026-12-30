@@ -440,11 +440,6 @@ impl G {
             _ => false,
         }
     }
-    /// The opaque types that const `c` defines.
-    #[cold]
-    pub fn const_defs(&self, c: ConstId) -> Vec<ATyId> {
-        self.kdefs.lock().unwrap().iter().filter(|x| x.0 == c).map(|x| x.1).collect()
-    }
     /// Is what opaque type `it` is told by a constant, and stays when a library is written? A number is not evaluated
     /// again, others are. Closures get other numbers then.
     pub fn told_by_const(&self, it: ATyId) -> bool {

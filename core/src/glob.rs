@@ -652,11 +652,6 @@ pub struct AType {
     pub alias: Maybe<AliasId>,
 }
 impl AType {
-    /// Has it types or constants as parameters, and are there bounds on them? See `Fx::own_where`.
-    #[inline]
-    pub fn asks_of_own(&self) -> bool {
-        self.np != 0 && self.nw != 0
-    }
     /// Of an opaque type: the one before it in the result of the same fn.
     #[inline]
     pub fn before(&self) -> Option<ATyId> {

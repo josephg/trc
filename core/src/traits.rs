@@ -298,9 +298,6 @@ impl G {
         self.check_dyns();
         fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr.into(), args)))
     }
-    pub fn coind(&self, tr: impl Into<Asks>) -> bool {
-        tr.into().as_trait().is_some_and(|tr| self.traits[tr].is_coinductive())
-    }
     pub fn brname(&self, tr: Asks, args: Ty) -> String {
         if !tr.is_trait() {
             let (a, t) = self.pair(args);
@@ -500,12 +497,4 @@ impl G {
 }
 
 impl G {
-    /// Has struct, enum or union `adt` an impl of `tr` of its own, for whatever arguments?
-    pub fn is_implemented(&self, tr: TraitId, adt: &Adt) -> bool {
-        let is_for = |i: TImplId| {
-            self.adt(self.trargs(tr, &self.timpls[i].args)[0])
-                .is_some_and(|of| of.ty == adt.ty)
-        };
-        tr <= CLONE && adt.derive >> tr.bits() & 1 != 0 || self.impls_of(tr).into_iter().any(is_for)
-    }
 }

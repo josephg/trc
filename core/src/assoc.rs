@@ -1,6 +1,6 @@
 //! What associated types and opaque types (`impl Trait`) are, by impls, by bounds in scope, or by the compiler's own
 //! rules.
-use crate::{glob::*, lex::*};
+use crate::glob::*;
 
 impl G {
     /// Is that a type of a trait like `Pointee`, which does not wait for impls?
@@ -25,33 +25,6 @@ impl G {
         let mut l = self.trargs(self.trait_of(it), &args).to_vec();
         l.extend((0..x.np).map(|i| Ty::param(np + i)));
         ImplItem::of_ty(self.subst(default, &l))
-    }
-    /// Where impl `im` gives the associated type `it` of its trait.
-    #[cold]
-    pub fn given_at(&self, im: &TImpl, it: ATyId) -> u32 {
-        let (x, t) = (&self.atys[it], &self.traits[im.tr]);
-        if x.name == s::IMPL {
-            let f = self
-                .fn_around(t, x)
-                .map_or(Def::NONE, |f| self.iitems[(im.items + f.behind(t.f0)) as usize].def());
-            return if f.is_some() { self.fns[FnId::of(f)].sig } else { im.tok };
-        }
-        let mut q = im.tok;
-        while self.tok(q).kind() != k::LC {
-            q += 1;
-        }
-        let end = q + self.tok(q).payload();
-        while q < end && (self.tok(q) != kw(s::TYPE) || self.tok(q + 1) != tok(k::IDENT, x.name)) {
-            q += 1;
-        }
-        if q == end {
-            return im.tok;
-        }
-        q += 2;
-        while q < end && self.tok(q) != k::EQ && self.tok(q) != k::SEMI {
-            q += 1;
-        }
-        q + 1
     }
     /// What `try_proj` or `reveal` has found `p` to be, a `Tk::Proj`.
     #[inline]
@@ -94,34 +67,6 @@ impl G {
             self.keep_projected(p, is);
         }
         Some(self.known(is))
-    }
-    /// `im` does not say what `it` is: it is missing, or was asked for too early.
-    #[cold]
-    pub fn no_type(&self, it: ATyId, im: &TImpl) -> ! {
-        let (x, t) = (&self.atys[it], &self.traits[im.tr]);
-        let hidden = x.name == crate::lex::s::IMPL;
-        let mut q = im.tok;
-        while !matches!(self.tok(q).kind(), k::LC | k::EOF) {
-            q += 1;
-        }
-        let says = (q..q + self.tok(q).payload())
-            .any(|i| self.tok(i) == kw(crate::lex::s::TYPE) && self.tok(i + 1) == tok(k::IDENT, x.name));
-        // The `impl` in the result of a fn: that is missing.
-        let gone = (0..t.nf)
-            .find(|k| hidden && self.iitems[(im.items + k) as usize].is_none() && !self.fns[t.f0.nth(*k)].has_body())
-            .map(|k| self.fns[t.f0.nth(k)].name);
-        let gone = if hidden {
-            gone
-        } else {
-            (im.par.is_none() && !says).then_some(x.name)
-        };
-        fail(
-            im.tok,
-            match gone {
-                Some(n) => format!("not all trait items implemented, missing: `{}`", self.name(n)),
-                None => "unsupported: a constant used in an associated type depends on that type".into(),
-            },
-        )
     }
     #[inline]
     /// The opaque type that the body of a trait's fn defines, for the associated type `it` that an `impl` in its result
@@ -443,19 +388,6 @@ impl G {
         (of == l && (arg == Ty::NONE || self.subst(self.pair(x.params.peek()).1, self.tuple_of(a)) == arg)
             || of == La::ITERATOR && l == La::FUSED)
             .then_some((c, a))
-    }
-    /// The associated type `it` of trait `tr` for one of `kind` with `Clo::ret`.
-    pub fn flow_ty(&self, kind: CloKind, ret: Ty, tr: TraitId, it: ATyId) -> Ty {
-        if !kind.is_coroutine() {
-            ret
-        } else {
-            let (y, r) = self.pair(ret);
-            if it == self.traits[tr].t0 {
-                y
-            } else {
-                r
-            }
-        }
     }
     /// Is it an associated type that may have no size?
     #[inline]
