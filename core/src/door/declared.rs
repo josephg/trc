@@ -122,8 +122,10 @@ impl<'g> Reader<'g> {
     fn add_demands(&mut self, header: &mut Header, scope: bi::ScopeId, list: u32, where_: u32) -> Result<(), Unread> {
         let place = |at: u32| (at != 0).then(|| self.reader.place_of(at));
         let (list, where_) = (place(list), place(where_));
-        let demands = self.read((header, scope), 0, |p| p.demands(None, list, where_))?;
+        let read = |p: &mut TyParser<'_, 'g, G>| Ok((p.demands(None, list, where_)?, p.demands_of_unnamed(true)?));
+        let (demands, of_unnamed) = self.read((header, scope), 0, read)?;
         header.add(demands);
+        header.add(of_unnamed);
         Ok(())
     }
 
@@ -375,6 +377,23 @@ impl<'g> Reader<'g> {
             BodyDef::ConstParam(_) => g.listed_generics(of).const_type(param as usize),
             _ => None,
         };
+        // `U = T::Type` hangs on the bounds of `T`.
+        header.clauses = match (me, of) {
+            (Some(tr), _) => g.bounds_around_items(tr, || Reader::new(g).params_of_trait(tr)),
+            (None, Defaults::Adt(a)) => {
+                let wh = g.adts[AdtId::at(a.0)].wh;
+                let scope = self.scope(&header, module, vec![]);
+                let mut clauses = self.read((&header, scope), 0, |p| p.demands_so_far(Some(0), None))?;
+                if wh != 0 {
+                    self.begin(module, wh..g.end_of_header(wh + 1))?;
+                    let scope = self.scope(&header, module, vec![]);
+                    clauses.extend(self.read((&header, scope), 0, |p| p.demands_so_far(None, Some(0)))?);
+                    self.begin(module, list..g.end_of_list(list))?;
+                }
+                clauses
+            }
+            (None, _) => vec![],
+        };
         let scope = self.scope(&header, module, vec![]);
         self.read((&header, scope), 0, |p| p.default_in(0, name, of_const))
     }
@@ -542,8 +561,11 @@ impl<'g> Reader<'g> {
         };
         self.add_params(&mut header, &params, &late);
         let is_impl = |tok: &&Tok| tok.kind == derust_body::token::Kind::Impl;
-        let unnamed: Vec<u32> = self.reader.tape().toks[params_at..params_end]
+        // `<I: Iterator<Item = impl A>>` has one, too.
+        let toks = &self.reader.tape().toks;
+        let unnamed: Vec<u32> = toks[params_at..params_end]
             .iter()
+            .chain(&toks[..params_at])
             .filter(is_impl)
             .map(|tok| tok.at)
             .collect();
