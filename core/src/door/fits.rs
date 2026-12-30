@@ -229,7 +229,7 @@ impl Judge<'_> {
         let wanted = declared::read_or_fail(reader.type_at(around, of_trait.module, of_trait.tok + 1));
         let ty = g.as_written(ty).erased;
         let wanted = self.asker.instantiate(g.as_written(wanted), &own.args);
-        if !self.are_same(wanted, ty) {
+        if !self.is_subtype(ty, wanted) {
             let msg = format!("implemented const `{}` has an incompatible type for trait", g.name(x.name));
             let error = CompileError::new(x.tok + 1, msg).with_code(326).label(self.label(wanted, ty));
             self.tell(error);
@@ -376,13 +376,15 @@ impl Judge<'_> {
         }
         // An `impl Trait` in the result of a trait's fn is whatever the impl gives there.
         let mut unnamed = vec![];
+        let count = fun.params.len() as usize;
         for (i, (asked, given)) in asked_parts.into_iter().zip(given).enumerate() {
             let wanted = self.asker.instantiate(asked, args);
             for part in self.unnamed_in(wanted) {
                 unnamed.push((part, self.asker.variable(VarKind::Type)));
             }
             let wanted = self.with_given(wanted, &unnamed);
-            if !self.are_same(wanted, given) {
+            let fits = if i < count { self.is_subtype(wanted, given) } else { self.is_subtype(given, wanted) };
+            if !fits {
                 let msg = format!("method `{}` has an incompatible type for trait", g.name(fun.name));
                 let at = crate::spans::sig_type(g, fun.sig, i as u32);
                 let error = CompileError::new(at, msg).with_code(53).label(self.label(wanted, given));
