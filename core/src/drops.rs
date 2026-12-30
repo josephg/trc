@@ -369,7 +369,9 @@ impl Fx<'_> {
                 let Some(c) = self.own_closure(t) else {
                     return self.g.needs_drop(t);
                 };
-                c.caps.iter().any(|c| self.nd(*c))
+                // What it keeps while it rests is known when its body is written.
+                c.kind.is_block()
+                    || c.caps.iter().any(|c| self.nd(*c))
                     || matches!(c.lends, super::clo::Lends::Keeps(closure) if self.nd(self.lender(t, closure)))
             }
             _ => false,
