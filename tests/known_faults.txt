@@ -2190,31 +2190,51 @@ rustc-ui | async-await/no-move-across-await-tuple: pass -> gap derust can't comp
 rustc-ui | async-await/normalize-output-in-signature-deduction#current: gap -> wrong-crash exit 70: panicked at src/types.rs:803:47: internal error: entered unreachable code
 rustc-ui | async-await/normalize-output-in-signature-deduction#next: gap -> wrong-crash exit 70: panicked at src/types.rs:803:47: internal error: entered unreachable code
 rustc-ui | async-await/recursive-async-impl-trait-type: pass -> gap recursion in an async fn requires boxing
+rustc-ui | attributes/args-checked: pass -> weak unsupported attribute `test_runner`
+rustc-ui | attributes/key-value-expansion-scope: pass -> wrong-accept cannot find macro `in_block` in this scope cannot find macro `in_mod_escape` in the current scope wh
+rustc-ui | borrowck/borrowck-describe-field-generic-param-owned-box: pass -> gap unsupported: a lang item `drop` of a program
+rustc-ui | cast/ptr-to-trait-obj-add-auto: gap -> wrong-accept E0804
+rustc-ui | cast/ptr-to-trait-obj-different-regions-misc: pass -> gap derust can't compile this yet: type (Binder)
 rustc-ui | coercion/coerce-block-tail-83783: gap -> wrong-accept E0308
+rustc-ui | conditional-compilation/cfg_accessible: pass -> gap unsupported attribute `cfg_accessible`
+rustc-ui | const-generics/min_const_generics/self-ty-in-const-1: pass -> gap a trait bound is not satisfied
+rustc-ui | consts/normalize-before-const-arg-has-type-goal: pass -> gap the constant `D` is not of type `bool`
+rustc-ui | contracts/internal_machinery/internal-feature-gating: pass -> weak expected one of `!`, `(`, `+`, `::`, `<`, `where`, or `{`, found `contract_requires`
 rustc-ui | coroutine/borrowing: pass -> late-borrowck E0597
 rustc-ui | coroutine/delayed-obligations-emit#next: pass -> wrong-accept E0275
 rustc-ui | coroutine/discriminant: gap -> wrong-run exit 101
 rustc-ui | coroutine/gen_block_move: pass -> late-borrowck E0373
+rustc-ui | coroutine/layout-error: pass -> gap mismatched types
 rustc-ui | coroutine/overlap-locals: gap -> wrong-run exit 101
 rustc-ui | coroutine/size-moved-locals: gap -> wrong-run exit 101
 rustc-ui | error-emitter/highlighting: weak -> wrong-accept
 rustc-ui | error-emitter/unicode-output: weak -> wrong-accept
+rustc-ui | feature-gates/feature-gate-frontmatter: pass -> weak expected item, found `-`
 rustc-ui | feature-gates/feature-gate-gen_blocks#e2024: pass -> gap derust can't compile this yet: type (Open)
 rustc-ui | generic-associated-types/issue-88287: pass -> gap derust can't compile this yet: type (an alias with parameters)
 rustc-ui | generic-associated-types/issue-90014-tait2: pass -> gap derust can't compile this yet: type (Binder)
 rustc-ui | higher-ranked/leak-check/old-solver-only-leak-check-on-ambig-async-closure#next: pass -> wrong-accept E0277
+rustc-ui | impl-trait/implicit-capture-late: pass -> gap unsupported attribute `rustc_dump_variances_of_opaques`
 rustc-ui | impl-trait/nested-return-type4: pass -> wrong-accept E0700
 rustc-ui | impl-trait/precise-capturing/overcaptures-2024: pass -> late-lint `impl Clone` will capture more lifetimes than possibly intended in edition 2024 `impl Sized + '_` wi
 rustc-ui | impl-trait/recursive-coroutine-indirect#current: pass -> gap closure/coroutine type that references itself
 rustc-ui | impl-trait/recursive-coroutine-indirect#next: pass -> gap closure/coroutine type that references itself
+rustc-ui | imports/issue-55457: pass -> gap cannot find attribute `non_existent` in this scope
+rustc-ui | link-native-libs/link-attr-validation-late: pass -> weak unsupported argument of `link`
 rustc-ui | lint/let_underscore/issue-119696-err-on-fn: pass -> late-lint non-binding let on a type that has a destructor
 rustc-ui | lint/unused/unused-closure: pass -> late-lint unused array of boxed arrays of closures that must be used unused closure that must be used unused i
+rustc-ui | lint/unused/unused-doc-comments-for-macros: pass -> late-lint attribute value must be a literal unused doc comment
+rustc-ui | macros/issue-88228: pass -> weak unsupported derive
+rustc-ui | nll/relate_tys/trait-hrtb: gap -> wrong-accept E0308
 rustc-ui | packed/packed-struct-drop-aligned: gap -> wrong-run exit 101
 rustc-ui | rust-2024/prelude-migration/future-poll-async-block#e2021: pass -> late-lint trait method `poll` will become ambiguous in Rust 2024
 rustc-ui | rust-2024/prelude-migration/in_2024_compatibility: pass -> late-lint trait method `poll` will become ambiguous in Rust 2024
 rustc-ui | self/arbitrary_self_types_pin_lifetime_impl_trait-async: pass -> wrong-accept E0700
 rustc-ui | self/arbitrary_self_types_pin_lifetime_mismatch-async: pass -> late-borrowck lifetime may not live long enough
+rustc-ui | traits/const-traits/inline-incorrect-early-bound-in-ctfe: pass -> gap cannot call non-const function `foo` in constants
+rustc-ui | traits/eval-caching-error-region: pass -> gap cannot add `N` to `&N`
 rustc-ui | traits/next-solver/coroutine_query_cycle: gap -> wrong-crash signal 6: overflowed its stack
+rustc-ui | traits/next-solver/unsize-goal-mismatch#current: gap -> wrong-accept E0283
 rustc-ui | type-alias-impl-trait/const_generic_type#infer: pass -> wrong-crash the compiler crashed while it looked for other errors: internal error: entered unreachable code, at
 rustc-ui | type-alias-impl-trait/const_generic_type#no_infer: pass -> wrong-crash the compiler crashed while it looked for other errors: internal error: entered unreachable code, at
 rustc-ui | type-alias-impl-trait/destructure_tait-ice-113594#current: gap -> wrong-crash exit 70: panicked at src/types.rs:803:47: internal error: entered unreachable code
