@@ -527,6 +527,7 @@ impl G {
         }
         // Which of the two `i` is depends on the program, and all programs of a project share the new one.
         let first = self.peek(x.f, x.args).unwrap_or(i);
+        self.insts.has_room();
         let mut l = self.old.second.lock().unwrap();
         if let Some(j) = l.0.get(&(first, other)) {
             return *j;
@@ -632,6 +633,7 @@ impl G {
             };
         }
         let x = self.inst(i as usize);
+        self.insts.has_room();
         // What alloc declares stays itself, but may have another body now.
         let mut l = self.old.again.lock().unwrap();
         if let Some(j) = l.0.get(&i) {

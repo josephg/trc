@@ -5,9 +5,16 @@ use super::*;
 pub fn call_start(g: &G, mut q: u32) -> u32 {
     while g.tok(q - 1) == k::PATH {
         q -= 1;
-        if matches!(g.tok(q - 1).kind(), k::IDENT | k::KW) {
-            q -= 1;
+        let before = g.tok(q - 1);
+        // `match ::std::vec![1]`: that word is none of the path.
+        let is_word = [s::MATCH, s::RETURN, s::IN, s::IF, s::WHILE, s::BREAK, s::ELSE, s::MOVE, s::MUT]
+            .iter()
+            .any(|word| before == kw(*word));
+        let is_part = matches!(before.kind(), k::IDENT | k::KW) && !is_word;
+        if !is_part {
+            break;
         }
+        q -= 1;
     }
     q
 }

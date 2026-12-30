@@ -418,8 +418,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 if let (0, Some(shown)) = (what, self.shown_alone(args.clone())) {
                     self.path_in_core(q, &["panicking", "panic_display"]);
                     self.sign(Kind::OpenParen, q);
-                    self.sign(Kind::And, q);
-                    self.tokens(shown, Around::Other)?;
+                    self.lent(q, shown)?;
                     self.sign(Kind::CloseParen, q);
                     return Ok(after);
                 }
@@ -468,10 +467,19 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         }
         self.sign(Kind::OpenParen, q);
         if is_entered {
-            self.sign(Kind::And, q);
+            self.lent(q, arg)?;
+        } else {
+            self.tokens(arg, Around::Other)?;
         }
-        self.tokens(arg, Around::Other)?;
         self.sign(Kind::CloseParen, q);
+        Ok(())
+    }
+    /// A reference to all of this expression, as `&(x as i32)`.
+    fn lent(&mut self, q: u32, of: Range<u32>) -> Result<(), NotTaken> {
+        self.sign(Kind::And, q);
+        self.sign(Kind::OpenNone, q);
+        self.tokens(of, Around::Other)?;
+        self.sign(Kind::CloseNone, q);
         Ok(())
     }
     /// The `x` of `"{}", x`.

@@ -10,14 +10,13 @@ use crate::flow::Struct;
 use crate::items::*;
 use crate::pat::{Pat, PatOf};
 use crate::path::Path0;
-use crate::problem::{Missing, Wrong};
+use crate::problem::Wrong;
 use crate::sem::Call;
 use crate::solve::Tri;
 use crate::token::{Kind, Tok, NO_MARK};
 use crate::told::{Level, Tell};
 use crate::types::{IntTy, Ty, TyKind};
 use derust_traits::term::Kind as TermKind;
-use std::ops::Range;
 
 /// What the surroundings of an expression say of it.
 #[derive(Clone, Copy)]
@@ -315,7 +314,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.open_scope();
         self.next();
         let level = self.level();
-        let tail = self.inside(|this| this.statements(close, want, extend, names));
+        let tail = self.inside(|this| this.statements(close, want, extend));
         let val = self.block_value(tail, want, level, open);
         self.close_scope();
         self.close(close);
@@ -371,12 +370,12 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// Statements up to `close`. `extend`: where temporaries of its value live.
     /// `outer`: how many variables there were when the block began.
-    fn statements(&mut self, close: u32, want: Want, extend: Option<ScopeNo>, outer: u32) -> Option<Val> {
+    fn statements(&mut self, close: u32, want: Want, extend: Option<ScopeNo>) -> Option<Val> {
         while self.at < close {
             if self.eat(Kind::Semi) {
                 continue;
             }
-            if self.skip_item(close, outer) {
+            if self.skip_item(close) {
                 continue;
             }
             if self.peek() == Kind::Super && self.peek_at(1) == Kind::Let {
@@ -467,7 +466,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// Items are in the tables: goes behind one, if one starts here.
-    fn skip_item(&mut self, close: u32, outer: u32) -> bool {
+    fn skip_item(&mut self, close: u32) -> bool {
         let kind = self.peek();
         if kind == Kind::Ident && self.peek_at(1) == Kind::Not && self.sol.door.text(self.tok().sym) == "macro_rules" {
             self.jump(self.s.tape.close(self.at + 3) + 1);
@@ -500,11 +499,16 @@ impl<W: Door> Check<'_, '_, W> {
         if !is_item {
             return false;
         }
-        let to_semi = matches!(kind, Kind::Const | Kind::Use | Kind::Type | Kind::Static)
-            && next != Kind::Fn
-            && next != Kind::Unsafe
-            && next != Kind::Extern;
+        // `pub(crate) const N: ..`
         let mut at = self.at;
+        if kind == Kind::Pub {
+            at += 1;
+            if self.s.tape.kind(at) == Kind::OpenParen {
+                at = self.s.tape.close(at) + 1
+            }
+        }
+        let to_semi = matches!(self.s.tape.kind(at), Kind::Const | Kind::Use | Kind::Type | Kind::Static)
+            && !matches!(self.s.tape.kind(at + 1), Kind::Fn | Kind::Unsafe | Kind::Extern | Kind::Async);
         while at < close {
             match self.s.tape.kind(at) {
                 Kind::Semi => {
@@ -521,36 +525,9 @@ impl<W: Door> Check<'_, '_, W> {
                 _ => at += 1,
             }
         }
-        if self.item_hides(self.at..at, outer) {
-            self.error(Missing::ItemHidesVariable, self.at)
-        }
         self.jump(at);
         true
     }
-    /// Does this item have the name of a variable from outside of its block? Items count in all of the
-    /// block, so such a name means the item, which is not in the tables of the body yet.
-    fn item_hides(&self, Range { start: from, end: to }: Range<u32>, outer: u32) -> bool {
-        let kind = |at: u32| self.s.tape.kind(at);
-        let hides =
-            |at: u32| kind(at) == Kind::Ident && (1..=outer).contains(&self.s.latest[self.s.tape.tok(at).sym.index()]);
-        // What stands in an `impl` and the like is no name of the block.
-        let is_item = |at: &u32| {
-            let named = matches!(kind(*at), Kind::Fn | Kind::Const | Kind::Static | Kind::Struct | Kind::Use);
-            named || matches!(kind(*at), Kind::Impl | Kind::Trait | Kind::Mod | Kind::Enum | Kind::Type)
-        };
-        let Some(at) = (from..to).find(is_item) else {
-            return false;
-        };
-        if matches!(kind(at), Kind::Impl | Kind::Trait | Kind::Mod | Kind::Enum | Kind::Type) {
-            return false;
-        }
-        if kind(at) == Kind::Use {
-            let is_end = |at: u32| matches!(kind(at), Kind::Comma | Kind::Semi | Kind::CloseBrace);
-            return (at + 1..to).any(|at| hides(at) && is_end(at + 1));
-        }
-        (at + 1..to).find(|at| kind(*at) == Kind::Ident).is_some_and(hides)
-    }
-
     /// `home`: where its variables live.
     fn let_(&mut self, home: ScopeNo) {
         self.next();

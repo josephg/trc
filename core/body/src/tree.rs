@@ -414,7 +414,12 @@ impl<W: Door> Check<'_, '_, W> {
             TyKind::Ref { to, .. } => Some(this.sol.ty.shallow(to)),
             _ => None,
         };
-        let to = self.wanted(cx.want).and_then(|ty| behind(self, ty));
+        // In `&[1] as &[u8]` the cast says it, too.
+        let wanted = match cx.want {
+            Want::Cast(ty) => Want::Is(ty),
+            want => want,
+        };
+        let to = self.wanted(wanted).and_then(|ty| behind(self, ty));
         if let Some(to) = if double { to.and_then(|to| behind(self, to)) } else { to } {
             let is_place = matches!(
                 self.node(of),
@@ -515,6 +520,12 @@ impl<W: Door> Check<'_, '_, W> {
         self.go(id);
         let is_place = !matches!(val.is, Is::Op(_));
         let mut val = self.question(val);
+        // It is what an arm of a `match` gives, which becomes what is wanted.
+        if self.sol.ty.is_open(val.ty)
+            && let Some(ty) = self.wanted(cx.want)
+        {
+            val = self.fit(val, ty, false)
+        }
         // It is a value, moved out of what was asked. That shows if this is a variable, and if the value lives longer
         // than the statement.
         if (is_place || cx.hold.or(cx.extend).is_some()) && matches!(val.is, Is::Place(_)) {

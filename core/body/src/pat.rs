@@ -1449,8 +1449,12 @@ impl<W: Door> Check<'_, '_, W> {
     /// Gives the variables of a pattern that fits their values. `guard`: only what the guard may see: copies and
     /// references; for others their names stand for the place. `after`: what `guard` left out.
     pub fn bind(&mut self, n: PatId, pl: Pl, when: When) {
+        self.bind_row(n, pl, when, &[])
+    }
+    /// The same if it is known which alternatives it is, as in `test`.
+    pub fn bind_row(&mut self, n: PatId, pl: Pl, when: When, row: &[(PatId, u32)]) {
         let mut locals = Vec::new();
-        self.bind_in(n, pl, when, when == When::Guards, &mut locals);
+        self.bind_in(n, pl, when, when == When::Guards, row, &mut locals);
         for local in &locals {
             self.begin_life(*local, None)
         }
@@ -1463,7 +1467,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
     }
-    fn bind_in(&mut self, n: PatId, pl: Pl, when: When, or: bool, locals: &mut Vec<LocalId>) {
+    fn bind_in(&mut self, n: PatId, pl: Pl, when: When, or: bool, row: &[(PatId, u32)], locals: &mut Vec<LocalId>) {
         if !matches!(self.s.pats[n].pat, Pat::Bind { .. }) && !self.binds(n) {
             return;
         }
@@ -1474,7 +1478,7 @@ impl<W: Door> Check<'_, '_, W> {
                 // rustc: what is within goes first, so that `a @ B { b, .. }` may copy `b` and then move the whole.
                 let first = locals.len();
                 if let Some(sub) = sub {
-                    self.bind_in(sub, pl, when, or, locals)
+                    self.bind_in(sub, pl, when, or, row, locals)
                 }
                 let late = how.is_none() && self.sol.is_copy(ty) != Tri::Yes;
                 let val = self.val(ty, Is::Place(pl));
@@ -1524,7 +1528,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Pat::Ref { sub, .. } => {
                 let pl = self.project(pl, Proj::Deref);
-                self.bind_in(sub, pl, when, or, locals);
+                self.bind_in(sub, pl, when, or, row, locals);
             }
             Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } => {
                 let all = self.subs(subs);
@@ -1538,11 +1542,14 @@ impl<W: Door> Check<'_, '_, W> {
                         continue;
                     }
                     let pl = self.part(n, sub, i, &all, pl);
-                    self.bind_in(sub, pl, when, or, locals);
+                    self.bind_in(sub, pl, when, or, row, locals);
                 }
             }
             Pat::Or { subs, which } => {
                 let all = self.subs(subs);
+                if let Some((_, i)) = row.iter().find(|(of, _)| *of == n) {
+                    return self.bind_in(all[*i as usize], pl, when, true, row, locals);
+                }
                 let Some(which) = which else { return };
                 let end = self.label();
                 let labels: Vec<LabelId> = all.iter().map(|_| self.label()).collect();
@@ -1557,7 +1564,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.goto(labels[0]);
                 for (sub, label) in all.into_iter().zip(labels) {
                     self.put(label);
-                    self.bind_in(sub, pl, when, true, locals);
+                    self.bind_in(sub, pl, when, true, row, locals);
                     self.goto(end);
                 }
                 self.put(end);

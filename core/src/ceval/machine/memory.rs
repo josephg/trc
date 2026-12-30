@@ -6,6 +6,9 @@ use super::{
 };
 use std::ops::Range;
 
+/// A value of more bytes than this is copied in one piece, if it can be.
+const LARGE: u32 = 256;
+
 /// A local, or an allocation.
 #[derive(Default)]
 pub struct Block {
@@ -326,6 +329,16 @@ impl Machine<'_> {
     pub fn copy(&mut self, mut to: Value, from: Value, ty: Ty, n: u32) {
         let layout = self.g.layout(ty);
         let (size, word) = (layout.size, self.g.pw);
+        let whole = (size > LARGE && n != 0).then(|| self.without_pointers(from, size as usize));
+        if let Some((bytes, unset)) = whole.flatten() {
+            for _ in 0..n {
+                let (block, at) = self.room(to, 0, bytes.len());
+                block.bytes[at..at + bytes.len()].copy_from_slice(&bytes);
+                block.unset[at..at + bytes.len()].copy_from_slice(&unset);
+                to = to.moved(size as i64);
+            }
+            return;
+        }
         let mut parts = vec![];
         let mut off = 0;
         while off < size {
@@ -340,6 +353,31 @@ impl Machine<'_> {
                 self.store(to, off, n, v);
             }
             to = to.moved(size as i64);
+        }
+    }
+    /// `n` bytes from `p` on, and which of them nobody has set, if there is no pointer among them.
+    fn without_pointers(&mut self, p: Value, n: usize) -> Option<(Vec<u8>, Vec<bool>)> {
+        // The ends tell whether it may be read at all.
+        for end in [0, n as u32 - 1] {
+            self.load(p, end, 1, false);
+        }
+        let Value::Pointer(p) = p else { return None };
+        let (range, word) = (p.at as usize..p.at as usize + n, self.word());
+        match p.to.get() {
+            Leads::Object(o) => {
+                let of = self.object(o);
+                let first = of.relocs.partition_point(|r| r.0 as usize + word <= range.start);
+                let has_pointer = of.relocs.get(first).is_some_and(|r| (r.0 as usize) < range.end);
+                let is_plain = !has_pointer && of.unset.is_empty();
+                is_plain.then(|| Some((of.bytes.get(range)?.to_vec(), vec![false; n])))?
+            }
+            Leads::Own(i) => {
+                let of = self.memory.get(i)?;
+                let has_pointer = !of.pointers_in(range.start, n, word).is_empty();
+                let has_piece = of.has_pieces() && !of.pieces_in(range.start, n).is_empty();
+                let is_plain = !has_pointer && !has_piece;
+                is_plain.then(|| Some((of.bytes.get(range.clone())?.to_vec(), of.unset.get(range)?.to_vec())))?
+            }
         }
     }
     /// Is there a pointer in the word at `p + off` of which only some bytes are in it?

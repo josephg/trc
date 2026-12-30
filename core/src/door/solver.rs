@@ -324,7 +324,7 @@ impl si::Items for G {
                 let asks = self.list(x.asks).iter().map(|ty| self.term(*ty));
                 clauses.extend(types.chain(asks).map(|ty| same(w.make(Kind::Trait(of), &[ty]))));
                 return si::Impl {
-                    krate: numbers::crate_number(a >= self.base.adts),
+                    krate: self.crate_of_impl(a >= self.base.adts, x.module),
                     of,
                     is_negative: false,
                     is_default: false,
@@ -389,7 +389,7 @@ impl si::Items for G {
             let lifetimes = std::iter::repeat_n(ParamKind::Lifetime, lifetimes as usize);
             let kinds = kinds.iter().copied().chain(lifetimes).collect();
             si::Impl {
-                krate: numbers::crate_number(i >= self.base.timpls),
+                krate: self.crate_of_impl(i >= self.base.timpls, self.crate_at(im.tok).root),
                 of,
                 is_negative: im.neg,
                 is_default: false,

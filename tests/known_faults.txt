@@ -55,7 +55,6 @@ crates_err | BAD 98_unsized_value_by_argument_and_cast.rs
 crates_err | BAD 99_unsized_value_by_cast.rs
 edits | * by chance other programs than from a new process
 edits-items | * as edits
-full-tables | * by chance: with -j8 a table that has to grow (tylist, insts) crashes, each time another one
 growth | GROWS closures
 growth | GROWS else_ifs
 growth | GROWS fields
@@ -1490,7 +1489,6 @@ run | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run | COMPILE-FAIL tests/core/supervisor_imports.rs
-run | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
 run | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
@@ -1503,7 +1501,6 @@ run | COMPILE-FAIL tests/run_bugs/tail_projection.rs
 run | COMPILE-FAIL tests/run_bugs/transmute_check.rs
 run | COMPILE-FAIL tests/run_bugs/union_niches.rs
 run | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1539,7 +1536,6 @@ run-O | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run-O | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run-O | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run-O | COMPILE-FAIL tests/core/supervisor_imports.rs
-run-O | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
 run-O | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run-O | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run-O | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
@@ -1552,7 +1548,6 @@ run-O | COMPILE-FAIL tests/run_bugs/tail_projection.rs
 run-O | COMPILE-FAIL tests/run_bugs/transmute_check.rs
 run-O | COMPILE-FAIL tests/run_bugs/union_niches.rs
 run-O | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run-O | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run-O | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run-O | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run-O | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1587,7 +1582,6 @@ run-asserts | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run-asserts | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run-asserts | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run-asserts | COMPILE-FAIL tests/core/supervisor_imports.rs
-run-asserts | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
@@ -1600,7 +1594,6 @@ run-asserts | COMPILE-FAIL tests/run_bugs/tail_projection.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/transmute_check.rs
 run-asserts | COMPILE-FAIL tests/run_bugs/union_niches.rs
 run-asserts | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run-asserts | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run-asserts | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run-asserts | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run-asserts | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1635,7 +1628,6 @@ run-wasm-O | COMPILE-FAIL tests/core/99_unsize_bound.rs
 run-wasm-O | COMPILE-FAIL tests/core/99_unsized_by_value.rs
 run-wasm-O | COMPILE-FAIL tests/core/discriminant_of_no_enum.rs
 run-wasm-O | COMPILE-FAIL tests/core/supervisor_imports.rs
-run-wasm-O | COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
@@ -1649,7 +1641,6 @@ run-wasm-O | COMPILE-FAIL tests/run_bugs/transmute_check.rs
 run-wasm-O | COMPILE-FAIL tests/run_bugs/union_niches.rs
 run-wasm-O | COMPILE-FAIL tests/run_c/calls_both_ways.rs
 run-wasm-O | COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-run-wasm-O | COMPILE-FAIL tests/run_gaps/alternatives.rs
 run-wasm-O | COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 run-wasm-O | COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 run-wasm-O | COMPILE-FAIL tests/run_generics/opaque_consts.rs
@@ -1780,7 +1771,6 @@ split | BAD tests/core/99_unsize_bound.rs
 split | BAD tests/core/99_unsized_by_value.rs
 split | BAD tests/core/discriminant_of_no_enum.rs
 split | BAD tests/core/supervisor_imports.rs
-split | BAD tests/run_bugs/arms_lent_on.rs
 split | BAD tests/run_bugs/bounds_of_only_lifetimes_held.rs
 split | BAD tests/run_bugs/enum_of_opaque.rs
 split | BAD tests/run_bugs/fn_of_own_type.rs
@@ -1796,7 +1786,6 @@ split | BAD tests/run_bugs/tail_projection.rs
 split | BAD tests/run_bugs/transmute_check.rs
 split | BAD tests/run_bugs/union_niches.rs
 split | BAD tests/run_drop/borrowck_parts_ok.rs
-split | BAD tests/run_gaps/alternatives.rs
 split | BAD tests/run_gaps/field_said_by_bound.rs
 split | BAD tests/run_generics/opaque_aliases.rs
 split | BAD tests/run_generics/opaque_consts.rs

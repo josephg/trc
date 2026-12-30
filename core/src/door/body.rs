@@ -51,7 +51,7 @@ impl G {
     /// The scope of a block in this body that has items, which are in `block`.
     pub fn scope_of_block(&self, body: bi::BodyId, block: ModId) -> bi::ScopeId {
         self.answers().blocks_in_bodies.get(block.bits(), || {
-            let Scope { module, names, own, env, .. } = &self.entered(body).scope;
+            let Scope { module, names, own, of_impl, env, .. } = &self.entered(body).scope;
             let outer = |m: &ModId| Some(self.modules[*m].parent).filter(|m| self.modules[*m].block);
             let blocks = std::iter::successors(Some(block), outer).collect();
             Scope {
@@ -59,6 +59,7 @@ impl G {
                 blocks,
                 names: names.clone(),
                 own: *own,
+                of_impl: *of_impl,
                 env: *env,
                 impls: vec![],
             }
@@ -95,6 +96,7 @@ impl G {
                     blocks,
                     names: vec![],
                     own: None,
+                    of_impl: None,
                     env: None,
                     impls: vec![],
                 });
@@ -149,15 +151,17 @@ impl G {
         let around = || self.trait_of_impl_around(module);
         let own_scope = own.of_impl.map(|x| x.0).or(own.of_trait).or_else(around);
         let generics = bi::Generics { kinds: kinds.into(), outer: 0, unnamed: 0, consts: consts.into() };
+        let of_impl = own.of_impl.map(header);
         let scope = Scope {
             module,
             blocks: vec![],
             names: known,
             own: own_scope,
+            of_impl,
             env: Some(env),
             impls: vec![],
         };
-        self.add_constant(toks, ty, generics, env, own.of_impl.map(header), scope)
+        self.add_constant(toks, ty, generics, env, scope)
     }
     /// For a body that nobody has written, and that belongs to no item: what it takes and gives, and what its names
     /// mean. In its types there may be `count` parameters with these bounds, of which those in `unsized_` may lack a
@@ -178,6 +182,7 @@ impl G {
             blocks: vec![],
             names: names.iter().map(known).collect(),
             own: None,
+            of_impl: None,
             env: None,
             impls: vec![],
         };
@@ -189,7 +194,7 @@ impl G {
         let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)));
         let generics = bi::Generics { kinds: kinds.into(), ..Default::default() };
         let params = params.iter().map(|ty| bi::Param { pattern: 0..0, ty: same(self.term(*ty)) });
-        self.add_body(bi::Owner::Fn, params.collect(), 0..0, ret, generics, env, None, scope)
+        self.add_body(bi::Owner::Fn, params.collect(), 0..0, ret, generics, env, scope)
     }
     fn add_constant(
         &self,
@@ -197,10 +202,9 @@ impl G {
         ty: Ty,
         generics: bi::Generics,
         env: ids::EnvId,
-        own_trait: Option<(ids::TraitId, Term)>,
         scope: Scope,
     ) -> bi::BodyId {
-        self.add_body(bi::Owner::Const, vec![], toks, ty, generics, env, own_trait, scope)
+        self.add_body(bi::Owner::Const, vec![], toks, ty, generics, env, scope)
     }
     #[allow(clippy::too_many_arguments)]
     fn add_body(
@@ -211,7 +215,6 @@ impl G {
         ty: Ty,
         generics: bi::Generics,
         env: ids::EnvId,
-        own_trait: Option<(ids::TraitId, Term)>,
         scope: Scope,
     ) -> bi::BodyId {
         let row = |number| Entered {
@@ -226,7 +229,7 @@ impl G {
                 env,
                 outlives: vec![],
                 generics,
-                own_trait,
+                own_trait: scope.of_impl,
                 own: vec![],
                 closures: vec![],
             },
@@ -355,6 +358,7 @@ impl G {
             own: opaques.iter().map(|it| Own::Opaque(ids::OpaqueId(it.bits()))).collect(),
             closures: vec![],
         };
+        let of_impl = body.own_trait;
         // Those within it have scopes of their own.
         let blocks = self.block_at(open).into_iter().collect();
         let is_alone = me.is_none();
@@ -362,7 +366,7 @@ impl G {
         let own = own_impl.map(|im| im.tr).or(fun.of_trait()).or_else(around);
         Entered {
             body,
-            scope: Scope { module: fun.module, blocks, names, own, env: Some(env), impls: vec![] },
+            scope: Scope { module: fun.module, blocks, names, own, of_impl, env: Some(env), impls: vec![] },
         }
     }
     fn constructor_row(&self, a: AdtId, v: Option<VariantId>) -> bi::Func {
@@ -449,6 +453,8 @@ pub struct Scope {
     pub(super) names: Vec<(Space, Symbol, BodyDef)>,
     /// The trait that it is in, or that its impl is of.
     pub(super) own: Option<TraitId>,
+    /// The trait that its impl is of, and that with its arguments: for `Self::Name`.
+    pub(super) of_impl: Option<(ids::TraitId, Term)>,
     /// What holds for the parameters.
     pub(super) env: Option<ids::EnvId>,
     /// Of a declaration: what the `impl Trait` at each of these tokens stands for.
@@ -496,6 +502,18 @@ impl G {
 }
 
 impl G {
+    /// See `numbers::LIBRARY`.
+    pub(super) fn crate_of_impl(&self, is_own: bool, module: ModId) -> ids::CrateId {
+        if is_own {
+            return numbers::crate_number(true);
+        }
+        if self.in_lib(module) {
+            return numbers::LIBRARY;
+        }
+        let root = self.crate_of(module);
+        let of = self.crates.iter().position(|krate| krate.root == root);
+        of.map_or(numbers::crate_number(false), numbers::other_crate)
+    }
     fn make_default(&self, item: Defaults, param: u32) -> Option<Scheme> {
         let (gt, module, me) = match item {
             Defaults::Adt(a) => {
@@ -868,8 +886,10 @@ impl Door for G {
                 is_unsafe: x.unsaf,
                 container,
                 within: within(x.vis.peek()),
-                // Not told: a constant's row does not lead to its attributes.
-                unstable: None,
+                // The row stands at the token behind the name.
+                unstable: (c < self.base.consts && !matches!(container, bi::Container::None))
+                    .then(|| crate::stability::item_attr(self, x.tok - 2, "unstable"))
+                    .and_then(|attribute| self.feature_of(attribute)),
             }
         })
     }
@@ -916,6 +936,7 @@ impl Door for G {
             blocks: scope.blocks.clone(),
             names: scope.names.iter().filter(is_plain).copied().collect(),
             own: scope.own,
+            of_impl: scope.of_impl,
             env: scope.env.filter(|_| is == bi::Unnamed::Repeat),
             impls: vec![],
         };
@@ -929,7 +950,7 @@ impl Door for G {
         let kinds: Box<[_]> = vec![ParamKind::Type; last.unwrap_or(0) as usize].into();
         let env = scope.env.unwrap_or_else(|| t.envs.add(&t.terms, vec![]));
         let generics = bi::Generics { kinds, ..Default::default() };
-        let body = self.add_constant(0..0, ty, generics, env, None, scope);
+        let body = self.add_constant(0..0, ty, generics, env, scope);
         Ok(self.term(crate::ceval::value_of_text(self, module, body, text, ty)))
     }
     fn object_lifetime(&self, of: Defaults, param: u32) -> Option<ObjectLifetime> {
@@ -1043,6 +1064,28 @@ impl Door for G {
     }
     fn sees(&self) -> &ids::Crates {
         &self.answers().sees
+    }
+    fn sees_from(&self, body: bi::BodyId) -> &ids::Crates {
+        let (t, root) = (self.answers(), self.crate_of(self.entered(body).scope.module));
+        if root == self.root.peek() {
+            return &t.sees;
+        }
+        let Some(first) = self.crates.iter().position(|krate| krate.root == root) else {
+            return &t.sees;
+        };
+        t.others_see[first].get_or_init(|| {
+            let mut all = vec![first];
+            let mut next = 0;
+            while let Some(n) = all.get(next).copied() {
+                next += 1;
+                for (_, id) in &self.crates[n].externs {
+                    let of = self.crates.iter().position(|krate| krate.id == *id);
+                    all.extend(of.filter(|of| !all.contains(of)));
+                }
+            }
+            let own = all.into_iter().map(numbers::other_crate);
+            [numbers::LIBRARY].into_iter().chain(own).collect()
+        })
     }
     fn edition(&self) -> u32 {
         self.answers().edition

@@ -483,6 +483,20 @@ impl<'a, T: Target> Pass<'a, T> {
                     return Ok((at, offset));
                 }
             }
+            // What the arms of a `match` give. Nobody reads it before one of them is done.
+            Some((_, x))
+                if x.op == Op::Join
+                    && self.is_this(Operand::of_bits(x.b))
+                    && self.code.joins[x.a as usize].changes.is_empty() =>
+            {
+                let place = self.code.places[self.code.joins[x.a as usize].place.index()];
+                if place.len == 0
+                    && self.is_own(place.local.index())
+                    && let Spot::At(at, offset) = self.begin_local(place.local.index())?.spot
+                {
+                    return Ok((at, offset));
+                }
+            }
             Some((_, x)) if matches!(x.op, Op::Return | Op::Yield) && self.is_this(Operand::of_bits(x.a)) => {
                 if let Some(at) = self.ret_at {
                     return Ok((at, 0));
@@ -803,19 +817,20 @@ impl<'a, T: Target> Pass<'a, T> {
             let (at, offset) = self.room(id)?;
             Way::Memory(at, offset)
         } else {
-            self.repeated(id, value)?
+            let room = self.room(id)?;
+            self.repeated(id, value, room)?
         };
         self.gives(way, id);
         Ok(())
     }
-    /// An array with this value in each place.
-    pub fn repeated(&mut self, id: RowId, value: Value) -> Res<Way> {
+    /// An array with this value in each place, in `room`.
+    pub fn repeated(&mut self, id: RowId, value: Value, room: (Ref, u32)) -> Res<Way> {
         let row = *self.s.rows.row(id);
         let inner = self.s.rows.inner(self.t, id)?;
         let ty = self.s.rows.row(inner).ty;
-        let to = self.w.new_memory(row.ty);
+        let to = self.w.address(room.0, room.1);
         let (from, is_address) = match value.way {
-            Way::Nothing => return Ok(Way::Memory(to, 0)),
+            Way::Nothing => return Ok(Way::Memory(room.0, room.1)),
             Way::One(r) => (r, false),
             Way::Memory(at, offset) => (self.w.address(at, offset), true),
             _ => {
@@ -825,7 +840,7 @@ impl<'a, T: Target> Pass<'a, T> {
             }
         };
         self.w.fill(ty, to, from, is_address, row.count);
-        Ok(Way::Memory(to, 0))
+        Ok(Way::Memory(room.0, room.1))
     }
     fn make_closure(&mut self, x: Inst) -> Res<()> {
         let id = ClosureId(x.a);

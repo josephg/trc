@@ -21,6 +21,10 @@ const DEEP: u32 = 128;
 impl Fx<'_> {
     /// Can `transmute` between these two be right?
     pub(super) fn same_skel(&mut self, a: Ty, b: Ty) -> bool {
+        // One that changes lifetimes alone is right, whatever the type is.
+        if a == b {
+            return true;
+        }
         match (self.skel(a, 0), self.skel(b, 0)) {
             (Err(No::Unsure), _) | (_, Err(No::Unsure)) => true,
             (Ok(Known { size: x, .. }), Ok(Known { size: y, .. })) => x == y,
@@ -57,7 +61,8 @@ impl Fx<'_> {
             Tk::Array(e, n) => return self.array_skel(e, n, deep),
             Tk::App(_, a) => g.list(a),
             Tk::Tuple(..) => &[],
-            Tk::Closure(c, _) if !g.clos[c].kind.peek().is_block() => &[],
+            // What it holds is written down when this body is.
+            Tk::Closure(..) => return Err(No::Unsure),
             _ => return Err(No::Unsure),
         };
         let lang = |l: La| self.adt_of(t).is_some_and(|a| g.is_lang(a, l) && a.row() != 0);

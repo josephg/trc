@@ -109,6 +109,10 @@ pub trait Door: Items {
     fn krate(&self) -> CrateId;
     /// The crates that it sees.
     fn sees(&self) -> &Crates;
+    /// The same for this body, if it is one of another crate that is read once more.
+    fn sees_from(&self, _: BodyId) -> &Crates {
+        self.sees()
+    }
     fn edition(&self) -> u32;
     /// That of the crate in which a token is written: a macro may be of another one. `at`: its `Tok::at`.
     fn edition_at(&self, at: u32) -> u32 {
@@ -519,6 +523,9 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn edition(&self) -> u32 {
         self.door.edition()
+    }
+    pub fn sees_from(&self, body: BodyId) -> &'w Crates {
+        self.door.sees_from(body)
     }
     pub fn auto_trait_order(&self, id: TraitId) -> u128 {
         self.door.auto_trait_order(id)

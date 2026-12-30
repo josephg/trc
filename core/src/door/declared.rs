@@ -69,7 +69,9 @@ impl<'g> Reader<'g> {
             names.push((Space::Types, tokens::name(s::SELFTY), BodyDef::Type(Scheme { erased: me, written: me })));
         }
         let own = header.of.map(|of| TraitId::at(of.0 .0));
-        let scope = Scope { module, blocks: vec![], names, own, env: None, impls };
+        // For the constants in it, whose bodies know no lifetimes.
+        let of_impl = header.of.map(|(of, goal)| (of, self.g.as_written(goal).erased));
+        let scope = Scope { module, blocks: vec![], names, own, of_impl, env: None, impls };
         numbers::scope_of_declaration(self.g.answers().declarations.add(|_| scope))
     }
     fn read<T>(
