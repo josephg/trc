@@ -721,7 +721,11 @@ impl Door for G {
             let lifetimes = self.adt_lifes(a);
             generics.kinds = self.kinds_of_type(a);
             let kinds = generics.kinds.clone();
-            let needs = self.needs_of(self.bounds.slice(x.b0, x.nb as usize), &kinds);
+            let needs = if x.is_written() {
+                self.schemes(&self.header_of_type(a).0.clauses)
+            } else {
+                vec![]
+            };
             generics.consts.iter_mut().for_each(|param| param.number += lifetimes);
             let shape = |form: Form| match form {
                 Form::Named | Form::Enum => bi::Shape::Named,
@@ -986,7 +990,19 @@ impl Door for G {
                 }
             };
             let generics = self.generics_at(module, None, [igt, 0]);
-            let needs = self.needs_of(self.bounds.slice(b0, nb), &generics.kinds);
+            let written = match numbers::impl_row(id) {
+                ImplRow::OfFn(f) => self.fns[f].imp.get(),
+                _ => None,
+            };
+            let needs = match written {
+                Some(written) => {
+                    let header = self.header_of_impl(written);
+                    let goals = header.clauses.iter();
+                    let goals = goals.map(|goal| self.renumbered(*goal, &header.kinds, &generics.kinds));
+                    self.schemes(&goals.collect::<Vec<_>>())
+                }
+                None => self.needs_of(self.bounds.slice(b0, nb), &generics.kinds),
+            };
             bi::Inherent {
                 self_ty: same(self.term(self_ty)),
                 outlives: vec![],

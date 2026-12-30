@@ -115,23 +115,26 @@ impl si::Items for G {
             let x = &self.atys[it];
             let kinds: Box<[ParamKind]> = self.assoc_kinds(it).into();
             let w = &self.answers().terms;
-            let mut all = self.said_of_item(it).to_vec();
-            // What stands for `impl Trait` in the result of a fn has no name to ask by.
-            if x.name == s::IMPL {
-                let mut said = vec![];
-                self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut said);
-                all.extend(said.into_iter().map(|fact| self.as_fact(fact)));
-            }
+            let mut clauses = vec![];
+            let mut all = if x.name == s::IMPL {
+                let is_it = |kind: Kind| kind == Kind::Assoc(id);
+                let of_fn = |f: FnId| self.has_text(f).then(|| self.said_of_unnamed(f, &is_it)).flatten();
+                let found = tr.f0.run(tr.nf).find_map(of_fn);
+                found.map_or(vec![], |(_, said)| said)
+            } else {
+                let read = declared::Reader::new(self).of_item(it, self.header_of_trait(of));
+                let read = declared::read_or_fail(read);
+                clauses = self.schemes(&read.needs);
+                self.schemes(&read.bounds)
+            };
             let me = w.make(Kind::Assoc(id), &self.declared_args(&kinds));
-            if !x.rlx {
+            if !x.rlx && x.name != s::IMPL {
                 all.extend(self.is_sized(me));
             }
             let all = self.elaborated(all);
             // About the type itself, or about one within it.
             let (bounds, inner_bounds): (Vec<Scheme>, Vec<Scheme>) =
                 all.into_iter().partition(|c| self.subject(c.erased) == me);
-            let mut clauses = vec![];
-            self.clauses(self.bounds.slice(x.w0, x.nw as usize), &kinds, &mut clauses);
             for param in &self.generics_of_item(it, 0).consts {
                 let n = w.make(Kind::Param(param.number), &[]);
                 clauses.push(same(w.make(Kind::ConstHasType, &[n, param.ty])));
@@ -222,17 +225,22 @@ impl si::Items for G {
         Some(self.answers().opaques.get(id.0, || {
             let x = &self.atys[it];
             let w = &self.answers().terms;
-            let mut bounds = vec![];
-            self.clauses(self.bounds.slice(x.b0, x.nb as usize), &[], &mut bounds);
-            let mut bounds: Vec<Scheme> = bounds.into_iter().map(|fact| self.as_fact(fact)).collect();
-            // All of them name it with the parameters of its fn.
-            let me = bounds
-                .iter()
-                .map(|c| self.subject(c.erased))
-                .find(|of| matches!(w.kind(*of), Kind::Opaque(_)));
-            if let Some(me) = me.filter(|_| x.has_size) {
-                bounds.extend(self.is_sized(me));
-            }
+            let is_it = |kind: Kind| kind == Kind::Opaque(id);
+            let of_fn = match x.of.peek().get() {
+                Giver::Fn(f) if self.has_text(f) => self.said_of_unnamed(f, &is_it),
+                _ => None,
+            };
+            let (me, bounds) = of_fn.map(|(me, said)| (Some(me), said)).unwrap_or_else(|| {
+                let mut said = vec![];
+                self.clauses(self.bounds.slice(x.b0, x.nb as usize), &[], &mut said);
+                let mut said: Vec<Scheme> = said.into_iter().map(|fact| self.as_fact(fact)).collect();
+                // All of them name it with the parameters of its item.
+                let me = said.iter().map(|c| self.subject(c.erased)).find(|of| is_it(w.kind(*of)));
+                if let Some(me) = me.filter(|_| x.has_size) {
+                    said.extend(self.is_sized(me));
+                }
+                (me, said)
+            });
             let (bounds, inner_bounds): (Vec<Scheme>, Vec<Scheme>) =
                 self.elaborated(bounds).into_iter().partition(|c| Some(self.subject(c.erased)) == me);
             si::Opaque { hidden: None, bounds, inner_bounds, clauses: vec![] }

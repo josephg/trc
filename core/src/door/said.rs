@@ -107,6 +107,42 @@ impl G {
         self.schemes(&goals)
     }
 
+    /// What the result of fn `f`, which has a text, says of `me`: an opaque type, or in a trait the item without a name
+    /// that stands for one. With what is said of types within it, and whether it has a size.
+    pub(super) fn said_of_unnamed(&self, f: FnId, me: &dyn Fn(Kind) -> bool) -> Option<(Term, Vec<Scheme>)> {
+        let w = &self.answers().terms;
+        let read = self.signature_of_fn(f);
+        let itself = |term: Term| {
+            let mut at = term;
+            // `impl A<B: C>` says something of an associated type.
+            while !me(w.kind(at)) && matches!(w.kind(at), Kind::Assoc(_)) {
+                at = w.children(at)[0]
+            }
+            me(w.kind(at)).then_some(at)
+        };
+        let said = &read.of_opaques;
+        let about = |goal: &Term| itself(self.subject(*goal));
+        let mut goals: Vec<Term> = said.clauses.iter().copied().filter(|goal| about(goal).is_some()).collect();
+        let mut found = goals.first().and_then(about).or(said.relaxed.iter().copied().find_map(itself));
+        let mut is_relaxed = found.is_some_and(|me| said.relaxed.contains(&me));
+        let result = *w.children(read.pointer).last().expect("the result comes last");
+        if let Some(gives) = read.gives.filter(|_| me(w.kind(result))) {
+            // The future gives what stands in the text.
+            let tr = self.lang_trait(Self::flow_tr(self.flow_of(&self.fns[f])))?;
+            let output = w.make(Kind::Assoc(ids::AssocId(self.traits[tr].t0.bits())), &[result]);
+            goals = vec![
+                w.make(Kind::Trait(ids::TraitId(tr.bits())), &[result]),
+                w.make(Kind::Equal, &[output, gives]),
+            ];
+            (found, is_relaxed) = (Some(result), false);
+        }
+        let itself = found?;
+        let mut all = self.schemes(&goals);
+        if !is_relaxed {
+            all.extend(self.is_sized(itself));
+        }
+        Some((itself, all))
+    }
     /// The parameters of an impl, the goal that it proves, and what it demands.
     pub(super) fn said_by_impl(&self, i: TImplId) -> (Box<[ParamKind]>, Scheme, Vec<Scheme>) {
         let w = &self.answers().terms;
@@ -154,9 +190,12 @@ impl G {
     }
     /// What holds for `Self` and its associated types wherever trait `tr` does.
     pub(super) fn implied_by(&self, tr: TraitId) -> Vec<Scheme> {
-        let count = self.traits_above(tr).len();
-        let goals: Vec<Term> = (0..count).flat_map(|n| self.bound_above(tr, n)).copied().collect();
-        self.schemes(&goals)
+        let w = &self.answers().terms;
+        let header = self.header_of_trait(tr);
+        let me = header.me.expect("a trait has one");
+        let goals = header.clauses.iter().copied();
+        let of_self = goals.filter(|goal| self.subject(*goal) == me && !w.kind(*goal).is_lifetime());
+        self.schemes(&of_self.chain(header.implied.iter().copied()).collect::<Vec<_>>())
     }
     /// `declared`, a goal for the parameters of a trait that stands within `for<..>` with `count` lifetimes, for these
     /// arguments, which may name them.
