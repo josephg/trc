@@ -281,7 +281,7 @@ impl<'g> Reader<'g> {
     ) -> Result<Vec<(u32, Ty, Option<Ty>)>, Unread> {
         let (names, generics) = self.params_in(module, of_trait, lists)?;
         let mut types = types::Types::new(self.g, &generics.kinds);
-        let mut all = vec![];
+        let mut all: Vec<_> = of_trait.map(|_| (s::SELFTY, t::PARAM0, None)).into_iter().collect();
         for (_, name, is) in names {
             let (n, of) = match is {
                 BodyDef::Param(n) => (n, None),

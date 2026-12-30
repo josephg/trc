@@ -125,6 +125,8 @@ pub struct Room {
     dead: bool,
     /// The parameters in scope: name, what stands for it, and of a constant its type, else `cgen::NO_CONST`.
     pub psc: Vec<(u32, Ty, Ty)>,
+    /// The parameters of the body that is written, as the reader numbers them, and its bounds.
+    scope: Option<(Box<[derust_traits::items::ParamKind]>, derust_traits::ids::EnvId)>,
     /// The bounds in scope of a constant.
     pub env: Vec<Bound>,
     /// The trait that it is in, or that its impl is of with these arguments.
@@ -240,6 +242,7 @@ impl<'g> Fx<'g> {
                 kctx: false,
                 dead: false,
                 psc: vec![],
+                scope: None,
                 env: vec![],
                 trown: None,
                 own: None,
@@ -276,6 +279,7 @@ impl<'g> Fx<'g> {
             (false, false, false, false, false, false);
         (room.trown, room.own, room.owna) = (None, None, t::UNIT);
         room.psc.clear();
+        room.scope = None;
         room.env.clear();
         room.pclos.clear();
         room.iconsts.clear();

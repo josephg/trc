@@ -549,7 +549,7 @@ fn plain_head(g: &G, im: &Impl, args: Ty) {
     if new && x.tr == DROP {
         fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums");
     }
-    x.args = g.settled_within(args, g.within_impl(im.id));
+    x.args = g.settled_within(args, &g.within_impl(im.id));
     orphan(g, x.tr, x.args, im);
     let ty = g.trargs(x.tr, &x.args)[0];
     for &(_, i, _) in g.items(im) {
@@ -735,7 +735,7 @@ pub fn coercions(g: &G) {
             )
         };
         let args = g.intern_tuple(&[x, y]);
-        if g.is_refused(g.within_impl(i), im.tr, args) {
+        if g.is_refused(&g.within_impl(i), im.tr, args) {
             g.unmet(Written::at(im.tok), im.tr, args).raise();
         }
     }

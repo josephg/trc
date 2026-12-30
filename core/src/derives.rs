@@ -289,7 +289,7 @@ pub fn copies(g: &G) {
         }
         let l = params(a.np);
         let me = if a.np == 0 { a.ty } else { g.intern_app(i, &l) };
-        if g.is_refused(g.within_derive(i, &[COPY], &[]), CLONE, me) {
+        if g.is_refused(&g.within_derive(i, COPY), CLONE, me) {
             g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, me).raise();
         }
     }
@@ -313,7 +313,7 @@ pub fn copies(g: &G) {
         let mut lacking = vec![];
         for (number, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
             let t = g.subst(f.ty, l);
-            if g.is_refused(within, COPY, t) {
+            if g.is_refused(&within, COPY, t) {
                 lacking.push(number);
             }
         }
@@ -350,17 +350,7 @@ pub fn copy_fields(g: &G) {
             if a.derive >> tr.bits() & 1 == 0 || tr == CLONE && a.repr & attr::UNION != 0 {
                 continue;
             }
-            // As in `derived_bounds`.
-            let mut l: Vec<Bound> = vec![];
-            for (k, f) in fs.iter().enumerate().filter(|_| a.np != 0) {
-                let mut told = None;
-                projs(g, f.ty, &mut |t| {
-                    if *told.get_or_insert_with(|| attr::names_types_of(g, a, k as u32)) {
-                        l.push(Bound { tr: tr.into(), args: t });
-                    }
-                });
-            }
-            let within = g.within_derive(id, &[tr], &l);
+            let within = g.within_derive(id, tr);
             let mut lacking = vec![];
             let mut number = 0;
             attr::each_field(g, a, false, |f| {
@@ -370,12 +360,12 @@ pub fn copy_fields(g: &G) {
                 }
                 let t = f.ty;
                 if tr == CLONE {
-                    if g.is_refused(within, CLONE, t) {
+                    if g.is_refused(&within, CLONE, t) {
                         g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, t).raise();
                     }
                     return;
                 }
-                if g.is_refused(within, tr, t) {
+                if g.is_refused(&within, tr, t) {
                     lacking.push(number - 1);
                 }
             });

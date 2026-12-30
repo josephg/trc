@@ -166,6 +166,10 @@ fn of_constant(asked: Asked) -> KInstId {
 /// `error` came up in the evaluation of `c` for `args`: if it is in the text of that, it is told which one it was.
 #[cold]
 fn with_instance(g: &G, c: ConstId, args: Ty, error: CompileError) -> CompileError {
+    // That of a parameter has no text of its own.
+    if c >= CPAR_HI {
+        return error;
+    }
     let of = &g.consts[c];
     let is_said = error.more.as_ref().is_some_and(|more| !more.label.is_empty());
     if args == Ty::NONE {

@@ -2,52 +2,80 @@
 //! is accepted.
 use super::*;
 use derust_traits::known::Verdict;
+use derust_traits::term::Flags;
 use derust_traits::overlap::{overlap, Observer, Overlap};
 
-/// What holds within an item: its bounds.
-#[derive(Clone, Copy)]
-pub struct Within(ids::EnvId);
+/// What holds within an item: its bounds, for its parameters.
+pub struct Within {
+    env: ids::EnvId,
+    kinds: Box<[ParamKind]>,
+}
 
 impl G {
-    /// An item with `count` parameters and these bounds. Of the first 64 those in `unsized_` may lack a size.
-    pub fn within_bounds(&self, bounds: &[Bound], count: u32, unsized_: u64) -> Within {
+    fn within(&self, said: Vec<Scheme>, kinds: Box<[ParamKind]>) -> Within {
         let t = self.answers();
-        let kinds = vec![ParamKind::Type; count as usize];
-        let mut said = vec![];
-        self.clauses(bounds, &kinds, &mut said);
-        self.sized_params(&kinds, unsized_, &mut said);
-        Within(t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said))))
+        Within { env: t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said))), kinds }
     }
-    /// An associated type in `ty`, as far as these bounds and the impls tell what it is.
-    pub fn settled_within(&self, ty: Ty, within: Within) -> Ty {
+    /// Nothing is known here.
+    pub fn within_nothing(&self) -> Within {
+        self.within(vec![], Box::default())
+    }
+    /// `term` with what the associated types in it are, as far as these bounds and the impls tell.
+    pub fn settled_by(&self, term: Term, env: ids::EnvId) -> Term {
+        let w = &self.answers().terms;
+        if term.is_local() || !w.has(term, Flags::ASSOC) || w.has(term, Flags::SLOT) {
+            return term;
+        }
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         let mut open = vec![];
-        let is = asker.normalize(self.term(ty), &Pending::new(self.term(ty), within.0), &mut open);
-        let is = asker.resolve(is);
-        types::Types::new(self, &[]).of(is, &mut |ty| ty).unwrap_or(ty)
+        let settled = asker.normalize(term, &Pending::new(term, env), &mut open);
+        let settled = asker.resolve(settled);
+        if open.is_empty() && !settled.is_local() {
+            settled
+        } else {
+            term
+        }
+    }
+    /// The same for one of today's types, in a body with these parameters.
+    pub fn settled_in(&self, ty: Ty, kinds: &[ParamKind], env: ids::EnvId) -> Ty {
+        let settled = self.settled_by(self.numbered(self.term(ty), kinds), env);
+        types::Types::new(self, kinds).of(settled, &mut |ty| ty).unwrap_or(ty)
+    }
+    /// An associated type in `ty`, as far as these bounds and the impls tell what it is.
+    pub fn settled_within(&self, ty: Ty, within: &Within) -> Ty {
+        self.settled_in(ty, &within.kinds, within.env)
     }
     pub fn within_type(&self, a: AdtId) -> Within {
-        self.within_derive(a, &[], &[])
+        let header = self.head_of_type(a);
+        let mut said = self.schemes(&header.clauses);
+        self.sized_params(&header.kinds, self.relaxed_type(a), &mut said);
+        self.within(said, header.kinds.clone().into())
     }
-    /// The same for what is derived: all parameters have these traits, and what else is said there holds, too.
-    pub fn within_derive(&self, a: AdtId, traits: &[TraitId], more: &[Bound]) -> Within {
-        let x = &self.adts[a];
-        let mut bounds = self.bounds.slice(x.b0, x.nb as usize).to_vec();
-        let of_params = |tr: TraitId| (0..x.np).map(move |n| Bound { tr: tr.into(), args: Ty::param(n) });
-        bounds.extend(traits.iter().copied().flat_map(of_params));
-        bounds.extend(more);
-        self.within_bounds(&bounds, x.np, self.relaxed_type(a))
+    /// What an impl that is derived takes for granted: beside what the type does, that all types among its parameters have
+    /// the trait, too.
+    pub fn within_derive(&self, a: AdtId, tr: TraitId) -> Within {
+        let kinds = self.kinds_of_type(a);
+        let mut said = self.demands_of_derive(a, tr);
+        self.sized_params(&kinds, self.relaxed_type(a), &mut said);
+        self.within(said, kinds)
     }
     pub fn within_impl(&self, i: TImplId) -> Within {
-        let im = &self.timpls[i];
-        self.within_bounds(self.bounds.slice(im.b0, im.nb as usize), im.np, im.rlx_said())
+        let (kinds, _, said) = self.said_by_impl(i);
+        self.within(said, kinds)
+    }
+    pub fn within_fn(&self, f: FnId) -> Within {
+        let kinds = Door::func(self, ids::FnId(f.bits())).generics.kinds.clone();
+        let mut said = self.demands_of_fn(f, &kinds);
+        self.sized_params(&kinds, self.relaxed_params(f), &mut said);
+        self.within(said, kinds)
     }
     /// Is it sure that `args` has the trait not?
-    pub fn is_refused(&self, within: Within, tr: TraitId, args: Ty) -> bool {
+    pub fn is_refused(&self, within: &Within, tr: TraitId, args: Ty) -> bool {
         let w = &self.answers().terms;
         let goal = w.make(Kind::Trait(ids::TraitId(tr.bits())), &self.trait_args(tr, &args));
+        let goal = self.numbered(goal, &within.kinds);
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
-        asker.try_all(vec![Pending::new(goal, within.0)]).verdict == Verdict::No
+        asker.try_all(vec![Pending::new(goal, within.env)]).verdict == Verdict::No
     }
     /// May two impls of one trait be for the same type?
     pub fn may_overlap(&self, a: TImplId, b: TImplId) -> bool {

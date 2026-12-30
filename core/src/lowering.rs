@@ -449,6 +449,7 @@ impl<'g> Fx<'g> {
         assemblies: &[assembly::Assembly],
     ) -> Result<(), (Refused, String)> {
         let (params, ret) = (&*body.generics.kinds, body.ret.erased);
+        self.scope = Some((params.into(), body.env));
         let wanted = Wanted {
             code,
             params,
@@ -547,11 +548,15 @@ impl<'g> Fx<'g> {
     }
     /// `ty` with what its associated types are, but for those of opaque types: see `G::told_in_time`.
     fn with_items(&mut self, ty: Ty) -> Ty {
-        if self.g.names_opaque_type(ty) {
-            ty
-        } else {
-            self.nz(ty)
+        if !self.g.hasj(ty) || self.g.names_opaque_type(ty) {
+            return ty;
         }
+        // `G::Output` is `[W; N]` where a bound says so.
+        let settled = match &self.scope {
+            Some((kinds, env)) if self.g.hasp(ty) => self.g.settled_in(ty, kinds, *env),
+            _ => ty,
+        };
+        self.nz(settled)
     }
     fn names_opaque_types(&self) -> bool {
         let g = self.g;
