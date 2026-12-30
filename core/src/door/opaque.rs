@@ -30,9 +30,10 @@ impl G {
         let terms = &self.answers().terms;
         match terms.kind(ty) {
             Kind::Coroutine(id) => out.push(id),
-            // Those of other crates know nothing of this one.
+            // Those of other crates know nothing of this one. What the body told, and not the row: only there coroutines
+            // have the numbers that `resting` goes by.
             Kind::Opaque(id) if ATyId::at(id.0) >= self.base.atys => {
-                if let Some(hidden) = self.hidden_behind(id) {
+                if let Some(hidden) = self.answers().hidden.there(id.0) {
                     self.coroutines_in(hidden.erased, out)
                 }
             }

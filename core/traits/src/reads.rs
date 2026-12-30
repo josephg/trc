@@ -422,6 +422,15 @@ impl<'w, I: Items> Rows<'w, I> {
             clauses: &o.clauses,
         })
     }
+    /// See `Items::given_by_default_fn`. Whoever finds no type may have come too early here, too.
+    pub fn given_by_default_fn(&self, id: AssocId) -> Option<Option<Scheme>> {
+        let given = self.items.given_by_default_fn(id)?;
+        self.note(Read::late());
+        if given.is_none() {
+            self.note(Read::own());
+        }
+        Some(given)
+    }
     /// The type behind an opaque type. Whoever finds none may have come too early.
     pub fn hidden(&self, id: OpaqueId) -> Option<Scheme> {
         self.note_one(ReadKind::Hidden, id.0);
