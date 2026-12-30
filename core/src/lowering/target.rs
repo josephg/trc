@@ -314,7 +314,7 @@ impl Target for Asked<'_, '_> {
             Cls::Fat => Class::Two,
             Cls::Agg => Class::Memory,
         };
-        let (mut laid, mut count) = (fx.conc(ty), 0);
+        let (mut laid, mut count) = (fx.g.plain(ty), 0);
         let packed = Some(g.packed(ty)).filter(|_| g.packed_to(ty) != u8::MAX);
         let form = if mods(ty) != 0 {
             Form::Pointer
@@ -420,7 +420,7 @@ impl Target for Asked<'_, '_> {
         self.fx.g.adt(back(ty)).is_some_and(|a| a.is_enum())
     }
     fn is_object(&mut self, ty: li::Ty) -> bool {
-        self.fx.dynamic(back(ty))
+        self.fx.g.is_dyn(back(ty))
     }
     fn is_raw(&mut self, ty: li::Ty) -> bool {
         self.fx.g.deref(back(ty)).0 > MUTREF
@@ -435,7 +435,7 @@ impl Target for Asked<'_, '_> {
             to.extend(list.map(|(n, ty)| Field { ty: out(*ty), number: n as u32, offset: 0 }));
             return Ok(());
         }
-        let laid = self.fx.conc(ty);
+        let laid = self.fx.g.plain(ty);
         if laid {
             g.layout(ty);
             // Nobody can tell where a field of an `extern` type is. Today's reader has the panic for that.
@@ -486,7 +486,7 @@ impl Target for Asked<'_, '_> {
     fn variants(&mut self, ty: li::Ty) -> Asks<Vec<Variant>> {
         let (g, ty) = (self.fx.g, back(ty));
         let a = *g.adt(ty).ok_or(Refused::NoSuchPart)?;
-        let (class, laid) = (self.fx.cls(ty), self.fx.conc(ty));
+        let (class, laid) = (self.fx.cls(ty), self.fx.g.plain(ty));
         let is_odd = laid && class == Cls::Agg && {
             let how = g.enc(ty);
             how.wide || how.kind & ODD != 0
@@ -652,7 +652,7 @@ impl Target for Asked<'_, '_> {
         if !args.is_empty() {
             let args = g.intern_tuple(&args.iter().map(|ty| back(*ty)).collect::<Vec<_>>());
             crate::ceval::need(g, c);
-            if is_later || !self.fx.conc(args) {
+            if is_later || !self.fx.g.plain(args) {
                 return Ok(Constants::Late(c.bits(), args.bits()));
             }
             let x = &g.kinsts[crate::ceval::inst(g, c, args)];
@@ -742,7 +742,7 @@ impl Target for Asked<'_, '_> {
     }
     fn may_transmute(&mut self, from: li::Ty, to: li::Ty) -> Asks<()> {
         // Those of std are rustc's to judge.
-        if self.fx.of_lib() || self.fx.same_skel(back(from), back(to)) {
+        if self.may_be_as_large(back(from), back(to)) {
             Ok(())
         } else {
             Err(Refused::DifferentSizes)
@@ -758,7 +758,7 @@ impl Target for Asked<'_, '_> {
         let is_object = g.is_dyn(t);
         if is_object || g.tail(t) != DYN_TAIL && !drops || matches!(g.itself(t), Some(Tk::Slice(_))) || t == t::STR {
             let ends = if is_object {
-                let drop = self.fx.mkfnptr(g.intern_tuple(&[t::USIZE, t::UNIT]), t::UNMARKED);
+                let drop = g.intern(Tk::FnPtr(g.intern_tuple(&[t::USIZE, t::UNIT]), t::UNMARKED));
                 Ends::Object { drop: out(drop) }
             } else {
                 let [each, before] = [intr::PER, intr::FIXED].map(|what| g.about(what.into(), t));

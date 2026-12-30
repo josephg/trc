@@ -139,10 +139,6 @@ pub(super) enum Checks {
     Without,
 }
 impl Fx<'_> {
-    #[inline]
-    pub(super) fn wide(&self, t: Ty) -> bool {
-        is_wide(self.sh(t))
-    }
     /// Without checks for overflow. The body of a constant always has them, unless it is promoted: that is code of the
     /// fn.
     pub(super) fn nochk(&self) -> bool {
@@ -162,43 +158,6 @@ impl Fx<'_> {
             && !self.cmode
             && self.b.lib & (NOCHK | CHECKED) == 0
     }
-    /// Variable `a` gets linked to `b`. `var`: 1: it is an integer, 2: anything, 3: a float. Starts again if the values
-    /// of its type were taken for scalars but `b` is wide or no number, or operated on and `b` is `f16`.
-    #[cold]
-    pub(super) fn relink(&mut self, a: Ty, b: Ty, var: u32) {
-        // An impl for `i128` that is only looked at says nothing of the values.
-        if self.trying {
-            return;
-        }
-        let i = a.local_number();
-        let b = if b.is_local() && !self.is_var(b) {
-            self.norm(b, false)
-        } else {
-            b
-        };
-        if if var == 2 {
-            !self.narrow.contains(&i)
-        } else {
-            is_odd(b) && is_int(b) != (var == 1)
-        } {
-            return;
-        }
-        if !is_odd(b) {
-            if b.is_local() && mods(b) == 0 {
-                self.narrow.push(b.local_number());
-            }
-            // A type with operators of its own, or a parameter, was read like a number, too.
-            if b.is_local() || mods(b) != 0 || !matches!(self.cls(b), Cls::Agg) {
-                return;
-            }
-        }
-        let i = self.first_of(a);
-        self.again_with(i, b);
-    }
-    /// The first variable of the class of `a`: up to there nothing changes.
-    fn first_of(&self, a: Ty) -> u32 {
-        (0..=a.local_number()).find(|j| self.sh(Ty::local(*j)) == a).unwrap()
-    }
     /// Which reading of the body this is, for `wides`: one that expects nothing of operands (`strict`) has other
     /// variables, and so has one that knows from an earlier one what casts and operators are about.
     fn pass(&self) -> u32 {
@@ -212,73 +171,6 @@ impl Fx<'_> {
         self.wides.sort_unstable();
         self.rewide = true;
         self.err("type annotations needed: this is known only later on");
-    }
-    /// The second type in `args` should be `b`. Starts again if it was taken for an object: `Box::new(e)` where only
-    /// later is known what `e` is.
-    #[cold]
-    pub(super) fn guessed(&mut self, args: Ty, b: Ty) {
-        let (t, b) = (self.pair(args).1, self.norm(b, false));
-        if !b.is_local() {
-            if let Some(first) = self.for_object(t) {
-                self.again_with(first, b);
-            }
-        }
-    }
-    /// Is that bound for a type that was taken for an object?
-    #[inline]
-    pub(super) fn about_object(&self, tr: TraitId, args: Ty) -> bool {
-        !self.dyns.is_empty()
-            && args.is_local()
-            && self
-                .for_object(if self.g.traits[tr].np == 1 {
-                    args
-                } else {
-                    self.pair(args).0
-                })
-                .is_some()
-    }
-    /// `args: tr` does not hold, and is about a closure with a parameter that was taken for an object: `|mut c|
-    /// read(&mut c)`. Starts again if an impl for all that is `FnOnce(A)` tells what it is.
-    #[cold]
-    pub(super) fn closure_of_object(&mut self, tr: TraitId, args: Ty) {
-        let g = self.g;
-        let me = self.trself(tr, args);
-        let Some((_, params, _)) = self.callable(me) else {
-            return;
-        };
-        let params = self.elems(params);
-        if !params.iter().any(|p| self.for_object(*p).is_some()) {
-            return;
-        }
-        let mut l = g.impls_for(tr, ANY, || self.second(tr, args));
-        while let Some((_, im)) = l.next(g) {
-            let gv = self.ltl.len() as u32;
-            self.room.ltl.resize(self.room.ltl.len() + im.np as usize, Ty::NONE);
-            if self.mat(im.args, args, gv) == Answer::No {
-                continue;
-            }
-            for b in g.bounds.slice(im.b0, im.nb as usize).iter().filter(|b| is_fn_trait(b.tr)) {
-                for i in gv..gv + im.np {
-                    if self.ltl[i as usize] == Ty::NONE {
-                        let v = self.newvar(false);
-                        self.ltl[i as usize] = v;
-                    }
-                }
-                let x = self.inst(b.args, gv);
-                let (f, wanted) = self.pair(x);
-                if self.sh(f) != me {
-                    continue;
-                }
-                for (p, w) in params.iter().zip(self.elems(wanted)) {
-                    let w = self.norm(w, false);
-                    if !w.is_local() && !self.dynamic(w) {
-                        if let Some(first) = self.for_object(*p) {
-                            self.again_with(first, w);
-                        }
-                    }
-                }
-            }
-        }
     }
     /// The first variable of `t` if that was taken for an object.
     #[cold]

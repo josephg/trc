@@ -62,6 +62,8 @@ use operands::{ASSIGNS, SIGNS};
 mod resting;
 #[path = "say.rs"]
 pub mod say;
+#[path = "settled.rs"]
+mod settled;
 #[path = "shapes.rs"]
 mod shapes;
 #[path = "sizes.rs"]
@@ -918,18 +920,6 @@ pub fn with_kept<'g, R>(g: &'g G, body: bool, f: impl FnOnce(&mut Fx<'g>) -> R) 
     put(what, fx);
     r
 }
-/// The parameters of an item of `module`, by the lists at these `<`; `lists` as `Fx::generics` has them. Of each the
-/// name and, if it is a constant, its type.
-pub fn parameters(g: &G, module: ModId, lists: [u32; 2], of_trait: bool) -> Vec<(u32, Option<Ty>)> {
-    with_kept(g, false, |fx| {
-        fx.module = module;
-        fx.generics(lists[0], lists[1], of_trait);
-        fx.psc
-            .drain(..)
-            .map(|(name, _, of)| (name, (of != cgen::NO_CONST).then_some(of)))
-            .collect()
-    })
-}
 /// How many there were: `SUBT=1` shows it, for tests/threads.py.
 pub static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// A number for each symbol, with room for more. Memory of the system is 0 already, and only the pages with names that
@@ -1456,7 +1446,6 @@ impl<'g> Fx<'g> {
         }
         self.b.clear();
         self.jl.truncate(1);
-        self.cut_lt(0);
         self.kept.clear();
         self.cut = (0, NOREF);
         self.ltl.clear();
@@ -1477,9 +1466,7 @@ impl<'g> Fx<'g> {
         self.uns = false;
         self.pop_scope(0);
         self.forget_places();
-        if self.macs {
-            self.reset_mac();
-        }
+        self.x.reset();
         self.psc.clear();
         self.half = false;
         self.ltat = 0;
@@ -1602,43 +1589,11 @@ impl<'g> Fx<'g> {
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
         self.b.ltres.clear();
-        for i in 0..self.lt.len() {
-            let ty = self.norm(Ty::local(i as u32), true);
-            self.b.ltres.push(ty);
-            if !ty.is_local() {
-                self.lt.set(i, Lt::Link(ty));
-            }
-        }
-        if !self.b.gcalls.is_empty() {
-            self.settle_calls();
-        }
-        if !self.pclos.is_empty() {
-            self.finish_closures();
-        }
-        if !self.iconsts.is_empty() {
-            self.finish_consts();
-        }
-        if self.hides {
-            self.settled_hid();
-        }
         self.b.late = self.opqs;
         if !self.b.arrs.is_empty() {
             crate::arrays::arrays(self.g, &mut self.b);
         }
         self.verify(Step::Finished);
-    }
-    #[inline(always)]
-    fn settle_calls(&mut self) {
-        for i in 0..self.b.gargs.len() {
-            self.b.gargs[i] = self.norm(self.b.gargs[i], true);
-        }
-        for c in &self.b.gcalls {
-            for t in &self.b.gargs[c.1 as usize..(c.1 + c.2) as usize] {
-                if self.made_for.is_none() && self.g.nature(t.base()).has_any(Nature::HIDDEN) {
-                    self.see_arg(*t, c);
-                }
-            }
-        }
     }
 }
 /// Does the definition of type `a` say `?Sized` of its parameter `i`?

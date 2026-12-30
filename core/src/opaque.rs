@@ -623,3 +623,69 @@ pub fn ends(g: &G) {
         }
     }
 }
+
+impl<'g> Fx<'g> {
+    /// The body that was just checked is the one to be compiled: tells all what its opaque types are.
+    pub fn publish(&self) {
+        for (i, &(it, t)) in self.hidt.iter().enumerate() {
+            let x = &self.g.atys[it];
+            // With other arguments in the same body.
+            if x.stands != StandsBits::RESULT && self.hidt[..i].iter().any(|h| h.0 == it && h.1 != t) {
+                self.unlike_before();
+            }
+            // The same body, read again, has closures with other numbers.
+            if x.stands != StandsBits::RESULT
+                && x.hid.get().is_some_and(|before| before != t)
+                && x.of.peek().as_fn() != self.cur
+            {
+                self.unlike_before();
+            }
+            if let Some(cur) = self.cur.filter(|_| {
+                x.stands != StandsBits::RESULT && (x.hid.get().is_none() || x.of.peek().get() == Giver::Alias)
+            }) {
+                x.of.set(Giver::Fn(cur).into());
+            }
+            // Before the type itself: who finds that finds this, too.
+            if self.g.may_lack_opaque(it) {
+                self.g.atys[it].end.set(Some(self.g.size_end(t)));
+            }
+            self.g.atys[it].hid.set(Some(t));
+        }
+    }
+    /// Body `f` was read. Was a pointer in it taken for thin that leads to an opaque type of `f` itself, and that has
+    /// no size? Now this is known, and it has to be read once more.
+    #[inline]
+    pub(super) fn asked_in_vain(&mut self, f: FnId) -> bool {
+        !ASKED_IN_VAIN.with_borrow(|all| all.is_empty()) && self.asked_in_vain1(f)
+    }
+    #[cold]
+    fn asked_in_vain1(&mut self, f: FnId) -> bool {
+        let g = self.g;
+        let mut is_new = false;
+        for it in ASKED_IN_VAIN.take() {
+            let Some(found) = self.hidt.iter().find(|x| x.0 == it).map(|x| x.1) else {
+                self.publish();
+                fail(g.fns[f].sig, AGAIN);
+            };
+            let is_open = || matches!(g.itself(found), Some(Tk::Param(_))) || g.open_proj(found);
+            let lacks_size = mods(found) == 0 && (g.tail(found) != SIZED || is_open());
+            let is_told = OWN_OPAQUE.with_borrow(|own| own.contains(&(it, found)));
+            if lacks_size && !is_told {
+                OWN_OPAQUE.with_borrow_mut(|own| {
+                    own.retain(|x| x.0 != it);
+                    own.push((it, found));
+                });
+                is_new = true;
+            }
+        }
+        is_new
+    }
+    /// Another fn has said something else.
+    fn unlike_before(&self) -> ! {
+        let mut at = self.cur.map_or(self.p.saturating_sub(1), |f| self.g.fns[f].sig);
+        if self.cur.is_some() && self.g.tok(at).kind() == k::LP {
+            at = crate::spans::sig_type(self.g, at, u32::MAX);
+        }
+        fail(at, "concrete type differs from previous defining opaque type use")
+    }
+}

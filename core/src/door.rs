@@ -39,6 +39,8 @@ mod numbers;
 mod opaque;
 #[path = "door/params.rs"]
 mod params;
+#[path = "door/rows.rs"]
+pub mod rows;
 #[path = "door/solver.rs"]
 mod solver;
 #[path = "door/survey.rs"]

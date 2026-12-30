@@ -24,16 +24,6 @@ pub struct Explaining {
 }
 
 impl Fx<'_> {
-    /// What `f` finds for a message, unless there is an error in what it reads. An `Fx` that stopped in the middle
-    /// still knows something of that, and one of `with_kept` goes to the next who asks: so it begins anew.
-    #[cold]
-    pub fn unless_wrong<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        let found = unless_wrong(|| f(self));
-        if found.is_none() {
-            self.anew();
-        }
-        found
-    }
 }
 
 impl G {
