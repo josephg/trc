@@ -415,7 +415,10 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn tail_value(&mut self, val: Val, want: Want, start: u32) -> Val {
         // It is coerced here, not where the block ends.
         let val = match want {
-            Want::Is(ty) => self.fit(val, ty, false),
+            Want::Is(ty) => {
+                let ty = self.returned_so_far(ty);
+                self.fit(val, ty, false)
+            }
             _ if self.sol.ty.kind(val.ty) == TyKind::Never => {
                 let any = self.sol.ty.var();
                 self.fit(val, any, false)
