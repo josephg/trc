@@ -4,6 +4,7 @@
 use super::declared::{Reader, Signature};
 use super::judge::Judge;
 use super::*;
+use crate::lex::Token as _;
 use derust_traits::term::VarKind;
 
 /// One impl of a trait, for its own parameters.
@@ -137,10 +138,13 @@ impl Judge<'_> {
         let id = ids::AssocId(it.bits());
         let row = si::Items::assoc(g, id).expect("a trait has it");
         let written = im.written.get().expect("this impl has a text");
-        let at = g.given_at(im, it);
         let Some(name_end) = g.item_in_impl(written, g.atys[it].name) else {
             return;
         };
+        let list = if g.tok(name_end) == k::LT { g.skip_angles(name_end) } else { name_end };
+        let sign = (list..).find(|q| matches!(g.tok(*q).kind(), k::EQ | k::SEMI | k::EOF)).unwrap_or(list);
+        // Behind the `=`, which `>=` has taken in.
+        let at = if g.tok(sign) == k::EQ { sign + 1 } else { list };
         let read = Reader::new(g).of_value(g.impl_at(written), name_end, g.header_of_impl(written));
         let read = declared::read_or_fail(read);
         let Some(value) = read.value else { return };
