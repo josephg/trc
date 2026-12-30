@@ -748,7 +748,7 @@ fn check_impls(g: &G) {
 fn check_types(g: &G) {
     if g.packed.load(Relaxed) {
         for a in own_adts(g).iter().filter(|a| a.repr & attr::PACKED != 0 && a.tail != t::UNIT) {
-            packed_tail(g, a);
+            crate::fail::gather(g, || packed_tail(g, a));
         }
     }
     if g.mayd.peek() {

@@ -47,8 +47,9 @@ pub fn unions(g: &G) {
         if a.repr & attr::UNION == 0 {
             continue;
         }
+        let tell = |error: CompileError| crate::fail::gather(g, || error.raise());
         if a.nf == 0 {
-            fail(a.tok - 1, "unions cannot have zero fields");
+            tell(CompileError::new(a.tok - 1, "unions cannot have zero fields"));
         }
         let within = g.within_type(i);
         for (n, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
@@ -56,7 +57,7 @@ pub fn unions(g: &G) {
             if !fits(g, &within, t) {
                 let wrapped = "or be wrapped in `ManuallyDrop<...>` to be used in a union";
                 let (name, _) = attr::field_at(g, a, n as u32);
-                CompileError::new(name, format!("field must implement `Copy` {wrapped}")).raise();
+                tell(CompileError::new(name, format!("field must implement `Copy` {wrapped}")));
             }
         }
     }
@@ -343,20 +344,24 @@ pub fn finite(g: &G) {
 /// Of types with an impl of `Drop`. That its bounds must follow from those of the type is not asked yet.
 pub fn drop_bounds(g: &G) {
     for i in g.own_adts() {
-        let a = &g.adts[i];
-        if a.derive >> COPY.bits() & 1 != 0
-            && g.nd(if a.np == 0 {
-                a.ty
-            } else {
-                g.intern_app(i, &params(a.np))
-            }) == Answer::Yes
-        {
-            crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
-        }
-        if let Some(im) = a.drop.get() {
-            let im = &g.timpls[im];
-            same_sizes(g, i, im);
-        }
+        crate::fail::gather(g, || drop_bound(g, i));
+    }
+}
+/// The same for one type.
+fn drop_bound(g: &G, i: AdtId) {
+    let a = &g.adts[i];
+    if a.derive >> COPY.bits() & 1 != 0
+        && g.nd(if a.np == 0 {
+            a.ty
+        } else {
+            g.intern_app(i, &params(a.np))
+        }) == Answer::Yes
+    {
+        crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
+    }
+    if let Some(im) = a.drop.get() {
+        let im = &g.timpls[im];
+        same_sizes(g, i, im);
     }
 }
 

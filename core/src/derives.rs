@@ -256,6 +256,7 @@ pub fn derived_bounds(g: &G, from: TImplId) {
 /// What is `Copy` must be `Clone`, have no `drop`, and only fields that are `Copy`. For what is derived, only the first
 /// is checked here.
 pub fn copies(g: &G) {
+    let tell = |error: CompileError| crate::fail::gather(g, || error.raise());
     for i in g.own_adts() {
         let a = &g.adts[i];
         if a.derive & 3 != 1 << COPY.bits() {
@@ -264,7 +265,7 @@ pub fn copies(g: &G) {
         let l = params(a.np);
         let me = if a.np == 0 { a.ty } else { g.intern_app(i, &l) };
         if g.is_refused(&g.within_derive(i, COPY), CLONE, me) {
-            g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, me).raise();
+            tell(g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, me));
         }
     }
     for i in g.own_timpls() {
@@ -276,7 +277,11 @@ pub fn copies(g: &G) {
             continue;
         };
         if a.drop.is_some() {
-            fail(im.tok, "the trait `Copy` cannot be implemented for this type; the type has a destructor");
+            tell(CompileError::new(
+                im.tok,
+                "the trait `Copy` cannot be implemented for this type; the type has a destructor",
+            ));
+            continue;
         }
         let l = if let Some(Tk::App(_, s)) = g.itself(im.args) {
             g.list(s)
@@ -292,13 +297,14 @@ pub fn copies(g: &G) {
             }
         }
         if !lacking.is_empty() {
-            fields_not_copy(g, a, im.tok, &lacking).raise();
+            tell(fields_not_copy(g, a, im.tok, &lacking));
         }
     }
 }
 
 /// Where `Copy` or `Clone` is derived, all fields must have it if the parameters do.
 pub fn copy_fields(g: &G) {
+    let tell = |error: CompileError| crate::fail::gather(g, || error.raise());
     // Most fields, without `Fx`: they derive what is asked for themselves.
     let easy = |t: Ty, d: u8| {
         if mods(t) != 0 {
@@ -320,8 +326,15 @@ pub fn copy_fields(g: &G) {
             continue;
         }
         for tr in [CLONE, COPY] {
-            // What a union does is said in `unions`.
-            if a.derive >> tr.bits() & 1 == 0 || tr == CLONE && a.repr & attr::UNION != 0 {
+            if a.derive >> tr.bits() & 1 == 0 {
+                continue;
+            }
+            // One can only be cloned as a whole.
+            if tr == CLONE && a.repr & attr::UNION != 0 {
+                let me = if a.np == 0 { a.ty } else { g.intern_app(id, &params(a.np)) };
+                if d >> COPY.bits() & 1 == 0 && g.is_refused(&g.within_type(id), COPY, me) {
+                    tell(g.unmet(crate::fail::Written::at(a.tok - 1), COPY, me));
+                }
                 continue;
             }
             let within = g.within_derive(id, tr);
@@ -335,7 +348,7 @@ pub fn copy_fields(g: &G) {
                 let t = f.ty;
                 if tr == CLONE {
                     if g.is_refused(&within, CLONE, t) {
-                        g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, t).raise();
+                        tell(g.unmet(crate::fail::Written::at(f.tok), CLONE, t));
                     }
                     return;
                 }
@@ -345,7 +358,7 @@ pub fn copy_fields(g: &G) {
             });
             // That is said once, of the type.
             if !lacking.is_empty() {
-                fields_not_copy(g, a, a.tok - 1, &lacking).raise();
+                tell(fields_not_copy(g, a, a.tok - 1, &lacking));
             }
         }
     }

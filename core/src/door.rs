@@ -41,12 +41,18 @@ mod formed;
 mod heads;
 #[path = "door/judge.rs"]
 pub mod judge;
+#[path = "door/must_use.rs"]
+mod must_use;
 #[path = "door/numbers.rs"]
 mod numbers;
 #[path = "door/opaque.rs"]
 mod opaque;
+#[path = "door/packed.rs"]
+mod packed;
 #[path = "door/params.rs"]
 mod params;
+#[path = "door/private.rs"]
+mod private;
 #[path = "door/rows.rs"]
 pub mod rows;
 #[path = "door/said.rs"]
@@ -64,6 +70,8 @@ mod terms;
 pub use terms::{FOREIGN, VARIADIC};
 #[path = "door/tokens.rs"]
 pub mod tokens;
+#[path = "door/transmutes.rs"]
+mod transmutes;
 #[path = "door/types.rs"]
 pub mod types;
 
@@ -90,6 +98,11 @@ pub struct Answers {
 
     heads: heads::Heads,
     said: said::Said,
+    has_private_types: std::sync::OnceLock<bool>,
+    /// Fns of libraries that need a feature.
+    marked: Table<bool>,
+    /// Fns, types and traits whose values should be used.
+    must_use: Found<Def, bool>,
     by_type: Found<Ty, Term>,
     /// How a field of a tuple is named.
     numbers: Found<u32, String>,
@@ -223,6 +236,9 @@ impl Answers {
             special: special.map(|im| trait_id(im.tr)).collect(),
             heads: heads::Heads::new(),
             said: said::Said::new(),
+            has_private_types: Default::default(),
+            marked: Table::new(),
+            must_use: Found::new(),
             by_type: Found::new(),
             numbers: Found::new(),
             type_params: Table::new(),

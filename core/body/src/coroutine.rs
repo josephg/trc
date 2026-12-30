@@ -329,6 +329,8 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.f.params.push(outer);
         let ty = self.s.out.locals[outer.index()].ty;
         let val = self.local_val(outer);
+        // The one in the coroutine is what the body names.
+        self.s.out.locals[outer.index()].at = 0;
         let op = self.use_val(val);
         self.begin_life(local, None);
         let place = self.place_id(Pl::of(local));

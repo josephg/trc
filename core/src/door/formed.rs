@@ -3,14 +3,21 @@
 use super::declared::Reader;
 use super::judge::Judge;
 use super::*;
+use crate::lex::Token as _;
 
 impl Judge<'_> {
     /// The bounds of an item, for what they are made of.
     fn clauses_formed(&mut self, own: &[Term], at: u32) {
         let g = self.g;
         let w = &g.answers().terms;
+        let may_be_vain = g.feature("trivial_bounds");
         for clause in own {
             let goal = g.as_written(*clause).erased;
+            if !may_be_vain && self.is_vain(*clause) && !self.has_binder(at) {
+                let error = self.unmet(goal, judge::Failure::No, at);
+                self.tell(error);
+                continue;
+            }
             let inside = self.asker.terms.inside_for(goal);
             let parts = self.asker.terms.children(inside).to_vec();
             if let Kind::Trait(tr) = w.kind(inside) {
@@ -27,6 +34,14 @@ impl Judge<'_> {
                 parts.iter().for_each(|part| self.demand_formed(*part, at));
             }
         }
+    }
+    /// Is there a `for<..>` in the header that goes on at `at`? Such a bound need not hold, and if it uses none of its
+    /// lifetimes nothing of them is left in what was read.
+    #[cold]
+    fn has_binder(&self, at: u32) -> bool {
+        let tok = |q: u32| self.g.tok(q);
+        let is_header = |q: &u32| !matches!(tok(*q).kind(), k::LC | k::SEMI | k::EOF);
+        (at..).take_while(is_header).any(|q| tok(q) == kw(s::FOR) && tok(q + 1) == k::LT)
     }
     /// The type at `at` must have a size.
     fn demand_sized(&mut self, ty: Term, at: u32) {
@@ -81,7 +96,11 @@ impl Judge<'_> {
                 if judge.has_unnamed(ty) {
                     continue;
                 }
-                judge.demand_formed(ty, crate::spans::sig_type(g, fun.sig, i as u32));
+                let at = crate::spans::sig_type(g, fun.sig, i as u32);
+                judge.demand_formed(ty, at);
+                if fun.has_body() && !g.feat(Feature::UnsizedFnParams) {
+                    judge.demand_sized(ty, at);
+                }
             }
         });
     }
@@ -117,6 +136,113 @@ impl Judge<'_> {
             judge.assume(&header.kinds, said);
             judge.clauses_formed(&header.clauses, x.tok);
         });
+        for it in x.t0.run(x.nt).filter(|it| g.atys[*it].name != s::IMPL) {
+            self.look(g.atys[it].tok, |judge| judge.item_formed(tr, it));
+        }
+    }
+    /// An associated type of a trait: its bounds, and whether its default keeps them.
+    fn item_formed(&mut self, tr: TraitId, it: ATyId) {
+        let g = self.g;
+        let at = g.atys[it].tok;
+        let around = g.header_of_trait(tr);
+        let read = declared::read_or_fail(Reader::new(g).of_item(it, around));
+        let row = si::Items::assoc(g, ids::AssocId(it.bits())).expect("a trait has it");
+        let of = si::Items::trait_(g, ids::TraitId(tr.bits())).expect("each has a row");
+        let mut said = of.clauses.clone();
+        said.push(g.as_written(around.of.expect("a trait has one").1));
+        said.extend(&row.clauses);
+        self.assume(&read.header.kinds, said);
+        self.clauses_formed(&read.needs, at);
+        self.clauses_formed(&read.bounds, at);
+        let Some(value) = read.value else { return };
+        let value = g.as_written(value).erased;
+        self.demand_formed(value, at);
+        let own = g.declared_args(&read.header.kinds);
+        let me = g.answers().terms.make(Kind::Assoc(ids::AssocId(it.bits())), &own);
+        for clause in row.bounds.iter().chain(&row.inner_bounds) {
+            let goal = self.asker.terms.map(clause.erased, &mut |_, part, _| (part == me).then_some(value));
+            self.demand(goal, at);
+        }
+    }
+    /// `Drop` is for all values of a type or for none: its impl may demand no more than the type itself does.
+    pub fn drop_fits(&mut self, id: TImplId) {
+        let g = self.g;
+        let im = &g.timpls[id];
+        let Some(written) = im.written.get().filter(|_| im.tr == DROP && !im.neg) else { return };
+        let Some(a) = crate::impls::adt_no(g, im.args) else { return };
+        self.look(im.tok, |judge| {
+            let w = &g.answers().terms;
+            let of_impl = g.header_of_impl(written);
+            let header = g.head_of_type(a);
+            let mut said = g.schemes(&header.clauses);
+            g.sized_params(&header.kinds, g.relaxed_type(a), &mut said);
+            judge.assume(&header.kinds, said);
+            // Each parameter of the impl is one of the type.
+            let given = w.children(of_impl.me.expect("an impl is for a type"));
+            let as_the_type_has_it = |n: usize| {
+                let own = [Kind::Param(n as u32), Kind::Named(n as u32)];
+                let place = given.iter().position(|arg| own.contains(&w.kind(*arg)));
+                place.map(|place| match header.kinds[place] {
+                    ParamKind::Lifetime => w.erased(),
+                    _ => w.make(Kind::Param(place as u32), &[]),
+                })
+            };
+            let Some(args) = (0..of_impl.kinds.len()).map(as_the_type_has_it).collect::<Option<Vec<_>>>() else {
+                return;
+            };
+            for clause in g.schemes(&of_impl.clauses) {
+                let goal = judge.asker.instantiate(clause, &args);
+                if judge.fails(goal).is_some() {
+                    let parts = judge.asker.terms.children(judge.asker.terms.inside_for(goal)).to_vec();
+                    let names: Vec<String> = parts.iter().map(|part| judge.name_of(*part)).collect();
+                    let bound = match (judge.asker.terms.kind(judge.asker.terms.inside_for(goal)), &names[..]) {
+                        (Kind::Trait(tr), [me, args @ ..]) => judge.bound_text(tr, me, args),
+                        _ => names.join(" == "),
+                    };
+                    let kind = crate::wording::adt_kind(&g.adts[a]);
+                    let msg = format!("`Drop` impl requires `{bound}` but the {kind} it is implemented for does not");
+                    judge.tell(CompileError::new(im.tok, msg).with_code(367));
+                }
+            }
+        });
+    }
+    /// What `#[derive]` makes asks each field for the trait, and the type for what is above that.
+    pub fn derive_fits(&mut self, id: TImplId) {
+        let g = self.g;
+        let im = &g.timpls[id];
+        if im.written.get().is_some() || im.shown || im.neg {
+            return;
+        }
+        let Some(a) = crate::impls::adt_no(g, g.trargs(im.tr, &im.args)[0]) else { return };
+        let x = &g.adts[a];
+        self.look(x.tok, |judge| {
+            let (kinds, head, said) = g.said_by_impl(id);
+            judge.assume(&kinds, said);
+            let args = g.answers().terms.children(head.erased).to_vec();
+            let row = si::Items::trait_(g, ids::TraitId(im.tr.bits())).expect("each has a row");
+            for clause in &row.clauses {
+                let goal = judge.asker.instantiate(*clause, &args);
+                judge.demand(goal, x.tok - 1);
+            }
+            if x.is_enum() && g.traits[im.tr].is(La::DEFAULT) {
+                return;
+            }
+            let fields = &g.header_of_type(a).1;
+            for (ty, row) in fields.iter().zip(g.fields.slice(x.f0, x.nf as usize)) {
+                let ty = g.as_written(*ty).erased;
+                let goal = Kind::Trait(ids::TraitId(im.tr.bits()));
+                let goal = judge.asker.terms.make(goal, &vec![ty; args.len()]);
+                if judge.fails(goal).is_none() {
+                    continue;
+                }
+                if g.traits[im.tr].is(La::EQ) {
+                    let msg = format!("binary operation `==` cannot be applied to type `{}`", judge.name_of(ty));
+                    judge.tell(CompileError::new(row.tok, msg).with_code(369));
+                } else {
+                    judge.demand(goal, row.tok);
+                }
+            }
+        });
     }
     /// The type of a constant or static.
     pub fn const_formed(&mut self, c: ConstId) {
@@ -145,7 +271,11 @@ impl G {
         self.own_adts().for_each(|a| judge.type_formed(a));
         (self.base.traits.max(NBT).row()..self.traits.len()).for_each(|tr| judge.trait_formed(TraitId::new(tr)));
         self.impls.all().iter().for_each(|im| judge.impl_formed(im));
-        self.own_timpls().for_each(|id| judge.impl_fits(id));
+        for id in self.own_timpls() {
+            judge.impl_fits(id);
+            judge.derive_fits(id);
+            judge.drop_fits(id);
+        }
         (self.base.fns.max(NBF).row()..self.fns.len()).for_each(|f| judge.fn_formed(FnId::new(f)));
         for c in (self.base.consts.row()..self.consts.len()).map(ConstId::new) {
             let x = &self.consts[c];

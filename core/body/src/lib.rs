@@ -33,6 +33,7 @@ macro_rules! id_or_none {
     )* };
 }
 
+mod casts;
 mod check;
 pub mod code;
 mod coerce;
@@ -49,6 +50,7 @@ mod guards;
 pub mod index;
 mod infer;
 pub mod items;
+pub mod lints;
 mod nodes;
 mod parse;
 mod pat;

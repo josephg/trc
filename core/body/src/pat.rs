@@ -7,6 +7,7 @@ use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
 use crate::items::*;
+use crate::lints::Number;
 use crate::path::Path0;
 use crate::problem::{Missing, Wrong};
 use crate::solve::Tri;
@@ -413,6 +414,9 @@ impl<W: Door> Check<'_, '_, W> {
         let by_ref = self.eat(Kind::Ref);
         let mutable = self.eat(Kind::Mut);
         let tok = self.tok();
+        if (by_ref || mutable) && tok.kind == Kind::Ident && self.names_ctor(tok) {
+            self.error(Wrong::BindsLikeStatic, self.at)
+        }
         self.expect(Kind::Ident);
         let sub = if self.eat(Kind::At) {
             Some(self.read_one())
@@ -503,13 +507,19 @@ impl<W: Door> Check<'_, '_, W> {
         Some(match tok.kind {
             Kind::True | Kind::False => Lit { value: (tok.kind == Kind::True).into(), ty: plain.bool },
             Kind::Int | Kind::Char | Kind::Byte => match *self.sol.door.literal_there(tok.sym) {
-                Literal::Int(n, ty) => Lit {
-                    value: if minus { n.wrapping_neg() } else { n },
-                    ty: match ty {
+                Literal::Int(n, ty) => {
+                    let ty = match ty {
                         Some(int) => self.sol.ty.int(int),
                         None => self.sol.ty.int_var(),
-                    },
-                },
+                    };
+                    self.note_number(ty, Number::Int(n), minus, tok.at);
+                    if minus {
+                        let args = self.sol.ty.make_list(&[ty]);
+                        let goal = self.sol.goal(self.sol.lang.neg, args);
+                        self.sol.register(goal, self.at - 1, None);
+                    }
+                    Lit { value: if minus { n.wrapping_neg() } else { n }, ty }
+                }
                 Literal::Char(c) => Lit { value: c.into(), ty: plain.char },
                 Literal::Byte(b) => Lit { value: b.into(), ty: self.sol.ty.int(crate::types::IntTy::U8) },
                 _ => return None,
@@ -739,6 +749,9 @@ impl<W: Door> Check<'_, '_, W> {
         } else {
             mode
         };
+        if by_ref.is_none() && !mutable && sub.is_none() {
+            self.note_name(ty, name)
+        }
         let how = by_ref.or(mode);
         let local_ty = match how {
             Some(mutable) => self.sol.ty.make_ref(mutable, ty),

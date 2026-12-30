@@ -652,6 +652,12 @@ impl<W: Door> Check<'_, '_, W> {
                 at,
             )
         }
+        if name.is_none()
+            && let Some(n) = found
+            && self.s.f.breaks[n..].iter().any(|b| b.what == Leaves::Block)
+        {
+            self.error(Wrong::UnlabeledInBlock, at)
+        }
         found
     }
     pub fn break_want(&mut self, n: usize) -> Want {

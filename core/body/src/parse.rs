@@ -306,7 +306,15 @@ impl<W: Door> Check<'_, '_, W> {
             return None;
         }
         self.next();
+        self.check_label(self.at - 1);
         Some(self.at - 1)
+    }
+    /// A label may not be named like a keyword.
+    fn check_label(&mut self, tok: u32) {
+        let name = self.sol.door.text(self.s.tape.tok(tok).sym);
+        if crate::token::is_keyword(name.trim_start_matches('\'')) && !name.starts_with("'r#") {
+            self.error(Wrong::Syntax, tok)
+        }
     }
 
     /// An expression without what may stand before and behind it.
@@ -315,7 +323,11 @@ impl<W: Door> Check<'_, '_, W> {
         let mut name = None;
         if self.peek() == Kind::Lifetime && self.peek_at(1) == Kind::Colon {
             name = Some(first);
+            self.check_label(first);
             self.jump(first + 2);
+            if !matches!(self.peek(), Kind::OpenBrace | Kind::Loop | Kind::While | Kind::For) {
+                self.no_rust(self.at)
+            }
         }
         let kind = self.peek();
         let node = match kind {

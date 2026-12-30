@@ -691,62 +691,66 @@ fn hand_impl(g: &G, tr: TraitId, ty: Ty, im: &Impl) {
 /// does, which must be able to.
 pub fn coercions(g: &G) {
     for i in g.own_timpls() {
-        let im = &g.timpls[i];
-        let l = g.traits[im.tr].lang;
-        let disp = l.is(La::DISPATCH);
-        if !disp && !l.is(La::COERCE) || im.neg {
+        crate::fail::gather(g, || coercion(g, i));
+    }
+}
+/// One such impl.
+fn coercion(g: &G, i: TImplId) {
+    let im = &g.timpls[i];
+    let l = g.traits[im.tr].lang;
+    let disp = l.is(La::DISPATCH);
+    if !disp && !l.is(La::COERCE) || im.neg {
+        return;
+    }
+    let name = if disp { "DispatchFromDyn" } else { "CoerceUnsized" };
+    let (from, to) = g.pair(im.args);
+    if mods(from) != 0 && g.is_core() {
+        return;
+    } // those of pointers are in core
+    let of = |t: Ty| adt_no(g, t).filter(|a| !g.adts[*a].is_enum());
+    let a = match (of(from), of(to)) {
+        (Some(a), Some(b)) if a == b => &g.adts[a],
+        _ => fail(im.tok, format!("the trait `{name}` may only be implemented for a coercion between structures")),
+    };
+    if disp && a.repr & (attr::C | attr::PACKED) != 0 {
+        fail(im.tok, "structs implementing `DispatchFromDyn` may not have `#[repr(packed)]` or `#[repr(C)]`");
+    }
+    let args = |t: Ty| match g.tys[t] {
+        Tk::App(_, s) => g.list(s),
+        _ => &[],
+    };
+    let mut new = vec![];
+    for f in g.fields.slice(a.fields, a.nfields as usize) {
+        let (x, y) = (g.subst(f.ty, args(from)), g.subst(f.ty, args(to)));
+        if adt_no(g, x).is_some_and(|a| g.is_lang(a, La::PHANTOM)) {
             continue;
         }
-        let name = if disp { "DispatchFromDyn" } else { "CoerceUnsized" };
-        let (from, to) = g.pair(im.args);
-        if mods(from) != 0 && g.is_core() {
-            continue;
-        } // those of pointers are in core
-        let of = |t: Ty| adt_no(g, t).filter(|a| !g.adts[*a].is_enum());
-        let a = match (of(from), of(to)) {
-            (Some(a), Some(b)) if a == b => &g.adts[a],
-            _ => fail(im.tok, format!("the trait `{name}` may only be implemented for a coercion between structures")),
-        };
-        if disp && a.repr & (attr::C | attr::PACKED) != 0 {
-            fail(im.tok, "structs implementing `DispatchFromDyn` may not have `#[repr(packed)]` or `#[repr(C)]`");
-        }
-        let args = |t: Ty| match g.tys[t] {
-            Tk::App(_, s) => g.list(s),
-            _ => &[],
-        };
-        let mut new = vec![];
-        for f in g.fields.slice(a.fields, a.nfields as usize) {
-            let (x, y) = (g.subst(f.ty, args(from)), g.subst(f.ty, args(to)));
-            if adt_no(g, x).is_some_and(|a| g.is_lang(a, La::PHANTOM)) {
-                continue;
-            }
-            if x != y {
-                new.push((x, y));
-            } else if disp && g.plain(x) && (g.layout(x).size != 0 || g.layout(x).lg != 0) {
-                fail(
-                    im.tok,
-                    "the trait `DispatchFromDyn` may only be implemented for structs containing the field being \
-                    coerced, ZST fields with 1 byte alignment that don't mention type/const generics, and nothing else",
-                );
-            }
-        }
-        let [(x, y)] = new[..] else {
+        if x != y {
+            new.push((x, y));
+        } else if disp && g.plain(x) && (g.layout(x).size != 0 || g.layout(x).lg != 0) {
             fail(
                 im.tok,
-                format!(
-                    "implementing `{name}` {} to be coerced",
-                    if new.is_empty() {
-                        "requires a field"
-                    } else {
-                        "does not allow multiple fields"
-                    }
-                ),
-            )
-        };
-        let args = g.intern_tuple(&[x, y]);
-        if g.is_refused(&g.within_impl(i), im.tr, args) {
-            g.unmet(Written::at(im.tok), im.tr, args).raise();
+                "the trait `DispatchFromDyn` may only be implemented for structs containing the field being \
+                coerced, ZST fields with 1 byte alignment that don't mention type/const generics, and nothing else",
+            );
         }
+    }
+    let [(x, y)] = new[..] else {
+        fail(
+            im.tok,
+            format!(
+                "implementing `{name}` {} to be coerced",
+                if new.is_empty() {
+                    "requires a field"
+                } else {
+                    "does not allow multiple fields"
+                }
+            ),
+        )
+    };
+    let args = g.intern_tuple(&[x, y]);
+    if g.is_refused(&g.within_impl(i), im.tr, args) {
+        g.unmet(Written::at(im.tok), im.tr, args).raise();
     }
 }
 

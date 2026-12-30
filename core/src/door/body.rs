@@ -324,7 +324,7 @@ impl G {
         let ret = self.result_in_body(row.ret, fun, &opaques);
         let body = bi::Body {
             owner: bi::Owner::Fn,
-            is_unsafe: fun.unsaf,
+            is_unsafe: fun.unsaf && !fun.feat,
             scope: bi::ScopeId(f.bits()),
             toks: open..end,
             params,
@@ -488,8 +488,22 @@ impl G {
     fn gives_several(&self, m: ModId, sym: u32, ns: usize) -> bool {
         self.modules[m].globs != 0 && self.clash(m, sym, ns)
     }
+    /// A trait that module `m` has by `use a::*;` is not in scope if its name means something else there, or another
+    /// trait of this name comes by a glob before.
+    fn is_hidden_trait(&self, m: ModId, tr: TraitId) -> bool {
+        let mark = SCOPE | tr.bits();
+        // Not what the module names itself, or, if it is a block, what stands around it.
+        if self.modules[m].globs == 0 || self.names.get(m, mark).ty.is_some() || self.lookup(m, mark, 0).is_none() {
+            return false;
+        }
+        let (name, def) = (self.traits[tr].name, mkdef(d::TRAIT, tr.bits()));
+        let own = self.names.get(m, name).ty;
+        let hides = if own.is_some() { own } else { self.first_glob(m, name) };
+        let is_other = own.is_some() || dk(hides) == d::TRAIT;
+        is_other && hides != def && !self.renamed_glob(m, tr, &mut vec![])
+    }
     fn trait_of_scope(&self, of: &Scope, tr: TraitId) -> bool {
-        let seen = |m: ModId| self.scoped(m, SCOPE | tr.bits(), 0).is_some();
+        let seen = |m: ModId| self.scoped(m, SCOPE | tr.bits(), 0).is_some() && !self.is_hidden_trait(m, tr);
         // `Copy` and `Clone` stand at the front, and all modules see them by the prelude.
         tr <= CLONE && !self.bare(of.module)
             || Some(tr) == of.own
@@ -700,7 +714,7 @@ impl Door for G {
                 variadic: x.vari,
 
                 is_promotable: x.konst && attribute("rustc_promotable").is_some(),
-                is_unsafe: x.unsaf,
+                is_unsafe: x.unsaf && !x.feat,
                 has_features: x.feat,
                 was_safe: x.unsaf && attribute("rustc_deprecated_safe_2024").is_some(),
                 consts_as_args: attribute("rustc_legacy_const_generics").map_or(Box::default(), |(from, end)| {
@@ -1081,6 +1095,14 @@ impl Door for G {
 
     fn may_call_drop(&self, body: bi::BodyId) -> bool {
         self.in_lib(self.scope(Door::body(self, body).scope).module)
+    }
+    fn lacks_features_of(&self, body: bi::BodyId, id: ids::FnId) -> bool {
+        let FnRow::Fn(callee) = self.fn_row(id) else { return false };
+        let caller = match body_row(body) {
+            BodyRow::Fn(f) => Some(f),
+            BodyRow::Constant(_) => None,
+        };
+        !self.has_all_features_of(caller, callee)
     }
     fn body(&self, id: bi::BodyId) -> &bi::Body {
         &self.entered(id).body

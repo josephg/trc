@@ -246,6 +246,53 @@ impl G {
         l.reverse();
         l
     }
+    /// The trait `sym` of those that module `m` has only from globs: the first of them counts, if all are defined where
+    /// the globs point, or if there is but one. Nothing if that is not known: names that such a module imports itself
+    /// arrive before these, in the order of the steps in which rustc resolves imports.
+    pub fn first_glob(&self, m: ModId, sym: u32) -> Def {
+        let (mut first, mut late, mut from) = (Def::NONE, true, vec![]);
+        for x in self.globs_of(m) {
+            if dk(x) != d::MOD {
+                if self.names.get(Owner::of_type(x.ty()), sym).val.is_some() {
+                    return Def::NONE;
+                }
+                continue;
+            }
+            let t = ModId::of(x);
+            let (r, v) = self.lookup_vis(t, sym, 0, m);
+            if r.is_none() || !self.is_visible(v, m) {
+                continue;
+            }
+            if dk(r) != d::TRAIT {
+                return Def::NONE;
+            }
+            if first.is_none() {
+                first = r;
+            }
+            // All names of another crate are known from the start.
+            late &= t < self.root.peek() || self.traits[TraitId::of(r)].module == t;
+            from.push(t);
+        }
+        if from.len() > 1 && !late {
+            return Def::NONE;
+        }
+        if from.len() == 1 && from[0] >= self.root.peek() && self.names.get(from[0], sym).ty.is_none() {
+            return self.first_glob(from[0], sym);
+        }
+        first
+    }
+    /// Does trait `tr` come through the globs of module `m` under another name than its own?
+    pub fn renamed_glob(&self, m: ModId, tr: TraitId, seen: &mut Vec<ModId>) -> bool {
+        if seen.contains(&m) || self.modules[m].globs == 0 {
+            return false;
+        }
+        seen.push(m);
+        self.globs_of(m).into_iter().any(|x| {
+            dk(x) == d::MOD
+                && (self.names.get(ModId::of(x), SCOPE | tr.bits()).val.is_some()
+                    || self.renamed_glob(ModId::of(x), tr, seen))
+        })
+    }
     /// What `sym` is in module `m`, and where that is visible, seen from module `from`: a name that arrives in several
     /// ways counts as visible if one of them is.
     pub fn lookup_vis(&self, m: ModId, sym: u32, ns: usize, from: ModId) -> (Def, ModId) {
