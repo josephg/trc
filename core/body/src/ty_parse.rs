@@ -1002,6 +1002,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let generics = self.sol.door.generics_of(Defaults::Trait(of));
         let mut args = vec![placeholder];
         let mut assocs = Vec::new();
+        // `Into::<u16>`, as `$x:path` of a macro has it, too
+        if self.peek() == Kind::PathSep && matches!(self.peek_at(1), Kind::Lt | Kind::Shl | Kind::OpenParen) {
+            self.at += 1
+        }
         if self.eat(Kind::OpenParen) {
             let mut params = Vec::new();
             // Of `F: Fn(&u8)` nobody has begun a binder: there all is erased.
