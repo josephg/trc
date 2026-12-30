@@ -215,16 +215,8 @@ impl si::Items for G {
                 is_manually_drop: x.is(La::MANUALLY),
                 has_unsafe_fields: false,
                 is_fundamental: x.is(La::BOX) || x.is(La::PIN),
-                variances: kinds
-                    .iter()
-                    .map(|k| {
-                        if *k == ParamKind::Const {
-                            Variance::Invariant
-                        } else {
-                            Variance::Covariant
-                        }
-                    })
-                    .collect(),
+                // See `Items::variances` below.
+                variances: Box::default(),
                 params: kinds,
                 sized,
                 meta_sized: sized,
@@ -234,6 +226,9 @@ impl si::Items for G {
                 clauses,
             }
         }))
+    }
+    fn variances(&self, id: ids::AdtId) -> &[Variance] {
+        self.variances_of_type(AdtId::at(id.0))
     }
     fn opaque(&self, id: ids::OpaqueId) -> Option<&si::Opaque> {
         let it = ATyId::at(id.0);

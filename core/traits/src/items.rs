@@ -25,6 +25,12 @@ pub trait Items: Sync {
     }
     fn assoc(&self, id: AssocId) -> Option<&Assoc>;
     fn adt(&self, id: AdtId) -> Option<&Adt>;
+    /// How a type depends on each of its arguments; one that is not there is `Invariant`. That of a constant is so, too,
+    /// also if no field has it. It hangs on the fields of all types within it, so it is not part of the row for those
+    /// who work it out when it is asked for.
+    fn variances(&self, id: AdtId) -> &[Variance] {
+        self.adt(id).map_or(&[], |adt| &adt.variances)
+    }
     fn opaque(&self, id: OpaqueId) -> Option<&Opaque>;
     /// The type behind it, if that is known by now: it may come while bodies are read.
     fn hidden(&self, id: OpaqueId) -> Option<Scheme> {
@@ -202,7 +208,7 @@ pub struct Adt {
     /// `#[fundamental]`, like `Box`: for the question whose type it is, its first type argument counts as well.
     pub is_fundamental: bool,
     pub params: Box<[ParamKind]>,
-    /// By argument. That of a constant is `Invariant`, also if no field has it.
+    /// For whoever asks by `Items::variances`, if it is kept here.
     pub variances: Box<[Variance]>,
     /// What must be `Sized` for it to be so.
     pub sized: Option<Scheme>,

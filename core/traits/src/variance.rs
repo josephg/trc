@@ -2,6 +2,15 @@
 use crate::{items::Variance, term::*};
 
 impl Variance {
+    /// What two uses of the same parameter come to.
+    pub fn and(self, other: Variance) -> Variance {
+        match (self, other) {
+            (Variance::Bivariant, _) => other,
+            (_, Variance::Bivariant) => self,
+            _ if self == other => self,
+            _ => Variance::Invariant,
+        }
+    }
     /// What a place at `inner` within a place at this one comes to.
     pub fn within(self, inner: Variance) -> Variance {
         use Variance::*;
