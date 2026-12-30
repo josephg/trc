@@ -412,17 +412,20 @@ MAIN = {"ripgrep-16.0.0": ("crates/core/main.rs", "fn main() -> ExitCode {")}  #
 RUSTC_CRATES = ["tokio", "syn", "regex_automata", "serde_core", "clap_builder", "zerocopy"]
 
 
+UNCHECKED = "derust, no loans"
+
+
 def beside(compilers):
     """{side: (compiler, environment)}. Cargo has its own defaults here, incremental builds too."""
     derust = compilers["derust"]
-    KEYS.update({side: KEYS["derust"] for side in ("rustc", "rustc fast", "rustc fast, lines")})
+    KEYS.update({side: KEYS["derust"] for side in (UNCHECKED, "rustc", "rustc fast", "rustc fast, lines")})
     fast = f"{WORK}/rustc-fast"
     with open(fast, "w") as f:
         # Not for what build scripts try out: they would find a nightly rustc, and crates would choose other code.
         f.write(f'#!/bin/bash\n[ -z "$NUM_JOBS" ] || exec rustc "$@"\ncase " $* " in *" -vV "*|*" --print"*) exec rustc "$@";; esac\nRUSTC_BOOTSTRAP=1 exec rustc {FAST} "$@"\n')
     os.chmod(fast, 0o755)
-    # An older one still has one, which is off unless somebody asks.
-    sides = {"derust": (derust, {"DERUST_BORROWCK": "no"})}
+    # Moves are always checked; what the switch leaves out is loans and lifetimes.
+    sides = {"derust": (derust, {"DERUST_BORROWCK": "yes"}), UNCHECKED: (derust, {"DERUST_BORROWCK": "no"})}
     sides.update({"rustc": ("rustc", {}), "rustc fast": (fast, {}), "rustc fast, lines": (fast, {"CARGO_PROFILE_DEV_DEBUG": "line-tables-only"})})
     if not os.path.exists(f"{MOLD}/ld"):
         raise Failed(f"{MOLD}/ld is not there: tools/compare.py --rustc puts it there")

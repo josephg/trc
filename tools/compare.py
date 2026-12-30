@@ -167,7 +167,7 @@ def summary(found, labels):
 def beside_rustc(found, write):
     """Seconds of each side, and how many times as long as derust the others take."""
     sides = list(dict.fromkeys(side for by_side in found["samples"].values() for side in by_side))
-    sides.sort(key=["derust", "rustc", "rustc fast", "rustc fast, lines"].index)
+    sides.sort(key=["derust", "derust, no loans", "rustc", "rustc fast", "rustc fast, lines"].index)
     lines = [["What", *(f"{x} s" for x in sides), *(f"{x} / derust" for x in sides[1:])]]
     for name, by_side in found["samples"].items():
         if not name.endswith(" ms") or name.endswith(" cpu ms"):
@@ -178,7 +178,7 @@ def beside_rustc(found, write):
     widths = [max(len(row[i]) for row in lines) for i in range(len(lines[0]))]
     for row in lines:
         print("  ".join(f"{x:<{w}}" if i == 0 else f"{x:>{w}}" for i, (x, w) in enumerate(zip(row, widths))))
-    print("derust has no borrow checker, and rustc's times include its own. Of rustc's processor time that is:")
+    print("Both check borrows, but for `no loans`, where derust checks only moves. Of rustc's processor time its borrow checker is:")
     for name, by_side in found["samples"].items():
         if name.endswith(" %"):
             lines.append([name, f"{by_side['rustc'][0]:.1f}"])
