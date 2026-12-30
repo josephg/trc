@@ -195,12 +195,19 @@ pub const TABLE: u32 = 1;
 /// The largest offset in a `STORE`.
 pub const FAR: u32 = u16::MAX as u32;
 
+/// What a `NOP` says to the interpreter of constants, in `Inst::x`.
+pub mod note {
+    pub const WITHIN: u16 = 3;
+    pub const UNWRITABLE: u16 = 4;
+}
 /// Flags of a local.
 pub mod local {
     /// It lies in memory.
     pub const MEMORY: u8 = 1;
     /// A drop flag.
     pub const DROP_FLAG: u8 = 8;
+    /// For the interpreter: it has a name, so it is gone at the end of a constant.
+    pub const NAMED: u8 = 16;
     /// The address of an argument that is the callee's.
     pub const OWNED: u8 = 32;
     /// `Local::starts`

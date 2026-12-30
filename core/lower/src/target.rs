@@ -255,8 +255,8 @@ pub enum Intrinsic {
     Number,
     /// The value behind a pointer.
     Read,
-    /// A pointer so many elements further.
-    Offset,
+    /// A pointer so many elements further. `stays`: it may not leave what it leads into.
+    Offset { stays: bool },
     /// Arithmetic that is never checked.
     Wraps(Op),
     /// The same, and whether the result is wrong.
@@ -469,6 +469,8 @@ pub trait Target {
     fn location(&mut self, token: u32, in_closure: bool) -> Option<u32>;
     /// Which `Fn` trait this method is of.
     fn call_by(&mut self, method: FnId) -> CallBy;
+    /// Whether it is one of the `AsyncFn` traits.
+    fn is_async_call(&mut self, method: FnId) -> bool;
     fn is_mut(&mut self, pointer: Ty) -> bool;
     /// `*const T` or `*mut T`.
     fn is_raw(&mut self, ty: Ty) -> bool;
@@ -476,6 +478,8 @@ pub trait Target {
     /// these.
     fn ends(&mut self, sized: Ty, unsized_: Ty) -> (Ty, Ty);
     fn is_enum(&mut self, ty: Ty) -> bool;
+    /// May something in it change while it is lent? Also if that is not known, as for a parameter.
+    fn has_cell(&mut self, ty: Ty) -> bool;
     /// `dyn Trait` itself, not what ends in it.
     fn is_object(&mut self, ty: Ty) -> bool;
     /// The fn whose name has this type, and its arguments.

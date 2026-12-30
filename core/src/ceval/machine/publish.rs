@@ -78,7 +78,11 @@ impl Machine<'_> {
         let (g, tk, q) = (self.g, self.start.tk, self.tok());
         let is_raw = (tk..tk + 2).any(|q| g.tok(q) == k::COLON && g.tok(q + 1) == k::STAR);
         let is_named = !is_raw && g.tok(q) == k::AND && g.tok(q + 2) == k::RC && g.tok(q - 1) != k::COLON;
-        fail(if is_named { q } else { tk }, "encountered a dangling reference in a constant");
+        if is_raw {
+            fail(tk, "encountered dangling pointer in final value of constant");
+        }
+        let msg = "constructing invalid value: encountered a dangling reference (use-after-free)";
+        CompileError::new(if is_named { q } else { tk }, msg).with_code(80).raise()
     }
 }
 /// The stretches of bytes that are not set: from, to.

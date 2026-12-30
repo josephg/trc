@@ -280,6 +280,10 @@ impl Flags {
     /// Something with a declaration that marks rest on: a type, a function, the trait of a `dyn` type.
     pub const DECLARED: Flags = Flags(1 << 10);
 
+    pub const STATIC: Flags = Flags(1 << 11);
+    /// Lifetimes that a term of a try that relates them may have where others have an erased one.
+    pub const TOLD_LIFETIME: Flags = Flags::LIFETIME_VAR.or(Flags::NAMED).or(Flags::STATIC);
+
     pub const fn or(self, other: Flags) -> Flags {
         Flags(self.0 | other.0)
     }
@@ -303,7 +307,8 @@ impl Flags {
             Kind::Opaque(_) => Flags::OPAQUE,
             Kind::Placeholder(_) => Flags::PLACEHOLDER,
             Kind::Named(_) => Flags::NAMED.or(Flags::LIFETIME),
-            Kind::Erased | Kind::Static => Flags::LIFETIME,
+            Kind::Erased => Flags::LIFETIME,
+            Kind::Static => Flags::STATIC.or(Flags::LIFETIME),
             Kind::LifetimeVar(_) => Flags::LIFETIME_VAR.or(Flags::LIFETIME),
             Kind::Error => Flags::ERROR,
             Kind::Slot(..) => Flags::SLOT,

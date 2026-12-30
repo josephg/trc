@@ -729,8 +729,53 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             expansions: expansions.clone(),
             scopes: within.map(|(at, scope)| (at - from as u32, *scope)).collect(),
         };
+        if let Some(at) = self.lifetime_from_outside(from, end) {
+            self.at = at;
+            return Err(Wrong::GenericInConst.into());
+        }
         self.at = end;
         Ok(self.sol.door.value_in(self.scope, is, &mut text, ty)?)
+    }
+    /// Whether constants without a name may compute with parameters.
+    fn may_compute(&self) -> bool {
+        let door = &self.sol.door;
+        ["generic_const_exprs", "min_generic_const_args"]
+            .iter()
+            .any(|name| door.has_named_feature(self.scope, name))
+    }
+    /// Where a constant names a lifetime of the item around it: one that is no label and that it doesn't declare.
+    fn lifetime_from_outside(&self, from: usize, end: usize) -> Option<usize> {
+        let kind = |at: usize| self.tape.kind(at as u32);
+        let mut declared: Vec<Symbol> = vec![];
+        for at in from..end {
+            if kind(at) != Kind::Lifetime {
+                continue;
+            }
+            let name = self.tape.toks[at].sym;
+            let is_label = at > from && matches!(kind(at - 1), Kind::Break | Kind::Continue)
+                || kind(at + 1) == Kind::Colon && matches!(kind(at + 2), Kind::Loop | Kind::While | Kind::For | Kind::OpenBrace);
+            // `for<'a, 'b>`, `fn f<'a: 'b>` and `impl<'a>`
+            let is_of_list = |at: usize| matches!(kind(at), Kind::Lifetime | Kind::Comma | Kind::Colon | Kind::Plus);
+            let open = (from..at).rev().find(|at| !is_of_list(*at)).filter(|open| kind(*open) == Kind::Lt && *open > from);
+            let declares = open.is_some_and(|open| match kind(open - 1) {
+                Kind::For | Kind::Impl => true,
+                Kind::Ident => {
+                    let what = (open > from + 1).then(|| kind(open - 2));
+                    matches!(what, Some(Kind::Fn | Kind::Struct | Kind::Enum | Kind::Trait | Kind::Type))
+                }
+                _ => false,
+            });
+            if declares {
+                declared.push(name)
+            } else if !is_label
+                && !declared.contains(&name)
+                && !matches!(self.sol.door.text(name), "'static" | "'_")
+                && !self.may_compute()
+            {
+                return Some(at);
+            }
+        }
+        None
     }
     /// Behind the constant that is next. As an argument it is in braces, a literal or a name.
     fn end_of_constant(&self, is: Unnamed) -> usize {
@@ -811,7 +856,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             Kind::OpenBrace if self.holds_one_thing() => {
                 self.at += 1;
+                let has_more_braces = self.peek() == Kind::OpenBrace;
                 let ty = self.constant(of, Unnamed::Argument)?;
+                // `{ N }` is but the parameter, `{ { N } }` computes something.
+                if has_more_braces && matches!(self.sol.ty.a.terms.kind(ty), TermKind::Param(_)) && !self.may_compute() {
+                    return Err(Wrong::GenericInConst.into());
+                }
                 self.expect(Kind::CloseBrace)?;
                 Ok(ty)
             }

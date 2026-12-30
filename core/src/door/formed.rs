@@ -214,6 +214,9 @@ impl Judge<'_> {
         self.clauses_formed(&read.bounds, at);
         let Some(value) = read.value else { return };
         let value = g.as_written(value).erased;
+        if let Some(leak) = g.leak_of_trait(tr, value, at) {
+            self.tell(leak)
+        }
         self.demand_formed(value, at);
         let own = g.declared_args(&read.header.kinds);
         let me = g.answers().terms.make(Kind::Assoc(ids::AssocId(it.bits())), &own);
@@ -446,6 +449,7 @@ impl G {
                 judge.const_params_formed(x.module, x.of_trait(), [x.igt, x.gt])
             }
         }
+        judge.wrong.extend(self.wrong_names());
         judge.wrong
     }
 }

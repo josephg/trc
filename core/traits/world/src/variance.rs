@@ -7,16 +7,6 @@ use derust_traits::{
     term::*,
 };
 
-/// What two uses come to.
-pub fn both(a: Variance, b: Variance) -> Variance {
-    match (a, b) {
-        (Variance::Bivariant, _) => b,
-        (_, Variance::Bivariant) => a,
-        _ if a == b => a,
-        _ => Variance::Invariant,
-    }
-}
-
 impl World {
     /// To be called when all files are read.
     pub fn work_out_variances(&mut self) {
@@ -66,7 +56,7 @@ impl World {
         let kind = self.terms.kind(term);
         if let Kind::Param(i) | Kind::Named(i) = kind {
             if let Some(mine) = mine.get_mut(i as usize) {
-                *mine = both(*mine, at);
+                *mine = mine.and(at);
             }
         }
         let of_adt = match kind {

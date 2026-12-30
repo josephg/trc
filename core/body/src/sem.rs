@@ -1322,7 +1322,7 @@ impl<W: Door> Check<'_, '_, W> {
             let TyKind::Tuple(tys) = self.sol.ty.kind(params) else {
                 return None;
             };
-            let callee = self.call_closure(val, params, Some(kind), span);
+            let callee = self.call_closure(val, params, Some((of, kind)), span);
             let is_async = [lang.async_fn, lang.async_fn_mut, lang.async_fn_once].contains(&of);
             let (out, args) = match kind {
                 _ if !is_async => (self.sol.trait_assoc(lang.fn_once, 0), args),
@@ -1364,12 +1364,20 @@ impl<W: Door> Check<'_, '_, W> {
         return Call { lead: 1, variadic, ..Call::new(To::Callee(callee), params, ret, first) };
     }
 
-    /// Writes how the closure itself is given: by `&`, `&mut` or value, by its kind.
-    fn call_closure(&mut self, val: Val, params: Ty, kind: Option<ClosureKind>, span: (u32, u32)) -> CalleeId {
+    /// Writes how the closure itself is given: by `&`, `&mut` or value, by its kind. `by`: the trait that it is called
+    /// by, and the kind of that.
+    fn call_closure(
+        &mut self,
+        val: Val,
+        params: Ty,
+        by: Option<(TraitId, ClosureKind)>,
+        span: (u32, u32),
+    ) -> CalleeId {
         let closure = self.closure_of(val.ty);
-        let kind = kind.or_else(|| closure.and_then(|id| self.sol.s.closures[id.index()].kind));
+        let kind = by.map(|by| by.1).or_else(|| closure.and_then(|id| self.sol.s.closures[id.index()].kind));
         let lang = self.sol.lang;
         let of = match kind {
+            _ if let Some((of, _)) = by => of,
             Some(ClosureKind::FnMut) => lang.fn_mut,
             Some(ClosureKind::FnOnce) => lang.fn_once,
             _ => lang.fn_,
@@ -1717,6 +1725,10 @@ impl<W: Door> Check<'_, '_, W> {
                 .iter()
                 .any(|v| v.is_numbered && v.shape != Shape::Unit)
         {
+            if self.sol.has_drop(adt) {
+                self.s.bad_casts.push((Wrong::CastOfDropped, self.place_of(val.first)));
+                return Val { ty: to, ..self.error_val() };
+            }
             // Of a variant with a name the number is a constant, whatever that enum is.
             if let Is::Op(op) = val.is
                 && let View::Const(of) = op.view()
@@ -1736,7 +1748,7 @@ impl<W: Door> Check<'_, '_, W> {
             let place = self.place_id(pl);
             self.note_use(pl, place, How::Value(from));
             let inst = self.emit_variant(place);
-            let inst = self.emit_cast(to, inst);
+            let inst = self.emit_cast(to, inst, 0);
             return self.value(to, inst);
         }
         // `&vec as &[_]` may need calls of `deref`, which are written here.
@@ -1753,7 +1765,8 @@ impl<W: Door> Check<'_, '_, W> {
                 return Val { ty: to, ..self.error_val() };
             }
             let op = self.use_val(val);
-            let inst = self.emit_cast(to, op);
+            let flags = self.flags_of_cast(from, to);
+            let inst = self.emit_cast(to, op, flags);
             return self.value(to, inst);
         }
         // rustc looks at casts when integers have fallen back.
@@ -1791,7 +1804,7 @@ impl<W: Door> Check<'_, '_, W> {
         let inst = if same {
             self.emit_use(to, op)
         } else {
-            self.emit_cast(to, op)
+            self.emit_cast(to, op, 0)
         };
         self.value(to, inst)
     }

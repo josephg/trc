@@ -188,8 +188,8 @@ impl Asked<'_, '_> {
             intr::TRANSMUTE => Intrinsic::Transmute,
             intr::DISCR => Intrinsic::Discriminant,
             intr::READ => Intrinsic::Read,
-            // `offset` and `arith_offset`.
-            intr::OFFSET..intr::READ => Intrinsic::Offset,
+            // Behind it comes `arith_offset`.
+            intr::OFFSET..intr::READ => Intrinsic::Offset { stays: number == intr::OFFSET },
             intr::WADD..=intr::UMUL => {
                 Intrinsic::Wraps([li::Op::WADD, li::Op::WSUB, li::Op::WMUL][(number - intr::WADD) as usize % 3])
             }
@@ -418,6 +418,10 @@ impl Target for Asked<'_, '_> {
         let (sized, unsized_) = self.fx.g.unsized_end(back(sized), back(unsized_));
         (out(sized), out(unsized_))
     }
+    fn has_cell(&mut self, ty: li::Ty) -> bool {
+        let (g, ty) = (self.fx.g, back(ty));
+        g.hasp(ty) || g.hasj(ty) || g.cells(ty)
+    }
     fn is_enum(&mut self, ty: li::Ty) -> bool {
         self.fx.g.adt(back(ty)).is_some_and(|a| a.is_enum())
     }
@@ -470,6 +474,9 @@ impl Target for Asked<'_, '_> {
             } else {
                 self.fx.with_items(g.subst(of, &args))
             };
+            // In the instructions the opaque types that this body defines are what is behind them already.
+            let of = (self.fx.hidt.iter())
+                .fold(of, |of, (it, hidden)| g.swap(of, g.intern(Tk::Proj(*it, g.intern_tuple(&[]))), *hidden));
             to.push(Field { ty: out(g.told_in_time(of)), number: id.bits(), offset: offset(id.bits()) });
         }
         Ok(())
@@ -631,6 +638,10 @@ impl Target for Asked<'_, '_> {
             "call_mut" | "async_call_mut" => By::Mut,
             _ => By::Once,
         }
+    }
+    fn is_async_call(&mut self, method: ids::FnId) -> bool {
+        let of = self.fx.g.fns[self.fx.g.fn_of_number(method)].of_trait();
+        of.is_some_and(|tr| self.fx.g.async_rank(tr).is_some())
     }
     fn fn_named(&mut self, ty: li::Ty) -> Asks<(Callee, Vec<li::Ty>)> {
         let g = self.fx.g;

@@ -700,7 +700,23 @@ impl<W: Door> Check<'_, '_, W> {
             let path = self.path_of_node(callee);
             if self.names_function(&path) {
                 let wrong = self.s.errors.len();
-                let Some((function, ty_args)) = self.path_fn(&path, end) else {
+                let named = match path {
+                    // The value of a constant is called.
+                    Path0::Member { self_ty, of, name, own: own_args } => match self.member(self_ty, of, name, end) {
+                        Some((Member::Const(constant), source, known)) => {
+                            let ty_args = self.const_args(constant, source, known);
+                            let val = self.const_val(constant, ty_args);
+                            let val = self.done(val, at);
+                            return self.walk_call_of(val, args, id, own);
+                        }
+                        Some((Member::Fn(function), source, known)) => {
+                            Some((function, self.fn_args(function, source, known, own_args, end)))
+                        }
+                        None => None,
+                    },
+                    _ => self.path_fn(&path, end),
+                };
+                let Some((function, ty_args)) = named else {
                     if self.s.errors.len() == wrong && !matches!(path, Path0::Member { .. }) {
                         self.error(Wrong::NotCallable, first)
                     }
@@ -720,6 +736,11 @@ impl<W: Door> Check<'_, '_, W> {
         } else {
             self.walk(callee, Cx::NONE)
         };
+        self.walk_call_of(val, args, id, own)
+    }
+    /// The call `id` of a value.
+    fn walk_call_of(&mut self, val: Val, args: NodeList, id: NodeId, own: bool) -> Val {
+        let NodeAt { first, last, .. } = self.s.nodes[id];
         let call = self.call_value(val, args.len(), last);
         let val = self.walk_args(call, args, None, id, own);
         self.done(val, first)
@@ -776,7 +797,7 @@ impl<W: Door> Check<'_, '_, W> {
             path,
             Path0::Local(_) | Path0::Missing | Path0::Error | Path0::Def(Def::Const(_) | Def::ConstParam(_), _)
         );
-        !is_value && !self.is_const_member(path) && !self.is_whole_value(path)
+        !is_value && !self.is_whole_value(path)
     }
 
     /// The closure that an argument is, in brackets or not.

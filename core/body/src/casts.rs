@@ -1,5 +1,6 @@
 //! Which `a as B` there are, beside what is a coercion. rustc: `CastCheck::do_check`.
 use crate::check::Check;
+use crate::code::Inst;
 use crate::door::Door;
 use crate::problem::Wrong;
 use crate::solve::Tri;
@@ -20,6 +21,15 @@ enum Beside {
 }
 
 impl<W: Door> Check<'_, '_, W> {
+    /// Of `Op::Cast`.
+    pub fn flags_of_cast(&self, from: Ty, to: Ty) -> u8 {
+        let is_address = matches!(self.sol.ty.kind(from), TyKind::Ptr { .. } | TyKind::FnPtr(_) | TyKind::FnDef(..));
+        if is_address && matches!(self.sol.ty.kind(to), TyKind::Int(_)) {
+            Inst::OF_ADDRESS
+        } else {
+            0
+        }
+    }
     /// What is wrong, if `from` can't be cast to `to` and doesn't become that by itself either.
     pub fn bad_cast(&mut self, from: Ty, to: Ty) -> Option<Wrong> {
         let step = Some(Wrong::CastNeedsStep);

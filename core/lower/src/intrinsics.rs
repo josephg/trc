@@ -115,7 +115,7 @@ impl<T: Target> Pass<'_, T> {
                     way => way,
                 }
             }
-            Intrinsic::Offset => {
+            Intrinsic::Offset { stays } => {
                 if given.class != Class::One || given.form != Form::Pointer {
                     return Ok(None);
                 }
@@ -127,6 +127,9 @@ impl<T: Target> Pass<'_, T> {
                 let inner = self.s.rows.inner(self.t, ret)?;
                 let inner = self.s.rows.row(inner).ty;
                 let (pointer, by) = (self.one(pointer)?, self.one(by)?);
+                if stays && self.is_interpreted {
+                    self.w.stays_within(inner, pointer, by)
+                }
                 Way::One(self.w.two(Out::ELEM, inner, pointer, by))
             }
             Intrinsic::Wraps(op) => {

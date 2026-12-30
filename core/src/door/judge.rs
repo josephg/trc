@@ -112,6 +112,14 @@ impl<'g> Judge<'g> {
         let (a, b) = (settled(self, a), settled(self, b));
         self.asker.unify(a, b) && Self::failure(self.asker.try_all(open).verdict).is_none()
     }
+    /// May a value of the type `sub` stand where one of `sup` is wanted? A pointer that binds a lifetime may stand for
+    /// one that has a certain one there.
+    pub(super) fn is_subtype(&mut self, sub: Term, sup: Term) -> bool {
+        self.are_same(sub, sup) || {
+            let goal = self.asker.terms.make(Kind::Subtype, &[sub, sup]);
+            self.fails(goal).is_none()
+        }
+    }
     /// What must hold for `term` to make sense.
     pub(super) fn needs_of(&mut self, term: Term) -> Vec<Term> {
         if self.g.answers().terms.children(term).is_empty() {

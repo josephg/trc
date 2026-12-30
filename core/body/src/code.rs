@@ -184,6 +184,10 @@ impl Inst {
     /// `flags` of `Op::Call`: a pattern compares with a constant so. rustc has other instructions for that, which a
     /// `const fn` may use.
     pub const OF_PATTERN: u8 = 1;
+    /// `flags` of `Op::Cast`: a pointer becomes a number, which only a running program can do.
+    pub const OF_ADDRESS: u8 = 1;
+    /// `n` of `Op::Bin`: pointers are compared, which only a running program can do.
+    pub const OF_ADDRESSES: u16 = 1;
 
     /// May it panic, or does it leave its scope? Arithmetic counts that rustc checks: too large, or divided by zero.
     pub fn can_leave(&self) -> bool {
@@ -221,11 +225,13 @@ pub enum Op {
     Nop,
     /// Result: operand `a`, read at this moment.
     Use,
-    /// Result: `a` op `b`, both integers, `bool` or `char`. `flags`: a `BinOp`. Panics as Rust does with checks on.
+    /// Result: `a` op `b`, both numbers, `bool`, `char` or, to be compared, pointers. `flags`: a `BinOp`. `n`:
+    /// `Inst::OF_ADDRESSES` or 0. Panics as Rust does with checks on.
     Bin,
     /// Result: `-a` (`flags` 0) or `!a` (1).
     Un,
-    /// Result: `a as ty`, between integers, `bool`, `char` and `u8`. An enum without fields: `Variant`, then `Cast`.
+    /// Result: `a as ty`, between numbers, `bool`, `char` and pointers. An enum without fields: `Variant`, then `Cast`.
+    /// `flags`: `Inst::OF_ADDRESS` or 0.
     Cast,
     /// Result: operand `a` as `ty`. `flags`: a `Coercion`.
     Coerce,
