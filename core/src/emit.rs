@@ -822,8 +822,7 @@ impl<'g> Fx<'g> {
                 let e = self.wmem(e);
                 self.addr_of(e)
             }
-            // An async body asks what is there at an `.await`.
-            M(..) if self.dr && (self.nd(e.ty()) || self.coro.out != Ty::NONE) => {
+            M(..) if self.dr && self.nd(e.ty()) => {
                 let e = self.own_temp(e, false);
                 self.addr_of0(e)
             }

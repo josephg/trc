@@ -487,7 +487,6 @@ fn fill(
             container,
             within: (!is_public).then(|| ModuleId(w.krate_of(ItemNumber(id.0)).0)),
             variadic: header.variadic,
-            is_async: false,
             is_promotable: raw.promotable.contains(&ItemNumber(id.0)),
             consts_as_args: Box::default(),
             is_unsafe: false,
@@ -875,6 +874,7 @@ fn fill(
             toks: range,
             params,
             ret: Scheme { erased: open(&w, ret.erased), ..ret },
+            coroutine: None,
             env,
             outlives: w.outlives_of(body.d).to_vec(),
             generics: Generics {
@@ -910,6 +910,7 @@ fn fill(
     let features = raw.features.iter().map(|name| symbols.intern(name)).collect();
     Ok((
         World {
+            coroutines: Default::default(),
             w,
             text,
             symbols,

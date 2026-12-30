@@ -483,7 +483,8 @@ impl Run<'_> {
                 self.chain(code, id, chain(b), usize::MAX)?;
                 value
             }
-            Op::Un | Op::Repeat | Op::Len | Op::Format | Op::Unreachable => {
+            // Nobody here calls a coroutine.
+            Op::Un | Op::Repeat | Op::Len | Op::Format | Op::Yield | Op::Unreachable => {
                 return mistake(format!("{op:?} is not known here"))
             }
         };

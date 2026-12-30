@@ -181,7 +181,7 @@ impl Fx<'_> {
             nw: 0,
             rlx: false,
             sized: false,
-            has_size: false,
+            has_size: true,
             stands: StandsBits::RESULT,
             alias: Maybe::NONE,
         });

@@ -95,6 +95,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         self.copy_guards();
+        self.add_wholes();
         self.settle_drops();
         if self.is_refused() {
             return Some(self.refusal());
@@ -219,12 +220,13 @@ impl<W: Door> Check<'_, '_, W> {
                 signature.push(ret);
                 done.code.signature = signature;
             }
+            self.settle_whole(id);
             // What waits for it can go on, also what closures around this one ask.
             self.sol.settle();
         }
     }
 
-    fn place_types(&mut self, place: Place) -> Vec<Ty> {
+    pub fn place_types(&mut self, place: Place) -> Vec<Ty> {
         let mut ty = self.s.out.locals[place.local.index()].ty;
         let mut all = vec![ty];
         for i in place.from..place.from + place.len {
@@ -263,8 +265,20 @@ impl<W: Door> Check<'_, '_, W> {
             done.mentions.iter().map(|local| (*local, Vec::new())).collect();
         // Until edition 2021 a closure takes whole variables.
         let takes_all = self.sol.door.edition_at(done.code.begins) < 2021;
+        let is_move = match done.takes {
+            Takes::AsUsed => false,
+            Takes::ByValue => true,
+            Takes::ByValueIfAny => {
+                let uses_up = |this: &mut Self, of: &Use| {
+                    !done.params.contains(&this.s.out.places[of.place.index()].local)
+                        && this.taken(of.place, of.how, false, takes_all).kind == ClosureKind::FnOnce
+                };
+                done.uses.iter().any(|of| uses_up(self, of))
+            }
+        };
         for Use { place, how } in &done.uses {
-            let Taken { local, way, by, kind: least } = self.taken(*place, *how, done.is_move, takes_all);
+            let is_param = done.params.contains(&self.s.out.places[place.index()].local);
+            let Taken { local, way, by, kind: least } = self.taken(*place, *how, is_move || is_param, takes_all);
             kind = kind.max(least);
             let slot = match found.iter().position(|(other, _)| *other == local) {
                 Some(at) => at,
@@ -307,13 +321,11 @@ impl<W: Door> Check<'_, '_, W> {
                 let place = Place { local, from, len: way.len() as u32 };
                 self.s.out.places.push(place);
                 let ty = *self.place_types(place).last().expect("one at least");
-                holds.push(match by {
-                    By::Move => ty,
-                    by => self.sol.ty.make_ref(by == By::Mut, ty),
-                });
                 let place = PlaceId::new(self.s.out.places.len() - 1);
                 let copies = by == By::Move && self.sol.is_copy(ty) == Tri::Yes;
-                captures.push(Capture { place, by, copies });
+                let capture = Capture { place, by, copies };
+                holds.push(self.capture_type(&capture));
+                captures.push(capture);
                 // For the function around, the closure's making is a use.
                 if self.s.out.locals[local.index()].owner != done.parent
                     && let Some(parent) = &mut self.s.done[done.parent.index()]
@@ -330,6 +342,15 @@ impl<W: Door> Check<'_, '_, W> {
         done.code.captures = captures;
         self.s.done[id.index()] = Some(done);
         kind
+    }
+    /// The type of the field that a closure has for it.
+    pub fn capture_type(&mut self, capture: &Capture) -> Ty {
+        let place = self.s.out.places[capture.place.index()];
+        let ty = *self.place_types(place).last().expect("one at least");
+        match capture.by {
+            By::Move => ty,
+            by => self.sol.ty.make_ref(by == By::Mut, ty),
+        }
     }
     fn is_raw(&self, ty: Ty) -> bool {
         matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. })

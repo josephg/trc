@@ -3,7 +3,7 @@
 
 use crate::token::Symbol;
 use crate::types::{AssocId, ClosureItem, Ty};
-use derust_traits::items::Scheme;
+use derust_traits::items::{CoroutineKind, Scheme};
 use derust_traits::solve::Own;
 use derust_traits::term::{Global, Kind as TermKind};
 use std::ops::Range;
@@ -117,8 +117,7 @@ pub struct Func {
     pub has_features: bool,
     /// `#[rustc_deprecated_safe_2024]`: until that edition a call without `unsafe` is only advised against.
     pub was_safe: bool,
-    /// `async fn`: a call gives a future, whose type the door can't name yet. `ret` is nothing then.
-    pub is_async: bool,
+
     /// The feature that a crate must name to use it from outside, also if the attribute stands on its impl or trait.
     pub unstable: Option<Symbol>,
     /// What its use demands, without `T: Sized` and lifetimes; and whose parameters must be `Sized`.
@@ -257,6 +256,9 @@ pub struct Body {
     pub toks: Range<u32>,
     pub params: Vec<Param>,
     pub ret: Scheme,
+    /// Of a fn that is all a coroutine: which kind, and the type of the value of an `async` one, or of what the others
+    /// give each time. `ret` is that of the coroutine.
+    pub coroutine: Option<(CoroutineKind, Scheme)>,
     pub env: EnvId,
     /// What its item demands of lifetimes, which `env` leaves out.
     pub outlives: Vec<Scheme>,
@@ -343,6 +345,11 @@ lang! {
         sized: "core::marker::Sized",
         unsize: "core::marker::Unsize",
         coerce_unsized: "core::ops::unsize::CoerceUnsized",
+        async_fn: "core::ops::async_function::AsyncFn",
+        async_fn_mut: "core::ops::async_function::AsyncFnMut",
+        async_fn_once: "core::ops::async_function::AsyncFnOnce",
+        future: "core::future::future::Future",
+        into_future: "core::future::into_future::IntoFuture",
         display: "core::fmt::Display",
         debug: "core::fmt::Debug",
         lower_hex: "core::fmt::LowerHex",
@@ -368,6 +375,10 @@ lang! {
         phantom: "core::marker::PhantomData",
         unsafe_cell: "core::cell::UnsafeCell",
         control_flow: "core::ops::control_flow::ControlFlow",
+        coroutine_state: "core::ops::coroutine::CoroutineState",
+        poll: "core::task::poll::Poll",
+        context: "core::task::wake::Context",
+        pin: "core::pin::Pin",
     }
     of_alloc {
         box_: "alloc::boxed::Box",

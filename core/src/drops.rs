@@ -329,14 +329,6 @@ impl Fx<'_> {
     pub(crate) fn nd(&self, t: Ty) -> bool {
         mods(t) == 0 && !t.is_prim() && self.bdr && self.nd1(t)
     }
-    /// The closure that future `t` may have to keep, see `G::room`.
-    #[cold]
-    fn lender(&self, t: Ty, closure: CloId) -> Ty {
-        let Some(Tk::Closure(_, a)) = self.g.itself(t) else {
-            unreachable!()
-        };
-        self.g.intern(Tk::Closure(closure, a))
-    }
     fn nd1(&self, t: Ty) -> bool {
         let t = self.sh(t);
         if mods(t) != 0 || t.is_prim() {
@@ -369,8 +361,8 @@ impl Fx<'_> {
                 let Some(c) = self.own_closure(t) else {
                     return self.g.needs_drop(t);
                 };
-                c.caps.iter().any(|c| self.nd(*c))
-                    || matches!(c.lends, super::clo::Lends::Keeps(closure) if self.nd(self.lender(t, closure)))
+                // What it keeps while it rests is known when its body is written.
+                c.kind.is_block() || c.caps.iter().any(|c| self.nd(*c))
             }
             _ => false,
         }
@@ -829,9 +821,6 @@ impl Fx<'_> {
             return;
         }
         self.drop_at(s.ty, s.p, s.off, s.path, Mode::NONE);
-        if s.own == Own::Env && !self.coro.own.is_empty() {
-            self.lent_call(FEND);
-        }
         if s.cond {
             self.ev(op::MOVEP, s.path, NONE);
         }
@@ -851,9 +840,6 @@ impl Fx<'_> {
             if s.lim > m as u32 {
                 self.popped(i);
                 self.drop_due(s);
-                if self.coro.out != Ty::NONE {
-                    self.out_of_scope(L(s.p, 0));
-                }
             }
         }
         self.d.sch.retain(m, |i, s| i >= n || s.lim <= m as u32);
@@ -1017,7 +1003,7 @@ impl Fx<'_> {
     }
     #[inline(never)]
     fn part1(&mut self, ty: Ty, p: Ref, off: u32) {
-        if self.nd(ty) || self.coro.out != Ty::NONE {
+        if self.nd(ty) {
             self.d.sch.push(Sch {
                 ty,
                 p,
@@ -1269,7 +1255,7 @@ impl Fx<'_> {
         let w = np.div_ceil(64);
         // With many paths, flags may have to speak for what is there (`budget`); then the state also tells of which
         // paths the flag says nothing.
-        let much = np > FEW && self.room.coro.out == Ty::NONE;
+        let much = np > FEW;
         let sw = if much { 3 * w } else { 2 * w };
         // Parts of each path, in the order made: parents come first.
         let (mut first, mut next) = (vec![NONE; np], vec![NONE; np]);
@@ -1509,41 +1495,21 @@ impl Fx<'_> {
                             }
                         }
                     };
-                    // Parameters of an `async fn` are parts of what the future holds, which is due below them: one more
-                    // or less of them is a change there.
-                    let asy = self.room.coro.out != Ty::NONE;
-                    let around = |q: u32, lowest: &[u32]| {
-                        let (mut q, mut k) = (q, usize::MAX);
-                        while q != NONE {
-                            q = b.paths[q as usize].par;
-                            if q != NONE {
-                                k = k.min(lowest[q as usize] as usize);
-                            }
-                        }
-                        k
-                    };
                     fresh.clear();
                     let mut top = b.due[nd].1;
                     while top != NONE && run.get(place[top as usize] as usize).is_none_or(|r| r.0 != top) {
                         fresh.push(top);
                         top = b.nodes[top as usize].up;
                     }
-                    let mut k0 = usize::MAX;
                     let mut k = if top == NONE {
                         0
                     } else {
                         place[top as usize] as usize + 1
                     };
-                    if asy {
-                        for r in run[k..].iter().map(|r| r.1).chain(fresh.iter().map(|n| b.nodes[*n as usize].b)) {
-                            k0 = k0.min(around(r, &lowest));
-                        }
-                    }
                     cut(&mut run, &mut lowest, k);
                     while tos.last().is_some_and(|t| *t >= k) {
                         tos.pop();
                     }
-                    k = k.min(k0);
                     for n in tos.iter().map(|t| run[*t].0).chain(fresh.iter().copied()) {
                         let n = b.nodes[n as usize];
                         if n.x & N_TO != 0 && n.b != NONE {
@@ -1599,9 +1565,6 @@ impl Fx<'_> {
                         if path != NONE {
                             let l = left!(path, cur, by);
                             parts += l.len();
-                            if asy {
-                                below(path, &mut |q| put(cur, q, false, false));
-                            }
                             if l.len() == 1 && l[0].1 != ST_LIVE {
                                 x.set_left(Left::IfFlag(l[0].1));
                             } else if l.len() > 1 {

@@ -32,6 +32,10 @@ pub trait Items: Sync {
     }
     fn signature(&self, id: FnId) -> Option<&FnItem>;
     fn coroutine(&self, id: CoroutineId) -> Option<&Coroutine>;
+    /// The types that it keeps while it rests, if they are known by now: they may come while bodies are read.
+    fn resting(&self, id: CoroutineId) -> Option<&[Scheme]> {
+        self.coroutine(id).map(|coroutine| &coroutine.hidden[..])
+    }
     fn impl_(&self, id: ImplId) -> &Impl;
     /// The impls of a trait whose `Self` begins with this head; `None`: those for any type.
     fn impls(&self, of: TraitId, head: Option<Head>) -> &Bucket;
@@ -63,6 +67,8 @@ pub struct Lang {
     pub sized: Option<TraitId>,
     pub copy: Option<TraitId>,
     pub future: Option<TraitId>,
+    /// `Future::Output`
+    pub future_output: Option<AssocId>,
     /// `core::ptr::DynMetadata`.
     pub dyn_metadata: Option<AdtId>,
 }
@@ -120,7 +126,10 @@ pub enum LangAssoc {
     CoroutineReturn,
     Metadata,
     Discriminant,
-    /// One of the traits for `async` closures.
+    AsyncFnOutput,
+    CallOnceFuture,
+    CallRefFuture,
+    /// `AsyncFnKindHelper::Upvars`, which only rustc itself names.
     OfAsyncFn,
 }
 

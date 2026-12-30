@@ -3,9 +3,6 @@ use super::*;
 
 impl<'g> Fx<'g> {
     pub(super) fn ret_(&mut self, e: E) {
-        if self.coro.out != Ty::NONE {
-            return self.ready(coro::DONE, Some(e));
-        }
         let rt = self.ret;
         let e = self.coerce(e, rt);
         if self.dr && self.clash(self.rdst, 0) {

@@ -1810,12 +1810,7 @@ impl crate::fx::Fx<'_> {
     }
     /// Are operations looked at that end at `z`? As in rustc not those of `async` blocks and other coroutines.
     pub fn doubts_here(&self, z: u32) -> bool {
-        !self.dead
-            && !self.by_ref
-            && (!self.cmode || self.prom)
-            && !self.g.old.making
-            && self.g.mine(z)
-            && !self.in_coroutine()
+        !self.dead && !self.by_ref && (!self.cmode || self.prom) && !self.g.old.making && self.g.mine(z)
     }
     /// rustc writes how far is shifted with its type, as `8_i32`. Here that is known only of a literal, at `q`.
     fn with_type_of_shift(&self, text: String, q: u32) -> String {

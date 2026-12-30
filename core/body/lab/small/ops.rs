@@ -262,3 +262,27 @@ pub mod range {
         pub end: Idx,
     }
 }
+pub mod async_function {
+    use crate::future::future::Future;
+    use crate::marker::Tuple;
+    pub trait AsyncFn<Args: Tuple>: AsyncFnMut<Args> {
+        fn async_call(&self, args: Args) -> Self::CallRefFuture<'_>;
+    }
+    pub trait AsyncFnMut<Args: Tuple>: AsyncFnOnce<Args> {
+        type CallRefFuture<'a>: Future<Output = Self::Output>
+        where
+            Self: 'a;
+        fn async_call_mut(&mut self, args: Args) -> Self::CallRefFuture<'_>;
+    }
+    pub trait AsyncFnOnce<Args: Tuple> {
+        type CallOnceFuture: Future<Output = Self::Output>;
+        type Output;
+        fn async_call_once(self, args: Args) -> Self::CallOnceFuture;
+    }
+}
+pub mod coroutine {
+    pub enum CoroutineState<Y, R> {
+        Yielded(Y),
+        Complete(R),
+    }
+}

@@ -28,7 +28,7 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     fn far1(&self) -> bool {
-        !self.dead && !self.cmode && self.coro.out == Ty::NONE && self.quiet_due()
+        !self.dead && !self.cmode && self.quiet_due()
     }
     /// `return` ends like this, with nothing left to do but the drops: jumps to them. Not if another one ends in
     /// another way.
@@ -153,7 +153,7 @@ impl Fx<'_> {
     /// Behind `elab`.
     #[inline]
     pub(super) fn share_ends(&mut self) {
-        if self.b.outs.len() > 1 && self.coro.out == Ty::NONE && !self.cmode {
+        if self.b.outs.len() > 1 && !self.cmode {
             self.share_ends1();
         }
     }

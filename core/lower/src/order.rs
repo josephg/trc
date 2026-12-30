@@ -41,12 +41,14 @@ pub fn targets(code: &Code, fun: &FnCode, x: Inst, mut each: impl FnMut(u32)) {
                 each(fun.labels[label.index()].at)
             }
         }
+        // Whoever calls it again goes on there.
+        Op::Yield => each(fun.labels[fun.rests[x.b as usize].to.index()].at),
         _ => {}
     }
 }
 /// Does nothing go on behind it?
 pub fn ends(op: Op) -> bool {
-    matches!(op, Op::Jump | Op::Exit | Op::Return | Op::Unreachable)
+    matches!(op, Op::Jump | Op::Exit | Op::Return | Op::Yield | Op::Unreachable)
 }
 
 impl Order {
@@ -77,6 +79,8 @@ impl Order {
             let to = self.place_of(inst);
             if to > from {
                 self.forward.push((from, to));
+            } else if x.op == Op::Yield {
+                // No jump, and so no loop: the next call finds its own way there.
             } else if let Some(span) = self.loops.iter_mut().find(|span| span.from == to) {
                 span.to = from + 1;
             } else {
@@ -102,7 +106,7 @@ impl Order {
         self.moved = true;
         self.by_blocks(code, fun)
     }
-    fn place_of(&self, inst: u32) -> u32 {
+    pub fn place_of(&self, inst: u32) -> u32 {
         if self.place.is_empty() {
             inst
         } else {
@@ -242,7 +246,13 @@ impl Blocks {
             let x = fun.insts[run[to - 1] as usize];
             let on = (!ends(x.op) && to < run.len()).then_some(i + 1);
             let mut next: Vec<usize> = on.into_iter().collect();
-            targets(code, fun, x, |to| next.push(block_at(order.place_of(to) as usize)));
+            targets(code, fun, x, |inst| {
+                let place = order.place_of(inst) as usize;
+                // As in `Order::jump`.
+                if x.op != Op::Yield || place >= to {
+                    next.push(block_at(place))
+                }
+            });
             Block { from: *begin, to, next, on }
         };
         Blocks { list: from.iter().enumerate().map(block).collect() }

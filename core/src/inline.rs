@@ -3233,7 +3233,7 @@ impl<'g> Inl<'g> {
             return (0..l.size / size).all(|i| self.leaves1(e, off + i * size, out));
         }
         // One that a future keeps is in no list of parts.
-        if matches!(g.itself(t), Some(Tk::Closure(c, _)) if g.clos[c].is_lending()) {
+        if matches!(g.itself(t), Some(Tk::Closure(c, _)) if g.clos[c].lends.peek()) {
             return false;
         }
         let e = g.enc(t);

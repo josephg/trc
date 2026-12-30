@@ -9,6 +9,7 @@ use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
 use crate::told::Tell;
 use crate::types::{ClosureItem, OpaqueId, Ty, Tys, TysAt};
+use derust_traits::items::CoroutineKind;
 use derust_traits::reads::Read;
 
 id!(
@@ -184,6 +185,19 @@ impl Inst {
     /// `const fn` may use.
     pub const OF_PATTERN: u8 = 1;
 
+    /// May it panic, or does it leave its scope? Arithmetic counts that rustc checks: too large, or divided by zero.
+    pub fn can_leave(&self) -> bool {
+        match self.op {
+            // What there is to drop has to be known where it rests, too.
+            Op::Call | Op::Exit | Op::Return | Op::Yield | Op::Bounds => true,
+            Op::Bin => matches!(
+                BinOp::of_byte(self.flags),
+                Some(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr)
+            ),
+            Op::Un => self.flags == Inst::NEGATE,
+            _ => false,
+        }
+    }
     /// With all but the kind and the type left empty.
     pub fn of(op: Op, ty: Ty) -> Inst {
         Inst { op, flags: 0, n: 0, ty, a: 0, b: 0 }
@@ -255,6 +269,8 @@ pub enum Op {
     /// Drops all of the chain from `b` (0: nothing, else `DropId` + 1), then returns operand `a`, which was read
     /// before.
     Return,
+    /// Of a coroutine: gives operand `a` to whoever has called it, and rests. `FnCode::rests[b]` says what is next.
+    Yield,
     /// Is never reached.
     Unreachable,
 }
@@ -435,6 +451,27 @@ pub struct Capture {
     pub copies: bool,
 }
 
+/// How a coroutine goes on after a `Yield`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rest {
+    /// Here, when it is called again.
+    pub to: LabelId,
+    /// The argument of that call goes there first.
+    pub takes: Option<PlaceId>,
+    /// What there is to drop if nobody calls it again.
+    pub drops: Option<DropId>,
+}
+
+/// What a fn is that can rest.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Coroutine {
+    pub kind: CoroutineKind,
+    /// It keeps no borrow of itself, so it may be moved while it rests.
+    pub is_movable: bool,
+    /// What it gives if it is called again after its end. `None`: that panics.
+    pub ended: Option<Operand>,
+}
+
 /// How often and how a closure may be called, the most freely first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum ClosureKind {
@@ -464,6 +501,10 @@ impl FnCode {
             told,
             required,
             is_constant,
+            coroutine,
+            rests,
+            like,
+            whole,
         } = self;
         insts.clear();
         at.clear();
@@ -476,7 +517,9 @@ impl FnCode {
         signature.clear();
         told.clear();
         required.clear();
-        (*params, *kind, *closure, *begins, *is_constant) = (0, None, None, 0, false);
+        rests.clear();
+        (*params, *kind, *closure, *begins, *is_constant, *coroutine) = (0, None, None, 0, false, None);
+        (*like, *whole) = (None, None);
     }
     /// How many drops only a flag can tell of.
     pub fn flags(&self) -> usize {
@@ -530,6 +573,23 @@ pub struct FnCode {
     pub required: Vec<ConstIx>,
     /// It is no closure but the value of `const { .. }`, for which `Const::Block` stands. `signature` has its type.
     pub is_constant: bool,
+    /// It is no closure but a coroutine: `Op::Closure` makes one that has not begun, and has what it captures. What
+    /// it takes each time it is called is its only parameter, if it has one, and what it gives then is its result.
+    pub coroutine: Option<Coroutine>,
+    pub rests: Vec<Rest>,
+    /// It has the instructions and the locals of this one, but takes something else.
+    pub like: Option<ClosureId>,
+    /// Of an `async` closure.
+    pub whole: Option<WholeOf>,
+}
+
+/// The closure that stands for an `async` one if that is called by value or by the traits `Fn`: its coroutine takes
+/// along what the closure holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct WholeOf {
+    pub closure: ClosureId,
+    /// The coroutine of the first one refers to what the closure holds, which has to stay where it is as long.
+    pub lends: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -572,9 +632,15 @@ impl Code {
         match op {
             Op::Make => list(a, b),
             Op::Call | Op::Format => list(a, n.into()),
-            Op::Use | Op::Un | Op::Cast | Op::Coerce | Op::Repeat | Op::Return | Op::Unless | Op::Switch => {
-                f(Operand::of_bits(a))
-            }
+            Op::Use
+            | Op::Un
+            | Op::Cast
+            | Op::Coerce
+            | Op::Repeat
+            | Op::Return
+            | Op::Yield
+            | Op::Unless
+            | Op::Switch => f(Operand::of_bits(a)),
             Op::Bin => {
                 f(Operand::of_bits(a));
                 f(Operand::of_bits(b))

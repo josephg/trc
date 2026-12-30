@@ -3,6 +3,7 @@
 
 use crate::check::*;
 use crate::code::*;
+use crate::coroutine::Ways;
 use crate::door::Door;
 use crate::emit::*;
 use crate::flow::Cond;
@@ -17,6 +18,7 @@ use crate::token::Kind;
 use crate::told::Written;
 use crate::types::{Ty, TyKind};
 use crate::walk::Cx;
+use derust_traits::items::CoroutineKind;
 
 /// A closure among arguments that is walked after the others.
 struct LateArg {
@@ -169,6 +171,22 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Method { receiver, name, args } => self.walk_method(id, receiver, name, args, cx, own),
             Node::Call { callee, args } => self.walk_call(id, callee, args, cx, own),
             Node::Closure(closure) => self.walk_new_closure(id, closure, cx),
+            Node::Async { kind, is_move, block } => self.walk_async(id, kind, is_move, block),
+            Node::Coroutine { of, is_static } => self.walk_coroutine(id, of, is_static),
+            Node::Yield(of) => {
+                let want = self.wanted_of_yield();
+                let val = of.map(|of| self.walk(of, Cx::want(want)));
+                self.go(id);
+                let val = self.yield_(val, self.first(id));
+                self.node_done(id, val)
+            }
+            Node::Await { of, name } => {
+                let val = self.walk(of, Cx::NONE);
+                self.jump(name);
+                let val = self.await_(val, name);
+                self.go(id);
+                self.node_done(id, val)
+            }
             Node::ConstBlock(block) => self.walk_const_block(id, block, cx.want),
             Node::Struct { fields, base } => self.walk_struct(id, fields, base, cx, own),
             Node::Return(of) => self.walk_return(id, of),
@@ -661,7 +679,8 @@ impl<W: Door> Check<'_, '_, W> {
             let is_closure = self.closure_in(arg).is_some();
             if is_closure && last_other.is_some_and(|last| last > n) {
                 self.jump(self.first(arg));
-                let (closure, val) = self.reserve_closure();
+                let is_async = self.closure_in(arg).is_some_and(|(_, node)| node.is_async);
+                let (closure, val) = self.reserve_closure(is_async);
                 self.hold(val);
                 call.given += 1;
                 later.push(LateArg { n, arg, closure });
@@ -705,7 +724,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn walk_new_closure(&mut self, id: NodeId, node: ClosureNode, cx: Cx) -> Val {
         self.jump(self.first(id));
-        let (closure, made) = self.reserve_closure();
+        let (closure, made) = self.reserve_closure(node.is_async);
         let val = self.walk_closure(closure, id, node, cx.want);
         self.node_done(id, Val { ty: val.ty, ..made })
     }
@@ -715,15 +734,82 @@ impl<W: Door> Check<'_, '_, W> {
         self.begin_closure(closure, first, node.is_move, want);
         let (pats, tys): (Vec<PatId>, Vec<Option<Ty>>) = self.s.nodes.params(node.params).iter().copied().unzip();
         self.names_differ(&pats);
-        let want = self.closure_params(closure, &pats, &tys, node.ret);
+        let outer = LocalId::new(self.s.out.locals.len());
+        let ret = if node.is_async { None } else { node.ret };
+        let mut want = self.closure_params(closure, &pats, &tys, ret, !node.is_async);
+        let block = node.is_async.then(|| {
+            let returns = self.returns_of_async(closure, node.ret);
+            let ways = self.async_block(returns);
+            let block = self.reserve_coroutine(first, &ways);
+            self.gives_async(closure, block.0);
+            let takes = if node.is_move {
+                Takes::ByValueIfAny
+            } else {
+                Takes::AsUsed
+            };
+            want = self.begin_coroutine(block.0, first, takes, ways);
+            self.take_closure_params(outer, &pats);
+            block
+        });
         let written = self.s.written.remove(&Written::Result(first));
         self.tell_result(written);
         self.own_scope = Some(node.body);
-        let val = self.ready(node.body, Cx::want(want));
+        let mut val = self.ready(node.body, Cx::want(want));
         self.go(id);
+        if let Some((block, made)) = block {
+            self.end_closure(block, val);
+            val = made
+        }
         let val = self.end_closure(closure, val);
         self.closure_fact(closure, first);
         val
+    }
+
+    fn walk_coroutine(&mut self, id: NodeId, node: ClosureNode, is_static: bool) -> Val {
+        let first = self.first(id);
+        self.jump(first);
+        let params = self.s.nodes.params(node.params).to_vec();
+        if params.len() > 1 {
+            self.error(Wrong::CoroutineParams, first)
+        }
+        let resume = match params.first() {
+            Some((_, Some(ty))) => *ty,
+            Some((_, None)) => self.sol.ty.var(),
+            None => self.sol.ty.plain.unit,
+        };
+        let ways = Ways {
+            kind: CoroutineKind::Coroutine,
+            is_movable: !is_static,
+            resume,
+            yields: self.sol.ty.var(),
+            returns: node.ret.unwrap_or_else(|| self.sol.ty.var()),
+        };
+        let (closure, made) = self.reserve_coroutine(first, &ways);
+        let want = self.begin_coroutine(closure, first, Takes::of(node.is_move), ways);
+        if let (Some((pat, _)), Some(brought)) = (params.first(), self.first_brought()) {
+            self.take_closure_params(brought, &[*pat]);
+        }
+        self.own_scope = Some(node.body);
+        let val = self.ready(node.body, Cx::want(want));
+        self.go(id);
+        self.end_closure(closure, val);
+        self.node_done(id, made)
+    }
+    fn walk_async(&mut self, id: NodeId, kind: CoroutineKind, is_move: bool, block: u32) -> Val {
+        let first = self.first(id);
+        self.jump(first);
+        let ty = self.sol.ty.var();
+        let ways = match kind {
+            CoroutineKind::Async => self.async_block(ty),
+            _ => self.gen_block(kind, ty),
+        };
+        let (closure, made) = self.reserve_coroutine(first, &ways);
+        let want = self.begin_coroutine(closure, first, Takes::of(is_move), ways);
+        self.jump(block);
+        let val = self.block(want, None);
+        self.go(id);
+        self.end_closure(closure, val);
+        self.node_done(id, made)
     }
 
     fn walk_const_block(&mut self, id: NodeId, block: NodeId, want: Want) -> Val {

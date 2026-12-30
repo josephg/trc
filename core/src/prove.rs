@@ -329,6 +329,7 @@ impl<'g> Fx<'g> {
         if mods(me) != 0 || me.is_local() {
             return None;
         }
+        let me = self.g.told_at_once(me);
         let (c, a) = self.g.coro(me)?;
         let own = self.own_closure(me);
         let (kind, params, ret) = if let Some(x) = own {
@@ -820,6 +821,7 @@ impl<'g> Fx<'g> {
                 Some(r)
             }
             Pick::Builtin if let Some(l) = g.innate(tr) => self.innate_type(l, it, ta),
+            Pick::Builtin if g.async_rank(tr).is_some() => g.try_proj(it, a),
             Pick::Builtin if let Some((kind, r, ret)) = self.flows(tr, a) => {
                 if kind.is_coroutine() {
                     let l = self.pair(a).1;
@@ -2046,6 +2048,9 @@ impl<'g> Fx<'g> {
         if n != 0 {
             return if n == 1 { hit } else { Pick::Maybe };
         }
+        if !args.is_local() && g.called_async(tr, args).is_some() {
+            return Pick::Builtin;
+        }
         if g.traits[tr].lang.is_some() && mods(me) == 0 && !me.is_local() {
             if let Some((kind, r, _)) = self.flows(tr, args) {
                 return if kind.is_coroutine() && {
@@ -2266,8 +2271,6 @@ impl<'g> Fx<'g> {
                             self.ltl[i as usize] = v;
                         }
                     }
-                    let asy = self.async_fns(tr);
-                    let lend = std::mem::replace(&mut self.lend_ok, asy);
                     let old = std::mem::replace(&mut self.spec, true);
                     ok = g.bounds.slice(im.b0, im.nb as usize).iter().all(|b| {
                         let a = self.inst(b.args, gv);
@@ -2278,7 +2281,7 @@ impl<'g> Fx<'g> {
                         let a = self.inst(im.args, gv);
                         ok = self.same(a, args) != Answer::No;
                     }
-                    (self.spec, self.lend_ok) = (old, lend);
+                    self.spec = old;
                 }
                 if ok && n != 0 {
                     // Of several the one that specializes the others: like rustc even if that settles a variable. With
@@ -2727,9 +2730,7 @@ impl<'g> Fx<'g> {
                 }
                 for b in g.bounds.slice(im.b0, im.nb as usize) {
                     let a = self.inst(b.args, gv);
-                    if (b.tr == FNMUT || b.tr == FN) && self.async_fns(tr) && self.lending(self.pair(a).0) {
-                        continue;
-                    }
+
                     if g.coind(b.tr) && self.proofs.iter().any(|x| x.0 == b.tr && self.same(x.1, a) == Answer::Yes) {
                         continue;
                     }

@@ -329,23 +329,13 @@ impl<'g> Fx<'g> {
         self.with_labels(e, question_mark::Wrong { value: ty, result, kind_of_value, kind_of_result, context })
             .raise()
     }
-    fn is_async(&self) -> bool {
-        self.coro.out != Ty::NONE
-    }
     /// Is what is read the value of a constant, and no closure or `async` block in it?
     fn in_constant(&self) -> bool {
-        self.cur.is_none() && !self.incl && !self.is_async()
+        self.cur.is_none() && !self.incl
     }
     /// What body this is, as rustc calls it.
     #[cold]
     fn where_it_is(&self) -> &'static str {
-        if self.is_async() {
-            return if self.cur.is_some_and(|f| self.g.fns[f].asyn) && self.vbase == 0 {
-                "an async function"
-            } else {
-                "an async block"
-            };
-        }
         if self.incl {
             return "a closure";
         }

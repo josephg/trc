@@ -42,6 +42,9 @@ impl si::Items for G {
                     Some(La::TSIZED) => Some(LangTrait::Sized),
                     Some(La::MSIZED | La::PSIZED) => Some(LangTrait::MetaSized),
                     Some(La::FUTURE) => Some(LangTrait::Future),
+                    Some(La::ASYNC_ONCE) => Some(LangTrait::AsyncFn(si::ClosureKind::FnOnce)),
+                    Some(La::ASYNC_MUT) => Some(LangTrait::AsyncFn(si::ClosureKind::FnMut)),
+                    Some(La::ASYNC_FN) => Some(LangTrait::AsyncFn(si::ClosureKind::Fn)),
                     Some(La::ITERATOR) => Some(LangTrait::Iterator),
                     Some(La::FUSED) => Some(LangTrait::FusedIterator),
                     Some(La::AITER) => Some(LangTrait::AsyncIterator),
@@ -88,7 +91,7 @@ impl si::Items for G {
                                 | LangTrait::Unsize
                         )
                     ),
-                is_fundamental: is_sized || matches!(lang, Some(LangTrait::Fn(_))),
+                is_fundamental: is_sized || matches!(lang, Some(LangTrait::Fn(_) | LangTrait::AsyncFn(_))),
                 // See `allows_objects`.
                 is_dyn_compatible: true,
                 is_alias: x.is_alias(),
@@ -144,6 +147,9 @@ impl si::Items for G {
             } else {
                 match tr.lang.get() {
                     Some(La::FUTURE) => Some(LangAssoc::FutureOutput),
+                    Some(La::ASYNC_ONCE) if it == tr.t0 => Some(LangAssoc::CallOnceFuture),
+                    Some(La::ASYNC_ONCE) => Some(LangAssoc::AsyncFnOutput),
+                    Some(La::ASYNC_MUT) => Some(LangAssoc::CallRefFuture),
                     Some(La::POINTEE) => Some(LangAssoc::Metadata),
                     Some(La::DISCR) => Some(LangAssoc::Discriminant),
                     Some(La::COROUTINE) if it == tr.t0 => Some(LangAssoc::CoroutineYield),
@@ -285,8 +291,30 @@ impl si::Items for G {
             }
         }))
     }
-    fn coroutine(&self, _: ids::CoroutineId) -> Option<&si::Coroutine> {
-        None
+    fn coroutine(&self, id: ids::CoroutineId) -> Option<&si::Coroutine> {
+        let Some(row) = numbers::row_of_coroutine(id) else {
+            return self.answers().coroutines.there(id.0);
+        };
+        Some(self.answers().foreign_coroutines.get(row.bits(), || {
+            let x = &self.clos[row];
+            let kind = match x.kind.peek() {
+                CloKind::Gen => si::CoroutineKind::Gen,
+                CloKind::AsyncGen => si::CoroutineKind::AsyncGen,
+                CloKind::Coroutine | CloKind::StaticCoroutine => si::CoroutineKind::Coroutine,
+                _ => si::CoroutineKind::Async,
+            };
+            si::Coroutine {
+                kind,
+                is_movable: matches!(x.kind.peek(), CloKind::Gen | CloKind::Coroutine),
+                hidden: self.list(x.inner.peek()).iter().map(|ty| same(self.term(*ty))).collect(),
+            }
+        }))
+    }
+    fn resting(&self, id: ids::CoroutineId) -> Option<&[Scheme]> {
+        match numbers::row_of_coroutine(id) {
+            Some(_) => si::Items::coroutine(self, id).map(|coroutine| &coroutine.hidden[..]),
+            None => self.answers().resting.there(id.0).map(|types| &types[..]),
+        }
     }
     fn impl_(&self, id: ids::ImplId) -> &si::Impl {
         let t = self.answers();

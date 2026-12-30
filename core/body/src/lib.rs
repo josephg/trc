@@ -36,6 +36,7 @@ macro_rules! id_or_none {
 mod check;
 pub mod code;
 mod coerce;
+mod coroutine;
 pub mod door;
 mod drops;
 mod emit;

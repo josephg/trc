@@ -51,11 +51,15 @@ pub(crate) struct Home {
     pub row: Option<RowId>,
     /// Something wants its address.
     pub in_memory: bool,
+    /// It has had a value: nobody can look at it before.
+    pub has_begun: bool,
+    /// Of what a coroutine keeps, the field of the state in which it lies.
+    pub field: Option<u32>,
 }
 
 impl<T: Target> Pass<'_, T> {
     pub fn is_own(&self, local: usize) -> bool {
-        self.code.locals[local].owner == self.id
+        self.code.locals[local].owner == self.owner
     }
     pub fn way_of(&self, place: Named) -> &[Proj] {
         &self.code.projs[place.from as usize..][..place.len as usize]
@@ -73,11 +77,15 @@ impl<T: Target> Pass<'_, T> {
 
     /// Gives a local its place, if it has none.
     pub fn begin_local(&mut self, n: usize) -> Res<Place> {
-        let Home { spot, row, in_memory } = self.s.homes[n];
+        let Home { spot, row, in_memory, field, .. } = self.s.homes[n];
+        self.s.homes[n].has_begun = true;
         let id = match row {
             Some(row) => row,
             None => self.row_of(self.code.locals[n].ty)?,
         };
+        if let (Some(field), None) = (field, spot) {
+            return self.own_field(field, id);
+        }
         if let Some(spot) = spot {
             return Ok(Place { spot, row: id });
         }
@@ -96,7 +104,8 @@ impl<T: Target> Pass<'_, T> {
             Class::Unit if in_memory && row.drops => Spot::At(self.w.new_memory(row.ty), 0),
             Class::Unit => Spot::Nothing,
         };
-        self.s.homes[n] = Home { spot: Some(spot), row: Some(id), in_memory };
+        let home = &mut self.s.homes[n];
+        (home.spot, home.row) = (Some(spot), Some(id));
         Ok(Place { spot, row: id })
     }
     /// Where a place is, for one who does not touch it.
@@ -358,6 +367,11 @@ impl<T: Target> Pass<'_, T> {
     pub fn operand(&mut self, operand: Operand) -> Res<Value> {
         match operand.view() {
             View::Value(inst) => {
+                if !self.resting.kept.is_empty()
+                    && let Some(value) = self.kept_result(inst)?
+                {
+                    return Ok(value);
+                }
                 let value = self.s.values.get(inst.index()).copied();
                 let value = value.ok_or(Refused::NoSuchValue)?;
                 if !matches!(value.way, Way::Variant(_)) {
@@ -379,7 +393,7 @@ impl<T: Target> Pass<'_, T> {
         }
     }
     #[inline]
-    fn release(&mut self, way: Way) {
+    pub fn release(&mut self, way: Way) {
         match way {
             Way::One(r) | Way::Memory(r, _) if r.kind() == ir::Kind::Local => self.w.release(r.n()),
             Way::Two(..) => way.locals().for_each(|n| self.w.release(n)),

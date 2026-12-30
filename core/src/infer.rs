@@ -657,12 +657,7 @@ impl<'g> Fx<'g> {
             self.newlt(Lt::Tuple(Elems::own(s, l.len() as u32)))
         }
     }
-    /// Is it one of `AsyncFnOnce`, `AsyncFnMut` and `AsyncFn`, which core declares in a row?
-    #[inline(never)]
-    pub(crate) fn async_fns(&self, tr: impl Into<Asks>) -> bool {
-        let first = self.lang(La::ASYNC_ONCE);
-        first != 0 && tr.into().as_trait().is_some_and(|tr| (first..first + 3).contains(&tr.bits()))
-    }
+
     pub(super) fn trself(&self, tr: TraitId, args: Ty) -> Ty {
         if self.g.traits[tr].np == 1 {
             return self.sh(args);

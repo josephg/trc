@@ -240,7 +240,49 @@ impl Slots<'_> {
                 w.make(Kind::Value(w.text(&format!("{bits:x}/{size}"))), &[g.term(of)])
             }
             Tk::Dyn(d, l, _) => self.object(ty, d, l),
-            Tk::Closure(..) => w.make(Kind::Other, &[]),
+            Tk::Closure(c, args) if g.clos[c].kind.peek().is_block() => {
+                let x = &g.clos[c];
+                let args = g.tuple_of(args);
+                let captured = g.list(x.real.peek()).iter().take(x.st.peek() as usize);
+                let captured = captured.map(|ty| self.part(g.subst(*ty, args))).collect::<Vec<_>>();
+                let kind = x.kind.peek();
+                let (resume, yields, returns) = if kind.is_coroutine() {
+                    let (yields, returns) = g.pair(x.ret.peek());
+                    (g.pair(x.params.peek()).1, yields, returns)
+                } else if kind == CloKind::Async {
+                    (t::UNIT, t::UNIT, x.ret.peek())
+                } else {
+                    (t::UNIT, x.ret.peek(), t::UNIT)
+                };
+                let ways = [resume, yields, returns].map(|ty| self.part(g.subst(ty, args)));
+                let mut l = self.parts(args);
+                l.push(w.unit());
+                l.extend(ways);
+                l.push(w.make(Kind::Tuple, &captured));
+                w.make(Kind::Coroutine(numbers::of_row_of_coroutine(c)), &l)
+            }
+            Tk::Closure(c, args) => {
+                let x = &g.clos[c];
+                // As the reader writes it, see `Check::closure_kind`.
+                let kind = match x.kind.peek() {
+                    CloKind::Fn => Primitive::I8,
+                    CloKind::FnMut => Primitive::I16,
+                    CloKind::FnOnce => Primitive::I32,
+                    _ => return w.make(Kind::Other, &[]),
+                };
+                let args = g.tuple_of(args);
+                let mut of_closure = |ty: Ty| self.part(g.subst(ty, args));
+                let captured: Vec<Term> = g.list(x.real.peek()).iter().map(|ty| of_closure(*ty)).collect();
+                let signature = [x.params.peek(), x.ret.peek()].map(of_closure);
+                let header = FnHeader { abi: w.text("rust-call"), safe: true, variadic: false };
+                let mut l = self.parts(args);
+                l.extend([
+                    w.primitive(kind),
+                    w.make(Kind::FnPointer(header, 0), &signature),
+                    w.make(Kind::Tuple, &captured),
+                ]);
+                w.make(Kind::Closure(numbers::of_row_of_closure(c)), &l)
+            }
         }
     }
     fn adt(&mut self, a: AdtId, types: &[Ty]) -> Term {
