@@ -1,4 +1,4 @@
-attribute in body = 3
+attribute in body = 1
 called wrong: borrow of moved value: `z` = 1
 called wrong: cannot find this name in this scope = 1
 called wrong: cannot move out of `*d` which is behind a shared reference = 1
@@ -10,24 +10,21 @@ called wrong: no such field on this type = 1
 called wrong: no such method or associated item for this type in the current scope = 4
 called wrong: partially assigned binding value isn't fully initialized = 1
 called wrong: type annotations needed = 6
-called wrong: used binding `x` is possibly-uninitialized = 3
-called wrong: used binding `z` is possibly-uninitialized = 1
+called wrong: used binding `x` is possibly-uninitialized = 2
 different sizes = 4
 item hides variable = 1
 let in guard = 2
 no such value = 1
-not a type = 1
 parameter text = 1
-taken = 21548
+taken = 21609
 the unstable feature `arbitrary_self_types_pointers` = 7
 the unstable feature `trait_alias` = 23
 try block = 1
-type (Binder) = 35
+type (Binder) = 3
 type (an alias with parameters) = 8
 unsize = 1
 unsized = 2
 COMPILE-FAIL tests/run_bugs/arms_lent_on.rs
-COMPILE-FAIL tests/run_bugs/borrow_valid.rs
 COMPILE-FAIL tests/run_bugs/bounds_of_only_lifetimes_held.rs
 COMPILE-FAIL tests/run_bugs/enum_of_opaque.rs
 COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
@@ -38,11 +35,8 @@ COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
 COMPILE-FAIL tests/run_bugs/programs_types.rs
 COMPILE-FAIL tests/run_bugs/tail_projection.rs
 COMPILE-FAIL tests/run_bugs/transmute_check.rs
-COMPILE-FAIL tests/run_bugs/tucked_macro.rs
 COMPILE-FAIL tests/run_bugs/union_niches.rs
-COMPILE-FAIL tests/run_cfg/off_fn_inside.rs
 COMPILE-FAIL tests/run_drop/borrowck_parts_ok.rs
-COMPILE-FAIL tests/run_drop/moves_ok.rs
 COMPILE-FAIL tests/run_gaps/alternatives.rs
 COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 COMPILE-FAIL tests/run_generics/opaque_aliases.rs
@@ -64,23 +58,10 @@ COMPILE-FAIL tests/run_surface/93_let_guard_alternatives.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_ids.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_names.rs
-COMPILE-FAIL tests/run_surface/bounds_after_comma_valid.rs
 COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
 COMPILE-FAIL tests/run_surface/const_life.rs
-COMPILE-FAIL tests/run_surface/cut_parts.rs
 COMPILE-FAIL tests/run_surface/fn_value_bound_valid.rs
-COMPILE-FAIL tests/run_surface/hidden_bound_valid.rs
-COMPILE-FAIL tests/run_surface/item_in_macro_valid.rs
-COMPILE-FAIL tests/run_surface/item_in_macro_valid_2.rs
 COMPILE-FAIL tests/run_surface/lifetimes_accepted.rs
-COMPILE-FAIL tests/run_surface/object_of_trait_with_lifetime_valid.rs
-COMPILE-FAIL tests/run_surface/relations_that_were_missing_valid_2.rs
-COMPILE-FAIL tests/run_surface/supertrait_of_object_valid.rs
 COMPILE-FAIL tests/run_surface/union_macro2.rs
 COMPILE-FAIL tests/spec_cfg/13_cfg_attr.rs
 FAIL tests/run_bugs/alias_binds_lifetime.rs
-FAIL tests/run_bugs/derive_track.rs
-FAIL tests/run_surface/69_items_in_types.rs
-FAIL tests/run_surface/78_box_alloc_call.rs
-FAIL tests/run_surface/derive_eq_order.rs
-FAIL tests/run_surface/tracked_as_closure.rs
