@@ -503,6 +503,7 @@ impl<T: Target> Pass<'_, T> {
         }
         let r = match (place.spot, row.class) {
             (Spot::Nothing, _) | (_, Class::Unit) => self.w.number(0),
+            _ if row.count == 0 => self.w.number(0),
             (_, Class::One) => {
                 let value = self.read(place);
                 self.one(value)?

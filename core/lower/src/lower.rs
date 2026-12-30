@@ -1026,6 +1026,11 @@ impl<'a, T: Target> Pass<'a, T> {
                 let n = self.t.discriminant(row.ty, 0)?;
                 return Ok(Value { way: self.wide_number(n), row: Some(wide) });
             }
+            // There is no value of one without variants.
+            _ if row.form == Form::Enum && row.count == 0 => {
+                let wide = self.s.rows.of_ty(self.t, self.k.wide)?;
+                return Ok(Value { way: self.wide_number(0), row: Some(wide) });
+            }
             // `variant` has read it, unless only an instance knows where it is.
             (Way::Variant(at), _) if !row.laid => {
                 let number = self.s.rows.of_ty(self.t, self.k.ints[7])?;

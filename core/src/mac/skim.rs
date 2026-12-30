@@ -41,7 +41,9 @@ pub fn arguments(g: &G, mut q: u32, e: u32) -> Vec<std::ops::Range<u32>> {
         if g.tok(q) == k::COMMA {
             fail(q, "expected expression, found `,`");
         }
-        let to = skim(g).frag(Fragment::Expr, q);
+        // `type = x` names an argument, though `type` is no expression.
+        let is_named = g.tok(q).kind() == k::KW && g.tok(q + 1) == k::EQ;
+        let to = skim(g).frag(Fragment::Expr, if is_named { q + 2 } else { q });
         if to < e && g.tok(to) != k::COMMA {
             fail(to, "expected token: `,`");
         }

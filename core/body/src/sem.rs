@@ -943,9 +943,9 @@ impl<W: Door> Check<'_, '_, W> {
             match name.kind {
                 // What a macro got comes in brackets of its own.
                 Kind::Dot | Kind::OpenNone | Kind::CloseNone | Kind::Comma => continue,
-                // `0.1` is one token.
+                // `0.1` is one token, and so is `0.`.
                 Kind::Float | Kind::Int => {
-                    for index in self.sol.door.text(name.sym).split('.') {
+                    for index in self.sol.door.text(name.sym).split('.').filter(|part| !part.is_empty()) {
                         let index = index.parse().ok();
                         match self.part_of(ty, &mut variant, at, |n, _| Some(n) == index) {
                             Some(part) => {

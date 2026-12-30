@@ -28,13 +28,21 @@ pub struct Types<'g> {
     /// Those of its closures and coroutines.
     pub closures: HashMap<ids::ClosureId, Ty>,
     known: HashMap<Term, Ty>,
+    /// Whether the parts of a pointer or object are made, which is settled as a whole.
+    is_within_marked: bool,
     /// The parameters of the body's item.
     params: Box<[ParamKind]>,
 }
 impl<'g> Types<'g> {
     /// `params`: those of the item in whose terms the types are.
     pub fn new(g: &'g G, params: &[ParamKind]) -> Self {
-        Types { g, closures: HashMap::new(), known: HashMap::new(), params: params.into() }
+        Types {
+            g,
+            closures: HashMap::new(),
+            known: HashMap::new(),
+            is_within_marked: false,
+            params: params.into(),
+        }
     }
     /// `settle` gets each associated type as it is written, and says what it is.
     pub fn of(&mut self, term: Term, settle: &mut dyn FnMut(Ty) -> Ty) -> Result<Ty, NoType> {
@@ -56,10 +64,13 @@ impl<'g> Types<'g> {
     }
     fn make(&mut self, term: Term, settle: &mut dyn FnMut(Ty) -> Ty) -> Result<Ty, NoType> {
         let w = &self.g.answers().terms;
-        if matches!(w.kind(term), Kind::FnPointer(..) | Kind::Dyn) && w.has(term, Flags::ASSOC) {
+        let is_marked = matches!(w.kind(term), Kind::FnPointer(..) | Kind::Dyn);
+        if is_marked && !self.is_within_marked && w.has(term, Flags::ASSOC) {
             // Its mark counts the places of what the text says: so it is made of that, and settled as a whole.
             let known = std::mem::take(&mut self.known);
+            self.is_within_marked = true;
             let ty = self.make_of_parts(term, &mut |ty| ty);
+            self.is_within_marked = false;
             self.known = known;
             return Ok(settle(ty?));
         }
