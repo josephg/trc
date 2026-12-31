@@ -293,7 +293,7 @@ impl Machine<'_> {
                 self.note(f, i, ty);
                 return Next::On;
             }
-            op::LABEL | op::HIDE | op::INITP | op::MOVEP | op::VARP => return Next::On,
+            op::LABEL | op::HIDE => return Next::On,
             op::DSET => {
                 let one = [i.a];
                 let flags = if i.b == 0 {

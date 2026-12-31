@@ -303,7 +303,7 @@ mod tests {
 
     const TRUE: u32 = 3 << 30;
     fn body(insts: &[(Op, u32, u32)], labels: &[u32]) -> FnCode {
-        let unit = derust_traits::term::Global::new().unit();
+        let unit = derust_traits::term::Settled::default();
         let inst = |&(op, a, b): &(Op, u32, u32)| Inst { a, b, ..Inst::of(op, unit) };
         FnCode {
             insts: insts.iter().map(inst).collect(),

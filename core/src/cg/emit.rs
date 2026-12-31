@@ -70,7 +70,7 @@ pub trait Emit: Sized {
     /// they are.
     fn threadaddr(&mut self, r: u32, o: u32);
     /// Jumps are patched later: those to labels are in `fix`, to the end in `rets`, to the panic routine in `cold`.
-    fn jump(&mut self, b: &Ir, l: u32);
+    fn jump(&mut self, l: u32);
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst);
     /// Tests a condition that is not one of floats: the flags that say that it is true, or whether it always is.
     fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32>;
@@ -143,7 +143,7 @@ pub trait Emit: Sized {
     /// bits with their sign.
     fn skip_always(&mut self) -> usize;
     fn skip_if(&mut self, cc: u32) -> usize;
-    fn jump_if(&mut self, b: &Ir, l: u32, cc: u32);
+    fn jump_if(&mut self, l: u32, cc: u32);
     fn set_if(&mut self, d: u32, cc: u32);
     fn sext(&mut self, r: u32);
     fn count_down(&mut self, r: u32, top: u32);

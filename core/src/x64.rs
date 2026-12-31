@@ -764,8 +764,7 @@ impl Cg<X64> {
         self.e((0x800f | cc << 8) as u64, 6);
     }
     /// Jump to a label, short if it is known to be near. `cc` 16: always.
-    fn to_label(&mut self, b: &Ir, l: u32, cc: u32) {
-        let l = Self::label(b, l);
+    fn to_label(&mut self, l: u32, cc: u32) {
         let t = self.labpos[l as usize];
         if t != u32::MAX {
             let d = t as i32 - self.code.n as i32 - 2;
@@ -1316,8 +1315,8 @@ impl Emit for Cg<X64> {
         self.relocs.to_mut().push(Reloc { at: self.code.n as u32, target: ROBJ | o });
         self.e(0, 4);
     }
-    fn jump(&mut self, b: &Ir, l: u32) {
-        self.to_label(b, l, 16);
+    fn jump(&mut self, l: u32) {
+        self.to_label(l, 16);
     }
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst) {
         let f = (ins.op() == op::BRF) as u32;
@@ -1332,22 +1331,22 @@ impl Emit for Cg<X64> {
                 // Equal is what is also not unordered.
                 if cc == EQ {
                     let at = self.hop(P);
-                    self.to_label(b, ins.b, cc);
+                    self.to_label(ins.b, cc);
                     self.land(at);
                 } else {
-                    self.to_label(b, ins.b, cc);
+                    self.to_label(ins.b, cc);
                     if cc == NE {
-                        self.to_label(b, ins.b, P);
+                        self.to_label(ins.b, P);
                     }
                 }
                 return;
             }
             self.cmp(b, k, c.a, c.b);
-            self.to_label(b, ins.b, Self::cc(c.op(), k) ^ f);
+            self.to_label(ins.b, Self::cc(c.op(), k) ^ f);
         } else {
             let r = self.reg(b, ins.a, A);
             self.rr(0, 0x85, r, r);
-            self.to_label(b, ins.b, NE ^ f);
+            self.to_label(ins.b, NE ^ f);
         }
     }
     fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32> {
@@ -2230,8 +2229,8 @@ impl Emit for Cg<X64> {
         self.jcc(cc);
         self.code.n - 4
     }
-    fn jump_if(&mut self, b: &Ir, l: u32, cc: u32) {
-        self.to_label(b, l, cc);
+    fn jump_if(&mut self, l: u32, cc: u32) {
+        self.to_label(l, cc);
     }
     fn set_if(&mut self, d: u32, cc: u32) {
         self.rr(0, 0x900f | cc << 8, 0, A);

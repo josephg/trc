@@ -1325,7 +1325,9 @@ pub struct G {
     /// The closures of first bodies, of those fns that may have a second one. For those of the image see `nth_closure`.
     pub first_clos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
     pub done: SetOnce<crate::shared::One<[crate::inline::Done; crate::inline::SORTS]>>,
+    /// The lists of kept bodies, and the bodies.
     pub arena: VArr<u64>,
+    pub kepts: VArr<crate::ir::KeptRow>,
     /// See `ctor_fn`.
     pub ctors: Mutex<HashMap<Def, FnId>>,
     /// Endless recursion was found: no more instances.

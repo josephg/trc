@@ -40,6 +40,10 @@ LINUX = "x86_64-unknown-linux-gnu"
 MAC = "aarch64-apple-darwin"
 WASM = "wasm32-wasip1"
 FREEBSD = "x86_64-unknown-freebsd"
+# The crates that plant mistakes in others, and those that show what checked numbers find, are built apart: cargo would give all that to the compiler, too.
+WITH_MISTAKES = ["derust-facts", "derust-traits", "derust-traits-world", "derust-traits-edits", "derust-facts-trial"]
+UNIT = (f"cargo test --workspace {' '.join('--exclude ' + name for name in WITH_MISTAKES)}"
+        f" && cargo test {' '.join('-p ' + name for name in WITH_MISTAKES)}")
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter is a failure: then files are missing, or a pattern does not find them. Nobody has to raise these numbers when there are more tests; who
@@ -170,7 +174,7 @@ class Setup:
     def build(self):
         """The compiler, the one with assertions and the unit tests, each in a directory of its own, so at the same time."""
         compiler = "tools/pgo.sh" if self.pgo else "cd core && cargo build --release"
-        builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test --workspace"),
+        builds = [("compiler", compiler), ("unit tests", f"cd core && export CARGO_TARGET_DIR=$PWD/target/unit && {UNIT}"),
                   ("compiler with assertions", "tests/asserts.sh --build")]
         builds = [b for b in builds if not (b[0] == "compiler" and os.environ.get("DERUST") or b[0] == "compiler with assertions" and os.environ.get("ASSERTS"))]
         # In a new tree each cargo would make this folder and move it over that of the others.

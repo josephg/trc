@@ -49,7 +49,7 @@ fn may_leave(o: Op) -> bool {
     match o.row().does {
         op::Does::Checks | op::Does::Calls | op::Does::Returns | op::Does::Stops => true,
         // These don't, but were never taken for harmless.
-        op::Does::Evaluates | op::Does::Copies | op::Does::Syncs | op::Does::Early => true,
+        op::Does::Evaluates | op::Does::Copies | op::Does::Syncs => true,
         op::Does::Computes => o == op::THREAD,
         op::Does::Writes => o == op::DSET,
         op::Does::Little | op::Does::Loads | op::Does::Sets | op::Does::Leads | op::Does::Says => false,
@@ -92,17 +92,17 @@ fn certain_before(b: &Ir, uses: &Uses, out: &mut [u8]) {
         };
         for (ins, out) in b.insts.iter().zip(&mut *out) {
             if ins.op() == op::LABEL {
-                now = Some(go(label(b, ins.a), now.unwrap_or(true)));
+                now = Some(go(ins.a as usize, now.unwrap_or(true)));
             }
             let Some(used) = &mut now else { continue };
             *out = if *used { SAFE } else { 0 };
             match ins.op() {
                 op::JMP => {
-                    go(label(b, ins.a), *used);
+                    go(ins.a as usize, *used);
                     now = None;
                 }
                 op::BRT | op::BRF => {
-                    go(label(b, ins.b), *used);
+                    go(ins.b as usize, *used);
                 }
                 op::RET | op::RETG | op::TRAP => now = None,
                 _ => *used |= (uses.needs)(ins),
@@ -120,11 +120,11 @@ fn certain_later(b: &Ir, uses: &Uses, out: &mut [u8]) {
         let (mut will, mut changed) = (false, false);
         for (ins, out) in b.insts.iter().zip(&mut *out).rev() {
             match ins.op() {
-                op::JMP => will = at[label(b, ins.a)],
-                op::BRT | op::BRF => will &= at[label(b, ins.b)],
+                op::JMP => will = at[ins.a as usize],
+                op::BRT | op::BRF => will &= at[ins.b as usize],
                 _ if (uses.needs)(ins) => will = true,
                 op::LABEL => {
-                    let l = label(b, ins.a);
+                    let l = ins.a as usize;
                     changed |= will && !at[l];
                     at[l] |= will;
                 }
@@ -144,15 +144,15 @@ fn certain_later(b: &Ir, uses: &Uses, out: &mut [u8]) {
 fn in_use(b: &Ir, uses: &Uses, out: &mut [u8]) {
     let mut certain = vec![false; b.labels.len()];
     for (ins, out) in b.insts.iter().zip(&*out).filter(|x| x.0.op() == op::LABEL) {
-        certain[label(b, ins.a)] = out & SAFE != 0;
+        certain[ins.a as usize] = out & SAFE != 0;
     }
     let mut dirty = vec![false; b.labels.len()];
     loop {
         let (mut now, mut changed) = (Some(false), false);
         for (ins, out) in b.insts.iter().zip(&mut *out) {
             let to = match ins.op() {
-                op::LABEL | op::JMP => Some(label(b, ins.a)),
-                op::BRT | op::BRF => Some(label(b, ins.b)),
+                op::LABEL | op::JMP => Some(ins.a as usize),
+                op::BRT | op::BRF => Some(ins.b as usize),
                 _ => None,
             };
             if let (Some(l), Some(d)) = (to, &mut now) {
@@ -164,7 +164,7 @@ fn in_use(b: &Ir, uses: &Uses, out: &mut [u8]) {
                 dirty[l] |= *d;
             }
             if ins.op() == op::LABEL {
-                now = Some(dirty[label(b, ins.a)]);
+                now = Some(dirty[ins.a as usize]);
             }
             let Some(d) = &mut now else { continue };
             if *d {
@@ -437,7 +437,7 @@ impl Vecs {
             let (mut live, mut changed) = (0u64, false);
             for i in (0..b.insts.len()).rev() {
                 let ins = b.insts[i];
-                let label = |l: u32| label(b, l);
+                let label = |l: u32| l as usize;
                 match ins.op() {
                     op::JMP => live = at[label(ins.a)],
                     op::BRT | op::BRF => live |= at[label(ins.b)],
@@ -457,7 +457,7 @@ impl Vecs {
                         unsafe_over |= live & wide;
                     }
                     let over = live & !d.writes & good;
-                    let calls = matches!(ins.op(), op::CALL | op::CALLG | op::DROP | op::YIELD | op::THREAD);
+                    let calls = matches!(ins.op(), op::CALL | op::CALLG | op::DROP | op::THREAD);
                     if calls {
                         // Those that cannot be written before it.
                         if over & wide != 0 && self.points[i] & SAFE == 0 {
@@ -549,13 +549,6 @@ impl Vecs {
             .binary_search_by_key(&(i as u32), |s| s.0)
             .map_or(0, |n| self.calls[n].1)
     }
-}
-/// The label that `l` stands for.
-fn label(b: &Ir, mut l: u32) -> usize {
-    while b.labels[l as usize].alias != 0 {
-        l = b.labels[l as usize].alias;
-    }
-    l as usize
 }
 
 impl<I> Cg<I>

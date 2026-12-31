@@ -64,8 +64,6 @@ pub enum Does {
     Stops,
     /// Nothing: it says something of what is before or behind it.
     Says,
-    /// Not in a finished body, where something else stands for it.
-    Early,
 }
 /// What there is to know of a kind.
 #[derive(Clone, Copy, Debug)]
@@ -202,24 +200,16 @@ ops! {
     FENCE   Nothing  Nothing       Syncs
     // nobody knows what now happens to the memory at a; no instruction, see `black_box`
     HIDE    A        Nothing       Syncs
-    // The value at path a (see `Path`) is there | was moved away, or is not there yet (b = token) | is of variant b, or
-    // not if b has the top bit
-    INITP   Nothing  Nothing       Early
-    MOVEP   Nothing  Nothing       Early
-    VARP    Nothing  Nothing       Early
-    // drops the value of type ty at address a. Before `elab`: b = path or NONE; after: see DF_*
+    // drops the value of type ty at address a; b: see DF_*
     DROP    A        Nothing       Calls
     // drop flag (a local) a = x, or b flags at extra[a..]
     DSET    Nothing  Nothing       Writes
-    // an async body stops here, and goes on at label a
-    YIELD   Nothing  Nothing       Early
     // the `SET`s behind it that say `OnlyIf::True` happen only if a is true, those with `OnlyIf::False` if not
     WHEN    A        Nothing       Says
     // The address of the copy that this thread has of the `#[thread_local]` static a, an `OBJ`; not for wasm, where
     // there is one thread. One is enough for a body, before its loops: a thread runs a call to its end. That holds for
-    // a coroutine too: `Fx::states` has made one body for a single poll of it, which returns at each `YIELD`, before
-    // any body is taken in or `values` sees it. What the program itself keeps across an `.await` is in the state, as
-    // with rustc.
+    // a coroutine too, whose body is that of a single poll. What the program itself keeps across an `.await` is in the
+    // state, as with rustc.
     THREAD  Nothing  Word          Computes
 }
 pub use Op::*;
