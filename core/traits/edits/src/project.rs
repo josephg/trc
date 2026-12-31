@@ -177,6 +177,9 @@ impl Items for Door<'_, '_, '_> {
     fn terms(&self) -> &Global {
         self.lab().terms()
     }
+    fn notes(&self) -> &Notes {
+        &self.lab().tables.notes
+    }
     fn envs(&self) -> &Envs {
         self.lab().envs()
     }

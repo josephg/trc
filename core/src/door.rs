@@ -24,7 +24,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
-use table::{Found, Table};
+pub use table::Found;
+use table::Table;
 
 #[path = "door/body.rs"]
 mod body;

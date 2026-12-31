@@ -131,7 +131,7 @@ impl Term {
         Term { bits: place as u32 | Self::LOCAL, generation: Generation::default() }
     }
     pub(crate) fn place(self) -> usize {
-        (self.bits & !Self::LOCAL) as usize
+        (self.bits & Self::NUMBER) as usize
     }
     /// For a place that has no room for more. `Terms::of_bits` leads back.
     pub(crate) fn bits(self) -> u32 {

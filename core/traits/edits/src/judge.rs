@@ -48,9 +48,6 @@ impl<'a> Meaning<'a> {
             kind = with_item(kind, self.lab.items.back(item));
         }
         let own = match kind {
-            Kind::Value(text) => hash((1, terms.text_of(text))),
-            Kind::Pattern(text) => hash((2, terms.text_of(text))),
-            Kind::FnPointer(header, n) => hash((3, terms.text_of(header.abi), header.safe, header.variadic, n)),
             kind => hash((4, kind)),
         };
         let children: Vec<u64> = terms.children(term).iter().map(|&t| self.term(t)).collect();
@@ -304,11 +301,7 @@ pub fn show_only_one(project: &Project, fresh: &Project) {
 /// A term of one world in another by the same recipes.
 fn carry(from: &Lab, to: &Lab, term: Term) -> Term {
     let (terms, new) = (from.terms(), to.terms());
-    let text = |id| new.text(&terms.text_of(id));
     let kind = match terms.kind(term) {
-        Kind::Value(id) => Kind::Value(text(id)),
-        Kind::Pattern(id) => Kind::Pattern(text(id)),
-        Kind::FnPointer(header, n) => Kind::FnPointer(FnHeader { abi: text(header.abi), ..header }, n),
         kind => match item_of(kind) {
             Some(item) => with_item(kind, to.items.get(from.items.back(item)).expect("the same items")),
             None => kind,

@@ -1320,6 +1320,8 @@ pub struct G {
     pub clos: VArr<Clo, CloId>,
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<crate::waits::Slot<crate::ir::Kept>, FnId>,
+    /// Bodies of which somebody may want another form, as they were checked.
+    pub checked: crate::door::Found<FnId, crate::fx::lowering::Checked>,
     /// The second bodies of generic fns, see `Fx::wide`, made by whoever needs one first.
     pub wbodies: crate::shared::One<Mutex<HashMap<(u32, Ty), std::sync::Arc<crate::waits::Slot<crate::ir::Kept>>>>>,
     /// The closures of second bodies: (fn, number there).

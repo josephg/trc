@@ -57,7 +57,6 @@ fn load_with_files(options: &Options, files: Vec<(String, From)>) -> (World, Vec
     }
     // As a compiler would by the size of the sources.
     if !options.is_crowded {
-        world.make_room();
     }
     (world, asked)
 }

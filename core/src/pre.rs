@@ -256,6 +256,8 @@ pub const CONSTIR: usize = 2; // of fns, for arguments without a size, see `Fx::
 
 pub const WIDEIR: usize = 3;
 const CONST: u32 = 7;
+/// What the check of a body makes, whichever form it was read for.
+pub const CHECK: u32 = 5;
 /// While it lives, what is made belongs to a certain body, or to none.
 pub struct Reading(Read);
 impl Drop for Reading {

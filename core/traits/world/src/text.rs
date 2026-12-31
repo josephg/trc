@@ -149,7 +149,7 @@ impl Parser<'_, '_> {
                 types.push(if p.eat("->") { p.ty() } else { unit });
                 types
             });
-            let abi = self.terms.global.text("Rust");
+            let abi = Abi::RUST;
             return self.make(Kind::FnPointer(FnHeader { abi, safe: true, variadic: false }, lifetimes), &types);
         }
         let mutability = |p: &mut Self| if p.eat("mut") { Mutability::Mut } else { Mutability::Not };

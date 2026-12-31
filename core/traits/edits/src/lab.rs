@@ -141,14 +141,6 @@ impl<'a> Translator<'a> {
         if let Some(item) = item_of(kind) {
             kind = with_item(kind, self.lab.items.get(item)?);
         }
-        kind = match kind {
-            Kind::Value(text) => Kind::Value(to.text(&from.text_of(text))),
-            Kind::Pattern(text) => Kind::Pattern(to.text(&from.text_of(text))),
-            Kind::FnPointer(header, n) => {
-                Kind::FnPointer(FnHeader { abi: to.text(&from.text_of(header.abi)), ..header }, n)
-            }
-            kind => kind,
-        };
         let children: Option<Vec<Term>> = from.children(term).iter().map(|&t| self.term(t)).collect();
         Some(to.make(kind, &children?))
     }
@@ -807,6 +799,9 @@ macro_rules! rows {
 impl Items for Lab {
     fn terms(&self) -> &Global {
         &self.tables.terms
+    }
+    fn notes(&self) -> &Notes {
+        &self.tables.notes
     }
     fn envs(&self) -> &Envs {
         &self.tables.envs

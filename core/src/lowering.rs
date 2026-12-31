@@ -124,10 +124,17 @@ pub struct Core<'g> {
     /// What it knows of types stays from body to body. In a generic one that hangs on its bounds: whether there is
     /// something to drop, or what `T::Item` is. So such a body gets a new one.
     lowerer: Lowerer,
-    code: lc::Code,
+    checked: Checked,
     text: derust_body::token::Text,
+}
+/// A body that is right: all that its instructions are made of, in whatever form somebody wants them, see `BodyForm`.
+#[derive(Clone, Default)]
+pub struct Checked {
+    code: lc::Code,
     /// The `asm!`s in it.
     assemblies: Vec<assembly::Assembly>,
+    /// Of a constant: what is in its value.
+    has: Holds,
 }
 /// Who has written the text of a body.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -234,6 +241,15 @@ impl<'g> Fx<'g> {
         }
         let body = g.can_enter(f).map_err(NotTaken::NotShown)?;
         let mut core = self.core();
+        if says.is_none() {
+            if let Some(checked) = g.checked.there(&f) {
+                self.not_broken();
+                return self.lowered(core, checked, body);
+            }
+            crate::lint::OfBody::again();
+        }
+        // What it makes belongs to no form.
+        let checking = (f < g.base.fns).then(|| crate::pre::Reading::body(f.bits(), crate::pre::CHECK, None));
         let open = fun.body();
         let whose = Of { body, module: fun.module, open: Some(open), is_const: fun.konst };
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
@@ -260,10 +276,35 @@ impl<'g> Fx<'g> {
                 open..g.behind_tree(open),
                 params,
                 &mut core.text,
-                &mut core.assemblies,
+                &mut core.checked.assemblies,
             )?,
         }
-        self.written(core, body, by)
+        if let Err(why) = self.check(&mut core, body, by) {
+            self.core = Some(core);
+            return Err(why);
+        }
+        drop(checking);
+        let checked = std::mem::take(&mut core.checked);
+        let done = self.lowered(core, &checked, body);
+        if done.is_ok() && says.is_none() && self.has_other_forms(f) {
+            // Of another thread that was quicker it is the same.
+            g.checked.get(f, || checked.clone());
+        }
+        if let Some(core) = &mut self.core {
+            core.checked = checked
+        }
+        done
+    }
+    /// May somebody want the body of `f` in another form, too?
+    fn has_other_forms(&self, f: FnId) -> bool {
+        let fun = &self.g.fns[f];
+        let is_open = |b: &Body| !b.open.borrow().is_empty();
+        let is_other = self.cread || self.made_for.is_some();
+        is_other
+            || fun.konst
+            || fun.is_generic() && self.g.relaxed_of(f) != 0
+            || is_open(&self.b)
+            || self.pclos.iter().any(|closure| is_open(&closure.body))
     }
     /// Writes the instructions of the constant expression with the text `of` into `Fx::b`, whose local 0 gets the
     /// value, of type `ty`. It belongs to the item that this has entered. The value, if it is a known number.
@@ -293,7 +334,7 @@ impl<'g> Fx<'g> {
         });
         let mut core = self.core();
         let whose = Of { body, module: self.module, open: None, is_const: true };
-        Unfolder::unfold(g, &mut self.x, whose, of, std::iter::empty(), &mut core.text, &mut core.assemblies)?;
+        Unfolder::unfold(g, &mut self.x, whose, of, std::iter::empty(), &mut core.text, &mut core.checked.assemblies)?;
         self.b.clear();
         self.written(core, body, WrittenBy::User)
     }
@@ -362,23 +403,37 @@ impl<'g> Fx<'g> {
             Box::new(Core {
                 reader,
                 lowerer: Lowerer::default(),
-                code: Default::default(),
+                checked: Default::default(),
                 text: Default::default(),
-                assemblies: vec![],
             })
         })
     }
     /// Checks the text that `core` has for `body`, and writes its instructions.
     fn written(&mut self, mut core: Box<Core<'g>>, body: derust_body::items::BodyId, by: WrittenBy) -> Result<(), NotTaken> {
-        let done = self.checked(&mut core, body, by);
-        self.core = Some(core);
+        if let Err(why) = self.check(&mut core, body, by) {
+            self.core = Some(core);
+            return Err(why);
+        }
+        let checked = std::mem::take(&mut core.checked);
+        let done = self.lowered(core, &checked, body);
+        if let Some(core) = &mut self.core {
+            core.checked = checked
+        }
         done
     }
-    fn checked(&mut self, core: &mut Core<'g>, body: derust_body::items::BodyId, by: WrittenBy) -> Result<(), NotTaken> {
+    /// Nobody will run it, but for a constant that something else needs.
+    fn not_broken(&self) {
+        if self.g.broken.peek() && !self.kctx {
+            CompileError::echo().raise()
+        }
+    }
+    /// Checks the text that `core` has for `body`, which goes to `core.checked`. That hangs on nothing but the text and
+    /// the declarations.
+    fn check(&mut self, core: &mut Core<'g>, body: derust_body::items::BodyId, by: WrittenBy) -> Result<(), NotTaken> {
         let g = self.g;
         let checked = core.reader.check_text(body, &mut core.text);
         let later = checked.later.to_vec();
-        self.has = Holds::CELL.when(checked.has.cell).and(Holds::DROP.when(checked.has.drops));
+        core.checked.has = Holds::CELL.when(checked.has.cell).and(Holds::DROP.when(checked.has.drops));
         match checked.verdict {
             lc::Verdict::Code(_) => {}
             lc::Verdict::Missing(what, at) => return Err(NotTaken::Lacks(what, at)),
@@ -395,7 +450,7 @@ impl<'g> Fx<'g> {
         if self.cur.is_some() && !checked.lifetimes.is_empty() && !self.of_lib() {
             g.lifes.lock().unwrap().extend(lifetimes)
         }
-        core.code = core.reader.take_code(std::mem::take(&mut core.code));
+        core.checked.code = core.reader.take_code(std::mem::take(&mut core.checked.code));
         let row = Door::body(g, body);
         let params = &*row.generics.kinds;
         let rules = if POLONIUS.load(Relaxed) {
@@ -405,10 +460,10 @@ impl<'g> Fx<'g> {
         };
         // A body of another crate was looked at when that was compiled.
         let of_loans = (LOANS.load(Relaxed) && g.is_own_body(body)).then_some(body);
-        let faults = derust_borrows::check_at(g, of_loans, &core.code, rules, |n| core.reader.place(n));
+        let faults = derust_borrows::check_at(g, of_loans, &core.checked.code, rules, |n| core.reader.place(n));
         if !faults.is_empty() {
             let words =
-                |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g, params }, &core.code, fault);
+                |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g, params }, &core.checked.code, fault);
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
             return Err(NotTaken::Borrows(told.collect()));
         }
@@ -421,28 +476,28 @@ impl<'g> Fx<'g> {
                 }
             }
             let (env, reader) = (row.env, &core.reader);
-            let wrong = g.wrong_transmute(&core.code, params, env, |n| reader.place(n), &mut |ty| self.with_items(ty));
-            let wrong = wrong.or_else(|| g.borrow_of_packed(&core.code, params, env, |n| reader.place(n)));
+            let wrong = g.wrong_transmute(&core.checked.code, params, env, |n| reader.place(n), &mut |ty| self.with_items(ty));
+            let wrong = wrong.or_else(|| g.borrow_of_packed(&core.checked.code, params, env, |n| reader.place(n)));
             if let Some(wrong) = wrong {
                 wrong.raise();
             }
             let here = crate::door::std_calls::Place { env: row.env, place: &|n| core.reader.place(n) };
-            g.look_at_std_calls(&core.code, &here);
+            g.look_at_std_calls(&core.checked.code, &here);
             // rustc finds these while it makes code, so `cargo check` is silent about them.
             if !g.codeless {
-                g.look_at_known_panics(&core.code, here.place);
+                g.look_at_known_panics(&core.checked.code, here.place);
             }
-            g.unstable_callee(&core.code, |n| core.reader.place(n));
+            g.unstable_callee(&core.checked.code, |n| core.reader.place(n));
             let begins = row.toks.start;
             // What derust has written itself names fns that nobody else could, as `mod tests { #[test] fn .. }`.
-            let private = g.private_type_of_body(&core.code, self.module, begins, |n| core.reader.place(n));
+            let private = g.private_type_of_body(&core.checked.code, self.module, begins, |n| core.reader.place(n));
             if let Some((at, a)) = private.filter(|_| by == WrittenBy::User) {
                 g.private_type(at, a).raise();
             }
         }
         if !self.of_lib() && g.lint.wants(crate::lint::l::unused_mut) {
-            for local in derust_borrows::needless::needless_mut(g, &core.code) {
-                let at = core.code.locals[local.index()].at;
+            for local in derust_borrows::needless::needless_mut(g, &core.checked.code) {
+                let at = core.checked.code.locals[local.index()].at;
                 if at != 0 {
                     let msg = "variable does not need to be mutable";
                     crate::fx::denied::found(g, at, crate::lint::l::unused_mut, msg);
@@ -452,13 +507,32 @@ impl<'g> Fx<'g> {
         for (lint, at) in lints {
             self.tell_lint(lint, at);
         }
-        // Nobody will run it, but for a constant that something else needs.
-        if g.broken.peek() && !self.kctx {
-            CompileError::echo().raise()
+        self.not_broken();
+        let reader = &core.reader;
+        if (self.kctx || self.cur.is_some_and(|f| g.fns[f].konst)) && !self.of_lib() {
+            let errors = self.not_const(&core.checked.code, (params, row.env), |at| reader.place(at));
+            if !errors.is_empty() {
+                return Err(NotTaken::NotConst(errors));
+            }
         }
+        for at in core.checked.code.fns.iter_mut().flat_map(|f| &mut f.at) {
+            // What macros wrote is only there while the body is read, but instances are made later.
+            *at = match reader.place(*at) {
+                place if place < crate::load::X0 => place,
+                place => g.callpos(place),
+            };
+        }
+        g.ask_later(&later);
+        Ok(())
+    }
+    /// Writes the instructions of a body as `Fx` says that they are wanted: for certain arguments, for constants.
+    fn lowered(&mut self, mut core: Box<Core<'g>>, checked: &Checked, body: derust_body::items::BodyId) -> Result<(), NotTaken> {
+        let g = self.g;
+        let Checked { code, assemblies, has } = checked;
+        self.has = *has;
+        let row = Door::body(g, body);
         // Whether its value lends what may be changed shows in that.
-        self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(&core.code, params);
-        // Today's reader turns this on when it comes upon such a value.
+        self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(code, &row.generics.kinds);
         self.drops_on();
         let before = (self.opqs, self.gener);
         let mut own;
@@ -468,38 +542,23 @@ impl<'g> Fx<'g> {
             own = Lowerer::default();
             &mut own
         };
-        let reader = &core.reader;
-        if (self.kctx || self.cur.is_some_and(|f| g.fns[f].konst)) && !self.of_lib() {
-            let errors = self.not_const(&core.code, (params, row.env), |at| reader.place(at));
-            if !errors.is_empty() {
-                return Err(NotTaken::NotConst(errors));
-            }
-        }
-        for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
-            // What macros wrote is only there while the body is read, but instances are made later.
-            *at = match reader.place(*at) {
-                place if place < crate::load::X0 => place,
-                place => g.callpos(place),
-            };
-        }
-        if self.wants_no_instructions(&core.code, &core.assemblies) {
-            g.ask_later(&later);
+        if self.wants_no_instructions(code, assemblies) {
             self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
             self.dead = true;
+            self.core = Some(core);
             return Ok(());
         }
         let done = self
-            .lower(lowerer, &core.code, row, &core.assemblies)
+            .lower(lowerer, code, row, assemblies)
             .map_err(|(why, detail)| NotTaken::Refused(why, detail));
-        if done.is_ok() {
-            g.ask_later(&later);
-        } else {
+        if done.is_err() {
             (self.opqs, self.gener) = before;
             self.pclos.clear();
             self.iconsts.clear();
             // The numbers of its closures will be those of others, and it has noted what they are.
             core.lowerer = Lowerer::default();
         }
+        self.core = Some(core);
         done
     }
     #[cold]
