@@ -26,7 +26,6 @@ import messages
 import scores as scoreboard
 import upstream_features as uf
 os.environ.setdefault('DERUST_STRICT', '1') # a crash that is caught is a crash
-os.environ.setdefault('DERUST_BORROWCK', 'no')  # tests/borrowck.py has the tests of the borrow checker
 os.environ['RUSTC_BOOTSTRAP'] = '1' # as compiletest does
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -93,6 +92,7 @@ def flags(t):
         elif x in ('--test', '-Ztiny-const-eval-limit', '-Zunstable-options'): out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
         elif x == '-Zpolonius=legacy': t.skip = 'the first Polonius'
+        elif x in ('-Zpolonius', '-Zpolonius=next'): out.append(x)
         elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x) or x == '-Cpanic=unwind' and unwinds(): out.append(x)
         elif x.startswith('-Cpanic') and x[8:] not in ('=unwind', '=immediate-abort'): out.append(x) # a wrong one
         elif x.startswith('-Cpanic') or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])

@@ -9,14 +9,14 @@ impl<'a> Le<'a> for String { type I = &'a str; fn n(&'a self) -> &'a str { self 
 fn main() {}
 #end
 E0428: trait Ob { type Il<'f,'g>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g>; } struct Pi<'x,'y>(&'x u8,&'y u8); impl Ob for u8 { type Il<'f,'g> = Pi<'g,'f>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g> { Pi(b,a) } }
-E0428 BUT E0428,lifetime-may-not-live-long-enough: trait Ob { type Il<'f,'g>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g>; } struct Pi<'x,'y>(&'x u8,&'y u8); impl Ob for u8 { type Il<'f,'g> = Pi<'g,'f>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g> { Pi(a,b) } }
+E0428: trait Ob { type Il<'f,'g>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g>; } struct Pi<'x,'y>(&'x u8,&'y u8); impl Ob for u8 { type Il<'f,'g> = Pi<'g,'f>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g> { Pi(a,b) } }
 E0428: trait Ob { type Il<'f,'g>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g>; } struct Pi<'x,'y>(&'x u8,&'y u8); impl Ob for u8 { type Il<'f,'g> = Pi<'g,'f>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g> { Pi(b,a) } } fn f(x:Option<<u8 as Ob>::Il<'static,'_>>)->&'static u8 { x.unwrap().1 }
-E0428 BUT E0428,lifetime-may-not-live-long-enough: trait Ob { type Il<'f,'g>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g>; } struct Pi<'x,'y>(&'x u8,&'y u8); impl Ob for u8 { type Il<'f,'g> = Pi<'g,'f>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g> { Pi(b,a) } } fn f(x:Option<<u8 as Ob>::Il<'static,'_>>)->&'static u8 { x.unwrap().0 }
+E0428: trait Ob { type Il<'f,'g>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g>; } struct Pi<'x,'y>(&'x u8,&'y u8); impl Ob for u8 { type Il<'f,'g> = Pi<'g,'f>; fn im<'f,'g>(&self,a:&'f u8,b:&'g u8) -> Self::Il<'f,'g> { Pi(b,a) } } fn f(x:Option<<u8 as Ob>::Il<'static,'_>>)->&'static u8 { x.unwrap().0 }
 ok: fn f<'a,L:Le<'a>>(l:&'a L)->L::I { l.n() }
 ok: fn f<'a,L:Le<'a>>(l:&'a L)->(L::I,L::I) { (l.n(),l.n()) }
 ok: fn f<'a,L:Le<'a>>(l:&L)->L::I { l.k() }
 ok: fn f<'a,L:Le<'a>>(l:L)->L::I { l.k() }
-E0309,E0597 BUT E0310: fn f<'a,L:Le<'a>>(l:L)->L::I { l.n() }
+E0309,E0597 BUT E0515: fn f<'a,L:Le<'a>>(l:L)->L::I { l.n() }
 ok: fn f<L:for<'a> Le<'a>>(l:L) { let a=l.k(); drop(l); }
 E0505: fn f<L:for<'a> Le<'a>>(l:L) { let a=l.n(); drop(l); }
 ok: fn f<L:for<'a> Le<'a>>(l:L) { let r; { let x=&l; r=x.n(); } drop(r); }
@@ -43,9 +43,9 @@ lifetime-may-not-live-long-enough: fn f<'b,'c>(l:&'b String)-><String as Le<'c>>
 ok: fn f<'b,'c:'b>(l:&'c String)-><String as Le<'b>>::I { l.n() }
 ok: fn f<'d,D:De<'d>>(d:D)->Result<&'d str,D::E> { d.e() }
 ok: fn f<'d,D:De<'d>>(d:D)->Result<&'d str,D::E> { let x=d.e()?; Ok(x) }
-lifetime-may-not-live-long-enough: fn f<'d,'e,D:De<'d>>(d:D)->Result<&'e str,D::E> { let x=d.e()?; Ok(x) }
+lifetime-may-not-live-long-enough BUT ok: fn f<'d,'e,D:De<'d>>(d:D)->Result<&'e str,D::E> { let x=d.e()?; Ok(x) }
 ok: fn f<D:for<'d> De<'d>>(d:D)->Option<String> { d.e().ok().map(|x| x.to_string()) }
-E0515: fn f()->Result<(),P<'static>> { let t=s(); (&t[..]).e()?; Ok(()) }
+E0515 BUT ok: fn f()->Result<(),P<'static>> { let t=s(); (&t[..]).e()?; Ok(()) }
 ok: fn f()->Option<()> { let t=s(); (&t[..]).e().ok()?; Some(()) }
 ok: impl<'a,L:Le<'a>> Le<'a> for W<L> { type I=L::I; fn n(&'a self)->L::I { self.0.n() } fn m(&'a mut self)->Self::I { self.0.m() } fn k(&self)->Self::I { self.0.k() } } fn f() {}
 ok: impl<'a,L:Le<'a>> Le<'a> for W<L> { type I=(L::I,&'a u8); fn n(&'a self)->Self::I { (self.0.n(),&1) } fn m(&'a mut self)->Self::I { (self.0.m(),&1) } fn k(&self)->Self::I { (self.0.k(),&1) } } fn f() {}
@@ -53,19 +53,19 @@ ok: impl<'a,'b,L:Le<'a>> Le<'a> for (L,&'b u8) { type I=(L::I,&'b u8); fn n(&'a 
 lifetime-may-not-live-long-enough: impl<'a,'b,L:Le<'a>> Le<'a> for (L,&'b u8) { type I=(L::I,&'a u8); fn n(&'a self)->Self::I { (self.0.n(),self.1) } fn m(&'a mut self)->Self::I { loop {} } fn k(&self)->Self::I { (self.0.k(),self.1) } } fn f() {}
 ok: struct H<'a,L:Le<'a>>(L::I); fn f<'a,L:Le<'a>>(l:&'a L)->H<'a,L> { H(l.n()) }
 ok: struct H<'a,L:Le<'a>>(L::I); fn f<'a,'b,L:Le<'a>>(h:H<'a,L>)->L::I { h.0 }
-E0283: struct H<'a,L:Le<'a>>(Option<L::I>); fn f<L:for<'a> Le<'a>>(l:L) { let mut h=H(None); h.0=Some(l.n()); drop(l); drop(h); }
-E0283: struct H<'a,L:Le<'a>>(Option<L::I>); fn f<L:for<'a> Le<'a>>(l:L) { let mut h=H(None); h.0=Some(l.n()); drop(h); drop(l); }
+E0283 BUT E0284: struct H<'a,L:Le<'a>>(Option<L::I>); fn f<L:for<'a> Le<'a>>(l:L) { let mut h=H(None); h.0=Some(l.n()); drop(l); drop(h); }
+E0283 BUT E0284: struct H<'a,L:Le<'a>>(Option<L::I>); fn f<L:for<'a> Le<'a>>(l:L) { let mut h=H(None); h.0=Some(l.n()); drop(h); drop(l); }
 ok: fn g<'a,L:Le<'a>>(x:L::I,y:&'a u8) {} fn f<L:for<'a> Le<'a>>(l:L) { let y=1; g::<L>(l.n(),&y); }
 ok: fn f<L:for<'a> Le<'a>>(l:L) { let g=|l:&L| { use_(l.n()); }; g(&l); }
 ok: fn f<L:for<'a> Le<'a>>(l:&L) { let g=||l.n(); let a=g(); drop(a); }
 E0505: fn f<L:for<'a> Le<'a>>(l:L) { let g=||l.n(); let a=g(); drop(l); drop(a); }
-E0284 BUT type-annotations-needed-another-bound-differs-from-this-one: fn f<'a,'b,L:Le<'a>+Le<'b>>(l:&'a L)-><L as Le<'a>>::I { l.n() }
+E0284 BUT E0284,type-annotations-needed-another-bound-differs-from-this-one: fn f<'a,'b,L:Le<'a>+Le<'b>>(l:&'a L)-><L as Le<'a>>::I { l.n() }
 ok: fn f<'a,'b,L:Le<'a>>(x:L::I,y:&mut L::I) { *y=x; }
-E0505 BUT ok: fn f<L:for<'a> Le<'a>>(l:L,m:L) { let mut a=l.n(); a=m.n(); drop(l); drop(a); }
+E0505: fn f<L:for<'a> Le<'a>>(l:L,m:L) { let mut a=l.n(); a=m.n(); drop(l); drop(a); }
 ok: fn f<L:for<'a> Le<'a>>(l:L,m:L) { let mut a=l.n(); a=m.n(); drop(a); drop(l); drop(m); }
 ok: trait Tr<'a>{type A;} fn g<T:for<'a> Tr<'a>>()->for<'a> fn(<T as Tr<'a>>::A) { todo!() } fn f<T:for<'a> Tr<'a>>() { let _: for<'a> fn(<T as Tr<'a>>::A)=g::<T>(); }
 ok: trait Fo{type O;} struct Oo<T>(T); impl<T> Fo for Oo<T>{type O=T;} trait Tr<'a>{type A;} fn f<'a,T:Tr<'a,A=&'a ()>+'a>()->impl Fo<O=<T as Tr<'a>>::A>+'a { Oo(&()) }
-lifetime-may-not-live-long-enough: trait Fo{type O;} struct Oo<T>(T); impl<T> Fo for Oo<T>{type O=T;} trait Tr<'a>{type A;} fn f<'a,'b,T:Tr<'a,A=&'a u8>+'a>(x:&'b u8)->impl Fo<O=<T as Tr<'a>>::A>+'a+use<'a,'b,T> { Oo(x) }
+lifetime-may-not-live-long-enough BUT ok: trait Fo{type O;} struct Oo<T>(T); impl<T> Fo for Oo<T>{type O=T;} trait Tr<'a>{type A;} fn f<'a,'b,T:Tr<'a,A=&'a u8>+'a>(x:&'b u8)->impl Fo<O=<T as Tr<'a>>::A>+'a+use<'a,'b,T> { Oo(x) }
 ok: trait Qb{type Db;} trait As<'f>:Qb<Db=<Self as As<'f>>::Sd>{type Sd;} struct Qt<Q,D>(Option<Q>,Option<D>); impl<Q> Qt<Q,<Q as Qb>::Db> where Q:for<'f> As<'f> { fn g(&mut self) { panic!() } } fn f() {}
 ok: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> for Box<T>{type Ty=&'a T;} impl<'a,T:Co<'a>> Co<'a> for W<T>{type Ty=T::Ty;} fn f<'a,A>(_:<W<Box<A>> as Co<'a>>::Ty) { None::<&'a A>; }
 ok: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> for Box<T>{type Ty=&'a T;} impl<'a,T:Co<'a>> Co<'a> for W<T>{type Ty=T::Ty;} fn f<'a,'b>(x:<W<Box<u8>> as Co<'a>>::Ty)->&'a u8 { x }

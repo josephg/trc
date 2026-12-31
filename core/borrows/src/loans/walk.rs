@@ -611,7 +611,7 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
             _ if op == Operand::NOTHING => or,
             View::Copy(place) | View::Move(place) => Spot::Place(place, token_of(or)),
             View::Value(id) => match self.f.insts[id.index()].op {
-                Op::Return | Op::Coerce | Op::Use => or,
+                Op::Return | Op::Coerce | Op::Use => self.spot_of(Operand::of_bits(self.f.insts[id.index()].a), or),
                 _ => Spot::Token(self.f.at[id.index()]),
             },
             View::Const(_) => or,

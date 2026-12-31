@@ -61,6 +61,7 @@ pub fn check<W: Door>(door: &W, body: BodyId, code: &Code, endless: Endless, rul
     asker.sees = Some(door.sees_from(body));
     asker.keeps_aliases = true;
     let mut regions = Regions::new(door, asker);
+    regions.ways = (rules == solve::Rules::Polonius).then(Vec::new);
     let row = door.body(body);
     let said = door.said_of_body(body);
     regions.begin_body(said.and_then(|said| said.env).unwrap_or(row.env), &row.generics.kinds);
@@ -82,6 +83,7 @@ pub fn check<W: Door>(door: &W, body: BodyId, code: &Code, endless: Endless, rul
         let seen = walk.go(endless);
         let conflicts = seen.write_conflicts(&code.projs, &mut regions.log);
         debug_assert_eq!(regions.log.broken(), Vec::<&str>::new());
+        regions.tell_ways();
         solver.solve(&regions.log, rules);
         seen.judge(&regions, code, &solver.guilty, &conflicts, &mut faults);
         outside::check(&mut regions, &seen, code, f, &mut shared, &mut faults);

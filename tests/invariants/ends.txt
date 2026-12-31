@@ -30,15 +30,15 @@ E0597: fn f<'a>(x:&mut Vec<&'a mut u8>) { let mut l=1u8; x.push(&mut l); loop {}
 E0506: fn f() { let mut x=1u8; let r=D(&x); x=2; }
 ok: fn f() { let mut x=1u8; let r=P(&x); x=2; }
 ok: fn f() { let mut d=D(&1); { let y=1u8; let z=2u8; d=D(&1); } }
-E0506: fn f() { let mut x=1; let mut t=(D(&x),1); drop(t.0); x=2; }
+E0506 BUT ok: fn f() { let mut x=1; let mut t=(D(&x),1); drop(t.0); x=2; }
 E0506: fn f() { let mut x=1; let t=Some(D(&x)); if let Some(d)=t { drop(d); } x=2; }
 E0597: struct N<'a>(Cell<Option<&'a N<'a>>>); impl<'a> Drop for N<'a> { fn drop(&mut self){} } fn f() { let a=N(Cell::new(None)); let b=N(Cell::new(None)); b.0.set(Some(&a)); }
 E0597: struct N<'a>(Cell<Option<&'a N<'a>>>); impl<'a> Drop for N<'a> { fn drop(&mut self){} } fn f() { let a=N(Cell::new(None)); let b=N(Cell::new(None)); a.0.set(Some(&b)); }
 ok: struct N<'a>(RefCell<Vec<&'a N<'a>>>); fn f() { let a=N(RefCell::new(vec![])); a.0.borrow_mut().push(&a); }
 E0597: struct N<'a>(Cell<Option<&'a N<'a>>>); impl<'a> Drop for N<'a> { fn drop(&mut self){} } fn f() { let a=(N(Cell::new(None)),1); a.0.0.set(Some(&a.0)); }
 E0597: struct N<'a>(Cell<Option<&'a N<'a>>>); impl<'a> Drop for N<'a> { fn drop(&mut self){} } fn f() { let a=Box::new(N(Cell::new(None))); a.0.set(Some(&a)); }
-E0713 BUT E0597: struct N<'a>(Cell<Option<&'a u8>>,u8); impl<'a> Drop for N<'a> { fn drop(&mut self){} } fn f() { let a=N(Cell::new(None),1); a.0.set(Some(&a.1)); }
-E0713 BUT E0597: struct N<'a>(Option<&'a u8>,u8); impl<'a> Drop for N<'a> { fn drop(&mut self){} } fn f() { let mut a=N(None,1); a.0=Some(&a.1); }
+E0713: struct N<'a>(Cell<Option<&'a u8>>,u8); impl<'a> Drop for N<'a> { fn drop(&mut self){} } fn f() { let a=N(Cell::new(None),1); a.0.set(Some(&a.1)); }
+E0713: struct N<'a>(Option<&'a u8>,u8); impl<'a> Drop for N<'a> { fn drop(&mut self){} } fn f() { let mut a=N(None,1); a.0=Some(&a.1); }
 ok: struct N<'a>(Option<&'a u8>,u8); fn f() { let mut a=N(None,1); a.0=Some(&a.1); }
 E0597: union Un<'a>{a:&'a u8,b:()} struct Wn<'a>(Un<'a>); impl<'a> Drop for Wn<'a> { fn drop(&mut self){} } fn f() { let mut v=(Wn(Un{b:()}),1u8); v.0.0.a=&v.1; }
 ok: fn f(){ let mut v:Vec<&u8>=vec![]; let a=1; v.push(&a); let w=v; }

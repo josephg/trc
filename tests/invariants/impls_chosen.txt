@@ -12,7 +12,7 @@ fn main() {}
 E0597: #2021 fn f() { let v=1u8; g(A(&v)); }
 ok: #2021 fn f() { g(A(&1)); }
 E0521: #2021 fn f<'a>(x:&'a u8) { g(A(x)); }
-E0521: #2021 fn f<'a>(x:&'a u8) { A(x).go(); }
+E0521 BUT ok: #2021 fn f<'a>(x:&'a u8) { A(x).go(); }
 ok: #2021 fn f<'a>(x:&'a u8) { let y:A<'a>=Tr::mk(); }
 ok: #2021 fn f<'a,'b>(x:&'a u8,y:&'b u8) { g(B(x,y)); }
 ok: #2021 fn f<'a,'b>(x:&'a u8,y:&'b u8) { g(B::<'a,'b>(x,y)); }
@@ -21,36 +21,36 @@ ok: #2021 fn f<'a,'b:'a>(x:B<'a,'b>) { g(x); }
 ok: #2021 fn f<'a:'b,'b>(x:B<'a,'b>) { g(x); }
 ok: #2021 fn f<'a,'b>(x:&mut B<'a,'b>) { x.go(); }
 E0521: #2021 fn f<'a>(x:&'a u8) { g(G(x)); }
-E0521: #2021 fn f<'a>(x:&'a u8) { G(x).go(); }
+E0521 BUT ok: #2021 fn f<'a>(x:&'a u8) { G(x).go(); }
 E0310 BUT ok: #2021 fn f<T>(x:T) { g(G(x)); }
 ok: #2021 fn f<T:'static>(x:T) { g(G(x)); }
 E0521: #2021 fn f<'a>(x:H<'a,A<'a>>) { g(x); }
 ok: #2021 fn f<'a>(x:H<'a,A<'static>>) { g(x); }
 E0521: #2021 fn f<'a>(x:H<'a,H<'a,A<'a>>>) { g(x); }
 E0521: #2021 fn f<'a>(x:&'a u16) { g(x); }
-E0521: #2021 fn f<'a>(x:&'a u16) { x.go(); }
+E0521 BUT ok: #2021 fn f<'a>(x:&'a u16) { x.go(); }
 E0521: #2021 fn f<'a>(x:H<'a,&'a u16>) { g(x); }
 ok: #2021 fn f<'a,'b>(x:&mut (&'a u8,&'b u8)) { x.go(); }
 ok: #2021 fn f<'a,'b>(x:A<'a>,y:&'b u8) { ga(x,y); }
 ok: #2021 fn f<'a,'b:'a>(x:A<'a>,y:&'b u8) { ga(x,y); }
 ok: #2021 fn f<'a,'b>(x:&mut A<'a>,y:&'b u8) { x.ta(y); }
 E0521: #2021 fn f<'a>(x:A<'a>) { ga(1u16,x); }
-E0521: #2021 fn f<'a>(x:A<'a>) { 1u16.ta(x); }
+E0521 BUT ok: #2021 fn f<'a>(x:A<'a>) { 1u16.ta(x); }
 E0521: #2021 fn f<'a>(x:&'a &'a u8) { ga(1u32,x); }
 ok: #2021 fn f<'a>(x:&'a u8) { ga(1u32,x); }
 lifetime-may-not-live-long-enough: #2021 fn f<'a,'b>(x:A<'a>,y:&'b u8) { gl::<'b,_>(x,y); }
 E0382,lifetime-may-not-live-long-enough: #2021 fn f<'a,'b>(x:B<'a,'b>) { gl::<'b,_>(x,x.1); }
 lifetime-may-not-live-long-enough: #2021 fn f<'a,'b>(x:B<'a,'b>,y:&'a u8) { gl::<'a,_>(x,y); }
-lifetime-may-not-live-long-enough BUT E0521: #2021 fn f<'a>(x:A<'a>)->Box<dyn Tr+'a> { Box::new(x) }
+lifetime-may-not-live-long-enough: #2021 fn f<'a>(x:A<'a>)->Box<dyn Tr+'a> { Box::new(x) }
 lifetime-may-not-live-long-enough BUT ok: #2021 fn f<'a>(x:A<'a>)->impl Tr+'a { x }
 ok: #2021 fn f<'a>(x:A<'static>)->impl Tr+'a { x }
 lifetime-may-not-live-long-enough BUT ok: #2021 fn f<'a>(x:G<&'a u8>)->impl Tr+'a { x }
 lifetime-may-not-live-long-enough: #2021 fn f<'a>(x:&'a A<'a>)->&'a dyn Tr { x }
 E0521: #2021 fn f<'a>(x:A<'a>)->u8 { G(x).o() }
-E0759,lifetime-may-not-live-long-enough BUT E0521: #2021 fn f<'a>(x:G<A<'a>>)-><G<A<'a>> as It>::O { x.o() }
+E0759,lifetime-may-not-live-long-enough BUT ok: #2021 fn f<'a>(x:G<A<'a>>)-><G<A<'a>> as It>::O { x.o() }
 lifetime-may-not-live-long-enough BUT E0521: #2021 fn f<'a>(x:A<'a>)->u8 { <G<A<'a>> as It>::o(&G(x)) }
 lifetime-may-not-live-long-enough BUT ok: #2021 fn f<'a>() { let c=<A<'a> as Tr>::mk; }
-lifetime-may-not-live-long-enough: #2021 fn f<'a>() { let c:fn(&A<'a>)=<A<'a> as Tr>::go; }
+lifetime-may-not-live-long-enough BUT ok: #2021 fn f<'a>() { let c:fn(&A<'a>)=<A<'a> as Tr>::go; }
 E0521: #2021 fn f<'a>(x:A<'a>) { let c=||g(x); }
 E0521 BUT ok: #2021 fn f<'a>(v:Vec<A<'a>>) { v.into_iter().for_each(g); }
 E0521 BUT ok: #2021 fn f<'a>(v:Vec<A<'a>>) { v.iter().for_each(Tr::go); }
@@ -62,18 +62,18 @@ E0597: #2021 fn f() { let v=1u8; let b:Vec<Box<dyn Tr+'_>>=vec![Box::new(3u8),Bo
 E0597: #2021 fn f() { let v=1u8; let b=A(&v); let c=&b as &dyn Tr; }
 E0597: #2021 fn t(x:&dyn Tr){} fn f() { let v=1u8; t(&A(&v)); }
 ok: #2021 fn t(x:&dyn Tr){} fn f() { let v=1u8; t(&v); t(&A(&1)); }
-E0597 BUT E0515: #2021 fn f() { let v=vec![1u8]; let w=v.iter().map(A).map(|a|G(a)).map(|g|g.o()).sum::<u8>(); }
+E0597 BUT ok: #2021 fn f() { let v=vec![1u8]; let w=v.iter().map(A).map(|a|G(a)).map(|g|g.o()).sum::<u8>(); }
 E0597: #2021 trait Kp{fn kp(self)->&'static str;} impl Kp for &'static str{fn kp(self)->&'static str{self}} fn k<T:Kp>(t:T)->&'static str{t.kp()} fn f() { let r={let s=String::new(); k(&*s)}; }
 ok: #2021 trait Kp{fn kp(self)->&'static str;} impl Kp for &'static str{fn kp(self)->&'static str{self}} fn k<T:Kp>(t:T)->&'static str{t.kp()} fn f() { let r=k("a"); }
 E0597 BUT ok: #2021 trait Kp{fn kp(self)->&'static str;} impl Kp for &'static str{fn kp(self)->&'static str{self}} fn f() { let r={let s=String::new(); Some(&*s).map(Kp::kp)}; }
-E0597: #2021 trait Kp{fn kp(self)->&'static str;} impl Kp for &'static str{fn kp(self)->&'static str{self}} impl<T:Kp> Kp for (T,){fn kp(self)->&'static str{self.0.kp()}} fn f() { let r={let s=String::new(); (&*s,).kp()}; }
+E0597 BUT ok: #2021 trait Kp{fn kp(self)->&'static str;} impl Kp for &'static str{fn kp(self)->&'static str{self}} impl<T:Kp> Kp for (T,){fn kp(self)->&'static str{self.0.kp()}} fn f() { let r={let s=String::new(); (&*s,).kp()}; }
 E0597: #2021 trait Kp{fn kp(self)->&'static str;} impl Kp for &'static str{fn kp(self)->&'static str{self}} struct Z<T:Kp>(T); fn f() { let s=String::new(); let z=Z(&*s); }
 E0597 BUT ok: #2021 use std::fmt::Display; struct Dd<'a>(&'a str); impl Display for Dd<'static>{fn fmt(&self,f:&mut std::fmt::Formatter)->std::fmt::Result{Ok(())}} fn f() { let s=String::new(); println!("{}",Dd(&s)); }
 ok: #2021 use std::fmt::Display; struct Dd<'a>(&'a str); impl Display for Dd<'static>{fn fmt(&self,f:&mut std::fmt::Formatter)->std::fmt::Result{Ok(())}} fn f() { println!("{}",Dd("a")); }
-E0597: #2021 struct Dd<'a>(&'a str); impl From<Dd<'static>> for u8{fn from(x:Dd<'static>)->u8{1}} fn f() { let s=String::new(); let u:u8=Dd(&s).into(); }
+E0597 BUT ok: #2021 struct Dd<'a>(&'a str); impl From<Dd<'static>> for u8{fn from(x:Dd<'static>)->u8{1}} fn f() { let s=String::new(); let u:u8=Dd(&s).into(); }
 E0597,E0597 BUT E0597: #2021 struct Dd<'a>(&'a str); impl std::ops::Add for Dd<'static>{type Output=u8; fn add(self,x:Self)->u8{1}} fn f() { let s=String::new(); let u=Dd(&s)+Dd(&s); }
 E0597: #2021 struct Dd<'a>(&'a str); impl Iterator for Dd<'static>{type Item=u8; fn next(&mut self)->Option<u8>{None}} fn f() { let s=String::new(); for i in Dd(&s) {} }
 E0597: #2021 struct Dd<'a>(&'a str); impl std::ops::Deref for Dd<'static>{type Target=str; fn deref(&self)->&str{self.0}} fn f() { let s=String::new(); let d=Dd(&s); d.len(); }
-E0597,E0597,E0597 BUT E0597: #2021 struct Dd<'a>(&'a str); impl PartialEq for Dd<'static>{fn eq(&self,o:&Self)->bool{true}} fn f() { let s=String::new(); let d=Dd(&s); d==d; vec![Dd(&s)]==vec![Dd(&s)]; }
-E0597: #2021 struct Dd<'a>(&'a str); impl Clone for Dd<'static>{fn clone(&self)->Self{Dd(self.0)}} fn f() { let s=String::new(); let d=vec![Dd(&s)]; let e=d.clone(); }
+E0597,E0597,E0597 BUT ok: #2021 struct Dd<'a>(&'a str); impl PartialEq for Dd<'static>{fn eq(&self,o:&Self)->bool{true}} fn f() { let s=String::new(); let d=Dd(&s); d==d; vec![Dd(&s)]==vec![Dd(&s)]; }
+E0597 BUT ok: #2021 struct Dd<'a>(&'a str); impl Clone for Dd<'static>{fn clone(&self)->Self{Dd(self.0)}} fn f() { let s=String::new(); let d=vec![Dd(&s)]; let e=d.clone(); }
 ok: #2021 struct Dd<'a>(&'a str); impl Default for Dd<'static>{fn default()->Self{Dd("")}} fn f<'a>(x:&'a str)->Dd<'a> { let mut d=Dd::default(); d=Dd(x); d }

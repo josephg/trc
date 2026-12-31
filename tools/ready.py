@@ -3,7 +3,7 @@
 
     tools/ready.py COMPILER [--update]
 
-Our own programs (tests/lowering.py) beside the projects and crates of tests/ready.txt, all with the borrow checker off: it has tests of its own.
+Our own programs (tests/lowering.py) beside the projects and crates of tests/ready.txt, all with the borrow checker on.
 Each line of tests/ready.txt says what passes on main: `project NAME TARGETS TESTS` by tools/apps.py, and `crate NAME`
 by tools/cratetests.py, whose own list has the number.
 Less than that is a no. What passes though the lists say that it does not is told and does no harm. --update writes the list anew."""

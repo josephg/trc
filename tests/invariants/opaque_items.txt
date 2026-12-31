@@ -15,29 +15,29 @@ fn fu<'a>(x:&'a u8)->impl FnOnce()->&'a u8{move||x}
 fn nest(x:&u8)->impl Mk<T=impl Debug>{x}
 fn main() {}
 #end
-E0597: fn f() { let a; { let v=1u8; a=it(&v).next(); } use_(a); }
-E0597: fn f() { let a; { let v=1u8; a=mk(&v).mk(); } use_(a); }
+E0597 BUT ok: fn f() { let a; { let v=1u8; a=it(&v).next(); } use_(a); }
+E0597 BUT ok: fn f() { let a; { let v=1u8; a=mk(&v).mk(); } use_(a); }
 ok: fn f() { let a; { let v=1u8; a=mn(&v).mk(); } use_(a); }
-E0597: fn f() { let a; { let v=1u8; a=mp(&v).mk(); } use_(a); }
+E0597 BUT ok: fn f() { let a; { let v=1u8; a=mp(&v).mk(); } use_(a); }
 E0597: fn f() { let a; { let v=1u8; a=mt(&v).mk(); } use_(a); }
-E0597: fn f() { let a; { let v=1u8; a=md(&v).mk(); } use_(a); }
-E0597: fn f() { let a; { let v=1u8; a=nest(&v).mk(); } use_(a); }
-E0597: fn f() { let a; { let v=1u8; a=two(&v,&2).mk(); } use_(a); }
-E0597: fn f() { let a; { let v=1u8; a=fu(&v)(); } use_(a); }
-E0597,E0597: fn f() { let a; { let v=1u8; let g=gm(&v); a=g.gm(); } use_(a); }
-E0597: fn f() { let v=1u8; let a; { let g=gm(&v); a=g.gm(); } use_(a); }
-E0506: fn f() { let mut v=1u8; let a=mk(&v).mk(); v=2; use_(a); }
+E0597 BUT ok: fn f() { let a; { let v=1u8; a=md(&v).mk(); } use_(a); }
+E0597 BUT ok: fn f() { let a; { let v=1u8; a=nest(&v).mk(); } use_(a); }
+E0597 BUT ok: fn f() { let a; { let v=1u8; a=two(&v,&2).mk(); } use_(a); }
+E0597 BUT ok: fn f() { let a; { let v=1u8; a=fu(&v)(); } use_(a); }
+E0597,E0597 BUT ok: fn f() { let a; { let v=1u8; let g=gm(&v); a=g.gm(); } use_(a); }
+E0597 BUT ok: fn f() { let v=1u8; let a; { let g=gm(&v); a=g.gm(); } use_(a); }
+E0506 BUT ok: fn f() { let mut v=1u8; let a=mk(&v).mk(); v=2; use_(a); }
 E0506: fn f() { let mut v=1u8; let m=mk(&v); let a=m.mk(); v=2; use_(a); }
 E0506: fn f() { let mut v=1u8; let m=mk(&v); let a=vec![m.mk()]; v=2; use_(a); }
 E0506: fn f() { let mut v=1u8; let m=mk(&v); let a=m.mk(); let c=||use_(&a); v=2; c(); }
-E0506: fn f() { let mut v=1u8; let m=mk(&v); let a=m.mk(); drop(m); v=2; }
-E0700: fn f<'a>(x:&'a u8)->impl Sized+use<> { mk(x).mk() }
+E0506 BUT ok: fn f() { let mut v=1u8; let m=mk(&v); let a=m.mk(); drop(m); v=2; }
+E0700 BUT ok: fn f<'a>(x:&'a u8)->impl Sized+use<> { mk(x).mk() }
 ok: fn f<'a>(x:&'a u8)->impl Sized+use<'a> { mk(x).mk() }
-lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8)->Box<dyn std::any::Any> { Box::new(mk(x).mk()) }
-lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8)->impl Sized+'static { mk(x).mk() }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8)->Box<dyn std::any::Any> { Box::new(mk(x).mk()) }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8)->impl Sized+'static { mk(x).mk() }
 ok: fn f<'a>(x:&'a u8)->impl Sized+'static { mn(x).mk() }
 ok: fn f<'a>(x:&'a u8)->impl Mk+use<> { mn(x) }
-E0700: fn f<'a>(x:&'a u8)->impl Mk+use<> { mk(x) }
-E0597 BUT E0597,the-compiler-could-not-decide-something-while-it-looked: fn f() { let mut l=vec![]; { let v=1u8; for i in it(&v) { l.push(i); } } use_(l); }
-E0597 BUT E0597,the-compiler-could-not-decide-something-while-it-looked: fn f() { let mut l=vec![]; { let v=1u8; let w=[&v]; l.extend(w.iter().map(|x|mk(x).mk())); } use_(l); }
+E0700 BUT ok: fn f<'a>(x:&'a u8)->impl Mk+use<> { mk(x) }
+E0597 BUT ok: fn f() { let mut l=vec![]; { let v=1u8; for i in it(&v) { l.push(i); } } use_(l); }
+E0597 BUT ok: fn f() { let mut l=vec![]; { let v=1u8; let w=[&v]; l.extend(w.iter().map(|x|mk(x).mk())); } use_(l); }
 E0277: fn f() { let t=std::thread::spawn({ let v=1u8; let a=mk(&v).mk(); move||use_(a)}); }

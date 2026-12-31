@@ -192,8 +192,8 @@ impl<I: Items> Asker<'_, I> {
         self.nesting -= 1;
         step
     }
-    /// For rustc the first branch that runs too deep is the end. Here a no may still beat it, but that is not looked for
-    /// without end.
+    /// For rustc the first branch that runs too deep is the end. Here a no may still beat it, but that is not looked
+    /// for without end.
     pub(super) fn is_past_deep(&self) -> bool {
         self.left_after_deep == Some(0)
     }
@@ -356,11 +356,16 @@ impl<I: Items> Asker<'_, I> {
                         let wanted = self.shallow(self.terms.child(goal, 1));
                         let said = self.items.envs().get(p.env).clauses().iter().find_map(|clause| {
                             let clause = clause.erased;
-                            let is_it = self.terms.kind(clause) == Kind::ConstHasType && self.terms.child(clause, 0) == constant;
+                            let is_it = self.terms.kind(clause) == Kind::ConstHasType
+                                && self.terms.child(clause, 0) == constant;
                             is_it.then(|| self.terms.child(clause, 1))
                         });
                         let is_other = said.is_some_and(|said| said != wanted && !self.is_type_var(wanted));
-                        if is_other { Step::No } else { Step::Done }
+                        if is_other {
+                            Step::No
+                        } else {
+                            Step::Done
+                        }
                     }
                     _ => Step::Done,
                 }
@@ -588,6 +593,13 @@ impl<I: Items> Asker<'_, I> {
             Kind::Coroutine(_) => {
                 self.add_parts_that_outlive(children[children.len() - 4], parts);
                 &children[children.len() - 1..]
+            }
+            // The lifetimes that the name of a fn says are not looked at. rustc: `compute_components`.
+            Kind::Function(_) => {
+                for &child in children.iter().filter(|child| !self.terms.kind(**child).is_lifetime()) {
+                    self.add_parts_that_outlive(child, parts)
+                }
+                &[]
             }
             _ => &children[..],
         };

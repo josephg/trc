@@ -5,12 +5,12 @@ use super::formed::Implied;
 use crate::steps::Spot;
 use derust_body::door::Door;
 use derust_body::told::LEFT_OUT;
-use derust_traits::ids::{AdtId, CoroutineId, EnvId};
+use derust_traits::ids::{AdtId, CoroutineId, EnvId, FnId};
 use derust_traits::items::{Items, ParamKind, Variance};
 use derust_traits::solve::{Asker, Relation, RelationKind};
 use derust_traits::term::{Flags, Kind, Term};
 use rustc_hash::FxHashMap;
-use solve::log::{Log, NONE};
+use solve::log::{Log, BACKWARD, FORWARD, NONE, UNIVERSAL};
 use std::rc::Rc;
 
 /// The placeholders from here on are those that were made here.
@@ -142,6 +142,9 @@ pub struct Regions<'w, W: Door> {
     /// The objects whose items are looked at: `trait A: B<Item = Box<dyn A>>` names itself.
     pub objects_around: Vec<Term>,
     pub of_adts: FxHashMap<AdtId, Rc<[Implied]>>,
+    /// Only Polonius asks which way loans go in a lifetime, `FORWARD` or `BACKWARD`: by region, as the types of the
+    /// variables say.
+    pub ways: Option<Vec<u8>>,
 }
 
 impl<'w, W: Door> Regions<'w, W> {
@@ -164,6 +167,7 @@ impl<'w, W: Door> Regions<'w, W> {
             known_by_bounds: 0,
             objects_around: vec![],
             of_adts: FxHashMap::default(),
+            ways: None,
         }
     }
     /// Ready for a body with these bounds: no type of an earlier one means anything any more.
@@ -188,6 +192,7 @@ impl<'w, W: Door> Regions<'w, W> {
         self.outside.clear();
         self.tests.clear();
         self.numbers.clear();
+        self.ways.iter_mut().for_each(Vec::clear);
         let is_static = self.asker.terms.make(Kind::Static, &[]);
         let region = self.region(is_static);
         debug_assert_eq!(region, Some(Self::STATIC));
@@ -279,8 +284,47 @@ impl<'w, W: Door> Regions<'w, W> {
         self.has_type(var, ty);
         var
     }
+    /// Loans go on with what may become shorter, and back where it may become longer. rustc: `live_region_variances`.
+    fn note_ways(&mut self, ty: Term, at: Variance) {
+        let kind = self.asker.terms.kind(ty);
+        if !self.has_lifetimes(ty) {
+            return;
+        }
+        if let (true, Some(region)) = (kind.is_lifetime(), self.region(ty)) {
+            let way = match at {
+                Variance::Bivariant => 0,
+                Variance::Covariant => FORWARD,
+                Variance::Contravariant => BACKWARD,
+                Variance::Invariant => FORWARD | BACKWARD,
+            };
+            let ways = self.ways.as_mut().expect("Polonius asks");
+            ways.resize(ways.len().max(region.0 as usize + 1), 0);
+            ways[region.0 as usize] |= way;
+            return;
+        }
+        let of_adt = match kind {
+            Kind::Adt(id) => Items::variances(self.items, id).to_vec(),
+            _ => vec![],
+        };
+        let children = self.asker.terms.children(ty).to_vec();
+        for (i, child) in children.iter().enumerate() {
+            let inner = Variance::of_child(kind, i, children.len(), &of_adt);
+            self.note_ways(*child, at.within(inner))
+        }
+    }
+    /// Tells the log. One that no variable has goes both ways.
+    pub fn tell_ways(&mut self) {
+        for (region, way) in self.log.regions.iter_mut().zip(self.ways.iter().flatten()) {
+            if *way != 0 && region.flags & u32::from(UNIVERSAL) == 0 {
+                region.flags = region.flags & !u32::from(FORWARD | BACKWARD) | u32::from(*way)
+            }
+        }
+    }
     /// The variable is of this type, and keeps alive what lifetimes its values need.
     pub fn has_type(&mut self, var: VarId, ty: Term) {
+        if self.ways.is_some() {
+            self.note_ways(ty, Variance::Covariant)
+        }
         for part in self.alive_in(ty) {
             for region in self.regions_in(part) {
                 self.belongs(region, var)
@@ -304,7 +348,8 @@ impl<'w, W: Door> Regions<'w, W> {
             self.numbers.insert(term, region);
         }
     }
-    /// It is part of a type that whoever called sees, but was chosen here.
+    /// It is part of a type that whoever called sees, but was chosen here. Loans only go on in it, see
+    /// `Log::add_region`.
     pub fn stays_alive(&mut self, region: Region) {
         self.log.make_universal(region.0)
     }
@@ -580,6 +625,7 @@ impl<'w, W: Door> Regions<'w, W> {
         }
         let of_adt = match kind_a {
             Kind::Adt(id) => Items::variances(self.items, id).to_vec(),
+            Kind::Function(id) => self.variances_of_fn(id, of_a.len()),
             _ => vec![],
         };
         let lasts = kind_a == Kind::Dyn && self.is_static_object(a);
@@ -591,9 +637,42 @@ impl<'w, W: Door> Regions<'w, W> {
             let inner = match kind_a {
                 // Its parts say themselves what may vary.
                 Kind::Dyn => Variance::Covariant,
+                Kind::Function(_) => of_adt.get(i).copied().unwrap_or(Variance::Invariant),
                 _ => Variance::of_child(kind_a, i, of_a.len(), &of_adt),
             };
             self.relate(*a, *b, variance.within(inner), at, why)
+        }
+    }
+    /// How the type of a fn's name depends on its arguments: as its signature does. One that is not in there may not
+    /// vary. rustc: `variances_of`. None if the name does not have all `count` arguments.
+    fn variances_of_fn(&self, id: FnId, count: usize) -> Vec<Variance> {
+        let Some(said) = self.items.said(id).filter(|said| said.kinds.len() == count) else {
+            return vec![];
+        };
+        let mut found = vec![Variance::Bivariant; count];
+        self.note_uses(said.pointer, Variance::Covariant, &mut found);
+        for (one, kind) in found.iter_mut().zip(said.kinds) {
+            if *one == Variance::Bivariant || *kind == ParamKind::Const {
+                *one = Variance::Invariant
+            }
+        }
+        found
+    }
+    fn note_uses(&self, term: Term, at: Variance, found: &mut [Variance]) {
+        let (kind, children) = self.asker.terms.kind_and_children(term);
+        if let Kind::Param(n) | Kind::Named(n) = kind {
+            if let Some(one) = found.get_mut(n as usize) {
+                *one = one.and(at)
+            }
+            return;
+        }
+        let of_adt = match kind {
+            Kind::Adt(id) => Items::variances(self.items, id),
+            _ => &[],
+        };
+        for (i, child) in children.iter().enumerate() {
+            let inner = Variance::of_child(kind, i, children.len(), of_adt);
+            self.note_uses(*child, at.within(inner), found)
         }
     }
     fn is_static_object(&self, ty: Term) -> bool {
