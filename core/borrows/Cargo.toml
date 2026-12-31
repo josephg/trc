@@ -9,7 +9,7 @@ publish = false
 derust-body = { path = "../body" }
 derust-traits = { path = "../traits" }
 rustc-hash = "2"
-solve = { path = "../../solve" }
+solve = { path = "../solve" }
 
 [lints.rust]
 unsafe_code = "forbid"

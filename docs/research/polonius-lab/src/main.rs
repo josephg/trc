@@ -6,18 +6,18 @@ mod perf;
 mod spoil;
 mod worst;
 /// The solver is that of the crate `solve`, for the borrow checker to come.
-#[path = "../../../../solve/src/lib.rs"]
+#[path = "../../../../core/solve/src/lib.rs"]
 mod solve;
 /// These it shares with the solver's own tests.
-#[path = "../../../../solve/src/tests/body.rs"]
+#[path = "../../../../core/solve/src/tests/body.rs"]
 mod body;
-#[path = "../../../../solve/src/tests/order.rs"]
+#[path = "../../../../core/solve/src/tests/order.rs"]
 mod order;
-#[path = "../../../../solve/src/tests/random.rs"]
+#[path = "../../../../core/solve/src/tests/random.rs"]
 mod random;
-#[path = "../../../../solve/src/tests/reference.rs"]
+#[path = "../../../../core/solve/src/tests/reference.rs"]
 mod reference;
-#[path = "../../../../solve/src/tests/write.rs"]
+#[path = "../../../../core/solve/src/tests/write.rs"]
 mod write;
 use input::*;
 use solve::{live, log, Rules};

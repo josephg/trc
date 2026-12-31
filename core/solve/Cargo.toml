@@ -3,9 +3,3 @@ name = "solve"
 version = "0.1.0"
 edition = "2021"
 description = "Finds the loans that something conflicts with, by the rules of NLL or of Polonius."
-
-[workspace]
-
-[profile.dev]
-# Its tests go over thousands of random bodies.
-opt-level = 1

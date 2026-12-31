@@ -30,8 +30,6 @@ fn parts() -> Vec<PathBuf> {
 }
 
 fn main() {
-    let manifest = fs::read_to_string("Cargo.toml").unwrap();
-    assert!(!manifest.contains("path = \"../"), "a crate outside of core/ would be left out of DERUST_ID");
     let mut sources = Vec::new();
     for part in parts() {
         println!("cargo:rerun-if-changed={}", part.display());
@@ -42,6 +40,15 @@ fn main() {
         }
     }
     sources.sort();
+    let here = fs::canonicalize(".").unwrap();
+    for manifest in sources.iter().filter(|source| source.ends_with("Cargo.toml")) {
+        let text = fs::read_to_string(manifest).unwrap();
+        for path in text.split("path = \"").skip(1).filter_map(|rest| rest.split('"').next()) {
+            let of = manifest.parent().unwrap().join(path);
+            let is_inside = fs::canonicalize(&of).is_ok_and(|of| of.starts_with(&here));
+            assert!(is_inside, "{}: {path} is outside of core/ and would be left out of DERUST_ID", manifest.display());
+        }
+    }
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut add = |text: &[u8]| {
         for b in text.iter().chain(&[0]) {
