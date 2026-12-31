@@ -658,7 +658,8 @@ impl Trait {
 /// of all parameters of the fn.
 #[derive(Clone)]
 pub struct AType {
-    /// In an image: where `G::declarations` has what its declaration says, see door/kept.rs. Else 0.
+    /// In an image, and always of an opaque type in an alias or impl: where `G::declarations` has what its declaration
+    /// says, see door/kept.rs. Else 0.
     pub said: u32,
     pub name: u32, // or, of an opaque type, a link: `before`
     pub of: Told<GiverBits>,
@@ -1299,7 +1300,7 @@ pub struct G {
     /// in `offs`, see `G::first_offset`.
     pub first_offs: ByType<Told<u32>>,
     pub offs: VArr<u32>,
-    /// What the declarations of images say, see door/kept.rs.
+    /// What declarations say, see door/kept.rs.
     pub declarations: VArr<u32>,
     /// See `Clo::at`.
     pub states: VArr<u32>,

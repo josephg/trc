@@ -741,11 +741,6 @@ fn one(
     if std::env::var_os("PRE").is_some() {
         c.arg("--time");
     }
-    // Which bodies of the library the compiler can't read yet.
-    let tells_core = std::env::var_os("STD_CORE").is_some();
-    if tells_core {
-        c.args(["-Z", "core=tell"]);
-    }
     // Programs must not differ with it: see tools/precompiled.py.
     if let Some(n) = std::env::var_os("STD_THREADS") {
         c.arg("-j").arg(n);
@@ -753,7 +748,7 @@ fn one(
     // It holds the lock as well, as what it reads from.
     let o = lock.try_clone().and_then(|l| c.stdin(l).output());
     let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
-    if tells_core || std::env::var_os("PRE").is_some() {
+    if std::env::var_os("PRE").is_some() {
         eprint!("{name}: {}", String::from_utf8_lossy(&o.stderr));
     }
     if let (true, Some(p)) = (o.status.success() && !at.is_empty(), std::env::var_os("STD_FILES")) {
