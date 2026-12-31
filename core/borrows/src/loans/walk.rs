@@ -606,7 +606,10 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
     /// loan may end.
     fn takes_first(&mut self, id: InstId, spot: Spot) {
         let inst = &self.f.insts[id.index()];
-        self.were_taken.clear();
+        // Only for that instruction: a guard is written once for each alternative, with the same places.
+        for place in std::mem::take(&mut self.were_taken) {
+            self.taken.remove(&place);
+        }
         let (mut count, mut places) = (0, vec![]);
         self.code.each_operand(inst, |op| {
             count += 1;

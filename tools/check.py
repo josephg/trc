@@ -156,8 +156,6 @@ class Setup:
         self.environment = dict(os.environ, RUSTUP_AUTO_INSTALL="0", RUSTC_BOOTSTRAP="1", DERUST_CACHE=f"{folder}/std",
                                 ASSERTS_CACHE=f"{folder}/std-asserts", JOBS=str(max(2, self.jobs // 2)))
         self.environment.pop("REMOTE", None)
-        if landing:
-            self.environment["DERUST_BORROWCK"] = "no"  # while it is written anew
         self.environment.setdefault("ORACLE", f"{main_checkout()}/target/oracle")
 
     def shell(self, command, limit=True, **more):
@@ -429,8 +427,7 @@ def run_step(setup, step):
     name, command, environment = step
     started = time.time()
     file = os.path.abspath(f"{setup.folder}/crashes-{name}")
-    # What compiles and runs programs is not about loans: tests/borrowck.py has the tests of the borrow checker.
-    done = setup.shell(command, **{"DERUST_STRICT": file, "DERUST_BORROWCK": "no", **environment})
+    done = setup.shell(command, **{"DERUST_STRICT": file, **environment})
     crashed = crashes(file)
     if crashed:
         done = subprocess.CompletedProcess(done.args, 1, crashed + done.stdout)

@@ -412,17 +412,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             Kind::PatternMark => self.pattern_ty(),
             Kind::Impl if self.in_declaration => self.impl_trait(),
             Kind::Lt | Kind::Shl => {
-                self.open_angle();
-                let self_ty = self.ty()?;
-                let ty = if self.eat(Kind::As) {
-                    let (of, args, _) = self.trait_ref(Some(self_ty))?;
-                    self.close_angle()?;
-                    self.expect(Kind::PathSep)?;
-                    let name = self.ident()?;
-                    self.assoc(of, &args, name)?
-                } else {
-                    self.close_angle()?;
-                    self_ty
+                let ty = match self.qualified()? {
+                    (_, Some((of, args))) => {
+                        self.expect(Kind::PathSep)?;
+                        let name = self.ident()?;
+                        self.assoc(of, &args, name)?
+                    }
+                    (ty, None) => ty,
                 };
                 self.assoc_after(ty)
             }

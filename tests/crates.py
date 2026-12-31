@@ -15,7 +15,6 @@ sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../too
 import rustversion  # rustc of the version that we follow
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
 os.environ.setdefault('DERUST_STRICT', '1')  # a crash that is caught is a crash
-os.environ.setdefault('DERUST_BORROWCK', 'no')  # tests/borrowck.py has the tests of the borrow checker
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 IO = """extern "C" { fn putchar(c: i32) -> i32; }
 pub fn s(t: &str) { let mut i = 0; while i < t.len() { unsafe { putchar(t.as_bytes()[i] as i32); } i += 1; } }

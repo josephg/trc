@@ -58,7 +58,8 @@ impl<W: Door> Check<'_, '_, W> {
         // Without a `;` its value is `()`.
         let is_whole = ends && !semi;
         self.open_scope();
-        if is_value {
+        // The temporaries in the head of a `for` end with it.
+        if is_value && !matches!(self.node(node), Node::For { .. }) {
             // Between the two is the scope of the block.
             self.pass_temps_on(2, close)
         }

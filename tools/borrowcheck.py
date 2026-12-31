@@ -1,6 +1,5 @@
-"""Do the tests that compile and run code have the borrow checker on? No: they are about something else, and what it refuses wrongly must not hold them
-up. `DERUST_BORROWCK=no` leaves out loans and lifetimes there; what is moved, and what is changed, is always looked at. tests/borrowck.py has the tests
-of the borrow checker itself."""
+"""Do the tests of rustc have the borrow checker on? Not yet: tools/upstream.py, apps.py and cratetests.py leave out loans and lifetimes, by
+`DERUST_BORROWCK=no`, until what is refused wrongly there is mended. All other tests have it on, and tests/borrowck.py is about the borrow checker itself."""
 
 import re
 import sys
