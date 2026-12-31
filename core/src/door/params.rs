@@ -99,6 +99,14 @@ impl G {
     pub(super) fn clauses(&self, l: &[Bound], kinds: &[ParamKind], out: &mut Vec<Scheme>) {
         let w = &self.terms;
         let mut add = |goal: Term| {
+            // The row does not say that there was a `for<..>`, but what that binds is still in it.
+            let goal = if w.is_open(goal) {
+                let mut all = [goal];
+                let named = Terms::new(w).in_order(&mut all).len() as u16;
+                w.make(Kind::ForAll(named), &all)
+            } else {
+                goal
+            };
             if !out.iter().any(|c| c.erased == goal) {
                 out.push(same(goal));
             }
@@ -136,10 +144,13 @@ impl G {
     }
     /// Something that is known. Today's rows do not say which lifetimes in it a `for<..>` binds, and which are those of
     /// something outside, so it is taken to hold for all: that is too much for some, which only a borrow checker sees,
-    /// and never too little. A demand stays as it is.
-    pub(super) fn as_fact(&self, fact: Scheme) -> Scheme {
+    /// and never too little. A demand stays as it is. `me`: what it is about, which stays with its own arguments.
+    pub(super) fn as_fact(&self, fact: Scheme, me: &dyn Fn(Kind) -> bool) -> Scheme {
         let mut count = 0;
         let general = Terms::new(&self.terms).map(fact.written, &mut |terms, part, depth| {
+            if me(terms.kind(part)) {
+                return Some(part);
+            }
             (terms.kind(part) == Kind::Erased).then(|| {
                 count += 1;
                 terms.make(Kind::Bound(depth, count - 1), &[])
@@ -148,7 +159,7 @@ impl G {
         if count == 0 {
             return fact;
         }
-        Scheme { written: self.terms.make(Kind::ForAll(count), &[general]), ..fact }
+        self.as_written(self.terms.make(Kind::ForAll(count), &[general]))
     }
     /// The bounds in scope of a body, with what their associated types are, as in rustc: in an impl with `type Item =
     /// u8` the bound `F: Fn(Self::Item)` is one on `Fn(u8)`. What can't be told, or hangs on a lifetime of a `for`,

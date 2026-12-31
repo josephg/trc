@@ -266,7 +266,7 @@ impl si::Items for G {
             let (me, bounds) = of_fn.map(|(me, said)| (Some(me), said)).unwrap_or_else(|| {
                 let mut said = vec![];
                 self.clauses(self.bounds.slice(x.b0, x.nb as usize), &[], &mut said);
-                let mut said: Vec<Scheme> = said.into_iter().map(|fact| self.as_fact(fact)).collect();
+                let mut said: Vec<Scheme> = said.into_iter().map(|fact| self.as_fact(fact, &is_it)).collect();
                 // All of them name it with the parameters of its item.
                 let me = said.iter().map(|c| self.subject(c.erased)).find(|of| is_it(w.kind(*of)));
                 if let Some(me) = me.filter(|_| x.has_size) {

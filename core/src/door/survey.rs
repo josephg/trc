@@ -68,7 +68,7 @@ pub fn report(g: &G, of_library: bool) -> String {
             }
         };
         // The door reads types in declarations, too. If they are wrong, that was told, and is an error here.
-        let read = guard(|| match worker.check_text(body, &mut g.text_unexpanded(f, body)).verdict {
+        let read = guard(|| match worker.check_text(body, &mut g.text_unexpanded(f, body), None).verdict {
             Verdict::Code(code) => {
                 for fault in derust_borrows::check(g, body, code) {
                     let (line, code_) = (g.place(fault.at).0, fault.what.code().unwrap_or(0));

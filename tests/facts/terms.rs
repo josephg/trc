@@ -1,7 +1,5 @@
-//! Types and predicates as numbered lines of text, and back again.
-//!
-//! `D n hash path` names an item, `T n tag data kid kid ..` a term. Every other line refers to these numbers.
-//! Bound lifetimes are numbered by first use, so equal binders are equal text.
+//! rustc's types and predicates as numbered terms, and `shown` as one line, in the form of `shown` in the compiler's
+//! door/declared.rs. Bound lifetimes are numbered by first use, so equal binders are equal text.
 use crate::*;
 use rustc_middle::ty::{BoundVarIndexKind, GenericArgKind, IsRigid, TermKind};
 use rustc_middle::ty::TypeVisitableExt;
@@ -13,6 +11,8 @@ pub struct Out<'tcx> {
     terms: HashMap<(String, Vec<u32>), u32>,
     nodes: Vec<(String, Vec<u32>)>,
     defs: HashMap<DefId, u32>,
+    /// By the number of an item, less 1.
+    names: Vec<String>,
     /// Items met and not yet described.
     pub met: Vec<(char, DefId)>,
     seen: HashSet<(char, DefId)>,
@@ -23,12 +23,12 @@ pub struct Out<'tcx> {
 
 impl<'tcx> Out<'tcx> {
     pub fn new(tcx: TyCtxt<'tcx>) -> Self {
-        Out { tcx, text: String::new(), terms: HashMap::new(), nodes: vec![], defs: HashMap::new(), met: vec![], seen: HashSet::new(), binders: vec![], fresh: None }
+        Out { tcx, text: String::new(), terms: HashMap::new(), nodes: vec![], defs: HashMap::new(), names: vec![], met: vec![], seen: HashSet::new(), binders: vec![], fresh: None }
     }
     pub fn line(&mut self, s: String) { self.text.push_str(&s); self.text.push('\n') }
     pub fn def(&mut self, d: DefId) -> u32 {
         if let Some(&n) = self.defs.get(&d) { return n }
-        let n = self.defs.len() as u32 + 1; self.defs.insert(d, n);
+        let n = self.defs.len() as u32 + 1; self.defs.insert(d, n); self.names.push(self.tcx.opt_item_name(d).map_or("?".to_string(), |s| s.to_string()));
         let h = self.tcx.def_path_hash(d).0; let (a, b) = h.split();
         let p = format!("{}{}", self.tcx.crate_name(d.krate), self.tcx.def_path(d).to_string_no_crate_verbose()).replace(char::is_whitespace, "");
         self.line(format!("D {n} {:016x}{:016x} {p}", a.as_u64(), b.as_u64())); n
@@ -37,13 +37,15 @@ impl<'tcx> Out<'tcx> {
     pub fn shown(&self, n: u32) -> String {
         let (tag, kids) = &self.nodes[n as usize - 1];
         let (kind, rest) = tag.split_once(' ').unwrap_or((tag, ""));
-        let name = |of: &str| { let n: u32 = of.parse().unwrap(); let d = self.defs.iter().find(|(_, m)| **m == n).unwrap().0; self.tcx.opt_item_name(*d).map_or("?".to_string(), |s| s.to_string()) };
+        let name = |of: &str| { let n: usize = of.parse().unwrap(); self.names[n - 1].clone() };
         let head = match kind {
             "proj" if name(rest) == "?" => return "opq".into(),
             "adt" | "foreign" | "fnd" | "proj" | "inh" | "free" | "cu" | "cproj" | "tr" | "ntr" | "host" => format!("{kind} {}", name(rest)),
             "dt" | "dp" | "da" => { let (of, count) = rest.split_once(':').unwrap(); format!("{kind} {}:{count}", name(of)) }
             // Whose arguments are others here.
             "opq" => return "opq".into(),
+            // Each side numbers these in its own way.
+            "clo" | "coc" | "cor" => return "clo".into(),
             "PT" | "PC" => format!("P {rest}"),
             _ => tag.clone(),
         };
