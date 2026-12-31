@@ -466,12 +466,15 @@ impl<T: Target> Pass<'_, T> {
     /// The next instruction may panic: what is due then is that of the instruction that is written.
     #[inline]
     pub fn due_now(&mut self) -> Res<()> {
-        if !self.w.unwinds || self.pinned || self.is_leaving() {
+        if !self.w.unwinds || self.pinned {
             return Ok(());
         }
         // Where the body itself drops nothing, a value that waits for its place may have been due.
         if self.fun.unwind.is_empty() {
-            return if self.w.due == NONE { Ok(()) } else { self.due_from(None) };
+            return if self.w.due == NONE || self.is_leaving() { Ok(()) } else { self.due_from(None) };
+        }
+        if self.is_leaving() {
+            return Ok(());
         }
         let (inst, unwind) = (self.inst, &self.fun.unwind);
         if self.s.order.moved || !self.fun.order.is_empty() {
@@ -485,7 +488,9 @@ impl<T: Target> Pass<'_, T> {
     }
     /// A chain says itself what is due in each of its drops.
     fn is_leaving(&self) -> bool {
-        matches!(self.fun.insts[self.inst as usize].op, Op::Exit | Op::Return | Op::Yield)
+        // What the compiler writes itself may have no instructions.
+        let inst = self.fun.insts.get(self.inst as usize);
+        inst.is_some_and(|inst| matches!(inst.op, Op::Exit | Op::Return | Op::Yield))
     }
     fn due_from(&mut self, chain: Option<DropId>) -> Res<()> {
         if self.chain != Some(chain) {
