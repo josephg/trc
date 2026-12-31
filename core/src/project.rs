@@ -167,8 +167,6 @@ pub struct Left {
     pub declared: [Vec<u32>; 2],
     /// Its trait aliases.
     pub aliases: Vec<TraitId>,
-    /// Names of types, aliases and traits with lifetimes.
-    pub long: Vec<u32>,
     flags: [bool; 8],
 }
 impl G {
@@ -511,7 +509,6 @@ pub fn finish(g: &G, id: u64) {
         macros: g.mac.procs.peek(),
         declared: g.own_declared(),
         aliases: g.own_traits().filter(|t| g.traits[*t].is_alias()).collect(),
-        long: crate::life::long_names(g, true),
         foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, &e)).collect(),
         by_trait: shared::by_trait(g, g.base.timpls.row(), g.timpls.len()),
         flags: flags(g),

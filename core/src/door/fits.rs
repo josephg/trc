@@ -49,6 +49,19 @@ impl Judge<'_> {
         let own = OfImpl { id, kinds, said, args };
         self.assume(&own.kinds, own.said.clone());
         self.look(im.tok, |judge| judge.trait_allows(&own));
+        if let Some(written) = im.written.get().filter(|_| g.traits[im.tr].nt != 0) {
+            let x = g.impl_at(written);
+            let header = g.header_of_impl(written);
+            let list = (x.lt | x.gt) & !GC;
+            if list != 0 {
+                self.look(list, |judge| {
+                    let names = g.traits[im.tr].t0.run(g.traits[im.tr].nt).map(|it| g.atys[it].name);
+                    let values = names.filter(|name| *name != s::IMPL).filter_map(|name| g.value_in_impl(written, name));
+                    let values: Vec<Term> = values.map(|value| value.written).collect();
+                    judge.lifetimes_constrained(header, &values, list)
+                });
+            }
+        }
         let t = g.traits[im.tr];
         let given = |k: u32| g.iitems[(im.items + k) as usize];
         for k in 0..t.nt {
@@ -209,6 +222,13 @@ impl Judge<'_> {
         if counts.consts != 0 && !consts_fit(self) {
             return;
         }
+        if !read.needs.is_empty() {
+            let around = g.header_of_trait(im.tr);
+            let of_trait = declared::read_or_fail(Reader::new(g).of_item(it, around));
+            let of_impl = g.header_of_impl(written);
+            let args = self.written_args_of_item(of_impl, &of_trait.header.kinds, &read.header.kinds);
+            self.lifetimes_of_type_fit(of_impl, &read.header, &of_trait.header.clauses, &args, name_end);
+        }
         let args = self.args_of_item(own, &row.params, &read.header.kinds);
         // Said of its own parameters: that those of the impl have a size is known.
         let mut sized = vec![];
@@ -254,9 +274,9 @@ impl Judge<'_> {
         let (x, of_trait) = (&g.consts[c], &g.consts[asked]);
         let im = g.timpls[own.id].written.get().expect("this impl has a text");
         let mut reader = Reader::new(g);
-        let ty = declared::read_or_fail(reader.type_at(g.header_of_impl(im), x.module, x.tok + 1));
+        let ty = declared::read_or_fail(reader.type_of_const(g.header_of_impl(im), x.module, x.tok + 1));
         let around = g.header_of_trait(g.timpls[own.id].tr);
-        let wanted = declared::read_or_fail(reader.type_at(around, of_trait.module, of_trait.tok + 1));
+        let wanted = declared::read_or_fail(reader.type_of_const(around, of_trait.module, of_trait.tok + 1));
         let written = (ty, wanted);
         let ty = g.as_written(ty).erased;
         let wanted = self.asker.instantiate(g.as_written(wanted), &own.args);
