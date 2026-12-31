@@ -576,7 +576,7 @@ impl<T: Target> Pass<'_, T> {
                 (at, offset)
             };
             self.w.uses(at);
-            self.w.raw(Out::SETVAR, offset as u16, row.ty, at.0, variant.number);
+            self.w.raw(Out::SETVAR, ir::Mode::at_offset(offset).bits(), row.ty, at.0, variant.number);
         } else if let Some(value) = variant.writes {
             let value = self.w.number(value);
             self.w

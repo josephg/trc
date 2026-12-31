@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum Side {
     /// The n-th lifetime of the question, counted by place, then of the value.
-    At(u16),
+    At(u32),
     Static,
     /// See `Kind::Named`.
     Named(u32),

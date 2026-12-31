@@ -380,7 +380,7 @@ impl Abi {
     ];
     pub fn of(name: &str) -> Abi {
         let place = Self::ALL.iter().position(|known| *known == name);
-        place.map_or(Self::UNKNOWN, |n| Abi(n as u8))
+        place.map_or(Self::UNKNOWN, |n| Abi(u8::try_from(n).expect("there are not so many")))
     }
     pub fn name(self) -> &'static str {
         Self::ALL[self.0 as usize]
@@ -536,8 +536,7 @@ pub(crate) struct Node {
     first: u32,
     pub flags: Flags,
     /// How many binders outside of it it refers to.
-    pub outer: u8,
-    unused: u8,
+    pub outer: u16,
     generation: Generation,
 }
 const _: () = assert!(Generation::ARE_CHECKED || size_of::<Node>() == 56);
@@ -553,7 +552,7 @@ derust_rows::plain_keys! { Term: u32; }
 // With the generation that tests look at.
 #[cfg(feature = "trial")]
 derust_rows::plain_keys! { Term: u64; }
-derust_rows::zeroed! { Node { kind few count params first flags outer unused generation } }
+derust_rows::zeroed! { Node { kind few count params first flags outer generation } }
 
 impl Node {
     pub const FEW: usize = 6;
@@ -562,7 +561,7 @@ impl Node {
     pub fn new(
         kind: Kind,
         children: &[Term],
-        flags_of: impl Fn(Term) -> (Flags, u8, Params),
+        flags_of: impl Fn(Term) -> (Flags, u16, Params),
         more: impl FnOnce(&[Term]) -> u32,
     ) -> Node {
         let (mut flags, mut outer, mut params) = (Flags::of(kind), 0, Params::default());
@@ -574,7 +573,7 @@ impl Node {
         }
         match kind {
             Kind::Param(i) => params = Params::one(i),
-            Kind::Bound(depth, _) => outer = depth as u8 + 1,
+            Kind::Bound(depth, _) => outer = depth.checked_add(1).expect("types are not nested that deep"),
             _ if kind.binds() => outer = outer.saturating_sub(1),
             _ => {}
         }
@@ -584,10 +583,10 @@ impl Node {
             None => first = more(children),
         }
         let count = children.len() as u32;
-        Node { kind, few, count, params, first, flags, outer, unused: 0, generation: Generation::FIRST }
+        Node { kind, few, count, params, first, flags, outer, generation: Generation::FIRST }
     }
     #[inline]
-    pub fn said(&self) -> (Flags, u8, Params) {
+    pub fn said(&self) -> (Flags, u16, Params) {
         (self.flags, self.outer, self.params)
     }
     /// `more`: the rows of those that have more of them.

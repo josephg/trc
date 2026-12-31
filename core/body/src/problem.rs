@@ -67,8 +67,14 @@ pub enum Missing {
     TypeWithinItself,
     /// An arm with a guard whose pattern has more than a thousand choices that do not exclude each other.
     TooManyAlternatives,
-    /// A `break` or the like that drops more than 65,535 values.
+    /// A `break` or the like that drops more than 65,535 values, or a value of which more parts are left to drop.
     TooManyDrops,
+    /// More than 65,535 arguments of a call or of `format_args!`.
+    TooManyArguments,
+    /// More than 65,535 lifetimes of one `for<..>`, or `fn` type or signature.
+    TooManyLifetimes,
+    /// An enum with more than 16 million variants.
+    TooManyVariants,
     /// `&b as &_` where only what follows tells that it is a `&T` of a `Box<T>`.
     LateDeref,
     /// `&C`, where only the value of `C` tells whether it lives for ever: of its type, some values change behind a `&`

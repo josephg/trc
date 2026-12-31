@@ -219,6 +219,18 @@ impl<T> Inst<T> {
             _ => false,
         }
     }
+    /// The most variants that `Op::Make` can tell apart.
+    pub const VARIANTS: u32 = 1 << 24;
+    /// Which variant this `Op::Make` makes: `n`, and above that `flags`.
+    pub fn variant(&self) -> u32 {
+        debug_assert!(matches!(self.op, Op::Make));
+        u32::from(self.flags) << 16 | u32::from(self.n)
+    }
+    /// `None`: there are more than `VARIANTS`.
+    pub fn making(ty: T, variant: u32) -> Option<Self> {
+        let [n0, n1, flags, 0] = variant.to_le_bytes() else { return None };
+        Some(Inst { flags, n: u16::from_le_bytes([n0, n1]), ..Inst::of(Op::Make, ty) })
+    }
     /// With all but the kind and the type left empty.
     pub fn of(op: Op, ty: T) -> Self {
         Inst { op, flags: 0, n: 0, ty, a: 0, b: 0 }

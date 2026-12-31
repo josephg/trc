@@ -415,7 +415,7 @@ fn match_item(g: &G, own: &Header, t: &Trait, (name, x): (u32, Def), items: &mut
                 let track = declared.track;
                 let f = g.fns.at(FnId::of(x));
                 f.track |= track;
-                (f.self_ty, f.igt, f.b0, f.nb, f.home) = (ty, im.gt, b0, nb as u16, Home::Impl(im.id).into());
+                (f.self_ty, f.igt, f.b0, f.nb, f.home) = (ty, im.gt, b0, nb as u32, Home::Impl(im.id).into());
             }
             d::CONST => {
                 let c = g.consts.at(ConstId::of(x));
@@ -905,7 +905,7 @@ pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32
     let (b0, nb) = if l.is_empty() {
         (BoundId::default(), 0)
     } else {
-        (g.bounds.extend(&l), l.len() as u16)
+        (g.bounds.extend(&l), l.len() as u32)
     };
     if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF)
         || mods(ty) == 0
@@ -946,7 +946,7 @@ pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32
             (f.b0, f.nb, f.nib) = (b0, nb, nb);
         } else if dk(x) == d::CONST {
             let c = g.consts.at(ConstId::of(x));
-            (c.self_ty, c.igt, c.b0, c.nb) = (ty, im.gt, b0, nb as u32);
+            (c.self_ty, c.igt, c.b0, c.nb) = (ty, im.gt, b0, nb);
             (c.np, c.nl) = (np, nl);
             c.vis.set(vis);
             g.mark(n, 1);

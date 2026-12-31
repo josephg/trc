@@ -460,7 +460,7 @@ fn rules_of_rustc(world: &World, said: &Answer, rules: Rules) -> Box<[Rule]> {
     let mut a = Asker::new(world, rules, Mode::Check);
     let mut places: FxHashMap<Term, Vec<Side>> = FxHashMap::default();
     for &(number, lifetime) in &said.lifetimes {
-        places.entry(lifetime).or_default().push(Side::At(number as u16));
+        places.entry(lifetime).or_default().push(Side::At(number as u32));
     }
     let mut relations = vec![];
     for &(kind, x, y) in &said.relations {
@@ -488,7 +488,7 @@ fn our_rules(world: &World, asked: &Asked, question: &Question, rules: Rules) ->
     for number in numbers {
         let lifetime = a.lifetime_variable();
         own.insert(number, lifetime);
-        places.entry(lifetime).or_default().push(Side::At(number as u16));
+        places.entry(lifetime).or_default().push(Side::At(number as u32));
     }
     let goal = a.terms.map(question.goal, &mut |terms, t, _| match terms.kind(t) {
         Kind::LifetimeVar(i) => Some(own[&i]),

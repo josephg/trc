@@ -196,7 +196,7 @@ impl<T: Target> Pass<'_, T> {
                 self.keeps_flag(flag, there)
             }
             // A flag that only a panic reads, and no instruction names, gets no place in the frame.
-            self.w.raw(Out::DSET, there as u16, self.k.unit, flag, 0);
+            self.w.raw(Out::DSET, u16::from(there), self.k.unit, flag, 0);
         }
         Ok(())
     }
@@ -266,7 +266,7 @@ impl<T: Target> Pass<'_, T> {
         if b != 0 {
             self.w.b.extra.extend(flags);
         }
-        self.w.raw(Out::DSET, there as u16, self.k.unit, a, b);
+        self.w.raw(Out::DSET, u16::from(there), self.k.unit, a, b);
         Ok(())
     }
 

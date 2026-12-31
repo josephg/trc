@@ -437,7 +437,9 @@ impl Run<'_> {
         let (state, (from, to)) = self.state(path);
         // BACK: every instruction that drops gets its state when all that comes before it is known.
         let slot = &mut self.code.insts[inst.index()];
-        (slot.flags, slot.n, slot.b) = (state as u8, (to - from) as u16, from);
+        let count = u16::try_from(to - from);
+        (slot.flags, slot.n, slot.b) = (state as u8, count.unwrap_or(u16::MAX), from);
+        self.too_many |= count.is_err();
         self.set_with_outer(path, if stored { There::Yes } else { There::No });
         self.look(inst)
     }
