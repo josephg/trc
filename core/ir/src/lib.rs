@@ -514,7 +514,6 @@ pub const NOWAY: u32 = 1 << 31;
 pub struct Lab {
     /// With `NOWAY`: behind the last arm of a `match`, where no value gets to.
     pub refs: u32,
-    pub alias: u32,
 }
 
 /// A value whose moves are tracked: a variable or temporary, or field `fld` (numbered as in `FIELD`) of `par`.
@@ -581,7 +580,7 @@ derust_rows::plain! {
     Inst { op uses x ty a b }
     Local { ty start end weight call_s call_e last_mod loopid depth flags starts held }
     LoopRange { start end calls }
-    Lab { refs alias }
+    Lab { refs }
     Path { par fld ty }
     At { i tok kind }
     Node { ty p off x b up }

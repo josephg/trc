@@ -393,7 +393,7 @@ impl<'a> Writer<'a> {
     // Labels.
 
     pub fn new_label(&mut self) -> u32 {
-        self.b.labels.push(Lab { refs: 0, alias: 0 });
+        self.b.labels.push(Lab { refs: 0 });
         self.b.labels.len() as u32 - 1
     }
     /// Puts the label here, if anybody jumps to it.

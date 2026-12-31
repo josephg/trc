@@ -59,13 +59,7 @@ fn labels(b: &Ir) -> Vec<u32> {
             at[x.a as usize] = i as u32;
         }
     }
-    let meant = |mut l: usize| {
-        while b.labels[l].alias != 0 {
-            l = b.labels[l].alias as usize;
-        }
-        at[l]
-    };
-    (0..b.labels.len()).map(meant).collect()
+    at
 }
 fn homes(g: &G, b: &Ir) -> Vec<Option<Home>> {
     let home = |(i, l): (usize, &Local)| {

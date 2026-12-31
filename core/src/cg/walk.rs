@@ -19,12 +19,6 @@ impl<I> Cg<I>
 where
     Cg<I>: Emit,
 {
-    pub fn label(b: &Ir, mut l: u32) -> u32 {
-        while b.labels[l as usize].alias != 0 {
-            l = b.labels[l as usize].alias;
-        }
-        l
-    }
     pub fn go(&mut self, g: &G, b: &Ir, is_main: bool) {
         self.begin_fn(g, b);
         self.enter();
@@ -206,7 +200,7 @@ where
         match ins.op() {
             op::LABEL => {
                 self.lazy = 0;
-                let l = Self::label(b, ins.a);
+                let l = ins.a;
                 if !self.nudge.pads.is_empty() {
                     self.pad(l);
                 }
@@ -215,9 +209,9 @@ where
             op::JMP => {
                 if !(i + 1 < b.insts.len()
                     && b.insts[i + 1].op() == op::LABEL
-                    && Self::label(b, b.insts[i + 1].a) == Self::label(b, ins.a))
+                    && b.insts[i + 1].a == ins.a)
                 {
-                    self.jump(b, ins.a);
+                    self.jump(ins.a);
                 }
                 return Next::Unreachable;
             }
@@ -260,7 +254,7 @@ where
             op::STORE => self.store(g, b, i),
             op::COPY => return self.copy_here(g, b, i),
             op::FILL => self.fill_here(g, b, i),
-            op::NOP | op::INITP | op::MOVEP | op::VARP => {}
+            op::NOP => {}
             op::DROP => self.drop_here(g, b, i),
             op::DSET => self.set_flags(b, *ins),
             op::CHKIDX | op::CHKLE | op::CHKNE => self.check_here(g, b, i),
