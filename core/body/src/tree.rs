@@ -231,7 +231,10 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Assign { op, sign, lhs, rhs } => self.walk_assign(id, op, sign, lhs, rhs),
             Node::Cast { of, to, sign } => self.walk_cast(id, of, to, sign, cx),
             Node::Ascribe { of, to } => {
+                let outer = self.s.f.diverges;
                 let val = self.walk(of, Cx { want: Want::Is(to), ..cx });
+                // Whether it is read is for what is around to say.
+                self.is_unread_never(&val, outer);
                 self.go(id);
                 // Nothing is coerced, so a place stays one.
                 if !self.sol.ty.try_unify(val.ty, to) {
@@ -511,13 +514,17 @@ impl<W: Door> Check<'_, '_, W> {
         // What `&` is taken of lives as long as this value has to: `&*&&a()`. That goes for the operand itself, and
         // for what is within it only if no `*` is between: in `&*&Some(&a())` the inner temporary ends early.
         let hold = cx.extend.or(cx.hold);
+        let outer = self.s.f.diverges;
         let val = self.walk(of, Cx { want, extend: cx.extend, hold });
+        self.is_unread_never(&val, outer);
         self.go(id);
         self.addr_of(val, mutable, double, hold, self.first(id))
     }
     fn walk_raw_borrow(&mut self, id: NodeId, of: NodeId, mutable: bool) -> Val {
         self.lent = Some((of, Lent::Raw));
+        let outer = self.s.f.diverges;
         let val = self.walk(of, Cx::NONE);
+        self.is_unread_never(&val, outer);
         (self.lent, self.spared) = (None, None);
         self.go(id);
         // Assembly names fns so.
@@ -598,7 +605,11 @@ impl<W: Door> Check<'_, '_, W> {
         let begin = (self.position(), self.level_within());
         self.lent = op.is_none().then_some((lhs, Lent::Assigned));
         let is_name = matches!(self.node(lhs), Node::Path);
+        let outer = self.s.f.diverges;
         let lhs = self.walk(lhs, Cx::NONE);
+        if op.is_none() {
+            self.is_unread_never(&lhs, outer);
+        }
         if is_name
             && let Is::Place(Pl { local, len: 0, .. }) = lhs.is
             && (op.is_none() || self.is_scalar(lhs.ty))
@@ -1088,8 +1099,11 @@ impl<W: Door> Check<'_, '_, W> {
         for i in 0..conds.len() {
             let id = self.s.nodes.nth(conds, i);
             if let Node::Let { pat, of } = self.node(id) {
-                let val = self.walk(of, Cx::NONE);
-                let val = self.of_any(val);
+                let outer = self.s.f.diverges;
+                let mut val = self.walk(of, Cx::NONE);
+                if self.surely_reads(pat) || !self.is_unread_never(&val, outer) {
+                    val = self.of_any(val)
+                }
                 self.cond_let(cond, pat, val);
             } else {
                 self.walk_cond(cond, id, true);
@@ -1242,8 +1256,10 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn walk_match(&mut self, id: NodeId, of: NodeId, arms: NodeList, cx: Cx) -> Val {
         let first = self.first(id);
+        let outer = self.s.f.diverges;
         let mut of = self.walk(of, Cx::NONE);
-        if arms.len() > 0 && !(0..arms.len()).any(|i| self.binds_by_ref(self.arm_node(arms, i).0)) {
+        let is_unread = !(0..arms.len()).all(|i| self.surely_reads(self.arm_node(arms, i).0)) && self.is_unread_never(&of, outer);
+        if !is_unread && arms.len() > 0 && !(0..arms.len()).any(|i| self.binds_by_ref(self.arm_node(arms, i).0)) {
             of = self.of_any(of)
         }
         let Some(mut m) = self.match_begin(of, cx.want, arms.len() == 0) else {

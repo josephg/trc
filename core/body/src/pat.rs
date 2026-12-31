@@ -1037,6 +1037,12 @@ impl<W: Door> Check<'_, '_, W> {
             let is = self.sol.ty.length(count);
             self.sol.ty.unify(len, is);
         }
+        // `[u8; N]`
+        if let Some(len) = len
+            && matches!(self.sol.ty.kind(len), TyKind::Param(_))
+        {
+            self.error_at(if rest { Wrong::SliceOfUnknownLen } else { Wrong::Mismatch }, tok)
+        }
         let len = len.map(|len| self.sol.ty.len_of(len).unwrap_or(count));
         if let Some(len) = len
             && (count > len || !rest && count < len)
@@ -1168,6 +1174,15 @@ impl<W: Door> Check<'_, '_, W> {
                 self.s.pats.list(subs).iter().any(|s| self.binds_by_ref(*s))
             }
             _ => false,
+        }
+    }
+
+    /// Is what it is matched with surely read? rustc: `is_guaranteed_to_constitute_read_for_never`.
+    pub fn surely_reads(&self, n: PatId) -> bool {
+        match self.s.pats[n].pat {
+            Pat::Wild => false,
+            Pat::Or { subs, .. } => self.s.pats.list(subs).iter().all(|s| self.surely_reads(*s)),
+            _ => true,
         }
     }
 

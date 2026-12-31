@@ -60,7 +60,9 @@ fn check_all(value: Place, tk: u32) {
 impl<'g> Checker<'g> {
     fn bad(&self, ty: Ty, what: &str) -> ! {
         let name = self.g.tyname(ty);
-        fail(self.tk, format!("constructing invalid value of type `{name}`: encountered {what}"))
+        CompileError::new(self.tk, format!("constructing invalid value of type `{name}`: encountered {what}"))
+            .with_code(80)
+            .raise()
     }
     /// The first `n` bytes of `value` must be set.
     fn is_set(&self, value: Place, n: u32, expected: &str) {
@@ -238,12 +240,41 @@ impl<'g> Checker<'g> {
                     }
                 }
             }
+            Tk::Pattern(of, from, to) => {
+                let inside = Task { value: Place { ty: of, ..value }, is_loose, meta };
+                if mods(of) != 0 {
+                    self.pointer(inside)
+                } else {
+                    self.primitive(inside)
+                }
+                self.within(inside.value, from, to)
+            }
             _ if g.is_union(ty) => {}
             Tk::App(a, ..) if g.is_lang(a, La::MAYBE_UNINIT) => {}
             _ => {
                 self.tag(value);
                 self.fields(task);
             }
+        }
+    }
+    /// The number, or the address in a pointer, must be one of `from..=to`, which goes on at 0 behind the largest. Of an
+    /// address in an object it is enough that it is not null.
+    fn within(&self, value: Place, from: u128, to: u128) {
+        let n = if mods(value.ty) != 0 { self.g.pw } else { self.g.layout(value.ty).size };
+        if n > 8 || value.address(0).is_some() {
+            return;
+        }
+        let most = u64::MAX >> (64 - 8 * n);
+        let (v, from, to) = (value.word(0, n) & most, from as u64 & most, to as u64 & most);
+        let is_inside = if from <= to { from <= v && v <= to } else { v >= from || v <= to };
+        if !is_inside {
+            let expected = match (from, to) {
+                (from, to) if from > to => format!("less or equal to {to}, or greater or equal to {from}"),
+                (0, to) => format!("less or equal to {to}"),
+                (from, to) if to == most => format!("greater or equal to {from}"),
+                (from, to) => format!("in the range {from}..={to}"),
+            };
+            self.bad(value.ty, &format!("{v}, but expected something {expected}"))
         }
     }
     /// So many elements of type `el` as `count` says, which is told if they have no size.

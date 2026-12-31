@@ -141,7 +141,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     let _reading = Reading(g, i);
     let mut rows = Rows::new(g);
     let row = rows.trait_(i);
-    if row.implied.iter().any(|b| b.tr == i) {
+    if row.implied.iter().any(|b| g.trait_of_bound(*b) == Some(i)) {
         fail(t.tok, format!("cycle detected when computing the super clauses of `{}`", g.name(t.name)));
     }
     let mut all = row.supers;
@@ -231,7 +231,7 @@ fn sup_cycle(
     g.bounds
         .slice(t.b0, t.ns as usize)
         .iter()
-        .filter_map(|b| b.tr.as_trait())
+        .filter_map(|b| g.trait_of_bound(*b))
         .find_map(|tr| {
             if tr == i {
                 return Some(min);
@@ -266,7 +266,7 @@ fn traits(g: &G) {
     let own = g.traits.slice(g.base.traits, g.own_traits().len());
     let names_item = |t: &Trait| {
         let sup = g.bounds.slice(t.b0, t.ns as usize);
-        t.np > 1 && sup.iter().any(|b| !b.tr.is_trait() && g.hasj(b.args))
+        t.np > 1 && sup.iter().any(|b| g.trait_of_bound(*b).is_none())
     };
     if own.iter().any(names_item) {
         g.adtb.put(true);
@@ -275,7 +275,7 @@ fn traits(g: &G) {
     fn all(g: &G, i: TraitId, at: TraitId, l: &mut Vec<(TraitId, TraitId)>) {
         let t = &g.traits[at];
         for b in g.bounds.slice(t.b0, t.ns as usize) {
-            if let Some(tr) = b.tr.as_trait() {
+            if let Some(tr) = g.trait_of_bound(*b) {
                 if g.traits[tr].is_alias() {
                     all(g, i, tr, l);
                 } else {
@@ -763,7 +763,14 @@ fn layouts(g: &G) {
                 g.discs(i);
             }
         };
-        placed(a.tok, lay);
+        gather(g, || {
+            let Err(error) = guard(|| placed(a.tok, lay)) else { return };
+            // A field may be of a type that is not there, as a bound of it does not hold: that is what is wrong.
+            let mut wrong = if error.has_no_layout() { g.wrong_type(i).into_iter() } else { vec![].into_iter() };
+            let Some(mut first) = wrong.next() else { error.raise() };
+            first.more.get_or_insert_default().next.extend(wrong);
+            first.raise()
+        });
     }
     subt("layouts");
 }
@@ -772,7 +779,8 @@ fn layouts(g: &G) {
 fn check_impls(g: &G, threads: usize) {
     // Those of std are right.
     if !inside() && !g.old.making {
-        g.wrong_declarations(threads).into_iter().for_each(|wrong| g.note_wrong(wrong));
+        let wrong = crate::conditional::misplaced(g).into_iter().chain(g.wrong_declarations(threads));
+        wrong.for_each(|wrong| g.note_wrong(wrong));
     }
     if g.feat(Feature::StagedApi) && !inside() {
         attrform::staged(g);
@@ -806,7 +814,10 @@ fn check_types(g: &G) {
 /// Evaluates the constants and statics, and checks them. `needs_std`: see `entry::check`.
 fn constants(g: &G, lib: bool, needs_std: bool) {
     ceval::all(g);
-    for c in own_consts(g) {
+    // One that is wrong may have no type.
+    let is_wrong = |ty: Ty| ty == Ty::NONE || g.has_error(ty);
+    let has_type = |c: &&Konst| !is_wrong(c.ty.peek());
+    for c in own_consts(g).iter().filter(has_type) {
         if c.kind.is_static() && c.ty.peek() != t::UNIT && mods(c.ty.peek()) == 0 && g.lx(c.ty.peek()).un {
             fail(c.tok - 1, "static of uninhabited type");
         }
@@ -833,7 +844,7 @@ fn constants(g: &G, lib: bool, needs_std: bool) {
     }
     if g.has_our_core() {
         let sync = g.lang_tr(La::SYNC);
-        for c in own_consts(g) {
+        for c in own_consts(g).iter().filter(has_type) {
             if c.kind == ConstKind::Static && !c.tls && has_init(g, c.tok) && !g.holds(sync.into(), c.ty.peek(), 0) {
                 let msg = format!("`{}` cannot be shared between threads safely", g.tyname(c.ty.peek()));
                 CompileError::new(c.tok + 1, msg).raise();

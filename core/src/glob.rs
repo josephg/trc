@@ -7,13 +7,13 @@
 //!
 //! | Table in `G`                       | Row        | Its number is in |
 //! |------------------------------------|------------|------------------|
-//! | `tys`                              | `Tk`       | `Ty::base`       |
+//! | `terms`                            | `Term`     | `Ty`, without lifetimes; `look` gives a `Tk` |
 //! | `modules`                          | `Module`   | `Def`, `module`, `vis` (0: visible everywhere), `parent` |
 //! | `adts` structs, enums, unions      | `Adt`      | `Def`, `Tk::Struct`, `Enum`, `App`, `Variant::adt` |
 //! | `variants`, `fields`               |            | `Def`; `Adt::variants` and `fields` are where a run begins |
 //! | `fns`                              | `Func`     | `Def`, `Tk::FnDef`, `Instance::f`, `CodeRef` |
 //! | `consts` and statics               | `Konst`    | `Def`, `KInst::c`, `Obj::own` |
-//! | `aliases`, `traits`                |            | `Def`; of a trait also `Bound::tr`, `Func::home`  |
+//! | `aliases`, `traits`                |            | `Def`; of a trait also `Func::home`   |
 //! | `atys` associated and opaque types | `AType`    | `Def`, `Tk::Proj` |
 //! | `bounds`                           | `Bound`    | `b0` and `nb` of an item: a run |
 //! | `impls`, of any kind, in the text  | `Impl`     | `Func::imp`, by `G::impl_at` |
@@ -28,15 +28,13 @@
 //! symbol (`name`, `sym`: a name in `syms`).
 //!
 //! Many numbers have something in their upper bits:
-//! - `Ty`: the lower 23 bits are the index, `LOCAL` marks one of the body that is being checked, and above are two
-//!   levels of pointers, see types.rs. It is a type of its own, which is asked by methods. `G::tys[t]` is only right
-//!   without these: `mods(t) == 0`, or `g.base(t)`;
+//! - `Ty`: a term of the project's table, with the kind of a pointer above its number, see `derust_traits::erased`;
 //! - `Len`: the length of an array type, a number or the type that stands for it, see types.rs;
 //! - `Def`: the kind in the upper 4 bits (`d`, `dk`), the index below (`di`). It is a type of its own;
 //! - `CodeRef`, what a call or a pointer to a fn refers to: a fn or an instance, for example. It is a type of its own.
 //!   `Reloc::target` is that or an object, and says in its upper 2 bits what is meant, see `cg::RelocTarget`;
 //! - `Instance::f`: a fn or a closure, see `keys::Callable`; below `NBF` a fn that the compiler makes, as `FDROP`;
-//! - `Bound::tr`: a trait or an associated type, see `keys::Asked`;
+//! - `Asks`: a trait or an associated type;
 //! - `vis`: a module, in a `Vis` with a mark or without;
 //! - `Owner`, whose a name in `Names` is: a module, a type or a trait. See there for `BLOCK`, `HEAD`, `SCOPE` and
 //!   `EXT`.
@@ -48,6 +46,7 @@
 //! traits.rs (which impl it is), lookup.rs (names and what is visible), heads.rs (generics in the text), ids.rs (the
 //! hash tables), builtin.rs (what the compiler knows by number), fail.rs (errors).
 pub use crate::atoms::Words;
+pub use crate::bound::{Bound, Says};
 pub use crate::told::{Told, ToldRef};
 pub use crate::{
     builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, keys::*, layouts::*, lookup::*, traits::*, types::*,
@@ -333,6 +332,8 @@ crate::zeroed_by! {
 }
 #[derive(Clone, Copy)]
 pub struct Adt {
+    /// In an image: where `G::declarations` has what its declaration says, see door/kept.rs. Else 0.
+    pub said: u32,
     pub tail: Ty, // `G::tail_type`, in terms of its own parameters: known with the fields
     pub name: u32,
     pub module: ModId,
@@ -382,6 +383,7 @@ impl Adt {
     /// `struct name;`, in the crate that is first of all.
     pub fn unit(name: u32) -> Adt {
         Adt {
+            said: 0,
             tail: t::UNIT,
             name,
             module: ModId::TOP,
@@ -454,6 +456,8 @@ pub struct Variant {
 }
 #[derive(Clone, Copy)]
 pub struct Func {
+    /// In an image: where `G::declarations` has what its declaration says, see door/kept.rs. Else 0.
+    pub said: u32,
     pub name: u32,
     pub module: ModId,
     pub self_ty: Ty,
@@ -588,6 +592,8 @@ impl Func {
 /// supertraits, then others.
 #[derive(Clone, Copy)]
 pub struct Trait {
+    /// In an image: where `G::declarations` has what its declaration says, see door/kept.rs. Else 0.
+    pub said: u32,
     pub lang: LangBits,
     pub name: u32,
     pub module: ModId,
@@ -652,6 +658,8 @@ impl Trait {
 /// of all parameters of the fn.
 #[derive(Clone)]
 pub struct AType {
+    /// In an image: where `G::declarations` has what its declaration says, see door/kept.rs. Else 0.
+    pub said: u32,
     pub name: u32, // or, of an opaque type, a link: `before`
     pub of: Told<GiverBits>,
     pub tok: u32, // after the name
@@ -687,12 +695,6 @@ impl AType {
     pub fn before(&self) -> Option<ATyId> {
         Maybe::of_bits(self.name).get()
     }
-}
-/// `args: tr`. `args` is `Self`, or the tuple `(Self, parameters..)` if the trait has any.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Bound {
-    pub tr: Asks,
-    pub args: Ty,
 }
 /// Impl of a trait, over its own parameters. `items`: start in `G::iitems` of its definition of each fn, const and type
 /// (+ 1) of the trait, or 0.
@@ -976,6 +978,8 @@ crate::plain_keys! {
 }
 #[derive(Clone)]
 pub struct Alias {
+    /// In an image: where `G::declarations` has what its declaration says, see door/kept.rs. Else 0.
+    pub said: u32,
     pub module: ModId,
     pub tok: u32,
     pub ty: Told<Ty>, // over its parameters
@@ -1015,6 +1019,8 @@ pub const XCRATE: u8 = 4;
 /// `items`: start of its `n` items in `G::assoc`; `id`: of a trait, else row 0.
 #[derive(Clone, Copy)]
 pub struct Impl {
+    /// In an image: where `G::declarations` has what its declaration says, see door/kept.rs. Else 0.
+    pub said: u32,
     pub module: ModId,
     pub gt: u32,
     pub lt: u32,
@@ -1133,9 +1139,8 @@ pub type Gathered = std::sync::Arc<(Vec<Bound>, Vec<u32>)>;
 pub struct VtableKey {
     /// The type that it is for.
     pub of: Ty,
-    /// The trait, and the arguments of that behind `Self`.
-    pub asks: Option<Asks>,
-    pub args: Ty,
+    /// The trait that it has, for its parameters.
+    pub asks: Option<Bound>,
     /// See `pre::Other::overflow`.
     pub other_overflow: bool,
 }
@@ -1294,6 +1299,8 @@ pub struct G {
     /// in `offs`, see `G::first_offset`.
     pub first_offs: ByType<Told<u32>>,
     pub offs: VArr<u32>,
+    /// What the declarations of images say, see door/kept.rs.
+    pub declarations: VArr<u32>,
     /// See `Clo::at`.
     pub states: VArr<u32>,
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
@@ -1625,22 +1632,21 @@ crate::zeroed! {
     Module { block veiled bare name tok parent globs open }
     Glob { target vis next }
     Field { name ty off vis tok }
-    Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np nl f0 nf wh
+    Adt { said tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np nl f0 nf wh
         b0 nb drop vis asks }
     Variant { name adt disc fields nfields tok kind state dflt open }
-    Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np nil nl has_self sized cabi win vari
+    Func { said name module self_ty sig code params ret igt gt home b0 nb nig nib np nil nl has_self sized cabi win vari
         unsaf asyn inner konst track anon opaques intr inl imp gives abi vis feat }
-    Impl { module gt lt ty_tok for_tok items n id neg part uns konst written }
+    Impl { said module gt lt ty_tok for_tok items n id neg part uns konst written }
     Clo { tok st caps inner at ty real kind params ret kept konst up asy within sibling whole lends }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np nl b0 nb vis import tls imp }
-    Alias { module tok ty state gt lt np bad dy }
-    Trait { lang name module gt lt tok np nl f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-    AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
+    Alias { said module tok ty state gt lt np bad dy }
+    Trait { said lang name module gt lt tok np nl f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
+    AType { said name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
     TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown written }
     KInst { c args scalar over holds val obj }
     TItem { def tr name n }
     Cand { def next }
-    Bound { tr args }
     InstRow { f args depth }
     Import { module up sym tok name vis flags }
     Step { up sym tok }

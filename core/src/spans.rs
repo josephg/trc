@@ -771,12 +771,11 @@ fn bounded_in(g: &G, bounds: &[Bound], tr: Option<Asks>) -> Option<u32> {
     let mut param = None;
     for b in bounds {
         // `T: Trait<Assoc = ..>` where no trait is given.
-        let (of, args) = match (tr, b.tr.get()) {
-            (Some(tr), Asked::Trait(of)) if tr == of => (of, b.args),
-            (None, Asked::Item(it)) if !b.args.is_local() => (g.trait_of(it), g.tuple_of(b.args)[0]),
+        let me = match (tr, g.parts_of_bound(*b)) {
+            (Some(tr), Says::Trait(of, all)) if tr == of => all[0],
+            (None, Says::Item(_, itself, _)) => g.children(itself)[0],
             _ => continue,
         };
-        let me = g.trargs(of, &args)[0];
         if let Tk::Param(i) = g.kind(me) {
             if param.is_some_and(|other| other != i) {
                 return None;

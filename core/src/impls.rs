@@ -214,7 +214,7 @@ pub fn trait_impl(g: &G, rows: &mut Rows, im: &Impl) {
             fail(im.ty_tok, "impls of auto traits cannot be default");
         }
         // In it the type has the trait, whoever implements it.
-        bounds.push(Bound { tr: tr.into(), args });
+        bounds.push(g.bound_on(tr, args));
     }
 
     let (b0, nb) = (g.bounds.extend(&bounds), bounds.len() as u32);
@@ -442,10 +442,11 @@ fn match_item(g: &G, own: &Header, t: &Trait, (name, x): (u32, Def), items: &mut
 /// Fails if an item of trait `t` has no default and is not in `items` either.
 fn nothing_missing(g: &G, im: &Impl, tr: TraitId, t: &Trait, items: &[Def]) {
     let mut missing = vec![];
-    // Not what is `where Self: Sized`, perhaps: see `Fx::check_impl`.
+    // Not what is `where Self: Sized`: an impl for a type without a size may leave it out.
     let may_lack = |mut q: u32| {
         while !matches!(g.tok(q).kind(), lex::k::SEMI | lex::k::LC | lex::k::EOF) {
-            if g.tok(q) == lex::tok(lex::k::IDENT, lex::s::SIZED) {
+            // `type Target: ?Sized;` says nothing of that.
+            if g.tok(q) == lex::tok(lex::k::IDENT, lex::s::SIZED) && g.tok(q - 1) != lex::odd::QUEST {
                 return true;
             }
             q += 1;
@@ -763,7 +764,7 @@ fn coercion(g: &G, i: TImplId) {
         )
     };
     let args = g.intern_tuple(&[x, y]);
-    if g.is_refused(&g.within_impl(i), im.tr, args) {
+    if g.is_refused(&g.within_impl(i), g.bound_on(im.tr, args)) {
         g.unmet(Written::at(im.tok), im.tr, args).raise();
     }
 }

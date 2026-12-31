@@ -289,8 +289,8 @@ impl G {
         };
         let future = &self.atys[ATyId::at(id.0)];
         let bounds = self.bounds.slice(future.b0, future.nb as usize);
-        let output = bounds.last().expect("it says what the output is");
-        (self.pair(output.args).1).term()
+        let output = bounds.last().expect("a future has bounds");
+        self.item_in(*output).expect("it says what the output is").2.term()
     }
     fn enter(&self, f: FnId) -> Entered {
         let t = self.answers();
@@ -1067,7 +1067,7 @@ impl Door for G {
             return row;
         }
         let read = || {
-            let (header, ty, _) = declared::read_or_fail(declared::Reader::new(self).of_alias(AliasId::at(id.0)));
+            let (header, ty) = self.read_alias(AliasId::at(id.0));
             let consts = bi::const_params(
                 &self.terms,
                 &header.clauses.iter().map(|c| self.as_written(*c)).collect::<Vec<_>>(),
@@ -1178,7 +1178,16 @@ impl Door for G {
             if kinds.get(param as usize) == Some(&ParamKind::Lifetime) {
                 return None;
             }
-            declared::read_or_fail(declared::Reader::new(self).default_of(item, param)).map(|ty| self.as_written(ty))
+            let kept: Option<Vec<(u32, Term)>> = self.kept(self.record_of(item), kept::part::DEFAULTS);
+            let default = match kept {
+                Some(all) => all.into_iter().find(|default| default.0 == param).map(|default| default.1),
+                None => {
+                    let _entered = heads::enter(heads::Part::Default(item, param))
+                        .unwrap_or_else(|| self.default_is_itself(item, param));
+                    declared::read_or_fail(declared::Reader::new(self).default_of(item, param))
+                }
+            };
+            default.map(|ty| self.as_written(ty))
         })
     }
     fn said(&self, id: ids::FnId) -> Option<bi::Said<'_>> {
@@ -1249,7 +1258,7 @@ impl Door for G {
         }
         let mark = self.lang_trait(La::STRUCTEQ);
         mark.is_none_or(|tr| {
-            !self.is_refused(&self.within_type(a), tr, self.own_type(a))
+            !self.is_refused(&self.within_type(a), self.bound_on(tr, self.own_type(a)))
         })
     }
     fn lacks_features_of(&self, body: bi::BodyId, id: ids::FnId) -> bool {

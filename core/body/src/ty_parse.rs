@@ -959,16 +959,24 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         match self.peek() {
             Kind::Int => {
                 self.at += 1;
-                let Literal::Int(n, _) = *self.sol.door.literal_there(tok.sym) else {
+                let Literal::Int(n, written) = *self.sol.door.literal_there(tok.sym) else {
                     return Err(Wrong::Syntax.into());
                 };
-                match of.map(|ty| (self.kind(ty), ty)) {
+                // One of another type or beyond its own: whoever reads it as an expression tells that.
+                let is_other = |ty: Ty| match self.kind(ty) {
+                    TyKind::Int(int) => {
+                        let largest = u128::MAX >> (128 - int.bits() + int.signed() as u32);
+                        written.is_some_and(|written| written != int) || n > largest
+                    }
+                    _ => true,
+                };
+                match of.filter(|ty| !is_other(*ty)).map(|ty| (self.kind(ty), ty)) {
                     Some((TyKind::Int(IntTy::Usize), _)) => Ok(self.sol.ty.length(n as u64)),
                     Some((TyKind::Int(int), ty)) => Ok(g.value(n & u128::MAX >> (128 - int.bits()), ty)),
                     _ => Err(Missing::ConstantOfType.into()),
                 }
             }
-            Kind::True | Kind::False => {
+            Kind::True | Kind::False if of.is_none_or(|ty| ty == self.sol.ty.plain.bool) => {
                 self.at += 1;
                 Ok(g.value((tok.kind == Kind::True).into(), self.sol.ty.plain.bool))
             }
@@ -983,11 +991,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     Ok(self.sol.ty.mk(TermKind::Param(n), &[]))
                 }
                 Some(Def::Const(id)) => match self.sol.door.constant_term(id) {
-                    Some(value) => {
+                    Some(value) if of.is_none_or(|ty| self.sol.ty.a.terms.children(value).first() == Some(&ty)) => {
                         self.at += 1;
                         Ok(value)
                     }
-                    None => Err(Missing::ConstantOfType.into()),
+                    _ => Err(Missing::ConstantOfType.into()),
                 },
                 _ => Err(Missing::ConstantOfType.into()),
             },

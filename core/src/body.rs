@@ -22,8 +22,8 @@ impl<'g> Fx<'g> {
         }
         self.scope_item(c.home);
         if let Some(tr) = of_trait {
-            let args = self.g.trait_within(tr);
-            self.env.push(Bound { tr: tr.into(), args });
+            let g = self.g;
+            self.env.push(g.bound_on(tr, g.trait_within(tr)));
         }
         let g = self.g;
         self.env.extend(g.bounds.slice(c.b0, c.nb as usize));

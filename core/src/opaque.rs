@@ -63,16 +63,13 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
                     let y = g.atys[it].clone();
                     // One within the bounds is what a type of that is.
                     for b in g.bounds.slice(y.b0, y.nb as usize) {
-                        if b.tr.is_trait() {
-                            continue;
-                        }
-                        let l2 = g.tuple_of(b.args);
-                        if g.hasj(l2[1]) {
+                        let Some((it, itself, is)) = g.item_in(*b) else { continue };
+                        if g.hasj(is) {
                             // Not by way of the impl: its row would be made, and stay, before all of its items are told.
                             let told = |x: &Ty| if *x == p { v } else { g.subst(*x, &l) };
-                            let args: Vec<Ty> = g.children(l2[0]).iter().map(told).collect();
-                            let v = g.settled_within(g.proj_ty(b.tr.expect_item(), &args), &within);
-                            todo.push((l2[1], v));
+                            let args: Vec<Ty> = g.children(itself).iter().map(told).collect();
+                            let v = g.settled_within(g.proj_ty(it, &args), &within);
+                            todo.push((is, v));
                         }
                     }
                 }
@@ -360,7 +357,9 @@ impl G {
                     out.push(it);
                     let x = self.atys[it].clone();
                     for b in self.bounds.slice(x.b0, x.nb as usize) {
-                        self.opaques_in(b.args, depth + 1, yes, out);
+                        for part in self.children(b.clause()) {
+                            self.opaques_in(*part, depth + 1, yes, out);
+                        }
                     }
                 }
         }

@@ -333,9 +333,10 @@ impl G {
     #[cold]
     pub fn asks_size(&self, t: Ty, l: &[Bound]) -> bool {
         l.iter().any(|b| {
-            b.tr.is_trait()
-                && self.ends_in(self.bself(b), t)
-                && (b.tr == self.lang_tr(La::TSIZED) || self.self_sized(b.tr.expect_trait()))
+            let asks = |(tr, all): (TraitId, &[Ty])| {
+                self.ends_in(all[0], t) && (self.traits[tr].is(La::TSIZED) || self.self_sized(tr))
+            };
+            self.trait_in(*b).is_some_and(asks)
         })
     }
     /// Must what implements `tr` be `Sized`?
@@ -347,7 +348,7 @@ impl G {
                 .bounds
                 .slice(t.b0, t.ns as usize)
                 .iter()
-                .any(|b| b.tr.is_trait() && self.self_sized(b.tr.expect_trait()))
+                .any(|b| self.trait_of_bound(*b).is_some_and(|tr| self.self_sized(tr)))
     }
     /// Does type `t`, in a trait, hold `Self` by value, or is it `Self` if `top`?
     pub fn holds_self(&self, t: Ty, top: bool) -> bool {
