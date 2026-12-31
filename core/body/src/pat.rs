@@ -2,7 +2,7 @@
 //! bindings. The tree stays for the check that all cases are covered.
 
 use crate::check::*;
-use crate::code::Const;
+use crate::code::open::{Const, Inst};
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
@@ -167,6 +167,8 @@ struct Bound {
     tok: Tok,
     local: LocalId,
     here: bool,
+    /// Its `ref` and `mut`, as they are written.
+    by: (Option<bool>, bool),
 }
 
 fn is_range(sign: Kind) -> bool {
@@ -787,6 +789,8 @@ impl<W: Door> Check<'_, '_, W> {
                 let local = known.local;
                 if std::mem::replace(&mut known.here, true) {
                     self.error_at(Wrong::NameTwiceInPattern, tok)
+                } else if known.by != (by_ref, mutable) {
+                    self.error_at(Wrong::BoundInAnotherWay, tok)
                 }
                 let first = self.s.out.locals[local.index()].ty;
                 if !self.sol.ty.try_unify(first, local_ty) {
@@ -798,7 +802,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let local = self.new_local(local_ty, Some(name.sym));
                 let of = &mut self.s.out.locals[local.index()];
                 (of.mutable, of.at) = (mutable, name.at);
-                bound.push(Bound { tok: name, local, here: true });
+                bound.push(Bound { tok: name, local, here: true, by: (by_ref, mutable) });
                 local
             }
         };

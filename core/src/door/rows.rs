@@ -274,9 +274,9 @@ impl<'g> Rows<'g> {
     /// An associated type in an impl, behind whose name `at` is.
     pub fn value(&mut self, im: &Impl, at: u32) -> ItemRow {
         let around = self.header_of_impl(im);
-        let read = read_or_fail(self.reader.of_value(im, at, around));
+        let read = self.g.value_at(im, at, around);
         self.enter_said(&read.of_opaques, &around.clauses, at);
-        self.item_row(&read, around.kinds.len(), at)
+        self.item_row(read, around.kinds.len(), at)
     }
     pub fn impl_head(&mut self, im: &Impl) -> ImplHead {
         let g = self.g;
@@ -341,11 +341,7 @@ impl<'g> Rows<'g> {
     }
     /// The type of a constant or static, whose `:` is at its token.
     pub fn const_type(&mut self, c: ConstId) -> Ty {
-        let x = &self.g.consts[c];
-        let header = read_or_fail(self.reader.around_const(c));
-        let term = read_or_fail(self.reader.type_of_const(&header, x.module, x.tok + 1));
-        self.met_error |= self.g.terms.has(term, derust_traits::term::Flags::ERROR);
-        self.ty(term, x.tok + 1)
+        self.ty(self.g.type_of_const(c).1, self.g.consts[c].tok + 1)
     }
     /// Reads the text of the signature of a fn, for who enters it into its row later. Several threads may do that, so it
     /// changes no row: what asks for one that is not there yet is put off, and so is what is wrong with all of it.

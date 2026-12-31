@@ -1,6 +1,7 @@
 //! Writing instructions: values, places, scopes, labels, and what is noted for later.
 
 use crate::check::{Check, Late, LateBorrow, LateCopy, Sides};
+use crate::code::open::{Const, FnCode, Inst, Local};
 use crate::code::*;
 use crate::coerce::Adj;
 use crate::coroutine::Resting;

@@ -3,6 +3,7 @@ use crate::around;
 use crate::fail::CompileError;
 use crate::glob::*;
 use crate::keys::*;
+use crate::lex::*;
 use crate::unstable::Feature;
 
 /// The errors in what this crate declares. Of lifetimes they are told where the lists are read, see heads.rs.
@@ -11,7 +12,8 @@ pub fn repeated(g: &G) -> Vec<CompileError> {
     if g.feat(Feature::DeclMacro) {
         return vec![];
     }
-    let mut found = vec![];
+    let lists = around::own_adts(g).map(|a| a.gt & !GC).filter(|open| *open != 0);
+    let mut found: Vec<CompileError> = lists.filter_map(|open| self_in_default(g, open)).collect();
     let mut names: Vec<u32> = vec![];
     // `outer` and `own`: the tokens of `<`, or 0.
     let mut look = |outer: u32, own: u32| {
@@ -44,4 +46,27 @@ pub fn repeated(g: &G) -> Vec<CompileError> {
         look(0, im.gt)
     }
     found
+}
+
+/// `struct S<T = Box<Self>>`: of a type that is only being declared. A trait may have it.
+fn self_in_default(g: &G, open: u32) -> Option<CompileError> {
+    let (mut q, end) = (open + 1, g.skip_angles(open));
+    let (mut depth, mut in_default) = (1, false);
+    while q < end {
+        let t = g.tok(q);
+        match t {
+            k::LT => depth += 1,
+            k::SHL => depth += 2,
+            k::GT => depth -= 1,
+            k::SHR => depth -= 2,
+            k::EQ if depth == 1 => in_default = true,
+            k::COMMA if depth == 1 => in_default = false,
+            _ if in_default && t == kw(s::SELFTY) => {
+                return Some(CompileError::new(q, "generic parameters cannot use `Self` in their defaults").with_code(735));
+            }
+            _ => {}
+        }
+        q += 1;
+    }
+    None
 }

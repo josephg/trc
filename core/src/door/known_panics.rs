@@ -58,7 +58,9 @@ impl G {
     pub fn look_at_known_panics(&self, code: &Code, place: &dyn Fn(u32) -> u32) {
         // Without an operation on numbers there is nothing to find.
         let may_panic = |inst: &Inst| {
-            inst.op == Op::Bounds || inst.op == Op::Un && inst.flags == Inst::NEGATE || inst.op == Op::Bin && inst.flags <= BinOp::Shr as u8
+            inst.op == Op::Bounds
+                || inst.op == Op::Un && inst.flags == <Inst>::NEGATE
+                || inst.op == Op::Bin && inst.flags <= BinOp::Shr as u8
         };
         if !code.fns.iter().flat_map(|f| &f.insts).any(may_panic) {
             return;
@@ -201,18 +203,17 @@ impl Follow<'_> {
     /// Does a block of rustc's code end with it? Its checks for overflow count as if they were always on.
     fn ends_block(&self, inst: &Inst) -> bool {
         let is_float = || {
-            !inst.ty.is_local()
-                && matches!(
-                    self.g.terms.kind(inst.ty),
-                    Kind::Primitive(Primitive::F16 | Primitive::F32 | Primitive::F64 | Primitive::F128)
-                )
+            matches!(
+                self.g.terms.kind(inst.ty.term()),
+                Kind::Primitive(Primitive::F16 | Primitive::F32 | Primitive::F64 | Primitive::F128)
+            )
         };
         match inst.op {
             Op::Bin => {
                 use BinOp::*;
                 [Add, Sub, Mul, Div, Rem, Shl, Shr].iter().any(|op| inst.flags == *op as u8) && !is_float()
             }
-            Op::Un => inst.flags == Inst::NEGATE && !is_float(),
+            Op::Un => inst.flags == <Inst>::NEGATE && !is_float(),
             Op::Call | Op::Format | Op::Bounds | Op::Drop | Op::Unless | Op::Switch => true,
             _ => false,
         }
@@ -230,12 +231,12 @@ impl Follow<'_> {
         match inst.op {
             Op::Use => self.value(Operand::of_bits(inst.a)),
             Op::Cast => {
-                let to = self.int_type(inst.ty)?;
+                let to = self.int_type(inst.ty.term())?;
                 Some(to.cut(self.value(Operand::of_bits(inst.a))?))
             }
             Op::Un => {
-                let (n, ty) = (self.value(Operand::of_bits(inst.a))?, self.int_type(inst.ty)?);
-                if inst.flags != Inst::NEGATE {
+                let (n, ty) = (self.value(Operand::of_bits(inst.a))?, self.int_type(inst.ty.term())?);
+                if inst.flags != <Inst>::NEGATE {
                     return None;
                 }
                 if ty.fits(-n) { Some(-n) } else { overflows() }
@@ -254,7 +255,7 @@ impl Follow<'_> {
                         _ => a >= b,
                     }));
                 }
-                let ty = self.int_type(inst.ty)?;
+                let ty = self.int_type(inst.ty.term())?;
                 if is(BinOp::Shl) || is(BinOp::Shr) {
                     let by = b?;
                     if !(0..ty.bits.into()).contains(&by) {
@@ -292,8 +293,10 @@ impl Follow<'_> {
                     return None;
                 }
                 let ty = self.code.locals[of.local.index()].ty;
-                let is_array = !ty.is_local() && g.terms.kind(ty) == Kind::Array;
-                let ty = is_array.then(|| crate::door::erased::Eraser::new(g).of(ty, &mut |ty| ty).ok()).flatten()?;
+                let is_array = g.terms.kind(ty.term()) == Kind::Array;
+                let ty = is_array
+                    .then(|| crate::door::erased::Eraser::new(g).of(ty.term(), &mut |ty| ty).ok())
+                    .flatten()?;
                 let Tk::Array(_, len) = g.kind(ty) else { return None };
                 if len.ty().is_none() && at >= g.count(len).into() {
                     return panics();
@@ -313,10 +316,10 @@ impl Follow<'_> {
             }
             View::Const(c) => {
                 let (ty, value) = &self.code.consts[c.index()];
-                let is_bool = !ty.is_local() && self.g.terms.kind(*ty) == Kind::Primitive(Primitive::Bool);
+                let is_bool = self.g.terms.kind(ty.term()) == Kind::Primitive(Primitive::Bool);
                 match value {
                     Const::Int(n) if is_bool => Some(n.cast_signed()),
-                    Const::Int(n) => self.int_type(*ty).map(|_| n.cast_signed()),
+                    Const::Int(n) => self.int_type(ty.term()).map(|_| n.cast_signed()),
                     _ => None,
                 }
             }

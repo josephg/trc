@@ -497,10 +497,9 @@ impl<'g> Judge<'g> {
         let g = self.g;
         let x = &g.consts[c];
         self.look(x.tok, |judge| {
-            let mut reader = Reader::new(g);
-            let header = declared::read_or_fail(reader.around_const(c));
+            let (header, ty) = g.type_of_const(c);
             let mut said = g.schemes(&header.clauses);
-            g.sized_by_header(&header, &mut said);
+            g.sized_by_header(header, &mut said);
             if x.home.as_trait().is_some() {
                 // `Self` has a size only if the trait says so.
                 let of_self = g.is_sized(g.terms.make(Kind::Param(0), &[]));
@@ -508,12 +507,11 @@ impl<'g> Judge<'g> {
                 said.extend(header.of.map(|of| g.as_written(of.1)));
             }
             judge.assume(&header.kinds, said);
-            let ty = declared::read_or_fail(reader.type_of_const(&header, x.module, x.tok + 1));
             // What is wrong in the type itself may have been noted just now.
             if g.is_wrong_within(x.tok..g.skip_ty(x.tok + 1)) {
                 return;
             }
-            judge.demand_formed(g.as_written(ty).erased, x.tok + 1);
+            judge.demand_formed(g.as_written(*ty).erased, x.tok + 1);
         });
     }
 }

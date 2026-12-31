@@ -33,7 +33,7 @@ impl<'a, W: Door> Types<'a, W> {
         let mut found = vec![];
         for (n, f) in code.fns.iter().enumerate() {
             for (i, inst) in f.insts.iter().enumerate() {
-                if inst.op == Op::Call && self.is_empty(inst.ty, 0) {
+                if inst.op == Op::Call && self.is_empty(inst.ty.term(), 0) {
                     found.push((ClosureId::new(n), InstId::new(i)))
                 }
             }

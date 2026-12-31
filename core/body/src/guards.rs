@@ -5,6 +5,7 @@
 //! no jump leads back but to the start of a loop, which builds with assertions check for each body.
 
 use crate::check::Check;
+use crate::code::open::{Code, Inst};
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::{FnCx, Moved, Position, What};
@@ -325,7 +326,7 @@ impl Source {
 }
 
 /// An instruction that leads back, and not to the start of a loop. There should be none.
-pub fn leads_back(done: &FnCx, code: &FnCode, cases: &[(u128, LabelId)]) -> Option<InstId> {
+pub fn leads_back(done: &FnCx, code: &crate::code::FnCode, cases: &[(u128, LabelId)]) -> Option<InstId> {
     let whole = [(0, code.insts.len() as u32)];
     let order = if code.order.is_empty() {
         &whole[..]
@@ -342,7 +343,7 @@ pub fn leads_back(done: &FnCx, code: &FnCode, cases: &[(u128, LabelId)]) -> Opti
             is_loop[label.index()] = true
         }
     }
-    let leads_back = |(at, inst): &(usize, &Inst)| {
+    let leads_back = |(at, inst): &(usize, &crate::code::Inst)| {
         let back = |label: LabelId| {
             let to = code.labels[label.index()].at as usize;
             runs.get(to).is_some_and(|to| *to <= runs[*at]) && !is_loop[label.index()]

@@ -100,7 +100,7 @@ impl<T: Target> Pass<'_, T> {
         }
         self.s.states.results.sort_unstable_by_key(|(inst, ..)| *inst);
         for (local, capture, _) in &resting.in_captures {
-            let row = self.row_of(self.code.locals[local.index()].ty)?;
+            let row = self.row_of(self.code.locals[local.index()].ty.term())?;
             let home = &mut self.s.homes[local.index()];
             (home.row, home.field) = (Some(row), Some(*capture))
         }
