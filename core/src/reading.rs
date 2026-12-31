@@ -66,14 +66,13 @@ impl Fx<'_> {
         let g = self.g;
         let bounds = g.bounds.slice(fun.b0, fun.nb as usize).iter();
         // `Self: Sized` in an impl for `dyn Trait<T>`.
-        let is_sized = |bound: &&Bound| bound.tr.as_trait().is_some_and(|tr| g.traits[tr].is(La::TSIZED));
-        if bounds.clone().filter(is_sized).any(|bound| g.no_size(bound.args)) {
+        let mut traits = bounds.clone().filter_map(|bound| g.trait_in(*bound));
+        if traits.any(|(tr, all)| g.traits[tr].is(La::TSIZED) && g.no_size(all[0])) {
             return true;
         }
-        let bounds = bounds.filter(|bound| !g.hasp(bound.args));
-        let mut traits = bounds.filter_map(|bound| Some((bound.tr.as_trait()?, bound.args)));
         let none = g.within_nothing();
-        traits.any(|(tr, args)| g.is_refused(&none, tr, args))
+        let mut bounds = bounds.filter(|bound| !g.hasp(bound.clause()) && g.trait_of_bound(**bound).is_some());
+        bounds.any(|bound| g.is_refused(&none, *bound))
     }
     fn instructions_of(&mut self, f: FnId) {
         self.reset();

@@ -25,6 +25,8 @@ pub(super) enum Part {
     Value(TImplId, ATyId),
     /// The types of the constant parameters.
     Consts(Defaults),
+    /// What this parameter is if it is left out.
+    Default(Defaults, u32),
     HeaderOfTrait(TraitId),
     Signature(FnId),
 }
@@ -183,6 +185,29 @@ impl G {
             };
             bi::Generics { kinds, outer: 0, unnamed: 0, consts }
         })
+    }
+    /// `trait A<T = Box<dyn A>>`: what a parameter is if it is left out hangs on just that.
+    #[cold]
+    pub(super) fn default_is_itself(&self, of: Defaults, param: u32) -> ! {
+        let (item, at, header) = match of {
+            Defaults::Trait(tr) => {
+                let tr = TraitId::at(tr.0);
+                (self.traits[tr].name, self.traits[tr].gt, self.header_of_trait(tr))
+            }
+            Defaults::Adt(a) => {
+                let a = AdtId::at(a.0);
+                (self.adts[a].name, self.adts[a].gt, self.head_of_type(a))
+            }
+            Defaults::Alias(a) => {
+                let x = &self.aliases[AliasId::at(a.0)];
+                let msg = format!("cycle detected when computing type of a parameter of `{}`", self.name(self.tok(x.tok).payload()));
+                CompileError::new(x.tok, msg).with_code(391).raise()
+            }
+        };
+        let is_it = |name: &&(Space, Symbol, BodyDef)| matches!(name.2, BodyDef::Param(n) | BodyDef::ConstParam(n) if n == param);
+        let name = header.names.iter().find(is_it).map_or("_", |name| Door::text(self, name.1));
+        let msg = format!("cycle detected when computing type of `{}::{name}`", self.name(item));
+        CompileError::new((at & !GC) + 1, msg).with_code(391).raise()
     }
     /// `trait A<const N: dyn A>`: what may stand in the list hangs on the list.
     #[cold]

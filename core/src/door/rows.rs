@@ -137,20 +137,19 @@ impl<'g> Rows<'g> {
                     _ => {}
                 }
                 let args = self.types(parts, at);
-                out.push(Bound { tr: tr.into(), args: g.on_self(args[0], &args[1..]) });
+                out.push(g.bound(tr, &args));
             }
             Kind::Equal => {
                 let Kind::Assoc(id) = w.kind(parts[0]) else { return };
                 let it = ATyId::at(id.0);
                 // As it is written: what it is would be what the bound says.
                 let itself = g.proj_ty(it, &self.types(w.children(parts[0]), at));
-                let is = self.types(&parts[1..], at)[0];
-                out.push(Bound { tr: Asks::item(it), args: g.intern_tuple(&[itself, is]) });
+                out.push(g.bound_is(itself, self.types(&parts[1..], at)[0]));
             }
             // The type that stands for a constant is in the way of no `derive`.
             Kind::ConstHasType => {
                 let args = self.types(&parts[..1], at)[0];
-                out.extend([COPY, CLONE].map(|tr| Bound { tr: tr.into(), args }));
+                out.extend([COPY, CLONE].map(|tr| g.bound(tr, &[args])));
             }
             // Of lifetimes, and what is known not to hold.
             _ => {}
@@ -452,7 +451,7 @@ impl<'g> Rows<'g> {
         let enter = |term: Term, bounds: Vec<Bound>| {
             let Some(it) = row_of(term) else { return };
             let x = g.atys.at(it);
-            let asks_size = |bound: &Bound| bound.tr.as_trait().is_some_and(|tr| g.traits[tr].is(La::TSIZED));
+            let asks_size = |bound: &Bound| g.trait_of_bound(*bound).is_some_and(|tr| g.traits[tr].is(La::TSIZED));
             let is_relaxed = read.of_opaques.relaxed.contains(&term) && !bounds.iter().any(asks_size);
             (x.b0, x.nb) = (g.bounds.extend(&bounds), bounds.len() as u32);
             (x.has_size, x.rlx) = (!is_relaxed, is_relaxed && of_trait.is_some());
@@ -468,7 +467,7 @@ impl<'g> Rows<'g> {
             let itself = g.proj_ty(body, &fun.own_params());
             let of_trait = self.ty(term, tok);
             let bounds: Vec<Bound> =
-                bounds.iter().map(|bound| Bound { args: g.swap(bound.args, of_trait, itself), ..*bound }).collect();
+                bounds.iter().map(|bound| g.bound_swapped(*bound, of_trait, itself)).collect();
             let y = g.atys.at(body);
             (y.b0, y.nb, y.has_size) = (g.bounds.extend(&bounds), bounds.len() as u32, !is_relaxed);
         };
@@ -484,8 +483,7 @@ impl<'g> Rows<'g> {
             };
             let (me, gives) = (self.ty(*read.parts.last().expect("the result comes last"), fun.sig), self.ty(g.type_in_fn(read, gives), fun.sig));
             let itself = g.proj_ty(g.traits[tr].t0, &[me]);
-            let output = Bound { tr: Asks::item(g.traits[tr].t0), args: g.intern_tuple(&[itself, gives]) };
-            enter(future, vec![Bound { tr: tr.into(), args: me }, output]);
+            enter(future, vec![g.bound(tr, &[me]), g.bound_is(itself, gives)]);
         }
     }
 }

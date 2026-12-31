@@ -343,7 +343,7 @@ impl G {
         let item = &self.atys[it];
         self.is_relaxed_opaque(item.tok) && {
             let bounds = self.bounds.slice(item.b0, item.nb as usize);
-            let asks = |bound: &Bound| bound.tr.is_trait() && self.self_sized(bound.tr.expect_trait());
+            let asks = |bound: &Bound| self.trait_of_bound(*bound).is_some_and(|tr| self.self_sized(tr));
             !bounds.iter().any(asks) && !self.says_sized(item.tok)
         }
     }
@@ -373,15 +373,14 @@ impl G {
         let args = self.tuple_of(args).to_vec();
         let mut names: Vec<(TraitId, String, Vec<String>)> = vec![];
         let bounds = self.bounds.slice(item.b0, item.nb as usize);
-        for bound in bounds.iter().filter(|bound| bound.tr.is_trait()) {
-            let all = self.trargs(bound.tr.expect_trait(), &bound.args);
-            let written = self.written_args(bound.tr.expect_trait(), all[0], &all[1..]);
+        for (tr, all) in bounds.iter().filter_map(|bound| self.trait_in(*bound)) {
+            let written = self.written_args(tr, all[0], &all[1..]);
             let written = written.iter().map(|arg| self.tyname(self.subst(*arg, &args))).collect();
-            names.push((bound.tr.expect_trait(), self.trimmed_path(mkdef(d::TRAIT, bound.tr.bits())), written));
+            names.push((tr, self.trimmed_path(mkdef(d::TRAIT, tr.bits())), written));
         }
-        for bound in bounds.iter().filter(|bound| bound.tr.as_item().is_some()) {
-            let of = &self.atys[bound.tr.expect_item()];
-            let value = self.tyname(self.subst(self.pair(bound.args).1, &args));
+        for (it, _, is) in bounds.iter().filter_map(|bound| self.item_in(*bound)) {
+            let of = &self.atys[it];
+            let value = self.tyname(self.subst(is, &args));
             if let Some(name) = names.iter_mut().find(|name| of.of.peek().is_trait(name.0)) {
                 name.2.push(format!("{} = {value}", self.name(of.name)));
             }
@@ -400,7 +399,7 @@ impl G {
             args => format!("{name}<{}>", args.join(", ")),
         };
         let mut names: Vec<String> = names.iter().map(one).collect();
-        let is_sized = |bound: &Bound| bound.tr == self.lang_tr(La::TSIZED);
+        let is_sized = |bound: &Bound| self.trait_of_bound(*bound).is_some_and(|tr| self.traits[tr].is(La::TSIZED));
         if self.is_relaxed_opaque(item.tok) && !bounds.iter().any(is_sized) {
             names.push("?Sized".into());
         }

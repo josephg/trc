@@ -156,7 +156,9 @@ fn asks(g: &G, list: u32, end: u32, odd: &mut bool) -> Vec<(u32, u32)> {
 }
 /// Does a trait above one of `l` say something of lifetimes, as `Any: 'static`?
 fn lasting(g: &G, l: &[Bound]) -> bool {
-    let mut todo: Vec<TraitId> = l.iter().filter_map(|b| b.tr.as_trait()).collect();
+    lasting_trait(g, l.iter().filter_map(|b| g.trait_of_bound(*b)).collect())
+}
+fn lasting_trait(g: &G, mut todo: Vec<TraitId>) -> bool {
     let mut seen = vec![];
     while let Some(tr) = todo.pop() {
         if seen.contains(&tr) {
@@ -167,7 +169,7 @@ fn lasting(g: &G, l: &[Bound]) -> bool {
         if (t.tok..head_end(g, t.tok)).any(|q| is_life(g.tok(q)) && matches!(g.tok(q - 1), k::COLON | k::PLUS)) {
             return true;
         }
-        todo.extend(g.bounds.slice(t.b0, t.ns as usize).iter().filter_map(|b| b.tr.as_trait()));
+        todo.extend(g.bounds.slice(t.b0, t.ns as usize).iter().filter_map(|b| g.trait_of_bound(*b)));
     }
     false
 }
@@ -344,7 +346,7 @@ fn stricter(g: &G, im: &Impl, mine: Item, theirs: Item, mut types: Vec<(u32, u32
     if known.odd
         || lasting(g, bounds)
         || lasting(g, g.bounds.slice(x.b0, x.nb as usize))
-        || lasting(g, &[Bound { tr: x.tr.into(), args: t::UNIT }])
+        || lasting_trait(g, vec![x.tr])
     {
         return;
     }

@@ -48,6 +48,7 @@
 //! traits.rs (which impl it is), lookup.rs (names and what is visible), heads.rs (generics in the text), ids.rs (the
 //! hash tables), builtin.rs (what the compiler knows by number), fail.rs (errors).
 pub use crate::atoms::Words;
+pub use crate::bound::{Bound, Says};
 pub use crate::told::{Told, ToldRef};
 pub use crate::{
     builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, keys::*, layouts::*, lookup::*, traits::*, types::*,
@@ -697,12 +698,6 @@ impl AType {
         Maybe::of_bits(self.name).get()
     }
 }
-/// `args: tr`. `args` is `Self`, or the tuple `(Self, parameters..)` if the trait has any.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Bound {
-    pub tr: Asks,
-    pub args: Ty,
-}
 /// Impl of a trait, over its own parameters. `items`: start in `G::iitems` of its definition of each fn, const and type
 /// (+ 1) of the trait, or 0.
 #[derive(Default, Clone, Copy)]
@@ -1146,9 +1141,8 @@ pub type Gathered = std::sync::Arc<(Vec<Bound>, Vec<u32>)>;
 pub struct VtableKey {
     /// The type that it is for.
     pub of: Ty,
-    /// The trait, and the arguments of that behind `Self`.
-    pub asks: Option<Asks>,
-    pub args: Ty,
+    /// The trait that it has, for its parameters.
+    pub asks: Option<Bound>,
     /// See `pre::Other::overflow`.
     pub other_overflow: bool,
 }
@@ -1655,7 +1649,6 @@ crate::zeroed! {
     KInst { c args scalar over holds val obj }
     TItem { def tr name n }
     Cand { def next }
-    Bound { tr args }
     InstRow { f args depth }
     Import { module up sym tok name vis flags }
     Step { up sym tok }

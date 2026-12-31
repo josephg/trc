@@ -86,7 +86,7 @@ impl G {
     /// The trait of `dyn` type `t`, about `me`.
     pub fn dyn_ref(&self, t: Ty, me: Ty) -> Option<Bound> {
         let parts = self.parts_of_object(Object::of(t));
-        Some(Bound { tr: parts.tr?.into(), args: self.on_self(me, &parts.args) })
+        Some(self.bound(parts.tr?, &[&[me], &parts.args[..]].concat()))
     }
     /// All that holds for `dyn` type `t` because it is one: its trait with the supertraits, what its associated types
     /// are, its auto traits.
@@ -104,16 +104,11 @@ impl G {
         self.supers(&mut out);
         for (it, is) in &parts.items {
             let tr = self.trait_of(*it);
-            let of = out.iter().filter(|b| b.tr == tr);
-            let l: Vec<Bound> = of
-                .map(|b| {
-                    let itself = self.proj_ty(*it, self.trargs(tr, &b.args));
-                    Bound { tr: Asks::item(*it), args: self.intern_tuple(&[itself, *is]) }
-                })
-                .collect();
+            let of = out.iter().filter_map(|b| self.trait_in(*b)).filter(|says| says.0 == tr);
+            let l: Vec<Bound> = of.map(|(_, all)| self.bound_is(self.proj_ty(*it, all), *is)).collect();
             out.extend(l);
         }
-        out.extend(parts.autos.iter().map(|a| Bound { tr: (*a).into(), args: t }));
+        out.extend(parts.autos.iter().map(|a| self.bound(*a, &[t])));
         drop(level);
         let l: &'static Box<[Bound]> = Box::leak(Box::new(out.into_boxed_slice()));
         self.dynb.row(t).set(l);
@@ -125,33 +120,18 @@ impl G {
         while i < out.len() {
             let b = out[i];
             i += 1;
-            if !b.tr.is_trait() {
-                continue;
+            let Some((tr, with)) = self.trait_in(b) else { continue };
+            if self.traits[tr].state == BoundsAre::Unread {
+                crate::decls::trait_bounds(self, tr);
             }
-            if self.traits[b.tr.expect_trait()].state == BoundsAre::Unread {
-                crate::decls::trait_bounds(self, b.tr.expect_trait());
-            }
-            let x = self.traits[b.tr.expect_trait()];
-            let object = || {
-                let me = self.trargs(b.tr.expect_trait(), &b.args)[0];
-                mods(me) == 0 && matches!(self.itself(me), Some(Tk::Dyn(..)))
-            };
+            let x = self.traits[tr];
+            let object = || mods(with[0]) == 0 && matches!(self.itself(with[0]), Some(Tk::Dyn(..)));
             for s in self.bounds.slice(x.b0, x.ns as usize) {
                 // A type told by means of `Self` is written in the type of the object.
-                if !s.tr.is_trait() && object() && self.names_self(b.tr.expect_trait(), self.pair(s.args).1, false) {
+                if object() && self.item_in(*s).is_some_and(|(_, _, is)| self.names_self(tr, is, false)) {
                     continue;
                 }
-                let with = self.trargs(b.tr.expect_trait(), &b.args);
-                let args = match s.tr.as_trait() {
-                    Some(_) => self.subst(s.args, with),
-                    // The associated type stays one, for these arguments: what it is stands beside it.
-                    None => {
-                        let (itself, is) = self.pair(s.args);
-                        let of: Vec<Ty> = self.children(itself).iter().map(|ty| self.subst(*ty, with)).collect();
-                        self.intern_tuple(&[self.proj_ty(s.tr.expect_item(), &of), self.subst(is, with)])
-                    }
-                };
-                let b = Bound { tr: s.tr, args };
+                let b = self.bound_for(*s, with);
                 if !out.contains(&b) {
                     out.push(b);
                 }
@@ -220,7 +200,7 @@ impl G {
             // Not of `<T as Trait>::Name`, as rustc sees it.
             if self.is_dyn(me)
                 && !self.is_auto(x.tr)
-                && self.dyn_bounds(me).iter().any(|b| b.tr == x.tr)
+                && self.dyn_bounds(me).iter().any(|b| self.trait_of_bound(*b) == Some(x.tr))
                 && !projected(x.tok)
             {
                 fail(
@@ -270,20 +250,15 @@ impl G {
     }
     /// Why there are no objects of trait `tr` itself; its supertraits are asked one by one. As
     /// `dyn_compatibility_violations` of rustc.
-    pub fn no_dyn(&self, tr: Asks) -> Option<String> {
-        let x = self.traits[tr.expect_trait()];
+    pub fn no_dyn(&self, tr: TraitId) -> Option<String> {
+        let x = self.traits[tr];
         let n = |s: u32| self.name(s);
-        if self.self_sized(tr.expect_trait()) {
+        if self.self_sized(tr) {
             return Some("it requires `Self: Sized`".into());
         }
         if self.bounds.slice(x.b0, x.nb.max(x.ns) as usize).iter().any(|b| {
-            let a = if !b.tr.is_trait() { self.pair(b.args).0 } else { b.args };
-            let tr = if !b.tr.is_trait() {
-                self.trait_of(b.tr.expect_item())
-            } else {
-                b.tr.expect_trait()
-            };
-            self.trargs(tr, &a)[1..].iter().any(|t| self.names_self(tr, *t, false))
+            let (tr, all) = self.about_trait(*b);
+            all[1..].iter().any(|t| self.names_self(tr, *t, false))
         }) {
             return Some("it uses `Self` as a type parameter".into());
         }
@@ -310,10 +285,7 @@ impl G {
                 continue;
             }
             if self.bounds.slice(a.b0, a.nb as usize).iter().any(|b| {
-                b.tr.is_trait()
-                    && self.trargs(b.tr.expect_trait(), &b.args)[1..]
-                        .iter()
-                        .any(|t| self.names_self(tr.expect_trait(), *t, true))
+                self.trait_in(*b).is_some_and(|(_, all)| all[1..].iter().any(|t| self.names_self(tr, *t, true)))
             }) {
                 return Some(format!("a bound of the associated type `{}` references the `Self` type", n(a.name)));
             }
@@ -336,7 +308,7 @@ impl G {
             if ps.is_empty() {
                 continue;
             }
-            if ps[1..].iter().any(|t| self.names_self(tr.expect_trait(), *t, true)) {
+            if ps[1..].iter().any(|t| self.names_self(tr, *t, true)) {
                 return Some(format!("method `{name}` references the `Self` type in its parameters"));
             }
             if y.vari {
@@ -345,7 +317,7 @@ impl G {
             if self.has_hidden(y.ret) {
                 return Some(format!("method `{name}` references an `impl Trait` type in its return type"));
             }
-            if self.names_self(tr.expect_trait(), y.ret, true) {
+            if self.names_self(tr, y.ret, true) {
                 return Some(format!("method `{name}` references the `Self` type in its return type"));
             }
             if y.np - y.nl != y.nig - y.nil {
@@ -361,19 +333,13 @@ impl G {
                 if all.contains(b) {
                     return false;
                 }
-                if b.tr.is_trait() {
-                    return !self.is_auto(b.tr)
-                        && self
-                            .trargs(b.tr.expect_trait(), &b.args)
-                            .iter()
-                            .any(|t| self.names_self(tr.expect_trait(), *t, true));
-                }
-                let (a, v) = self.pair(b.args);
-                self.names_self(tr.expect_trait(), v, true)
-                    || self
-                        .trargs(self.trait_of(b.tr.expect_item()), &a)
-                        .iter()
-                        .any(|t| self.names_self(tr.expect_trait(), *t, true))
+                let (of, all) = self.about_trait(*b);
+                let is = match self.item_in(*b) {
+                    Some((_, _, is)) => Some(is),
+                    None if self.is_auto(of) => return false,
+                    None => None,
+                };
+                all.iter().chain(&is).any(|t| self.names_self(tr, *t, true))
             }) {
                 return Some(format!("method `{name}` references the `Self` type in its `where` clause"));
             }
@@ -410,9 +376,9 @@ impl G {
         if let Some(Tk::Proj(it, a)) = self.itself(t) {
             // Of an opaque type only what it is applied to can be `Self`.
             if let (true, Some(of)) = (projs, self.atys[it].of.peek().as_trait()) {
-                let mut l = vec![Bound { tr: tr.into(), args: self.trait_within(tr) }];
+                let mut l = vec![self.bound_on(tr, self.trait_within(tr))];
                 self.supers(&mut l);
-                if l.contains(&Bound { tr: of.into(), args: self.trait_args_in(it, a) }) {
+                if l.contains(&self.bound_on(of, self.trait_args_in(it, a))) {
                     return false;
                 }
             }
@@ -467,22 +433,17 @@ impl G {
                 return false;
             }
             return self.dyn_bounds(u).iter().all(|b| {
-                let (a, v) = if !b.tr.is_trait() {
-                    let (a, v) = self.pair(b.args);
-                    (a, Some(v))
-                } else {
-                    (b.args, None)
-                };
-                let of = if !b.tr.is_trait() {
-                    self.trait_of(b.tr.expect_item())
-                } else {
-                    b.tr.expect_trait()
-                };
-                let a = self.on_self(t, &self.trargs(of, &a)[1..]);
-                if up && v.is_none() && !self.is_auto(of) {
-                    return self.virt(of, a);
+                let (of, all) = self.about_trait(*b);
+                let own = [&[t], &all[1..]].concat();
+                if let Some((it, _, is)) = self.item_in(*b) {
+                    let (it, args) = self.question(self.bound_is(self.proj_ty(it, &own), is));
+                    return self.holds(it, args, 0);
                 }
-                self.holds(b.tr, v.map_or(a, |v| self.intern_tuple(&[a, v])), 0)
+                let args = self.on_self(t, &all[1..]);
+                if up && !self.is_auto(of) {
+                    return self.virt(of, args);
+                }
+                self.holds(of.into(), args, 0)
             });
         }
         if mods(t) != 0 {
@@ -525,7 +486,7 @@ impl G {
         self.is_dyn(self.trargs(tr, &args)[0])
             && self
                 .dyn_bounds(self.trargs(tr, &args)[0])
-                .contains(&Bound { tr: tr.into(), args })
+                .contains(&self.bound_on(tr, args))
     }
     /// Is fn `f` of a trait, with these arguments of the fn, one of an object?
     #[inline]
@@ -555,11 +516,12 @@ impl G {
     fn no_slot(&self, f: FnId, tr: Asks, args: Ty) -> bool {
         let x = &self.fns[f];
         self.bounds.slice(x.b0, x.nb as usize).iter().any(|b| {
-            b.tr != tr && b.tr.is_trait() && {
-                let a = self.subst(b.args, self.tuple_of(args));
+            let (of, a) = self.question(*b);
+            of != tr && of.is_trait() && {
+                let a = self.subst(a, self.tuple_of(args));
                 // The rows say of a constant parameter that it is `Copy`.
-                let is_value = matches!(self.itself(self.trargs(b.tr.expect_trait(), &a)[0]), Some(Tk::Val(..)));
-                !is_value && !self.holds(b.tr, a, 0)
+                let is_value = matches!(self.itself(self.trargs(of.expect_trait(), &a)[0]), Some(Tk::Val(..)));
+                !is_value && !self.holds(of, a, 0)
             }
         })
     }
@@ -574,25 +536,27 @@ impl G {
                 return;
             }
             on.push(b);
-            let x = g.traits[b.tr.expect_trait()];
+            let (tr, all) = g.trait_in(b).expect("a vtable is one of a trait");
+            let args = g.on_self(all[0], &all[1..]);
+            let x = g.traits[tr];
             let mut first = true;
             for s in g.bounds.slice(x.b0, x.ns as usize) {
-                if !s.tr.is_trait() || g.is_auto(s.tr) {
+                if g.trait_of_bound(*s).is_none_or(|tr| g.is_auto(tr)) {
                     continue;
                 }
-                let s = Bound { tr: s.tr, args: g.subst(s.args, g.trargs(b.tr.expect_trait(), &b.args)) };
+                let s = g.bound_for(*s, all);
                 go(g, s, on, out);
                 if !std::mem::take(&mut first) && !out.contains(&Slot::Up(s)) {
                     out.push(Slot::Up(s));
                 }
             }
-            if is_fn_trait(b.tr) {
-                out.push(Slot::Call(b.tr.expect_trait(), b.args));
+            if is_fn_trait(tr) {
+                out.push(Slot::Call(tr, args));
                 return;
             }
             for f in x.f0.run(x.nf) {
                 if g.has_slot(f) {
-                    out.push(Slot::Fn(f, b.args));
+                    out.push(Slot::Fn(f, args));
                 }
             }
         }
@@ -606,16 +570,17 @@ impl G {
             if b == want {
                 return true;
             }
-            let x = self.traits[b.tr.expect_trait()];
+            let (tr, all) = self.trait_in(b).expect("a vtable is one of a trait");
+            let x = self.traits[tr];
             let Some(s) = self
                 .bounds
                 .slice(x.b0, x.ns as usize)
                 .iter()
-                .find(|s| s.tr.is_trait() && !self.is_auto(s.tr))
+                .find(|s| self.trait_of_bound(**s).is_some_and(|tr| !self.is_auto(tr)))
             else {
                 return false;
             };
-            b = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr.expect_trait(), &b.args)) };
+            b = self.bound_for(*s, all);
         }
     }
     /// The slot of the vtable of `dyn` type `from` that leads to that of `to`, for a supertrait. 0: it begins with it.
@@ -666,18 +631,14 @@ impl G {
     pub fn dyn_call(&self, t: Ty) -> Option<(CallBy, Ty, Ty)> {
         let l = self.dyn_bounds(t);
         for tr in [FN, FNMUT, FNONCE] {
-            let Some(b) = l.iter().find(|b| b.tr == tr) else {
+            let Some((_, all)) = l.iter().filter_map(|b| self.trait_in(*b)).find(|says| says.0 == tr) else {
                 continue;
             };
             let r = l.iter().find_map(|x| {
-                if x.tr == Asks::item(OUTPUT) {
-                    let (a, r) = self.pair(x.args);
-                    (self.children(a) == self.children(b.args)).then_some(r)
-                } else {
-                    None
-                }
+                let (it, itself, is) = self.item_in(*x)?;
+                (it == OUTPUT && self.children(itself) == all).then_some(is)
             })?;
-            return Some((fn_rank(tr), self.pair(b.args).1, r));
+            return Some((fn_rank(tr), all[1], r));
         }
         None
     }
@@ -739,15 +700,7 @@ impl G {
             return false;
         };
         let Some(b) = self.dyn_ref(d, d) else { return true };
-        key.asks.is_some_and(|tr| {
-            self.begins(
-                Bound { tr, args: key.args },
-                Bound {
-                    tr: b.tr,
-                    args: self.on_self(key.of, &self.trargs(b.tr.expect_trait(), &b.args)[1..]),
-                },
-            )
-        })
+        key.asks.is_some_and(|has| self.begins(has, self.bound_about(b, key.of)))
     }
     /// What `FNADDR` with a kind that is not 0 is the address of: 1: the vtable of a type for an object, 2: its name.
     pub fn data_of(&self, kind: u32, t: Ty, depth: u32) -> u32 {
@@ -785,32 +738,23 @@ impl G {
     }
     /// `b` has the `dyn` type as `Self`, so that all types with the same slots share them.
     fn vtable_for(&self, t: Ty, b: Option<Bound>, depth: u32) -> u32 {
-        let own = |b: &Bound| {
-            let l = self.trargs(b.tr.expect_trait(), &b.args);
-            self.on_self(t, &l[1..])
-        };
         let key = VtableKey {
             of: t,
-            asks: b.map(|b| b.tr),
-            args: b.map_or(Ty::NONE, |b| own(&b)),
+            asks: b.map(|b| self.bound_about(b, t)),
             other_overflow: crate::pre::other().overflow,
         };
         if let Some(o) = self.vtabs.lock().unwrap().get(&key) {
             return *o;
         }
         if !key.other_overflow {
-            let asks = key.asks.map_or(NONE, Asks::bits);
-            if let Some(o) = self.made([crate::pre::VTABLE, key.of.bits(), asks, key.args.bits()]) {
+            let asks = key.asks.map_or(Ty::NONE, Bound::clause);
+            if let Some(o) = self.made([crate::pre::VTABLE, key.of.bits(), asks.bits(), 0]) {
                 return o;
             }
         }
         self.for_vtable(|| self.new_vtable(t, b, key, depth))
     }
     fn new_vtable(&self, t: Ty, b: Option<Bound>, key: VtableKey, depth: u32) -> u32 {
-        let own = |b: &Bound| {
-            let l = self.trargs(b.tr.expect_trait(), &b.args);
-            self.on_self(t, &l[1..])
-        };
         let y = self.layout(t);
         let pw = self.pw as usize;
         let l = b.map_or(vec![], |b| self.slots(b));
@@ -837,7 +781,10 @@ impl G {
             let o = match *s {
                 Slot::Fn(f, args) => {
                     let tr = self.fns[f].home.expect_trait();
-                    let a = own(&Bound { tr: tr.into(), args });
+                    let a = {
+                    let all = self.trargs(tr, &args);
+                    self.on_self(t, &all[1..])
+                };
                     let l = if self.traits[tr].np == 1 {
                         self.intern_tuple(&[a])
                     } else {

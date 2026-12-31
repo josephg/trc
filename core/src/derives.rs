@@ -46,10 +46,10 @@ pub fn derives(g: &G) {
                 .enumerate()
                 .filter(|x| skip.get(x.0) != Some(&true))
                 .map(|x| x.1)
-                .map(|t| Bound { tr: tr.into(), args: if x.np == 1 { *t } else { g.intern_tuple(&[*t, *t]) } })
+                .map(|t| g.bound(tr, &[*t, *t][..x.np as usize]))
                 .collect();
             for (i, _) in skip.iter().enumerate().skip(lifetimes).filter(|x| *x.1) {
-                b.extend([COPY, CLONE].map(|tr| Bound { tr: tr.into(), args: l[i] }));
+                b.extend([COPY, CLONE].map(|tr| g.bound(tr, &[l[i]])));
             }
             // It works on copies of the fields.
             if a.repr & attr::PACKED != 0 {
@@ -57,7 +57,7 @@ pub fn derives(g: &G) {
                     l.iter()
                         .enumerate()
                         .filter(|x| skip.get(x.0) != Some(&true))
-                        .map(|x| Bound { tr: COPY.into(), args: *x.1 }),
+                        .map(|x| g.bound(COPY, &[*x.1])),
                 );
             }
             // The value has no fields.
@@ -67,7 +67,7 @@ pub fn derives(g: &G) {
             let hash = lang == La::HASH;
             let nb = b.len();
             if hash {
-                b.push(Bound { tr: hasher.into(), args: Ty::param(a.np) });
+                b.push(g.bound(hasher, &[Ty::param(a.np)]));
             }
             let b0 = if b.is_empty() {
                 BoundId::default()
@@ -235,8 +235,8 @@ pub fn derived_bounds(g: &G, from: TImplId) {
                 if !*told.get_or_insert_with(|| attr::names_types_of(g, a, k as u32)) {
                     return;
                 }
-                let x = Bound { tr: im.tr.into(), args: if np == 1 { t } else { g.intern_tuple(&[t, t]) } };
-                if !b.iter().any(|y| (y.tr, y.args) == (x.tr, x.args)) {
+                let x = g.bound(im.tr, &[t, t][..np as usize]);
+                if !b.contains(&x) {
                     b.push(x);
                 }
             });
@@ -270,7 +270,7 @@ pub fn copies(g: &G) {
             continue;
         }
         let me = g.own_type(i);
-        if g.is_refused(&g.within_derive(i, COPY), CLONE, me) {
+        if g.is_refused(&g.within_derive(i, COPY), g.bound_on(CLONE, me)) {
             tell(g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, me));
         }
     }
@@ -298,7 +298,7 @@ pub fn copies(g: &G) {
         let mut lacking = vec![];
         for (number, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
             let t = g.subst(f.ty, l);
-            if g.is_refused(&within, COPY, t) {
+            if g.is_refused(&within, g.bound_on(COPY, t)) {
                 lacking.push(number);
             }
         }
@@ -330,7 +330,7 @@ pub fn copy_fields(g: &G) {
         // A union can only be cloned as a whole.
         if a.repr & attr::UNION != 0 && d == 1 << CLONE.bits() {
             let me = g.own_type(id);
-            if g.is_refused(&g.within_type(id), COPY, me) {
+            if g.is_refused(&g.within_type(id), g.bound_on(COPY, me)) {
                 tell(g.unmet(crate::fail::Written::at(a.tok - 1), COPY, me));
             }
             continue;
@@ -356,12 +356,12 @@ pub fn copy_fields(g: &G) {
                 }
                 let t = f.ty;
                 if tr == CLONE {
-                    if g.is_refused(&within, CLONE, t) {
+                    if g.is_refused(&within, g.bound_on(CLONE, t)) {
                         tell(g.unmet(crate::fail::Written::at(f.tok), CLONE, t));
                     }
                     return;
                 }
-                if g.is_refused(&within, tr, t) {
+                if g.is_refused(&within, g.bound_on(tr, t)) {
                     lacking.push(number - 1);
                 }
             });

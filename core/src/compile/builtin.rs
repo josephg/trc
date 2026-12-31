@@ -60,7 +60,7 @@ fn traits(g: &G) {
         nc: 0,
         t0: ATyId::at(0),
         nt: 0,
-        b0: g.bounds.push(Bound { tr: CLONE.into(), args: t::PARAM0 }),
+        b0: g.bounds.push(g.bound(CLONE, &[t::PARAM0])),
         ns: 1,
         na: 1,
         nb: 1,
@@ -74,11 +74,10 @@ fn traits(g: &G) {
     g.traits.push(own);
     g.traits.push(Trait { name: lex::s::CLONE, nf: 1, ns: 0, nb: 0, ..own });
     // `trait FnOnce<A> { type Output; } trait FnMut<A>: FnOnce<A> {} trait Fn<A>: FnMut<A> {}`
-    let fa = g.intern_tuple(&[t::PARAM0, Ty::param(1)]);
     g.traits.push(Trait { name: lex::s::FNONCE, np: 2, nt: 1, ns: 0, nb: 0, ..own });
     for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] {
         g.traits
-            .push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up.into(), args: fa }), ..own });
+            .push(Trait { name, np: 2, b0: g.bounds.push(g.bound(up, &[t::PARAM0, Ty::param(1)])), ..own });
     }
     // `trait Drop { fn drop(&mut self); }`
     g.traits

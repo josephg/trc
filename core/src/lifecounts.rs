@@ -12,8 +12,8 @@ impl G {
         self.bounds
             .slice(x.b0, x.nb as usize)
             .iter()
-            .filter(|b| !b.tr.is_trait())
-            .map(|b| (b.tr.expect_item(), self.tuple_of(b.args)[1]))
+            .filter_map(|b| self.item_in(*b))
+            .map(|(it, _, is)| (it, is))
     }
     /// How many lifetimes the associated type `it` has as parameters.
     pub fn own_life_count(&self, it: ATyId) -> u32 {

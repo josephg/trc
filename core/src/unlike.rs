@@ -74,7 +74,7 @@ impl G {
             Tk::Proj(item, _) => {
                 let item = &self.atys[item];
                 let bounds = self.bounds.slice(item.b0, item.nb as usize);
-                let is_future = bounds.iter().any(|b| b.tr == self.lang_tr(La::FUTURE));
+                let is_future = bounds.iter().any(|b| self.trait_of_bound(*b) == self.lang_trait(La::FUTURE));
                 if is_future { "future" } else { "opaque type" }.into()
             }
             Tk::Dyn(..) => {
