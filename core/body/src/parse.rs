@@ -272,7 +272,7 @@ impl<W: Door> Check<'_, '_, W> {
         // The guard of an arm may have them in all editions.
         let mut conds = (0..list.len()).map(|n| self.s.nodes.nth(list, n));
         let has_let = conds.any(|cond| matches!(self.s.nodes[cond].node, Node::Let { .. }));
-        if has_let && list.len() > 1 && self.sol.door.edition_at(self.s.tape.tok(begin).at) < 2024 {
+        if has_let && list.len() > 1 && self.sol.door.edition_at(self.s.tape.place(begin)) < 2024 {
             self.error(Wrong::ChainBefore2024, begin)
         }
         self.no_struct = before;
@@ -326,7 +326,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// A label may not be named like a keyword.
     fn check_label(&mut self, tok: u32) {
-        let name = self.sol.door.text(self.s.tape.tok(tok).sym);
+        let name = self.sol.door.text(self.s.tape.sym(tok));
         if crate::token::is_keyword(name.trim_start_matches('\'')) && !name.starts_with("'r#") {
             self.error(Wrong::Syntax, tok)
         }
@@ -461,7 +461,7 @@ impl<W: Door> Check<'_, '_, W> {
             Kind::Ident | Kind::Reserved
                 if self.peek_at(1) == Kind::OpenBrace
                     && self.text_here() == "try"
-                    && self.sol.door.edition_at(self.s.tape.tok(first).at) >= 2018 =>
+                    && self.sol.door.edition_at(self.s.tape.place(first)) >= 2018 =>
             {
                 self.next();
                 Node::Try { block: self.parse_block() }
@@ -471,7 +471,7 @@ impl<W: Door> Check<'_, '_, W> {
                     self.next()
                 }
                 let close = self.s.tape.close(self.at + 1);
-                if self.sol.door.text(self.s.tape.tok(self.at - 1).sym) == "type_ascribe" {
+                if self.sol.door.text(self.s.tape.sym(self.at - 1)) == "type_ascribe" {
                     self.next();
                     self.expect(Kind::OpenParen);
                     let of = self.parse_expr(Tight::Assign);

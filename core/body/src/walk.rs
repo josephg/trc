@@ -180,7 +180,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn is_raw_borrow(&self) -> bool {
         self.peek() == Kind::Ident
             && matches!(self.peek_at(1), Kind::Const | Kind::Mut)
-            && self.sol.door.text(self.tok().sym) == "raw"
+            && self.sol.door.text(self.s.tape.sym(self.at)) == "raw"
     }
     /// `&val`, `&mut val`, `&&val`.
     pub fn addr_of(&mut self, val: Val, mutable: bool, double: bool, extend: Option<ScopeNo>, start: u32) -> Val {
@@ -479,7 +479,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// Items are in the tables: goes behind one, if one starts here.
     fn skip_item(&mut self, close: u32) -> bool {
         let kind = self.peek();
-        if kind == Kind::Ident && self.peek_at(1) == Kind::Not && self.sol.door.text(self.tok().sym) == "macro_rules" {
+        if kind == Kind::Ident && self.peek_at(1) == Kind::Not && self.sol.door.text(self.s.tape.sym(self.at)) == "macro_rules" {
             self.jump(self.s.tape.close(self.at + 3) + 1);
             return true;
         }

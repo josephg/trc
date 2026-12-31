@@ -185,7 +185,7 @@ impl<W: Door> Check<'_, '_, W> {
             if within == Within::Scope
                 && let Some(Def::Module(module)) = def
             {
-                let behind = (self.peek_at(1) == Kind::Ident).then(|| self.s.tape.tok(self.at + 1).sym);
+                let behind = (self.peek_at(1) == Kind::Ident).then(|| self.s.tape.sym(self.at + 1));
                 def = self
                     .sol
                     .plain_type(module, tok.sym, behind)
@@ -276,7 +276,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.expect(Kind::PathSep);
                 let name = self.tok();
                 if item_named(self.sol.door.trait_(of), name.sym).is_none()
-                    && self.sol.door.edition_at(self.s.tape.tok(start).at) < 2021
+                    && self.sol.door.edition_at(self.s.tape.place(start)) < 2021
                 {
                     // `Trait::f` is `<dyn Trait>::f`.
                     self.jump(start);

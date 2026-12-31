@@ -29,6 +29,7 @@ const PAYLOAD: u32 = 26;
 
 impl Symbol {
     /// Of a literal or a lifetime.
+    #[inline]
     pub fn literal(token: u32) -> Symbol {
         Symbol(LITERAL | (token.kind() - k::INT) << PAYLOAD | token.payload())
     }
@@ -46,6 +47,7 @@ impl Symbol {
         Some(self.0).filter(|n| n & LITERAL == 0)
     }
     /// What this token spells, if it is a name, a word, a literal or a lifetime.
+    #[inline]
     fn of(token: u32) -> Symbol {
         match token.kind() {
             k::IDENT | k::MACID | k::KW => Symbol(token.payload()),
@@ -88,6 +90,7 @@ pub struct Toks {
 }
 
 impl Toks {
+    #[inline]
     pub fn len(&self) -> usize {
         self.tokens.len()
     }
@@ -100,6 +103,7 @@ impl Toks {
     pub fn reserve(&mut self, more: usize) {
         self.tokens.reserve(more)
     }
+    #[inline]
     pub fn push(&mut self, token: u32, at: u32, mark: Mark) {
         let from = self.tokens.len() as u32;
         let goes_on = |run: &Run| run.mark == mark && run.at + (from - run.from) == at;
@@ -149,9 +153,15 @@ impl Toks {
     }
 
     /// The run that this token is in.
+    #[inline]
     fn run_of(&self, at: usize) -> usize {
-        self.runs.partition_point(|run| run.from as usize <= at) - 1
+        match self.runs.last() {
+            // As in all text without macros.
+            Some(last) if last.from as usize <= at => self.runs.len() - 1,
+            _ => self.runs.partition_point(|run| run.from as usize <= at) - 1,
+        }
     }
+    #[inline]
     pub fn token(&self, at: usize) -> Option<u32> {
         self.tokens.get(at).copied()
     }
@@ -160,15 +170,23 @@ impl Toks {
     pub fn kind(&self, at: usize) -> Kind {
         self.token(at).map_or(Kind::End, Kind::of)
     }
+    #[inline]
     pub fn sym(&self, at: usize) -> Symbol {
         self.token(at).map_or(Symbol(0), Symbol::of)
     }
+    #[inline]
     pub fn at(&self, at: usize) -> u32 {
-        self.tok(at).at
+        if at < self.tokens.len() {
+            self.runs[self.run_of(at)].place(at)
+        } else {
+            END.at
+        }
     }
+    #[inline]
     pub fn tok(&self, at: usize) -> Tok {
         self.get(at).unwrap_or(END)
     }
+    #[inline]
     pub fn get(&self, at: usize) -> Option<Tok> {
         let token = self.token(at)?;
         Some(self.runs[self.run_of(at)].tok(at, token))
@@ -176,6 +194,7 @@ impl Toks {
     pub fn first(&self) -> Option<Tok> {
         self.get(0)
     }
+    #[inline]
     pub fn last_kind(&self) -> Option<Kind> {
         self.tokens.last().map(|token| Kind::of(*token))
     }
@@ -196,9 +215,13 @@ impl Toks {
     }
 }
 impl Run {
+    #[inline]
     fn tok(&self, at: usize, token: u32) -> Tok {
-        let at = self.at + (at as u32 - self.from);
-        Tok { kind: Kind::of(token), mark: self.mark, at, sym: Symbol::of(token) }
+        Tok { kind: Kind::of(token), mark: self.mark, at: self.place(at), sym: Symbol::of(token) }
+    }
+    #[inline]
+    fn place(&self, at: usize) -> u32 {
+        self.at + (at as u32 - self.from)
     }
 }
 

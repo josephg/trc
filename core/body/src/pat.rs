@@ -175,7 +175,7 @@ fn is_range(sign: Kind) -> bool {
 
 impl<W: Door> Check<'_, '_, W> {
     fn pat_node(&mut self, pat: Pat, tok: u32) -> PatId {
-        let tok = self.s.tape.tok(tok).at;
+        let tok = self.s.tape.place(tok);
         let ty = self.sol.ty.plain.unit;
         self.s
             .pats
@@ -495,7 +495,7 @@ impl<W: Door> Check<'_, '_, W> {
             return self.pat_lit().map(End::Lit);
         }
         self.jump(self.at + u32::from(is_negative));
-        let text = self.tok().sym;
+        let text = self.s.tape.sym(self.at);
         self.next();
         let ty = match *self.sol.door.literal_there(text) {
             Literal::Float(Some(of)) => self.sol.door.global().primitive(of),

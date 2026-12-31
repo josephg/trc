@@ -1844,7 +1844,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             return;
         }
         // `a && b` begins where `a` does, but each may have a wrong type.
-        let span = (self.place_of(val.first), self.s.tape.tok(val.last).at);
+        let span = (self.place_of(val.first), self.s.tape.place(val.last));
         if self.s.mismatches.contains(&span) {
             return;
         }

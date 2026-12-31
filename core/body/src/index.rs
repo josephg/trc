@@ -2,7 +2,7 @@
 //! carries the distance to its partner, here that in this text.
 
 use crate::items::ScopeId;
-use crate::token::{Expansion, Kind, Mark, NO_MARK, Tok, Toks};
+use crate::token::{Expansion, Kind, Mark, Symbol, NO_MARK, Tok, Toks};
 use derust_tokens::{Token, k, tok};
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -63,9 +63,20 @@ impl Tape {
         mark.index() <= self.expansions.len()
     }
 
+    /// Where this token stands, see `Tok::at`.
+    #[inline]
+    pub fn place(&self, at: u32) -> u32 {
+        self.toks.at(at as usize)
+    }
+    #[inline]
+    pub fn sym(&self, at: u32) -> Symbol {
+        self.toks.sym(at as usize)
+    }
+    #[inline]
     pub fn kind(&self, at: u32) -> Kind {
         self.toks.kind(at as usize)
     }
+    #[inline]
     pub fn tok(&self, at: u32) -> Tok {
         self.toks.tok(at as usize)
     }
@@ -74,6 +85,7 @@ impl Tape {
     }
     /// The bracket that closes the one at `open`. The end of the body if none opens there, as in text that is no Rust:
     /// what is behind it says nothing any more.
+    #[inline]
     pub fn close(&self, open: u32) -> u32 {
         match self.toks.token(open as usize) {
             Some(token) if Kind::of(token).is_open() => open + token.payload(),

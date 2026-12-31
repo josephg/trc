@@ -152,7 +152,7 @@ pub fn listed_params(tape: &Tape, at: usize) -> (Vec<(ParamKind, Symbol)>, usize
         if std::mem::take(&mut is_next) {
             match tok.kind {
                 Kind::Lifetime => params.push((ParamKind::Lifetime, tok.sym)),
-                Kind::Const => params.push((ParamKind::Const, tape.tok(at as u32 + 1).sym)),
+                Kind::Const => params.push((ParamKind::Const, tape.sym(at as u32 + 1))),
                 Kind::Ident => params.push((ParamKind::Type, tok.sym)),
                 _ => {}
             }

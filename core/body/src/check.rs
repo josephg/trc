@@ -412,7 +412,7 @@ impl<'w, W: Door> Kept<'w, W> {
         self.sol.note(false)
     }
     pub fn place(&self, token: u32) -> u32 {
-        self.body.tape.tok(token).at
+        self.body.tape.place(token)
     }
 }
 
@@ -697,7 +697,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
     /// The spelling of the next token.
     pub fn text_here(&self) -> &'w str {
-        self.sol.door.text(self.tok().sym)
+        self.sol.door.text(self.s.tape.sym(self.at))
     }
     #[inline]
     pub fn next(&mut self) {
@@ -775,7 +775,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.error_at(problem, at);
     }
     pub fn place_of(&self, tok: u32) -> u32 {
-        self.s.tape.tok(tok).at
+        self.s.tape.place(tok)
     }
     pub fn error_at(&mut self, problem: impl Into<Problem>, at: u32) {
         let problem = problem.into();
@@ -895,11 +895,11 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             self.jump(close + 1);
             return self.error_val();
         }
-        let text = match self.sol.door.literal(self.tok().sym).as_deref() {
+        let text = match self.sol.door.literal(self.s.tape.sym(self.at)).as_deref() {
             Some(Literal::Str(text)) if self.peek() == Kind::Str => text.clone(),
             _ => "".into(),
         };
-        let sym = self.tok().sym;
+        let sym = self.s.tape.sym(self.at);
         self.next();
         let (mut vals, mut refs) = (Vec::new(), Vec::new());
         self.inside(|this| {
@@ -1009,7 +1009,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 let mut written = Vec::new();
                 value.each(&mut |ty| written.push(ty));
                 for ty in written {
-                    self.sol.must_make_sense(ty, self.s.tape.tok(start).at)
+                    self.sol.must_make_sense(ty, self.s.tape.place(start))
                 }
                 self.jump(at);
                 value

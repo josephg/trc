@@ -326,7 +326,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn match_begin(&mut self, scrut: Val, want: Want, empty: bool) -> Option<Match> {
         let ty = self.settle_if_open(scrut.ty);
         let outer = self.s.f.diverges;
-        let tok = self.s.tape.tok(scrut.first).at;
+        let tok = self.s.tape.place(scrut.first);
         let is_there = self.is_there(&scrut);
         let pl = self.place(scrut, None);
         self.tell_look(scrut.first, pl);
@@ -885,7 +885,7 @@ impl<W: Door> Check<'_, '_, W> {
         while matches!(self.s.tape.kind(at), Kind::OpenNone | Kind::OpenParen) {
             at += 1
         }
-        let at = self.s.tape.tok(at).at;
+        let at = self.s.tape.place(at);
         let item = self.sol.door.closure_at(self.body, at);
         let item = item.unwrap_or_else(|| {
             self.error(Missing::ClosureOutOfTable, self.at);
@@ -1517,7 +1517,7 @@ impl<W: Door> Check<'_, '_, W> {
         if count > 1 && !item && (self.sol.ty.has_open(val.ty) || self.sol.is_copy(val.ty) != Tri::Yes) {
             self.s
                 .repeats
-                .push(Repeated { ty: val.ty, len, tok: self.s.tape.tok(val.first).at })
+                .push(Repeated { ty: val.ty, len, tok: self.s.tape.place(val.first) })
         }
         // Nobody asks for the value of the block in `[const { panic!() }; 0]`.
         if count == 0

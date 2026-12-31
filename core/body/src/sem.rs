@@ -359,7 +359,7 @@ impl<W: Door> Check<'_, '_, W> {
                 && self.is_written_number(val.first, val.last)
             {
                 // The one that was noted last is that of the number itself.
-                let at = self.s.tape.tok((val.first + val.last) / 2).at;
+                let at = self.s.tape.place((val.first + val.last) / 2);
                 match self.s.lints.large.last_mut().filter(|large| large.at == at) {
                     Some(large) => large.is_negative = true,
                     None if self.sol.ty.has_open(ty) => self.note_number(ty, Number::Int(n), true, at),
@@ -1210,7 +1210,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn call_allowed(&mut self, id: FnId, func: &Func, args: Tys, at: u32) {
         if func.container == Container::Trait(self.sol.lang.drop) {
             let of = self.sol.ty.item(args, 0);
-            self.s.destroyed.push((of, self.s.tape.tok(at).at))
+            self.s.destroyed.push((of, self.s.tape.place(at)))
         }
         if func.is_unsafe && !(func.was_safe && self.is_before_2024(at)) {
             self.need_unsafe(at)
@@ -1569,7 +1569,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn arg_fit(&mut self, call: &mut Call, n: u32, val: Val) -> Val {
         if n >= call.params.len {
             if call.variadic {
-                self.s.variadic.push((val.ty, self.s.tape.tok(val.first).at))
+                self.s.variadic.push((val.ty, self.s.tape.place(val.first)))
             }
             return val;
         }
@@ -1823,7 +1823,7 @@ impl<W: Door> Check<'_, '_, W> {
             _ => self.use_val(val),
         };
         let inst = self.emit_use(to, op);
-        let tok = self.s.tape.tok(val.first).at;
+        let tok = self.s.tape.place(val.first);
         // BACK: a cast of an integer whose type is not yet known; rustc looks at them after the fallback.
         self.s.late.push(Late::Cast(LateCast {
             f: self.s.f.id,

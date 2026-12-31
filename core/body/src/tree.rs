@@ -126,7 +126,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.done(val, self.first(id))
     }
     fn name_at(&self, tok: Option<u32>) -> Option<LoopName> {
-        tok.map(|at| LoopName { sym: self.s.tape.tok(at).sym, mark: self.s.tape.tok(at).mark, at })
+        tok.map(|at| LoopName { sym: self.s.tape.sym(at), mark: self.s.tape.tok(at).mark, at })
     }
 
     /// Walks an expression where pieces of code may be put in another order.
