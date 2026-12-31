@@ -21,6 +21,7 @@ use derust_traits::terms::Terms;
 use numbers::ImplRow;
 pub use numbers::{body_row, BodyRow, FnRow};
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
 use table::{Found, Table};
@@ -92,7 +93,7 @@ const _: () = assert!(!derust_traits::trial::IS_ON);
 
 /// All that the new parts have been told about a crate, and what the solver has found out from it.
 pub struct Answers {
-    terms: Global,
+    terms: Arc<Global>,
     envs: Envs,
     known: [Known; Known::TABLES],
     lang: si::Lang,
@@ -107,7 +108,7 @@ pub struct Answers {
     special: HashSet<ids::TraitId>,
 
     heads: heads::Heads,
-    said: said::Said,
+    said: Arc<said::Said>,
     has_private_types: std::sync::OnceLock<bool>,
     /// Fns of libraries that need a feature.
     marked: Table<bool>,
@@ -212,10 +213,15 @@ fn is_listed(g: &G, im: &TImpl) -> bool {
 }
 
 impl Answers {
-    /// `None`: a crate without our core, which lacks some item that the new parts know by its path.
-    fn new(g: &G) -> Option<Answers> {
+    /// `None`: a crate without our core, which lacks some item that the new parts know by its path. `before`: those of
+    /// the stage before, if all types have their fields there and all traits and impls their rows. Then what the text of
+    /// a declaration says is the same from there on, and is not read again.
+    fn new(g: &G, before: Option<&Answers>) -> Option<Answers> {
         let trait_id = |tr: TraitId| ids::TraitId(tr.bits());
-        let body_lang = bi::Lang::by_path(|path| item_at(g, path)).ok()?;
+        let body_lang = match before {
+            Some(before) => before.body_lang,
+            None => bi::Lang::by_path(|path| item_at(g, path)).ok()?,
+        };
         let lang = si::Lang {
             sized: g.lang_trait(La::TSIZED).map(trait_id),
             copy: Some(trait_id(COPY)),
@@ -235,7 +241,10 @@ impl Answers {
             .filter(|c| c.base >= g.base.tok)
             .map(|c| c.n as usize)
             .sum();
-        let terms = Global::with_room((own_tokens / 24).max(1 << 11));
+        let new_terms = || Arc::new(Global::with_room((own_tokens / 24).max(1 << 11)));
+        let terms = before.map_or_else(new_terms, |before| before.terms.clone());
+        // The tables of what is known are new.
+        terms.forget_notes();
         Some(Answers {
             envs: Envs::new(&terms, lang.sized),
             terms,
@@ -251,7 +260,7 @@ impl Answers {
             features: g.mac.named.lock().unwrap().iter().copied().collect(),
             special: special.map(|im| trait_id(im.tr)).collect(),
             heads: heads::Heads::new(),
-            said: said::Said::new(),
+            said: before.map_or_else(|| Arc::new(said::Said::new()), |before| before.said.clone()),
             has_private_types: Default::default(),
             marked: Table::new(),
             deprecated: Table::new(),
@@ -334,20 +343,36 @@ fn item_at(g: &G, path: &str) -> Option<u32> {
 #[derive(Default)]
 pub struct Doors([std::sync::OnceLock<Option<Box<Answers>>>; 6]);
 
+/// In the stages from this one on all that is declared has its rows, but for the signatures of fns, which are read when
+/// somebody asks.
+const ALL_DECLARED: usize = 3;
+
 impl G {
+    #[inline]
+    fn stage(&self) -> usize {
+        self.ready.peek() as usize + self.sigs.peek() as usize + self.has_unnamed.peek() as usize
+    }
+    /// Those of this stage, if somebody has asked for them.
     fn door_now(&self) -> &std::sync::OnceLock<Option<Box<Answers>>> {
-        &self.doors.0[self.ready.peek() as usize + self.sigs.peek() as usize + self.has_unnamed.peek() as usize]
+        &self.doors.0[self.stage()]
+    }
+    #[inline]
+    fn answers_now(&self) -> Option<&Answers> {
+        self.door_now().get_or_init(|| self.new_answers()).as_deref()
+    }
+    #[cold]
+    fn new_answers(&self) -> Option<Box<Answers>> {
+        let before = self.doors.0.get(ALL_DECLARED..self.stage()).unwrap_or(&[]);
+        let before = before.iter().rev().find_map(|door| door.get()?.as_deref());
+        Answers::new(self, before).map(Box::new)
     }
     /// Can the new parts work for this crate at all?
     pub fn has_door(&self) -> bool {
-        self.door_now().get_or_init(|| Answers::new(self).map(Box::new)).is_some()
+        self.answers_now().is_some()
     }
     #[inline]
     fn answers(&self) -> &Answers {
-        self.door_now()
-            .get_or_init(|| Answers::new(self).map(Box::new))
-            .as_deref()
-            .expect("without core nothing is declared that needs these")
+        self.answers_now().expect("without core nothing is declared that needs these")
     }
     /// The row of `a` in `table`, or in `unfinished` while its fields are just being read.
     fn row_of_type<'a, T>(
