@@ -296,7 +296,16 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if generic {
             return self.keep(w, f, |_| ());
         }
-        if idle || !self.callable(f) {
+        let callable = guard(|| self.callable(f)).unwrap_or_else(|mut e| {
+            // Whether they hold has no end. A program that does not call it is right, as rustc makes only what it needs
+            // of one; of a library it makes all.
+            if g.main.peek().is_none() {
+                e.tok = if e.tok == 0 { g.fns[f].sig } else { e.tok };
+                errs.add(g, e);
+            }
+            false
+        });
+        if idle || !callable {
             place(FnPlace::UNMADE);
             return self.keep(w, f, |fx| mention::values(g, &fx.b.ir()));
         }

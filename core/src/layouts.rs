@@ -423,7 +423,9 @@ impl G {
             CompileError::echo().raise();
         }
         match self.itself(ty) {
-            Some(Tk::Proj(it, args)) if !self.opaque(it) && !self.hasp(ty) => {
+            // No body has said which type it is.
+            Some(Tk::Proj(it, _)) if self.opaque(it) => fail(0, "unconstrained opaque type"),
+            Some(Tk::Proj(it, args)) if !self.hasp(ty) => {
                 let (tr, of) = (self.trait_of(it), self.trait_args_in(it, args));
                 if !self.holds(tr.into(), of, 0) {
                     self.unmet(Written::NOWHERE, tr, of).raise()

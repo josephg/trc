@@ -439,6 +439,9 @@ impl<W: Door> TyParser<'_, '_, W> {
                 let name = self.tape.toks.tok(self.at);
                 self.at += 1;
                 self.expect(Kind::Colon)?;
+                if self.peek() == Kind::SelfType {
+                    return Err(Wrong::SelfInConstParam.into());
+                }
                 let ty = self.ty()?;
                 let Some(Def::ConstParam(n)) = self.ask(Space::Values, name) else {
                     return Err(Wrong::NoSuchName.into());
