@@ -7,7 +7,7 @@ use derust_traits::ids::Crates;
 use derust_traits::items::Items;
 use derust_traits::known::{Mode, Rules};
 use derust_traits::solve::Asker;
-use derust_traits::term::{Flags, FnHeader, Global, Kind as TermKind, Primitive, VarKind};
+use derust_traits::term::{Flags, FnHeader, Global, Kind as TermKind, Primitive, Settled, VarKind};
 
 /// Types that the checker itself speaks of.
 #[derive(Clone, Copy)]
@@ -142,7 +142,23 @@ impl<'w, W: Items> Infer<'w, W> {
     pub fn finished(&mut self, ty: Ty, hidden: &[(Ty, Ty)], is_open: &mut bool) -> Ty {
         let ty = if ty.is_local() { self.closed(ty) } else { ty };
         *is_open |= ty.is_local() && self.a.terms.has(ty, Flags::VAR);
-        self.with_hidden(ty, hidden)
+        let ty = self.with_hidden(ty, hidden);
+        // What was opened with lifetimes of this body has them still. No other place knows these.
+        if !ty.is_local() {
+            return ty;
+        }
+        let erased = self.plain.erased;
+        self.a
+            .terms
+            .map(ty, &mut |terms, part, _| matches!(terms.kind(part), TermKind::LifetimeVar(_)).then_some(erased))
+    }
+    /// The same for code that leaves. One that stays open becomes an error, as its number means nothing outside.
+    pub fn settled(&mut self, ty: Ty, hidden: &[(Ty, Ty)], is_open: &mut bool) -> Settled {
+        if !ty.is_local() && hidden.is_empty() {
+            return ty.settled();
+        }
+        let ty = self.finished(ty, hidden, is_open);
+        if ty.is_local() { Ty::ERROR.settled() } else { ty.settled() }
     }
     /// With these types in the place of the opaque ones that they are behind.
     pub fn with_hidden(&mut self, ty: Ty, hidden: &[(Ty, Ty)]) -> Ty {
@@ -406,6 +422,10 @@ impl<'w, W: Items> Infer<'w, W> {
         self.a.may_fit(pattern, ty)
     }
 
+    /// Has the body no number whose type is not written, and nothing that only a `!` came to?
+    pub fn falls_back_nowhere(&self) -> bool {
+        self.numbers.is_empty() && self.nevers.is_empty()
+    }
     /// Numbers of which nothing was told are `i32` and `f64`; then what only a `!` came to is `!`, or `()` by the
     /// edition.
     pub fn fall_back(&mut self) {

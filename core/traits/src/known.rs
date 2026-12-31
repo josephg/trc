@@ -194,13 +194,17 @@ impl Known {
 
     /// The tables of a project, for `index`.
     pub fn tables() -> [Known; Self::TABLES] {
-        std::array::from_fn(|i| Known {
-            which: i as u8,
+        std::array::from_fn(Self::table)
+    }
+    /// The one that `index` gives this number.
+    pub fn table(index: usize) -> Known {
+        Known {
+            which: index as u8,
             all: Arena::new(1 << 8),
             ids: SharedIds::new(),
             raced: AtomicU64::new(0),
             with_lifetimes: Mutex::default(),
-        })
+        }
     }
     /// Which of the tables has the answers for these rules. In code more is visible, so it has its own.
     /// `Mode::Overlap` has none: it counts impls that nobody has written, so its answers stay with the `Asker`, which

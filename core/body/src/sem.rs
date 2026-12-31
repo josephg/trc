@@ -1,7 +1,7 @@
 //! What expressions mean, once their parts are read. Nothing here looks at tokens other than to say where an error is.
 
 use crate::check::*;
-use crate::code::Const;
+use crate::code::open::Const;
 use crate::code::*;
 use crate::coerce::{Adj, NoMethod};
 use crate::door::Door;

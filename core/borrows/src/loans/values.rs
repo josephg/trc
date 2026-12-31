@@ -181,7 +181,7 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
             },
             View::Const(at) => {
                 let ty = self.code.consts[at.0 as usize].0;
-                let ty = self.r.renew(ty);
+                let ty = self.r.renew(ty.term());
                 self.name_arguments(op, ty);
                 ty
             }
@@ -246,7 +246,7 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
         }
     }
     fn result(&mut self, id: InstId, at: Point) -> Term {
-        let ty = self.r.renew(self.f.insts[id.index()].ty);
+        let ty = self.r.renew(self.f.insts[id.index()].ty.term());
         self.has_result(id, ty, at)
     }
     fn has_result(&mut self, id: InstId, ty: Term, at: Point) -> Term {
@@ -304,7 +304,7 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
             .any(|(proj, from)| *proj == Proj::Deref && is_free(from));
         // `&[x; 0]` lasts for ever, whatever `x` is.
         let is_empty = |ty| self.r.is_empty_array(ty);
-        if !is_watched || self.captured_shared(place) || is_empty(self.code.locals[place.local.index()].ty) {
+        if !is_watched || self.captured_shared(place) || is_empty(self.code.locals[place.local.index()].ty.term()) {
             return;
         }
         let spot = match spot {
@@ -413,7 +413,7 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
         let callee = CalleeId(inst.b);
         let wanted = match self.code.callees[callee.index()] {
             Callee::Fn { id: of, args, .. } => {
-                let args: Vec<_> = self.code.types(args).iter().map(|ty| self.r.renew(*ty)).collect();
+                let args: Vec<_> = self.code.types(args).iter().map(|ty| self.r.renew(ty.term())).collect();
                 let named = self.named.get(&callee).cloned().unwrap_or_default();
                 for (part, wanted) in named {
                     self.name_argument(&args, part, wanted)
@@ -432,7 +432,7 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
                 }
             }
             Callee::Closure { of, args } => {
-                let args: Vec<_> = self.code.types(args).iter().map(|ty| self.r.renew(*ty)).collect();
+                let args: Vec<_> = self.code.types(args).iter().map(|ty| self.r.renew(ty.term())).collect();
                 let wanted = self.signature(of, &args, now);
                 wanted.map(|wanted| {
                     let tuple = self.r.asker.terms.children(wanted[1]).to_vec();

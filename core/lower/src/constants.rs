@@ -21,7 +21,7 @@ enum Bytes {
 impl<T: Target> Pass<'_, T> {
     pub fn constant(&mut self, at: ConstIx) -> Res<Value> {
         let (ty, what) = &self.code.consts[at.index()];
-        let id = self.row_of(*ty)?;
+        let id = self.row_of(ty.term())?;
         if let Const::Cast(of) = what
             && let Some(number) = self.variant_number(*of)?
         {
@@ -77,7 +77,7 @@ impl<T: Target> Pass<'_, T> {
                 }
             },
             Const::Offset { of, way } => {
-                let row = self.row_of(*of)?;
+                let row = self.row_of(of.term())?;
                 // As if the value began at address 0. A field without content has a place, too.
                 let (mut at, mut offset, mut row) = (self.w.number(0), 0, row);
                 for (variant, field) in way {
@@ -98,7 +98,7 @@ impl<T: Target> Pass<'_, T> {
                 })
             }
             Const::Param(term) => {
-                let param = self.row_of(*term)?;
+                let param = self.row_of(term.term())?;
                 if let Form::Wide { .. } = row.form {
                     let (param, word) = (self.s.rows.row(param).ty, self.k.ints[3]);
                     let [low, high] = self
@@ -149,13 +149,15 @@ impl<T: Target> Pass<'_, T> {
         let (ty, Const::Tree { variant, parts }) = &self.code.consts[at.index()] else {
             return Ok(None);
         };
-        if !parts.is_empty() || !{
-            let ty = self.t.ty(*ty, &[])?;
-            self.t.is_enum(ty)
-        } {
+        if !parts.is_empty()
+            || !{
+                let ty = self.t.ty(ty.term(), &[])?;
+                self.t.is_enum(ty)
+            }
+        {
             return Ok(None);
         }
-        let ty = self.t.ty(*ty, &[])?;
+        let ty = self.t.ty(ty.term(), &[])?;
         let n = self.t.discriminant(ty, *variant)?;
         let wide = self.s.rows.of_ty(self.t, self.k.wide)?;
         Ok(Some(Value { way: self.wide_number(n), row: Some(wide) }))
@@ -168,7 +170,7 @@ impl<T: Target> Pass<'_, T> {
     fn item(&mut self, id: ConstId, args: Tys, ty: Ty) -> Res<Constants> {
         self.s.arg_types.clear();
         for term in self.types_of(args) {
-            let row = self.s.rows.of(self.t, *term)?;
+            let row = self.s.rows.of(self.t, term.term())?;
             self.s.arg_types.push(self.s.rows.row(row).ty);
         }
         let in_closure = self.id != ClosureId(0) && !self.fun.is_constant;
@@ -186,7 +188,7 @@ impl<T: Target> Pass<'_, T> {
                 }
                 _ => continue,
             };
-            let ty = self.row_of(*ty)?;
+            let ty = self.row_of(ty.term())?;
             let ty = self.s.rows.row(ty).ty;
             if let Constants::Late(which, args) = self.item(*item, *args, ty)? {
                 self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args);
@@ -236,7 +238,7 @@ impl<T: Target> Pass<'_, T> {
     #[inline(never)]
     fn lent_constant(&mut self, at: ConstIx) -> Res<Way> {
         let (ty, what) = &self.code.consts[at.index()];
-        let id = self.row_of(*ty)?;
+        let id = self.row_of(ty.term())?;
         let row = *self.s.rows.row(id);
         if let Const::Block(block) = what {
             return Ok(Way::One(self.block(*block)?));
@@ -254,7 +256,10 @@ impl<T: Target> Pass<'_, T> {
         if let Const::Field { of, field } = what
             && let Way::One(whole) = self.lent_constant(*of)?
         {
-            let whole = Place { spot: Spot::At(whole, 0), row: self.row_of(self.code.consts[of.index()].0)? };
+            let whole = Place {
+                spot: Spot::At(whole, 0),
+                row: self.row_of(self.code.consts[of.index()].0.term())?,
+            };
             let part = if matches!(self.s.rows.row(whole.row).form, Form::Array | Form::OpenArray) {
                 let n = self.w.number(*field as i64);
                 self.element(whole, n)?
@@ -420,7 +425,7 @@ impl<T: Target> Pass<'_, T> {
     /// The value of a scalar that is computed of constants.
     fn number_of(&mut self, at: ConstIx) -> Res<Option<i64>> {
         let (ty, what) = &self.code.consts[at.index()];
-        let id = self.row_of(*ty)?;
+        let id = self.row_of(ty.term())?;
         let scalar = self.s.rows.row(id).scalar;
         if self.s.rows.row(id).class != Class::One || scalar & FLOAT != 0 {
             return Ok(None);
@@ -442,7 +447,7 @@ impl<T: Target> Pass<'_, T> {
                 None => return Ok(None),
             },
             Const::Bin { op, sides } => {
-                let of = self.row_of(self.code.consts[sides[0].index()].0)?;
+                let of = self.row_of(self.code.consts[sides[0].index()].0.term())?;
                 let scalar = self.s.rows.row(of).scalar;
                 let (Some(a), Some(b)) = (self.number_of(sides[0])?, self.number_of(sides[1])?) else {
                     return Ok(None);
@@ -458,7 +463,7 @@ impl<T: Target> Pass<'_, T> {
     }
     fn bytes_of(&mut self, at: ConstIx, all: &mut [u8], offset: u32, addresses: &mut Vec<(u32, u32)>) -> Res<Bytes> {
         let (ty, what) = &self.code.consts[at.index()];
-        let id = self.row_of(*ty)?;
+        let id = self.row_of(ty.term())?;
         let row = *self.s.rows.row(id);
         let size = self.t.size(row.ty) as usize;
         let mut put = |at: u32, n: i64, size: usize| {

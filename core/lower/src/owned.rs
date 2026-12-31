@@ -94,7 +94,7 @@ impl<T: Target> Pass<'_, T> {
                 let (row, there) = match root {
                     Root::Local(n) => {
                         let first = self.code.locals.iter().position(|local| local.owner == self.owner).unwrap_or(0);
-                        (self.row_of(self.code.locals[n].ty)?, n < first + self.fun.params as usize)
+                        (self.row_of(self.code.locals[n].ty.term())?, n < first + self.fun.params as usize)
                     }
                     Root::Capture(n) => {
                         let (_, closure) = self.env.ok_or(Refused::NoSuchCapture)?;
@@ -382,7 +382,7 @@ impl<T: Target> Pass<'_, T> {
         if !self.way_of(place).iter().any(|step| matches!(step, Proj::Field { .. })) {
             return Ok(false);
         }
-        let mut row = self.row_of(self.code.locals[place.local.index()].ty)?;
+        let mut row = self.row_of(self.code.locals[place.local.index()].ty.term())?;
         let mut packed = false;
         for at in place.from..place.from + place.len {
             row = match self.code.projs[at as usize] {

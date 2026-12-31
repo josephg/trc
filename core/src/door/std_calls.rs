@@ -6,6 +6,7 @@ use crate::lex::Token as _;
 use crate::lint::l;
 use derust_body::code::{Callee, Code, Const, Inst, Op, Operand, View};
 use derust_traits::known::Verdict;
+use derust_traits::term::Settled;
 
 /// What there is to know of a fn.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -50,7 +51,7 @@ impl G {
                 if let (Some(is), Callee::Fn { id, args, .. }) = (known(callee), callee) {
                     // These are free fns, whose lifetimes come first.
                     let types = code.types(*args);
-                    let is_lifetime = |term: &Term| !term.is_local() && self.terms.kind(*term).is_lifetime();
+                    let is_lifetime = |term: &Settled| self.terms.kind(term.term()).is_lifetime();
                     let first = types.iter().take_while(|term| is_lifetime(term)).count();
                     let call = Call { code, insts: &f.insts, inst, types: &types[first..], at: (here.place)(*at) };
                     self.look_at_call(is, *id, &call, here, &known)
@@ -97,29 +98,30 @@ impl G {
                 } else {
                     ("std::mem::forget", l::forgetting_references, l::forgetting_copy_types)
                 };
-                if ty.is_local() || self.is_arm_alone(at) {
+                if self.is_arm_alone(at) {
                     return;
                 }
-                if matches!(w.kind(ty), Kind::Ref(_)) {
+                if matches!(w.kind(ty.term()), Kind::Ref(_)) {
                     let msg = format!("calls to `{path}` with a reference instead of an owned value does nothing");
                     found(self, at, refs, msg)
-                } else if is == Known::Drop && self.is_manually_drop(ty) {
-                    let msg = "calls to `std::mem::drop` with `std::mem::ManuallyDrop` instead of the inner value does nothing";
+                } else if is == Known::Drop && self.is_manually_drop(ty.term()) {
+                    let msg = "calls to `std::mem::drop` with `std::mem::ManuallyDrop` instead of the inner value \
+                        does nothing";
                     found(self, at, l::undropped_manually_drops, msg)
-                } else if self.is_copy_term(ty, here.env) {
+                } else if self.is_copy_term(ty.term(), here.env) {
                     let msg = format!("calls to `{path}` with a value that implements `Copy` does nothing");
                     found(self, at, copies, msg)
                 }
             }
-            Known::DropInPlace if call.types.first().is_some_and(|ty| self.is_manually_drop(*ty)) => {
+            Known::DropInPlace if call.types.first().is_some_and(|ty| self.is_manually_drop(ty.term())) => {
                 let msg = "calls to `drop_in_place` with a pointer to a `std::mem::ManuallyDrop` instead of the inner \
                            value does nothing";
                 found(self, at, l::undropped_manually_drops, msg)
             }
             Known::Discriminant => {
                 let [ty] = *call.types else { return };
-                let is_open = ty.is_local() || matches!(w.kind(ty), Kind::Param(_) | Kind::Assoc(_) | Kind::Opaque(_));
-                let is_enum = matches!(w.kind(ty), Kind::Adt(id) if self.adts[AdtId::at(id.0)].is_enum());
+                let is_open = matches!(w.kind(ty.term()), Kind::Param(_) | Kind::Assoc(_) | Kind::Opaque(_));
+                let is_enum = matches!(w.kind(ty.term()), Kind::Adt(id) if self.adts[AdtId::at(id.0)].is_enum());
                 if !is_open && !is_enum {
                     let msg = "the return value of `mem::discriminant` is unspecified when called with a non-enum type";
                     found(self, at, l::enum_intrinsics_non_enums, msg)
@@ -129,7 +131,7 @@ impl G {
                 let is_null = |n: usize| call.arg(n).is_some_and(|arg| call.is_null(arg, known));
                 // Of what has no size nothing is read.
                 let is_nothing = call.types.first().is_some_and(|ty| {
-                    let ty = crate::door::erased::Eraser::new(self).of(*ty, &mut |ty| ty);
+                    let ty = crate::door::erased::Eraser::new(self).of(ty.term(), &mut |ty| ty);
                     ty.is_ok_and(|ty| self.plain(ty) && self.layout(ty).size == 0)
                 });
                 if !is_nothing && (0..count).any(is_null) {
@@ -185,9 +187,15 @@ impl G {
     }
     /// The name of the ordering that is given as argument `n`, if that is known.
     fn ordering(&self, call: &Call, n: usize) -> Option<&str> {
-        let View::Const(c) = call.arg(n)?.view() else { return None };
-        let (ty, Const::Tree { variant, .. }) = &call.code.consts[c.index()] else { return None };
-        let Kind::Adt(id) = self.terms.kind(*ty) else { return None };
+        let View::Const(c) = call.arg(n)?.view() else {
+            return None;
+        };
+        let (ty, Const::Tree { variant, .. }) = &call.code.consts[c.index()] else {
+            return None;
+        };
+        let Kind::Adt(id) = self.terms.kind(ty.term()) else {
+            return None;
+        };
         let a = &self.adts[AdtId::at(id.0)];
         a.is_enum().then(|| self.name(self.variants[a.variants.nth(*variant)].name))
     }
@@ -233,7 +241,7 @@ struct Call<'a> {
     code: &'a Code,
     insts: &'a [Inst],
     inst: &'a Inst,
-    types: &'a [Term],
+    types: &'a [Settled],
     at: u32,
 }
 impl Call<'_> {

@@ -2,6 +2,8 @@
 //!
 //! It is what a code generator would read next. It has no text and no type variables. The interpreter runs it and
 //! refuses what a code generator would get wrong: a value used twice, a drop of what was moved, a value that is lost.
+//!
+//! `T` is what its types are: `Settled` in what goes out, `Ty` while the body is checked, see `open`.
 
 use crate::door::Question;
 use crate::items::{ConstId, EnvId, FnId, ImplId, Qualities};
@@ -11,6 +13,19 @@ use crate::told::Tell;
 use crate::types::{ClosureItem, OpaqueId, Ty, Tys, TysAt};
 use derust_traits::items::CoroutineKind;
 use derust_traits::reads::Read;
+use derust_traits::term::Settled;
+
+/// Code of a body that is still checked: its types may be the body's own, with variables.
+pub mod open {
+    use crate::types::Ty;
+    pub type Code = super::Code<Ty>;
+    pub type FnCode = super::FnCode<Ty>;
+    pub type Inst = super::Inst<Ty>;
+    pub type Local = super::Local<Ty>;
+    pub type Const = super::Const<Ty>;
+    pub type Step = super::Step<Ty>;
+    pub type Tell = crate::told::Tell<Ty>;
+}
 
 id!(
     /// A closure or `const { .. }` of this body, by its place in `Code::fns`; 0 is the body itself.
@@ -26,8 +41,8 @@ id!(
 
 /// A variable or temporary of the body or of one of its closures.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Local {
-    pub ty: Ty,
+pub struct Local<T = Settled> {
+    pub ty: T,
     /// Whose it is: `fns[owner]`. Its parameters come first, in order, and are the first locals of that owner.
     pub owner: ClosureId,
     pub name: Option<Symbol>,
@@ -92,10 +107,10 @@ pub struct Way {
     pub steps: u32,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Step {
+pub struct Step<T = Settled> {
     pub from: Within,
     /// The type that it starts from. That behind the last step is not told.
-    pub of: Ty,
+    pub of: T,
 }
 
 id_or_none!(
@@ -166,18 +181,18 @@ impl std::fmt::Debug for Operand {
 
 /// `ty` is the type of the result; where there is none, it is not looked at. `a` and `b` as said at each `Op`.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Inst {
+pub struct Inst<T = Settled> {
     pub op: Op,
     pub flags: u8,
     pub n: u16,
-    pub ty: Ty,
+    pub ty: T,
     pub a: u32,
     pub b: u32,
 }
 
 const _: () = assert!(derust_traits::Generation::ARE_CHECKED || size_of::<Inst>() == 16);
 
-impl Inst {
+impl<T> Inst<T> {
     /// `flags` of `Op::Un`.
     pub const NEGATE: u8 = 0;
     pub const NOT: u8 = 1;
@@ -200,12 +215,12 @@ impl Inst {
                 BinOp::of_byte(self.flags),
                 Some(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr)
             ),
-            Op::Un => self.flags == Inst::NEGATE,
+            Op::Un => self.flags == Self::NEGATE,
             _ => false,
         }
     }
     /// With all but the kind and the type left empty.
-    pub fn of(op: Op, ty: Ty) -> Inst {
+    pub fn of(op: Op, ty: T) -> Self {
         Inst { op, flags: 0, n: 0, ty, a: 0, b: 0 }
     }
 }
@@ -369,7 +384,7 @@ pub struct Label {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Const {
+pub enum Const<T = Settled> {
     /// Integers of all types (sign-extended), `bool`, `char`. It must fit the type, so `-128i8` is one constant and no
     /// `Un` of 128.
     Int(u128),
@@ -382,10 +397,10 @@ pub enum Const {
     /// `const { .. }`: `Code::fns` has what computes it.
     Block(ClosureId),
     /// A constant parameter.
-    Param(Ty),
+    Param(T),
     /// `offset_of!`: how far into a value of this type a part of it begins, by variant and field.
     Offset {
-        of: Ty,
+        of: T,
         way: Vec<(u32, u32)>,
     },
     /// What `format_args!` makes, without operands.
@@ -497,7 +512,7 @@ pub enum ClosureKind {
     FnOnce,
 }
 
-impl FnCode {
+impl<T> FnCode<T> {
     /// As new, but the lists keep their memory.
     pub(crate) fn clear(&mut self) {
         // All fields by name: a new one cannot be forgotten.
@@ -541,7 +556,7 @@ impl FnCode {
     }
     /// How many drops only a flag can tell of.
     pub fn flags(&self) -> usize {
-        let is_flag = |inst: &&Inst| inst.op == Op::Drop && inst.flags == DropState::Flag as u8;
+        let is_flag = |inst: &&Inst<T>| inst.op == Op::Drop && inst.flags == DropState::Flag as u8;
         let nodes = self.drops.iter().filter(|node| node.state == DropState::Flag).count();
         nodes + self.insts.iter().filter(is_flag).count()
     }
@@ -556,9 +571,9 @@ impl FnCode {
 }
 
 /// The code of the body itself, of one closure or of one `const { .. }`.
-#[derive(Clone, Default, PartialEq, Debug)]
-pub struct FnCode {
-    pub insts: Vec<Inst>,
+#[derive(Clone, PartialEq, Debug)]
+pub struct FnCode<T = Settled> {
+    pub insts: Vec<Inst<T>>,
     /// For each instruction, the token of the body that its expression begins with, or the name of the method that is
     /// called. Messages of a panic and a debugger need it.
     pub at: Vec<u32>,
@@ -583,9 +598,9 @@ pub struct FnCode {
     pub begins: u32,
     /// The types in the closure's signature: parameters, then the result. For the body itself only the result, with
     /// what is behind an `impl Trait` in it.
-    pub signature: Vec<Ty>,
+    pub signature: Vec<T>,
     /// Scopes and places for a borrow checker, if `Worker::tell` asked for them. See `told.rs`.
-    pub told: Vec<(u32, Tell)>,
+    pub told: Vec<(u32, Tell<T>)>,
     /// The constants of impls, traits and blocks that it names where something gets to, whether or not an instruction
     /// needs them. For whatever types it is made, they must have a value. rustc: `required_consts`.
     pub required: Vec<ConstIx>,
@@ -600,7 +615,7 @@ pub struct FnCode {
     /// Of an `async` closure.
     pub whole: Option<WholeOf>,
     /// The type of the closure or coroutine; none for the body itself and for constants.
-    pub ty: Option<Ty>,
+    pub ty: Option<T>,
 }
 
 /// The closure that stands for an `async` one if that is called by value or by the traits `Fn`: its coroutine takes
@@ -612,32 +627,32 @@ pub struct WholeOf {
     pub lends: bool,
 }
 
-#[derive(Clone, Default, PartialEq, Debug)]
-pub struct Code {
+#[derive(Clone, PartialEq, Debug)]
+pub struct Code<T = Settled> {
     /// The body, then its closures and `const { .. }`, each behind the one that it stands in.
-    pub fns: Vec<FnCode>,
-    pub locals: Vec<Local>,
+    pub fns: Vec<FnCode<T>>,
+    pub locals: Vec<Local<T>>,
     pub places: Vec<Place>,
     pub projs: Vec<Proj>,
-    pub consts: Vec<(Ty, Const)>,
+    pub consts: Vec<(T, Const<T>)>,
     pub callees: Vec<Callee>,
     pub joins: Vec<Join>,
     pub lists: Vec<Operand>,
     pub cases: Vec<(u128, LabelId)>,
     /// The type arguments of callees and constants: their `Tys` are ranges of this list.
-    pub tys: Vec<Ty>,
+    pub tys: Vec<T>,
     /// By the number of the place.
     pub ways: Vec<Way>,
     /// By the number of the place: the place in the text at which the expression begins that is used, lent or assigned
     /// to there. Only if `Worker::tell` asked for it.
     pub spots: Vec<(PlaceId, u32)>,
-    pub steps: Vec<Step>,
+    pub steps: Vec<Step<T>>,
     /// The type behind each `impl Trait` to which this body gives one.
-    pub hidden: Vec<(OpaqueId, Ty)>,
+    pub hidden: Vec<(OpaqueId, T)>,
 }
-impl Code {
+impl<T> Code<T> {
     /// Type arguments of a callee or constant.
-    pub fn types(&self, list: Tys) -> &[Ty] {
+    pub fn types(&self, list: Tys) -> &[T] {
         match list.at {
             TysAt::List(at) => &self.tys[at as usize..][..list.len as usize],
             // Finished code has them all in its own list.
@@ -645,8 +660,8 @@ impl Code {
         }
     }
     /// All operands of an instruction, in the order in which they are read.
-    pub fn each_operand(&self, inst: &Inst, mut f: impl FnMut(Operand)) {
-        let Inst { op, n, a, b, .. } = *inst;
+    pub fn each_operand(&self, inst: &Inst<T>, mut f: impl FnMut(Operand)) {
+        let &Inst { op, n, a, b, .. } = inst;
         let mut list =
             |from: u32, count: u32| self.lists[from as usize..][..count as usize].iter().for_each(|op| f(*op));
         match op {
@@ -683,7 +698,7 @@ impl Code {
         Some(self.spots[at].1)
     }
     /// See `Way`. Empty for a variable, and for places that have none.
-    pub fn way(&self, place: PlaceId) -> &[Step] {
+    pub fn way(&self, place: PlaceId) -> &[Step<T>] {
         match self.ways.binary_search_by_key(&place, |way| way.place) {
             Ok(at) => &self.steps[self.ways[at].steps as usize..][..self.places[place.index()].len as usize],
             Err(_) => &[],
@@ -721,8 +736,6 @@ pub struct Checked<'a> {
     /// feature and the place in the text. rustc: E0658, which is not told here. Paths like `core::f` are not among
     /// them.
     pub unstable: &'a [(Symbol, u32)],
-    /// Where the text names a lifetime, or where the parameters of a type of fns begin.
-    pub lifetimes: &'a [u32],
     /// What hangs on types that other bodies tell. Whoever reads the bodies asks it when all are read.
     pub later: &'a [AskLater],
     /// What rustc has lints for, with the place in the text.
@@ -739,4 +752,153 @@ pub struct AskLater {
     pub env: EnvId,
     /// Where it was asked, as `FnCode::at`.
     pub at: u32,
+}
+
+impl<T> Default for FnCode<T> {
+    fn default() -> Self {
+        FnCode {
+            insts: Default::default(),
+            at: Default::default(),
+            order: Default::default(),
+            labels: Default::default(),
+            drops: Default::default(),
+            parts: Default::default(),
+            unwind: Default::default(),
+            params: Default::default(),
+            kind: Default::default(),
+            closure: Default::default(),
+            captures: Default::default(),
+            begins: Default::default(),
+            signature: Default::default(),
+            told: Default::default(),
+            required: Default::default(),
+            is_constant: Default::default(),
+            coroutine: Default::default(),
+            rests: Default::default(),
+            like: Default::default(),
+            whole: Default::default(),
+            ty: Default::default(),
+        }
+    }
+}
+impl<T> Default for Code<T> {
+    fn default() -> Self {
+        Code {
+            fns: Default::default(),
+            locals: Default::default(),
+            places: Default::default(),
+            projs: Default::default(),
+            consts: Default::default(),
+            callees: Default::default(),
+            joins: Default::default(),
+            lists: Default::default(),
+            cases: Default::default(),
+            tys: Default::default(),
+            ways: Default::default(),
+            spots: Default::default(),
+            steps: Default::default(),
+            hidden: Default::default(),
+        }
+    }
+}
+
+// The same with other types. The lists stay where they are in memory.
+impl<T> Inst<T> {
+    fn with<U>(self, f: &mut impl FnMut(T) -> U) -> Inst<U> {
+        let Inst { op, flags, n, ty, a, b } = self;
+        Inst { op, flags, n, ty: f(ty), a, b }
+    }
+}
+impl<T> Const<T> {
+    fn with<U>(self, f: &mut impl FnMut(T) -> U) -> Const<U> {
+        match self {
+            Const::Int(a) => Const::Int(a),
+            Const::Float(a) => Const::Float(a),
+            Const::Str(a) => Const::Str(a),
+            Const::Empty => Const::Empty,
+            Const::Item(a, b) => Const::Item(a, b),
+            Const::Block(a) => Const::Block(a),
+            Const::Param(a) => Const::Param(f(a)),
+            Const::Offset { of, way } => Const::Offset { of: f(of), way },
+            Const::Format => Const::Format,
+            Const::Ref(a) => Const::Ref(a),
+            Const::Tree { variant, parts } => Const::Tree { variant, parts },
+            Const::Un { not, of } => Const::Un { not, of },
+            Const::Bin { op, sides } => Const::Bin { op, sides },
+            Const::Cast(a) => Const::Cast(a),
+            Const::Coerce { coercion, of } => Const::Coerce { coercion, of },
+            Const::Repeat(a) => Const::Repeat(a),
+            Const::Call { of, args, parts } => Const::Call { of, args, parts },
+            Const::Field { of, field } => Const::Field { of, field },
+        }
+    }
+}
+impl<T> FnCode<T> {
+    /// Takes all out of it.
+    #[inline]
+    pub fn with<U>(&mut self, f: &mut impl FnMut(T) -> U) -> FnCode<U> {
+        use std::mem::take;
+        FnCode {
+            insts: take(&mut self.insts).into_iter().map(|inst| inst.with(f)).collect(),
+            signature: take(&mut self.signature).into_iter().map(&mut *f).collect(),
+            told: take(&mut self.told).into_iter().map(|(at, tell)| (at, tell.with(f))).collect(),
+            ty: self.ty.take().map(f),
+            at: take(&mut self.at),
+            order: take(&mut self.order),
+            labels: take(&mut self.labels),
+            drops: take(&mut self.drops),
+            parts: take(&mut self.parts),
+            unwind: take(&mut self.unwind),
+            params: self.params,
+            kind: self.kind,
+            closure: self.closure,
+            captures: take(&mut self.captures),
+            begins: self.begins,
+            required: take(&mut self.required),
+            is_constant: self.is_constant,
+            coroutine: self.coroutine,
+            rests: take(&mut self.rests),
+            like: self.like,
+            whole: self.whole,
+        }
+    }
+}
+impl<T> Code<T> {
+    pub fn with<U>(self, f: &mut impl FnMut(T) -> U) -> Code<U> {
+        let Code {
+            fns,
+            locals,
+            places,
+            projs,
+            consts,
+            callees,
+            joins,
+            lists,
+            cases,
+            tys,
+            ways,
+            spots,
+            steps,
+            hidden,
+        } = self;
+        Code {
+            fns: fns.into_iter().map(|mut code| code.with(f)).collect(),
+            locals: locals
+                .into_iter()
+                .map(|Local { ty, owner, name, mutable, at }| Local { ty: f(ty), owner, name, mutable, at })
+                .collect(),
+            consts: consts.into_iter().map(|(ty, value)| (f(ty), value.with(f))).collect(),
+            tys: tys.into_iter().map(&mut *f).collect(),
+            steps: steps.into_iter().map(|Step { from, of }| Step { from, of: f(of) }).collect(),
+            hidden: hidden.into_iter().map(|(id, ty)| (id, f(ty))).collect(),
+            places,
+            projs,
+            callees,
+            joins,
+            lists,
+            cases,
+            ways,
+            spots,
+        }
+    }
 }

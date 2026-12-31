@@ -40,9 +40,9 @@ impl Asked<'_, '_> {
                 self.by_number.push(t::UNIT);
                 continue;
             };
-            let own = own_types.of(ty, &mut |ty| ty).map_err(|_| Refused::Type)?;
+            let own = own_types.of(ty.term(), &mut |ty| ty).map_err(|_| Refused::Type)?;
             g.clos[rows[n - 1].expect("it was just seen")].ty.set(own);
-            let ty = self.type_of(ty)?;
+            let ty = self.type_of(ty.term())?;
             self.by_number.push(ty);
         }
         for (n, outer) in code.fns.iter().enumerate().skip(1) {
@@ -69,7 +69,7 @@ impl Asked<'_, '_> {
             }
             let mut signature = vec![];
             for term in &closure.signature {
-                signature.push(self.type_of(*term)?);
+                signature.push(self.type_of(term.term())?);
             }
             let mut ret = signature.pop().ok_or(Refused::NoSuchValue)?;
             let mut params = self.listed(signature);
@@ -181,7 +181,7 @@ impl Asked<'_, '_> {
             return Ok(());
         }
         for (id, term) in &code.hidden {
-            let ty = self.type_of(*term)?;
+            let ty = self.type_of(term.term())?;
             let it = ATyId::at(id.0);
             // Its parameters are those of the alias, and what was found names those of the fn.
             if self.fx.g.atys[it].stands != StandsBits::RESULT && self.fx.g.hasp(ty) {
@@ -204,7 +204,7 @@ impl Asked<'_, '_> {
     /// The type of the place that a closure captures.
     fn type_at(&mut self, code: &lc::Code, place: lc::PlaceId) -> Asks<Ty> {
         let place = code.places[place.index()];
-        let mut ty = self.type_of(code.locals[place.local.index()].ty)?;
+        let mut ty = self.type_of(code.locals[place.local.index()].ty.term())?;
         for part in &code.projs[place.from as usize..][..place.len as usize] {
             let g = self.fx.g;
             ty = match (*part, g.itself(ty)) {

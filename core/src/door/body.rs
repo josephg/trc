@@ -144,6 +144,7 @@ impl G {
             };
             known.push((space, tokens::name(*sym), def));
         }
+        known.push((Space::Lifetimes, ANY_LIFETIME, BodyDef::Lifetime(self.terms.erased())));
         if let Some(me) = self_type(self_ty) {
             let (sym, me) = (tokens::name(s::SELFTY), me.term());
             known.push((Space::Types, sym, BodyDef::Type(same(me))));
@@ -440,6 +441,9 @@ impl G {
     }
 }
 
+/// In the scope of a constant: whatever lifetime is named may be one of the item around it, as nobody has listed these.
+const ANY_LIFETIME: Symbol = Symbol(u32::MAX);
+
 /// Of a row that has a type of `Self`, or says that it has none.
 fn self_type(of_row: Ty) -> Option<Ty> {
     (of_row != Ty::NONE).then_some(of_row)
@@ -591,7 +595,8 @@ impl Door for G {
         let scope = self.scope(from);
         if space == Space::Lifetimes {
             // Only declarations have some, and items none.
-            return scope.names.iter().rev().find(|n| n.0 == space && n.1 == name).map(|n| n.2);
+            let is_it = |n: &&(Space, Symbol, BodyDef)| n.0 == space && (n.1 == name || n.1 == ANY_LIFETIME);
+            return scope.names.iter().rev().find(is_it).map(|n| n.2);
         }
         let sym = tokens::old(name)?;
         let ns = space as usize;

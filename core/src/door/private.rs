@@ -51,15 +51,15 @@ impl G {
             }
             self.private_type_in(ty, from).map(|a| (at, a))
         };
-        let of_locals = code.locals.iter().find_map(|local| is_private(local.ty, if local.at == 0 { begins } else { local.at }));
+        let of_locals = code.locals.iter().find_map(|local| is_private(local.ty.term(), if local.at == 0 { begins } else { local.at }));
         let mut insts = code.fns.iter().flat_map(|f| f.insts.iter().zip(&f.at));
-        of_locals.or_else(|| insts.find_map(|(inst, at)| is_private(inst.ty, *at).map(|(at, a)| (place(at), a)))).or_else(|| {
+        of_locals.or_else(|| insts.find_map(|(inst, at)| is_private(inst.ty.term(), *at).map(|(at, a)| (place(at), a)))).or_else(|| {
             code.consts.iter().find_map(|(ty, _)| {
-                if let Some(found) = is_private(*ty, begins) {
+                if let Some(found) = is_private(ty.term(), begins) {
                     return Some(found);
                 }
                 // The name of a fn has the types of its signature.
-                let Some(Kind::Function(id)) = (!ty.is_local()).then(|| self.terms.kind(*ty)) else {
+                let Kind::Function(id) = self.terms.kind(ty.term()) else {
                     return None;
                 };
                 let row = Door::func(self, id);

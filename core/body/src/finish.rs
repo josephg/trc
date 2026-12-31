@@ -2,6 +2,7 @@
 //! never through tokens or all instructions.
 
 use crate::check::*;
+use crate::code::open::{Const, Inst, Local, Step};
 use crate::code::*;
 use crate::coerce::Adj;
 use crate::door::Door;
@@ -11,9 +12,9 @@ use crate::problem::{Missing, Problem, Wrong};
 use crate::sem::compares;
 use crate::solve::Tri;
 use crate::token::Mark;
-use crate::told::{Tell, Tells};
+use crate::told::Tells;
 use crate::types::{Ty, TyKind, Tys, TysAt};
-use derust_traits::term::{Flags, Kind as TermKind};
+use derust_traits::term::{Flags, Kind as TermKind, Settled};
 
 /// What a closure takes for one use of a variable.
 struct Taken {
@@ -132,22 +133,30 @@ impl<W: Door> Check<'_, '_, W> {
             let done = done.as_mut().expect("every function that was begun has ended");
             done.code.ty = (!done.code.is_constant).then_some(closure.ty)
         }
-        if self.close_types(&hidden) {
-            self.error_at(Wrong::TypeNotKnown, self.open_type());
-            return Some(self.refusal());
-        }
+        self.close_lists(&hidden);
+        let mut is_open = false;
+        let ty = &mut self.sol.ty;
+        // BACK: one look at each instruction, as an open type stands in it by its own number. The solver keeps with a
+        // type what it came to be.
+        let mut settle = |of: Ty| ty.settled(of, &hidden, &mut is_open);
+        let mut settled = std::mem::take(&mut self.s.out).with(&mut settle);
         for id in 0..self.s.done.len() {
             let mut done = self.s.done[id].take().expect("every function that was begun has ended");
-            let told = crate::told::in_running_order(&done);
-            let mut code = std::mem::take(&mut done.code);
+            let told = crate::told::in_running_order(&done, &mut settle);
+            let mut code = done.code.with(&mut settle);
             code.told = told;
             let pieces: Vec<_> = done.moved.iter().map(|m| m.insts).collect();
             code.closure = (id > 0 && !code.is_constant).then(|| self.sol.s.closures[id].item);
             code.order = crate::drops::in_order(code.insts.len() as u32, &pieces);
-            debug_assert_eq!(crate::guards::leads_back(&done, &code, &self.s.out.cases), None, "a jump leads back");
-            self.s.out.fns.push(code);
+            debug_assert_eq!(crate::guards::leads_back(&done, &code, &settled.cases), None, "a jump leads back");
+            settled.fns.push(code);
             self.s.give_back(done);
         }
+        if is_open {
+            self.error_at(Wrong::TypeNotKnown, self.open_type(&settled));
+            return Some(self.refusal());
+        }
+        self.s.settled = settled;
         None
     }
 
@@ -691,37 +700,11 @@ impl<W: Door> Check<'_, '_, W> {
     /// instructions only the number is looked at.
     /// `hidden`: what is behind the opaque types that the body defines. Within it their values are of that type.
     /// Whether one has stayed open that nothing asked for. rustc: `WritebackCx::resolve`.
-    fn close_types(&mut self, hidden: &[(Ty, Ty)]) -> bool {
+    /// What finished code names in lists goes into those of the code.
+    fn close_lists(&mut self, hidden: &[(Ty, Ty)]) {
         let mut is_open = false;
-        // BACK: one look at each instruction, as an open type stands in it by its own number. The solver keeps with a
-        // type what it came to be.
         let ty = &mut self.sol.ty;
         let mut close = |of: &mut Ty| *of = ty.finished(*of, hidden, &mut is_open);
-        for done in self.s.done.iter_mut().flatten() {
-            for inst in &mut done.code.insts {
-                close(&mut inst.ty)
-            }
-            done.code.signature.iter_mut().chain(&mut done.code.ty).for_each(&mut close)
-        }
-        for done in self.s.done.iter_mut().flatten() {
-            for (_, tell) in &mut done.telling.list {
-                if let Tell::Typed(_, ty)
-                | Tell::Valued(_, ty)
-                | Tell::ValuedAt(_, ty)
-                | Tell::Stated(ty)
-                | Tell::Result(ty)
-                | Tell::Named(_, _, ty) = tell
-                {
-                    close(ty)
-                }
-            }
-        }
-        for local in &mut self.s.out.locals {
-            close(&mut local.ty)
-        }
-        for (of, _) in &mut self.s.out.consts {
-            close(of)
-        }
         if let Some(facts) = &mut self.facts {
             for e in &mut facts.exprs {
                 close(&mut e.1)
@@ -743,9 +726,9 @@ impl<W: Door> Check<'_, '_, W> {
         // Type arguments go with the body, in one list.
         for n in 0..self.s.out.callees.len() {
             self.s.out.callees[n] = match self.s.out.callees[n] {
-                Callee::Fn { id, args, by } => Callee::Fn { id, args: self.close_args(args, hidden, &mut is_open), by },
+                Callee::Fn { id, args, by } => Callee::Fn { id, args: self.listed(args), by },
                 Callee::Closure { of, args } => {
-                    Callee::Closure { of, args: self.close_args(args, hidden, &mut is_open) }
+                    Callee::Closure { of, args: self.listed(args) }
                 }
                 Callee::Value => Callee::Value,
             };
@@ -753,32 +736,30 @@ impl<W: Door> Check<'_, '_, W> {
         for n in 0..self.s.out.consts.len() {
             use crate::code::Const::{Call, Item};
             if let Item(_, tys) | Call { args: tys, .. } = self.s.out.consts[n].1 {
-                let closed = self.close_args(tys, hidden, &mut is_open);
+                let closed = self.listed(tys);
                 if let Item(_, tys) | Call { args: tys, .. } = &mut self.s.out.consts[n].1 {
                     *tys = closed
                 }
             }
         }
-        is_open
     }
-    /// The place in the text of a type that has stayed open.
-    fn open_type(&self) -> u32 {
-        let is_open = |ty: Ty| ty.is_local() && self.sol.ty.a.terms.has(ty, Flags::VAR);
-        let local = self.s.out.locals.iter().find(|local| is_open(local.ty) && local.name.is_some());
+    /// The place in the text of a type that has stayed open: see `Types::settled`.
+    fn open_type(&self, code: &crate::code::Code) -> u32 {
+        let is_open = |ty: Settled| ty.term() == Ty::ERROR;
+        let local = code.locals.iter().find(|local| is_open(local.ty) && local.name.is_some());
         let in_code = || {
-            let codes = self.s.done.iter().flatten().map(|done| &done.code);
-            let mut insts = codes.flat_map(|code| code.insts.iter().zip(&code.at));
-            let has_open = |args: Tys| self.s.out.types(args).iter().any(|ty| is_open(*ty));
-            let is_it = |inst: &Inst| {
+            let mut insts = code.fns.iter().flat_map(|code| code.insts.iter().zip(&code.at));
+            let has_open = |args: Tys| code.types(args).iter().any(|ty| is_open(*ty));
+            let is_it = |inst: &crate::code::Inst| {
                 let mut found = is_open(inst.ty);
                 if inst.op == Op::Call
-                    && let Callee::Fn { args, .. } | Callee::Closure { args, .. } = self.s.out.callees[inst.b as usize]
+                    && let Callee::Fn { args, .. } | Callee::Closure { args, .. } = code.callees[inst.b as usize]
                 {
                     found |= has_open(args)
                 }
-                self.s.out.each_operand(inst, |op| {
+                code.each_operand(inst, |op| {
                     if let View::Const(at) = op.view() {
-                        let (ty, value) = &self.s.out.consts[at.index()];
+                        let (ty, value) = &code.consts[at.index()];
                         let args = match value {
                             crate::code::Const::Item(_, args) | crate::code::Const::Call { args, .. } => Some(*args),
                             _ => None,
@@ -865,17 +846,11 @@ impl<W: Door> Check<'_, '_, W> {
         let item = self.sol.const_(id);
         item.is_static.then_some(item.is_mut)
     }
-    fn close_args(&mut self, args: Tys, hidden: &[(Ty, Ty)], is_open: &mut bool) -> Tys {
+    /// The same types, in the list of the code.
+    fn listed(&mut self, args: Tys) -> Tys {
         let at = self.s.out.tys.len() as u32;
         for i in 0..args.len {
             let ty = self.sol.ty.item(args, i);
-            let ty = self.sol.ty.finished(ty, hidden, is_open);
-            // A bound with a `for<..>` was opened with lifetimes of this body.
-            let ty = if ty.is_local() {
-                self.sol.ty.a.terms.erase(ty)
-            } else {
-                ty
-            };
             self.s.out.tys.push(ty);
         }
         Tys { at: TysAt::List(at), len: args.len }

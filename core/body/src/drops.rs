@@ -9,6 +9,7 @@
 //! Nodes are never changed: another state is another node, and equal ones are shared.
 
 use crate::check::Check;
+use crate::code::open::{FnCode, Inst};
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;

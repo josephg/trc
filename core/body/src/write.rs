@@ -1,6 +1,7 @@
 //! Writing instructions, one function for each kind. In code that is never reached nothing is written.
 
 use crate::check::Check;
+use crate::code::open::Inst;
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::What;

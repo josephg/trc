@@ -2,7 +2,7 @@
 //! bindings. The tree stays for the check that all cases are covered.
 
 use crate::check::*;
-use crate::code::Const;
+use crate::code::open::{Const, Inst};
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;

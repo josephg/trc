@@ -1,11 +1,12 @@
 //! What must hold between lifetimes that come from outside: it has to be known. rustc: `check_universal_regions`, and
 //! `report_region_error` for the words.
-use super::regions::{Outside, Region, Regions, Why};
+use super::regions::{Outside, Region, Regions, Ways, Why};
 use super::{Need, Seen, Shared};
 use crate::steps::Spot;
 use crate::{Found, What};
 use derust_body::code::{Code, LocalId, Place};
 use derust_body::door::Door;
+use rustc_hash::FxHashMap;
 
 /// `f`: the function by its number.
 pub(super) fn check<W: Door>(
@@ -19,55 +20,69 @@ pub(super) fn check<W: Door>(
     let outside = r.outside.clone();
     let next_of = r.next();
     let mut needs: Vec<Need> = vec![];
-    let mut told = seen.known.clone();
+    let mut known = Known::new(&seen.known, next_of.len());
+    let mut told = known.clone();
+    // The first in the list that is known to live as long as this one, by region.
+    let mut longer_than: FxHashMap<Region, Option<Region>> = FxHashMap::default();
     for (from, is) in &outside {
         if *is == Outside::Static {
             continue;
         }
-        let reached = Regions::<W>::reached(&next_of, *from);
-        for (shorter, what) in outside.iter().filter(|(region, _)| reached.contains(region)) {
-            if is_known(&seen.known, *from, *shorter) {
+        let mut is_reached = vec![false; next_of.len()];
+        for region in Regions::<W>::reached(&next_of, *from) {
+            is_reached[region.0 as usize] = true
+        }
+        let has_name = |is: &Outside| matches!(is, Outside::Around | Outside::Named(_));
+        // Of one that each call of a closure chooses.
+        let mut shorter_than = None;
+        let mut ways = None;
+        for (shorter, what) in outside.iter().filter(|(region, _)| is_reached[region.0 as usize]) {
+            if known.holds(*from, *shorter) {
                 continue;
             }
             // Of one that each call of a closure chooses, one that it is known to outlive answers for it, as `'a` for
             // `'x` in `|v: &'a A<'x>|`. rustc: `non_local_lower_bound`.
             let is_chosen = matches!(is, Outside::Any | Outside::Bound);
-            let is_shorter = |(of, is): &&(Region, Outside)| {
-                matches!(is, Outside::Around | Outside::Named(_)) && is_known(&seen.known, *from, *of)
-            };
-            let longer = match outside.iter().find(is_shorter).filter(|_| f > 0 && is_chosen) {
-                Some((of, _)) => Some(*of),
-                None => (f > 0 && !is_chosen).then_some(*from),
+            let longer = if f > 0 && is_chosen {
+                *shorter_than.get_or_insert_with(|| {
+                    let mut all = outside.iter().filter(|(_, is)| has_name(is));
+                    all.find(|(of, _)| known.holds(*from, *of)).map(|(of, _)| *of)
+                })
+            } else {
+                (f > 0).then_some(*from)
             };
             if let Some(longer) = longer {
                 // One that each call chooses has no name out there. In its place stands one that is known to be longer,
                 // as `'e` in `for<'s> Fn(&'s Scope<'s, 'e>)`, or else `'static`. rustc: `non_local_upper_bound`.
                 let is_any = matches!(what, Outside::Any | Outside::Bound);
-                let is_longer = |(of, is): &&(Region, Outside)| {
-                    matches!(is, Outside::Around | Outside::Named(_)) && is_known(&seen.known, *of, *shorter)
-                };
-                let shorter = match outside.iter().find(is_longer).filter(|_| is_any) {
-                    Some((longer, _)) => *longer,
-                    None if is_any => Region(0),
-                    None => *shorter,
+                let shorter = if is_any {
+                    let longer = longer_than.entry(*shorter).or_insert_with(|| {
+                        let mut all = outside.iter().filter(|(_, is)| has_name(is));
+                        all.find(|(of, _)| known.holds(*of, *shorter)).map(|(of, _)| *of)
+                    });
+                    longer.unwrap_or(Region(0))
+                } else {
+                    *shorter
                 };
                 // Of many that are all alike only a chain is told.
-                if is_known(&told, longer, shorter) {
+                if told.holds(longer, shorter) {
                     continue;
                 }
-                told.push((longer, shorter));
+                told.add(longer, shorter);
                 let (Some(longer), Some(term)) = (r.term_of(longer), r.term_of(shorter)) else {
                     continue;
                 };
-                let (why, spot) = blame(r, seen, *from, shorter, is_any);
+                let ways = ways.get_or_insert_with(|| r.ways_from(*from, |_| false));
+                let (why, spot) = blame(r, seen, ways, shorter, is_any);
                 needs.push(Need { longer, shorter: term, why, spot: spot.found(code) });
                 continue;
             }
-            let (why, spot) = blame(r, seen, *from, *shorter, false);
             // TODO what is known of lifetimes where a constant stands is not told.
             if !seen.is_fn {
                 continue;
             }
+            let ways = ways.get_or_insert_with(|| r.ways_from(*from, |_| false));
+            let (why, spot) = blame(r, seen, ways, *shorter, false);
             let place = Place { local: LocalId::new(0), from: 0, len: 0 };
             let what = what_is_wrong(seen, f, (*from, is), (*shorter, what), why);
             let at = spot.found(code);
@@ -85,13 +100,12 @@ pub(super) fn check<W: Door>(
             wanted.push(test.shorter);
             wanted.retain(|region| outside.iter().any(|(of, _)| of == region));
             // One that was chosen here lives as long as all that it gets into.
-            let lives = |longer: &Region, all: &[Region]| {
+            let mut lives = |longer: &Region, all: &[Region]| {
                 let mut longer: Vec<Region> = std::iter::once(*longer)
                     .chain(Regions::<W>::reached(&next_of, *longer))
                     .collect();
                 longer.retain(|region| outside.iter().any(|(of, _)| of == region));
-                all.iter()
-                    .all(|to| longer.iter().any(|longer| is_known(&seen.known, *longer, *to)))
+                all.iter().all(|to| longer.iter().any(|longer| known.holds(*longer, *to)))
             };
             if test.ways.iter().any(|way| lives(way, &wanted)) || test.named.iter().all(|part| lives(part, &wanted)) {
                 continue;
@@ -107,8 +121,8 @@ pub(super) fn check<W: Door>(
     shared.needs[f] = needs
 }
 
-/// Why the first has to live as long as the second, and where the text says so.
-fn blame<W: Door>(r: &Regions<W>, seen: &Seen, from: Region, to: Region, is_any: bool) -> (Why, Spot) {
+/// Why that from which the ways go has to live as long as `to`, and where the text says so.
+fn blame<W: Door>(r: &Regions<W>, seen: &Seen, ways: &Ways, to: Region, is_any: bool) -> (Why, Spot) {
     let is_it = |region: Region| {
         region == to
             || is_any
@@ -116,7 +130,7 @@ fn blame<W: Door>(r: &Regions<W>, seen: &Seen, from: Region, to: Region, is_any:
                     .iter()
                     .any(|(of, is)| *of == region && matches!(is, Outside::Any | Outside::Bound))
     };
-    let path = r.path(from, is_it);
+    let path = r.path_in(ways, is_it);
     path.and_then(|path| seen.blame(&path)).unwrap_or((Why::Other, Spot::Token(0)))
 }
 
@@ -152,21 +166,49 @@ fn what_is_wrong(
     }
 }
 
-/// Whether the first is known to live as long as the second.
-fn is_known(known: &[(Region, Region)], longer: Region, shorter: Region) -> bool {
-    let mut reached = vec![longer];
-    let mut next = 0;
-    while let Some(at) = reached.get(next).copied() {
-        next += 1;
-        // Whatever lives for ever lives as long as anything.
-        if at == shorter || at == Region(0) {
-            return true;
+/// Which regions are known to live as long as which others. What is known of one is worked out when somebody asks: a
+/// closure may have thousands from outside.
+#[derive(Clone)]
+struct Known {
+    next: Vec<Vec<Region>>,
+    /// For each region the set of those that it outlives, a bit for each.
+    of: Vec<Option<Box<[u64]>>>,
+}
+impl Known {
+    fn new(pairs: &[(Region, Region)], count: usize) -> Known {
+        let mut next = vec![vec![]; count];
+        for (longer, shorter) in pairs {
+            next[longer.0 as usize].push(*shorter)
         }
-        for (_, to) in known.iter().filter(|(from, _)| *from == at) {
-            if !reached.contains(to) {
-                reached.push(*to)
+        Known { next, of: vec![None; count] }
+    }
+    fn has(set: &[u64], region: Region) -> bool {
+        set[region.0 as usize / 64] >> (region.0 % 64) & 1 != 0
+    }
+    fn reached(&mut self, from: Region) -> &[u64] {
+        let Known { next, of } = self;
+        of[from.0 as usize].get_or_insert_with(|| {
+            let mut set = vec![0; next.len().div_ceil(64)];
+            let mut todo = vec![from];
+            while let Some(at) = todo.pop() {
+                if !Self::has(&set, at) {
+                    set[at.0 as usize / 64] |= 1 << (at.0 % 64);
+                    todo.extend(&next[at.0 as usize])
+                }
             }
+            set.into()
+        })
+    }
+    /// Whatever lives for ever lives as long as anything.
+    fn holds(&mut self, longer: Region, shorter: Region) -> bool {
+        let set = self.reached(longer);
+        Self::has(set, shorter) || Self::has(set, Region(0))
+    }
+    fn add(&mut self, longer: Region, shorter: Region) {
+        self.next[longer.0 as usize].push(shorter);
+        let more: Box<[u64]> = self.reached(shorter).into();
+        for set in self.of.iter_mut().flatten().filter(|set| Self::has(set, longer)) {
+            set.iter_mut().zip(&more).for_each(|(set, more)| *set |= more)
         }
     }
-    false
 }

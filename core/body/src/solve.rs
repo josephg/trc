@@ -173,8 +173,6 @@ pub struct SolveState {
     pub methods: u64,
     /// See `Checked::unstable`.
     pub unstable: Vec<(Symbol, u32)>,
-    /// See `Checked::lifetimes`.
-    pub lifetimes: Vec<u32>,
     /// See `Checked::later`.
     pub later: Vec<AskLater>,
     /// Room for a method lookup.
@@ -199,7 +197,6 @@ impl SolveState {
             endless,
             methods,
             unstable,
-            lifetimes,
             later,
             steps: _,
             candidates: _,
@@ -218,7 +215,6 @@ impl SolveState {
         not_general.clear();
         drops.clear();
         unstable.clear();
-        lifetimes.clear();
         later.clear();
     }
 }
@@ -885,6 +881,9 @@ impl<'w, W: Door> Solver<'w, W> {
     /// What nothing told is a number of the usual size, or `!`. `f32::from(1.5)` has an `f32`, though `From` could
     /// mean others: rustc's `calculate_fallback_to_f32`.
     pub fn fall_back(&mut self) {
+        if self.ty.falls_back_nowhere() {
+            return;
+        }
         let single = self.door.global().primitive(Primitive::F32);
         let from = TermKind::Trait(self.lang.from);
         let mut floats = Vec::new();

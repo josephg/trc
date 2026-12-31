@@ -50,7 +50,7 @@ impl G {
             if from == to {
                 continue;
             }
-            let (Ok(from), Ok(to)) = (types.of(from, settle), types.of(to, settle)) else { continue };
+            let (Ok(from), Ok(to)) = (types.of(from.term(), settle), types.of(to.term(), settle)) else { continue };
             // What is behind an opaque type and the size of a closure may not be known yet.
             let is_hidden = |ty: Ty| self.names_opaque_type(ty) || !self.hasp(ty) && !self.plain(ty);
             if from == to || is_hidden(from) || is_hidden(to) {

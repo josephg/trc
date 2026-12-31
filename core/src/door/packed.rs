@@ -28,7 +28,7 @@ impl G {
     }
     fn is_unaligned(&self, code: &Code, place: Place, kinds: &[ParamKind], env: ids::EnvId) -> bool {
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
-        let mut ty = code.locals[place.local.0 as usize].ty;
+        let mut ty = code.locals[place.local.0 as usize].ty.term();
         // The most that this part may be aligned to, as a logarithm.
         let mut most = u8::MAX;
         for proj in &code.projs[place.from as usize..][..place.len as usize] {

@@ -109,7 +109,7 @@ struct Followed {
 pub struct Answers {
     notes: Notes,
     envs: Envs,
-    known: [Known; Known::TABLES],
+    known: [std::sync::OnceLock<Known>; Known::TABLES],
     lang: si::Lang,
     body_lang: bi::Lang,
     sees: ids::Crates,
@@ -250,16 +250,22 @@ impl Answers {
             dyn_metadata: Some(g.lang[La::DYNMETA as usize].peek()).filter(|n| *n != 0).map(ids::AdtId),
         };
         // Those of other crates stay as they were for the first of these.
-        let (known, new) = match before {
-            Some(before) => (before.special.clone(), g.own_timpls().collect()),
-            None => (Default::default(), g.all_impls().collect::<Vec<_>>()),
+        let mut special = before.map(|before| before.special.clone()).unwrap_or_default();
+        let note = |i: TImplId| {
+            let im = &g.timpls[i];
+            if im.par.is_some() && is_listed(g, im) {
+                special.insert(trait_id(im.tr));
+            }
         };
-        let special = new.iter().map(|i| &g.timpls[*i]).filter(|im| im.par.is_some() && is_listed(g, im));
+        match before {
+            Some(_) => g.own_timpls().for_each(note),
+            None => g.all_impls().for_each(note),
+        }
         Some(Answers {
             envs: Envs::new(&g.terms, lang.sized),
             // The tables of what is known are new, so this is.
             notes: Notes::default(),
-            known: Known::tables(),
+            known: Default::default(),
             lang,
             body_lang,
             sees: [numbers::crate_number(false), numbers::crate_number(true), numbers::LIBRARY]
@@ -269,7 +275,7 @@ impl Answers {
             others_see: g.crates.iter().map(|_| Default::default()).collect(),
             edition: g.crates.last().and_then(|c| c.edition.parse().ok()).unwrap_or(2021),
             features: g.mac.named.lock().unwrap().iter().copied().collect(),
-            special: known.into_iter().chain(special.map(|im| trait_id(im.tr))).collect(),
+            special,
             heads: heads::Heads::new(),
             headers: before.map_or_else(|| Arc::new(said::Headers::new()), |before| before.headers.clone()),
             said: before

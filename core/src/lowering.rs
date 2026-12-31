@@ -15,6 +15,7 @@ use derust_lower::{
     Tail, Target, Tells, Unary, Unsized, Variant, Wanted,
 };
 use derust_traits::items::{CoroutineKind, ParamKind};
+use derust_traits::term::Settled;
 use derust_traits::{
     ids,
     term::{Kind, Term},
@@ -48,11 +49,11 @@ pub fn text_of_declaration<'g>(
     expander: &mut Option<X<'g>>,
     module: ModId,
     of: std::ops::Range<u32>,
-) -> Result<derust_body::token::Text, (derust_body::problem::Missing, u32)> {
-    let mut text = Default::default();
+    text: &mut derust_body::token::Text,
+) -> Result<(), (derust_body::problem::Missing, u32)> {
     let start = of.start;
-    match unfold::Unfolder::declaration(g, expander, module, of, &mut text) {
-        Ok(()) => Ok(text),
+    match unfold::Unfolder::declaration(g, expander, module, of, text) {
+        Ok(()) => Ok(()),
         Err(NotTaken::Lacks(what, at)) => Err((what, at)),
         Err(_) => Err((derust_body::problem::Missing::Macro, start)),
     }
@@ -174,7 +175,7 @@ impl<'g> Fx<'g> {
             NotTaken::Wrong(errors) => errors
                 .iter()
                 .filter(|error| error.wrong != derust_body::problem::Wrong::InConstant)
-                .map(|error| said(error.at, error.wrong.words(), error.wrong.code()))
+                .map(|error| said(error.at, &crate::door::declared::words_of(self.g, error.wrong), error.wrong.code()))
                 .collect(),
             NotTaken::NotConst(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
             NotTaken::Borrows(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
@@ -399,15 +400,6 @@ impl<'g> Fx<'g> {
         }
         let lints = checked.lints.to_vec();
         let unstable = checked.unstable.to_vec();
-        // What macros write is not looked at.
-        let lifetimes = checked
-            .lifetimes
-            .iter()
-            .copied()
-            .filter(|at| *at < crate::load::X0 && g.mine(*at));
-        if self.cur.is_some() && !checked.lifetimes.is_empty() && !self.of_lib() {
-            g.lifes.lock().unwrap().extend(lifetimes)
-        }
         core.checked.code = core.reader.take_code(std::mem::take(&mut core.checked.code));
         if let Some(facts) = &facts {
             print!("{}", crate::door::facts::lines(g, facts, &core.checked.code));
@@ -614,9 +606,9 @@ impl<'g> Fx<'g> {
             let makes_object = |inst: &lc::Inst| inst.op == lc::Op::Coerce && inst.flags == lc::Coercion::Unsize as u8;
             // `[u8; usize::MAX]`: nothing has asked for its size yet.
             let terms = derust_traits::items::Items::terms(g);
-            let is_huge = |ty: Term| {
-                let is_array = !ty.is_local() && terms.kind(ty) == Kind::Array;
-                is_array && terms.length_of(terms.children(ty)[1]).is_some_and(|n| n >= 1 << 28)
+            let is_huge = |ty: Settled| {
+                let is_array = terms.kind(ty.term()) == Kind::Array;
+                is_array && terms.length_of(terms.children(ty.term())[1]).is_some_and(|n| n >= 1 << 28)
             };
             let types = code.tys.iter().chain(code.locals.iter().map(|local| &local.ty));
             g.bigs.load(Relaxed)
@@ -640,7 +632,7 @@ impl<'g> Fx<'g> {
             let is_shared = matches!(kind, Some(lc::Borrow::Shared | lc::Borrow::RawConst));
             !is_shared
                 || types
-                    .of(ty, &mut |ty| self.with_items(ty))
+                    .of(ty.term(), &mut |ty| self.with_items(ty))
                     .is_ok_and(|ty| mods(ty) != 0 && self.g.cells(self.g.deref(ty).1))
         })
     }

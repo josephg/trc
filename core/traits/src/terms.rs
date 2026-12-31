@@ -341,6 +341,10 @@ impl<'w> Terms<'w> {
                     order.push(which);
                     order.len() - 1
                 });
+                // Mostly they are in order already.
+                if place == usize::from(which) {
+                    return Some(t);
+                }
                 Some(terms.global.make(Kind::Bound(depth, place as u16), &[]))
             });
         }
@@ -372,6 +376,19 @@ impl<'w> Terms<'w> {
                 return Some(t);
             }
             node.kind.bound_at(depth).map(|i| terms.inwards(with[i as usize], depth))
+        })
+    }
+
+    /// `open` with `Erased` for all of them, and `erase` of what that gives.
+    pub fn open_erased(&mut self, body: Term) -> Term {
+        self.map(body, &mut |terms, t, depth| {
+            let node = terms.node(t);
+            if u16::from(node.outer) <= depth && !node.flags.any_of(Flags::TOLD_LIFETIME) {
+                return Some(t);
+            }
+            let is_erased = node.kind.bound_at(depth).is_some()
+                || matches!(node.kind, Kind::Named(_) | Kind::Static | Kind::LifetimeVar(_));
+            is_erased.then(|| terms.global.erased())
         })
     }
 
