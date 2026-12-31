@@ -63,6 +63,28 @@ fn shadows(g: &G, x: &Import) {
         fail(x.tok, "macro-expanded `extern crate` items cannot shadow names passed with `--extern`");
     }
 }
+/// The fns of core whose instructions the compiler can't make yet, all of which only unstable features reach: the
+/// module and how their names begin. Who calls one gets the error for an intrinsic without instructions. All other
+/// fns of the library must compile.
+const LACKING: [(&str, &str); 3] = [
+    // Vectors of a length that only the processor knows. And `sve2`.
+    ("core::core_arch::aarch64::sve", ""),
+    // With tiles that the compiler has to choose.
+    ("core::core_arch::x86_64::amx", "__tile_"),
+    // Threads on wasm.
+    ("core::core_arch::wasm32::atomic", "memory_atomic_"),
+];
+fn without_instructions(g: &G) {
+    for f in g.own_fns() {
+        let x = g.fns.at(f);
+        let is_it = |(module, name): &(&str, &str)| {
+            g.name(x.name).starts_with(name) && g.module_path(x.module).starts_with(module)
+        };
+        if x.code.is_text() && g.in_core(x.module) && LACKING.iter().any(is_it) {
+            (x.intr, x.cabi, x.code) = (intr::OTHER, false, FnCode::Intrinsic.into());
+        }
+    }
+}
 /// `#[rustc_intrinsic] fn name(..);`: such a name means the intrinsic of core that has a body or, in core itself, the
 /// fn of that name in `crate::intrinsics_`, for the real core lib/intrins.rs. What then still has none can be called
 /// only where the compiler makes instructions of the call. Those of a program must be known and look like the real
@@ -288,6 +310,9 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
         adopt(g, i0, t0);
     }
     intrinsics(g);
+    if crate::inside() {
+        without_instructions(g)
+    }
     // The lists of trait items by name.
     for i in t0..b.titems {
         g.list_item(g.titems[i as usize].name, i);

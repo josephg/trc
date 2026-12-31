@@ -1,6 +1,6 @@
 //! The way of a body: `core/body` reads and checks it through the door, `core/borrows` looks at its moves and borrows,
-//! and `core/lower` writes its instructions. What can't be compiled yet has a name. In the program that is an error;
-//! a fn of std gets a body that says so when it runs, as programs reach far more of std than they use.
+//! and `core/lower` writes its instructions. What can't be compiled yet has a name and is an
+//! error, in std as in a program. For the few fns of std that are left out see `LACKING` in enter.rs.
 use super::*;
 use crate::door::FnRow;
 use derust_body::code as lc;
@@ -163,48 +163,13 @@ impl<'g> Fx<'g> {
     /// `Fx::b` knows its result and its checks.
     pub(super) fn text_of_body(&mut self, f: FnId) {
         let g = self.g;
-        let is_of_std = g.in_lib(g.fns[f].module);
-        let done = if is_of_std {
-            // What it names may be what can't be compiled, as a constant in one of its types.
-            let done = guard(|| self.by_core(f, None));
-            done.unwrap_or_else(|error| {
-                if error.is_internal() {
-                    error.raise()
-                }
-                self.b.clear();
-                Err(NotTaken::Names(error.msg))
-            })
-        } else {
-            self.by_core(f, None)
-        };
+        let done = self.by_core(f);
         if g.core_tells == crate::opts::CoreTells::Counts {
             g.core_tally.add(&done);
         }
-        let Err(why) = done else { return };
-        let at = g.fns[f].body();
-        if is_of_std {
-            let path = format!("{}::{}", g.path_of(g.fns[f].module), g.name(g.fns[f].name));
-            if g.core_tells == crate::opts::CoreTells::Counts {
-                let at = match &why {
-                    NotTaken::Lacks(_, at) => *at,
-                    NotTaken::Wrong(errors) => errors.first().map_or(at, |error| error.at),
-                    _ => at,
-                };
-                let line = g.spot(at).map_or(0, |spot| spot.line());
-                eprintln!("core: std {} {path}:{line}", why.words());
-            }
-            let says = format!("derust can't compile this yet: {}, in {path}", why.words());
-            if let Err(why) = self.by_core(f, Some(&says)) {
-                if g.core_tells == crate::opts::CoreTells::Counts {
-                    eprintln!("core: std stub {} {path}", why.words());
-                }
-                // Not even its parameters or its result can be told.
-                self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
-                self.dead = true;
-            }
-            return;
+        if let Err(why) = done {
+            self.refuse(g.fns[f].body(), why)
         }
-        self.refuse(at, why)
     }
     /// The body at `at` can't be compiled.
     fn refuse(&mut self, at: u32, why: NotTaken) -> ! {
@@ -235,8 +200,7 @@ impl<'g> Fx<'g> {
         }
         first.raise()
     }
-    /// `says`: not its text, but one that only panics with this.
-    fn by_core(&mut self, f: FnId, says: Option<&str>) -> Result<(), NotTaken> {
+    fn by_core(&mut self, f: FnId) -> Result<(), NotTaken> {
         let g = self.g;
         let fun = &g.fns[f];
         self.can_be_read()?;
@@ -245,22 +209,17 @@ impl<'g> Fx<'g> {
         }
         let body = g.can_enter(f).map_err(NotTaken::NotShown)?;
         let mut core = self.core();
-        if says.is_none() {
-            if let Some(checked) = g.checked.there(&f) {
-                self.not_broken();
-                return self.lowered(core, checked, body);
-            }
-            crate::lint::OfBody::again();
+        if let Some(checked) = g.checked.there(&f) {
+            self.not_broken();
+            return self.lowered(core, checked, body);
         }
+        crate::lint::OfBody::again();
         // What it makes belongs to no form.
         let checking = (f < g.base.fns).then(|| crate::pre::Reading::body(f.bits(), crate::pre::CHECK, None));
         let open = fun.body();
         let whose = Of { body, module: fun.module, open: Some(open), is_const: fun.konst };
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
-        let made = match says {
-            Some(says) => Some(made::Made::panics(params.len(), says)),
-            None => g.made_body(f),
-        };
+        let made = g.made_body(f);
         let by = if made.is_some() { WrittenBy::Derust } else { WrittenBy::User };
         match made {
             // rustc says of what a derive wrote that it stands at the trait's name.
@@ -290,7 +249,7 @@ impl<'g> Fx<'g> {
         drop(checking);
         let checked = std::mem::take(&mut core.checked);
         let done = self.lowered(core, &checked, body);
-        if done.is_ok() && says.is_none() && self.has_other_forms(f) {
+        if done.is_ok() && self.has_other_forms(f) {
             // Of another thread that was quicker it is the same.
             g.checked.get(f, || checked.clone());
         }
