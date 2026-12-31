@@ -21,8 +21,8 @@ E0597: fn f<'a,F:Fn(&'a u8)>(b:F) { let x=1; b(&x); }
 E0597: fn f<'a,F:FnOnce(&'a u8)>(b:F) { let x=1; b(&x); }
 E0597: fn f<'a>(b:fn(&'a u8)) { let x=1; b(&x); }
 E0597: fn f<'a>(b:&dyn Fn(&'a u8)) { let x=1; b(&x); }
-E0597 BUT ok: fn f<'a>(b:impl Tk<'a>) { let x=1; b.t(&x); }
-E0597 BUT ok: fn f<'a>(b:&dyn Tk<'a>) { let x=1; b.t(&x); }
+E0597: fn f<'a>(b:impl Tk<'a>) { let x=1; b.t(&x); }
+E0597: fn f<'a>(b:&dyn Tk<'a>) { let x=1; b.t(&x); }
 E0597: fn f<'a>(b:W<'a>) { let x=1; b.t(&x); }
 E0716: fn f<'a>(b:W<'a>) { b.t(&id(1)); }
 ok: fn f() { let c:std::cell::Cell<Option<&u8>>=Default::default(); let g=|x| c.set(Some(x)); let y=1; g(&y); use_(c); }
@@ -34,12 +34,12 @@ E0506: fn f() { let mut t; let mut b=None; loop { t=s(); b.replace(&t); } }
 E0506: fn f() { let mut t; let mut b=vec![]; loop { t=s(); b.push(&t); } }
 E0506: fn f() { let mut t; let mut b=vec![]; while s()=="" { t=s(); b.push(&t); } }
 E0381,E0506: fn f() { let mut t; let mut b=vec![]; loop { b.push(&t); t=s(); } }
-E0597 BUT ok: fn f<'a>(b:impl Tk<'a>) { let x=1; b.t(&x); }
-E0597 BUT ok: fn f<'a,B:Tk<'a>>(b:B) { let x=1; b.t(&x); }
-E0621 BUT ok: fn f<'a,B:Tk<'a>>(b:B,x:&u8) { b.t(x); }
-E0621 BUT ok: fn f<'a>(b:impl Tk<'a>,x:&u8) { b.t(x); }
-E0621 BUT ok: fn f<'a>(b:&impl Tk<'a>,x:&u8) { b.t(x); }
-lifetime-may-not-live-long-enough BUT ok: fn f<'a,'b:'b>(b:&impl Tk<'a>,x:&'b u8) { b.t(x); }
+E0597: fn f<'a>(b:impl Tk<'a>) { let x=1; b.t(&x); }
+E0597: fn f<'a,B:Tk<'a>>(b:B) { let x=1; b.t(&x); }
+E0621: fn f<'a,B:Tk<'a>>(b:B,x:&u8) { b.t(x); }
+E0621: fn f<'a>(b:impl Tk<'a>,x:&u8) { b.t(x); }
+E0621: fn f<'a>(b:&impl Tk<'a>,x:&u8) { b.t(x); }
+lifetime-may-not-live-long-enough: fn f<'a,'b:'b>(b:&impl Tk<'a>,x:&'b u8) { b.t(x); }
 ok: fn f<B:for<'a> Tk<'a>>(b:B) { let x=1; b.t(&x); }
 ok: fn f<'a,B:Tk<'a>>(b:B) { b.t(&1); }
 ok: fn f<'a,B:Tk<'a>>(b:B,x:&'a u8) { b.t(x); }

@@ -16,7 +16,7 @@ ok: fn f<'a,L:Le<'a>>(l:&'a L)->L::I { l.n() }
 ok: fn f<'a,L:Le<'a>>(l:&'a L)->(L::I,L::I) { (l.n(),l.n()) }
 ok: fn f<'a,L:Le<'a>>(l:&L)->L::I { l.k() }
 ok: fn f<'a,L:Le<'a>>(l:L)->L::I { l.k() }
-E0309,E0597 BUT E0515: fn f<'a,L:Le<'a>>(l:L)->L::I { l.n() }
+E0309,E0597 BUT E0597: fn f<'a,L:Le<'a>>(l:L)->L::I { l.n() }
 ok: fn f<L:for<'a> Le<'a>>(l:L) { let a=l.k(); drop(l); }
 E0505: fn f<L:for<'a> Le<'a>>(l:L) { let a=l.n(); drop(l); }
 ok: fn f<L:for<'a> Le<'a>>(l:L) { let r; { let x=&l; r=x.n(); } drop(r); }
@@ -43,9 +43,9 @@ lifetime-may-not-live-long-enough: fn f<'b,'c>(l:&'b String)-><String as Le<'c>>
 ok: fn f<'b,'c:'b>(l:&'c String)-><String as Le<'b>>::I { l.n() }
 ok: fn f<'d,D:De<'d>>(d:D)->Result<&'d str,D::E> { d.e() }
 ok: fn f<'d,D:De<'d>>(d:D)->Result<&'d str,D::E> { let x=d.e()?; Ok(x) }
-lifetime-may-not-live-long-enough BUT ok: fn f<'d,'e,D:De<'d>>(d:D)->Result<&'e str,D::E> { let x=d.e()?; Ok(x) }
+lifetime-may-not-live-long-enough: fn f<'d,'e,D:De<'d>>(d:D)->Result<&'e str,D::E> { let x=d.e()?; Ok(x) }
 ok: fn f<D:for<'d> De<'d>>(d:D)->Option<String> { d.e().ok().map(|x| x.to_string()) }
-E0515 BUT ok: fn f()->Result<(),P<'static>> { let t=s(); (&t[..]).e()?; Ok(()) }
+E0515: fn f()->Result<(),P<'static>> { let t=s(); (&t[..]).e()?; Ok(()) }
 ok: fn f()->Option<()> { let t=s(); (&t[..]).e().ok()?; Some(()) }
 ok: impl<'a,L:Le<'a>> Le<'a> for W<L> { type I=L::I; fn n(&'a self)->L::I { self.0.n() } fn m(&'a mut self)->Self::I { self.0.m() } fn k(&self)->Self::I { self.0.k() } } fn f() {}
 ok: impl<'a,L:Le<'a>> Le<'a> for W<L> { type I=(L::I,&'a u8); fn n(&'a self)->Self::I { (self.0.n(),&1) } fn m(&'a mut self)->Self::I { (self.0.m(),&1) } fn k(&self)->Self::I { (self.0.k(),&1) } } fn f() {}
