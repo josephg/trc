@@ -399,7 +399,14 @@ impl Finder<'_> {
             if let Some(inst) = op.inst()
                 && let Some(n) = self.numbers.get(&What::Result(inst))
             {
-                each(*n, Does::Uses)
+                each(*n, Does::Uses);
+                // Which variant is there is looked up again behind a rest: see `kept_result`.
+                let made = self.fun.insts[inst.index()];
+                if made.op == Op::Variant
+                    && let Some(n) = self.numbers.get(&What::Local(self.code.places[made.a as usize].local))
+                {
+                    each(*n, Does::Uses)
+                }
             }
         };
         let mut found = vec![];
