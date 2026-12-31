@@ -54,6 +54,7 @@ mod collect;
 mod column;
 mod compile;
 mod conversions;
+mod conditional;
 mod decls;
 mod derives;
 mod door;

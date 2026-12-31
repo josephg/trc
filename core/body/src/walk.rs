@@ -578,19 +578,28 @@ impl<W: Door> Check<'_, '_, W> {
         let hold = if self.binds_by_ref(pat) { Some(home) } else { None };
         let want = declared.map_or(Want::None, |ty| self.hint(ty));
         let cx = Cx { want, extend: Some(home), hold };
+        let outer = self.s.f.diverges;
         let val = self.tree_expr(cx);
+        let is_unread = !self.surely_reads(pat) && self.is_unread_never(&val, outer);
         // What is written now is for this value.
         self.told_at = self.value_at;
         let has_else = self.peek() == Kind::Else;
         let val = match declared {
             // The variable has the type that is written, where the value's binds other lifetimes: `fn(&u8, &u8)` that
             // becomes a `fn(&u8, &'a u8)`.
+            // It does not become what it never is.
+            Some(ty) if is_unread => {
+                if !self.sol.ty.try_unify(ty, val.ty) {
+                    self.mismatch(val)
+                }
+                val
+            }
             Some(ty) if hold.is_none() => Val { ty, ..self.fit(val, ty, false) },
             Some(ty) => {
                 self.sol.ty.try_unify(ty, val.ty);
                 val
             }
-            None if hold.is_none() => self.init_of_any(val),
+            None if hold.is_none() && !is_unread => self.init_of_any(val),
             None => val,
         };
         self.tell_value(&val, written);
@@ -618,6 +627,15 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn init_of_any(&mut self, val: Val) -> Val {
         let val = self.of_any(val);
         Val { ty: self.sol.supertype(val.ty), ..val }
+    }
+    /// Is this a place of type `!` that is only named, as in `let _ = *p;`? Then the way goes on behind it, unless it
+    /// ended before (`outer`) or within. rustc: `expr_guaranteed_to_constitute_read_for_never`.
+    pub fn is_unread_never(&mut self, val: &Val, outer: bool) -> bool {
+        let is = val.place && self.sol.ty.kind(val.ty) == TyKind::Never;
+        if is {
+            self.s.f.diverges = outer || self.s.f.parts_diverge
+        }
+        is
     }
     /// What a pattern takes apart: if it never comes, it is of whatever type the pattern says.
     pub fn of_any(&mut self, val: Val) -> Val {

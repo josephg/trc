@@ -1171,6 +1171,15 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
+    /// Is what it is matched with surely read? rustc: `is_guaranteed_to_constitute_read_for_never`.
+    pub fn surely_reads(&self, n: PatId) -> bool {
+        match self.s.pats[n].pat {
+            Pat::Wild => false,
+            Pat::Or { subs, .. } => self.s.pats.list(subs).iter().all(|s| self.surely_reads(*s)),
+            _ => true,
+        }
+    }
+
     // Tests.
 
     fn behind(&mut self, n: PatId, mut pl: Pl) -> Pl {

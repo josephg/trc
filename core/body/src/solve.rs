@@ -705,12 +705,29 @@ impl<'w, W: Door> Solver<'w, W> {
         }
     }
 
+    /// Is there an object in it of a trait that has none?
+    #[cold]
+    fn has_impossible_object(&mut self, goal: Ty) -> bool {
+        let goal = self.ty.resolve(goal);
+        let mut of = vec![];
+        self.ty.a.terms.visit(goal, &mut |part| {
+            if let TermKind::DynTrait(id, _) = self.ty.a.terms.kind(part) {
+                of.push(id)
+            }
+            true
+        });
+        of.into_iter().any(|id| {
+            let goal = self.ty.mk(TermKind::DynCompatible(id), &[]);
+            self.may(goal) == Tri::No
+        })
+    }
     /// What is wrong if this goal does not hold.
     fn why_not(&mut self, goal: Ty) -> Wrong {
         let of = match self.ty.a.terms.kind(goal) {
             TermKind::Trait(of) => of,
             TermKind::DynCompatible(_) => return Wrong::NotDynCompatible,
             TermKind::ConstHasType => return Wrong::ConstantOfOtherType,
+            TermKind::WellFormed if self.has_impossible_object(goal) => return Wrong::NotDynCompatible,
             _ => return Wrong::TraitNotThere,
         };
         let lang = self.lang;
