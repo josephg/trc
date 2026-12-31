@@ -2,6 +2,7 @@
 //! an opaque type (`AType`): bodies see only its bounds, which `know` adds to those in scope, and treat its values as
 //! those of a parameter. The body of the fn itself has a variable for it (`hide`). What it is comes out when all bodies
 //! are checked, so bodies in which one occurs are kept, like generic ones, and compiled after that.
+use derust_traits::term::Flags;
 use super::*;
 
 /// See `Fx::uncover`.
@@ -66,11 +67,8 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
                         if g.hasj(l2[1]) {
                             // Not by way of the impl: its row would be made, and stay, before all of its items are told.
                             let told = |x: &Ty| if *x == p { v } else { g.subst(*x, &l) };
-                            let a = match g.trargs(g.trait_of(b.tr.expect_item()), &l2[0]) {
-                                [me] => told(me),
-                                of => g.intern_tuple(&of.iter().map(told).collect::<Vec<_>>()),
-                            };
-                            let v = g.settled_within(g.proj_ty(b.tr.expect_item(), g.tuple_of(a)), &within);
+                            let args: Vec<Ty> = g.children(l2[0]).iter().map(told).collect();
+                            let v = g.settled_within(g.proj_ty(b.tr.expect_item(), &args), &within);
                             todo.push((l2[1], v));
                         }
                     }
@@ -83,8 +81,8 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
                 }
                 (Tk::Array(a, _), Tk::Array(b, _))
                 | (Tk::Slice(a), Tk::Slice(b)) => todo.push((a, b)),
-                (Tk::FnPtr(_), Tk::FnPtr(_)) | (Tk::Dyn(_), Tk::Dyn(_)) if g.children(x).len() == g.children(y).len() => {
-                    todo.extend(g.children(l2[0]).iter().copied().zip(g.children(l2[1]).iter().copied()))
+                (Tk::FnPtr(_), Tk::FnPtr(_)) | (Tk::Dyn(_), Tk::Dyn(_)) if g.children(p).len() == g.children(v).len() => {
+                    todo.extend(g.children(p).iter().copied().zip(g.children(v).iter().copied()))
                 }
                 _ => {}
             }

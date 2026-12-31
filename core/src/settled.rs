@@ -115,7 +115,7 @@ impl<'g> Fx<'g> {
             Tk::Array(of, n) => !n.is_zero() && self.nd(of),
             Tk::Tuple(l) => any(l),
             Tk::App(a, l) => {
-                let own = self.g.intern_app(a, &params(l.len() as u32));
+                let own = self.g.own_type(a);
                 match self.g.nd(own) {
                     Answer::No => false,
                     Answer::Maybe => any(l) || self.g.nd_items(own, &mut vec![]),
@@ -131,7 +131,7 @@ impl<'g> Fx<'g> {
             // An opaque type may hold the closure that it was made for, or drop whatever it likes. Its instance tells.
             Tk::Proj(..) | Tk::Param(_) | Tk::Dyn(..) => true,
             // A pattern type and the like have no closure in them.
-            Tk::Prim | Tk::Struct(_) | Tk::Enum(_) => false,
+            Tk::Prim | Tk::Struct(_) | Tk::Enum(_) | Tk::Pattern(..) | Tk::Lifetime | Tk::Error => false,
             Tk::Ptr(_) | Tk::FnPtr(..) | Tk::FnDef(..) | Tk::Val(..) => false,
         }
     }

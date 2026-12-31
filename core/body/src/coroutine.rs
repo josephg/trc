@@ -261,8 +261,10 @@ impl<W: Door> Check<'_, '_, W> {
                 done.code.like = Some(id);
                 let mut sig = ClosureSig { item, of_async: None, ..self.sol.s.closures[id.index()] };
                 if id == block {
-                    done.code.captures.clone_from(&takes)
+                    done.code.captures.clone_from(&takes);
+                    sig.ty = whole.gives_type
                 } else {
+                    sig.ty = self.type_of_whole(closure, item, whole.kind, whole.gives_type);
                     done.gives(block, new_block, whole.gives_type);
                     if lends {
                         (sig.kind, done.code.kind) = (Some(ClosureKind::FnOnce), Some(ClosureKind::FnOnce))
@@ -276,6 +278,20 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
+    /// The type of the second closure: that of the first, but for how it is called and what it gives.
+    fn type_of_whole(&mut self, first: ClosureId, item: ClosureItem, kind: Ty, gives: Ty) -> Ty {
+        let sig = self.sol.s.closures[first.index()];
+        let first = self.sol.ty.shallow(sig.ty);
+        let mut args = self.sol.ty.a.terms.children(first).to_vec();
+        // Behind those of what is around it: kind, signature, what it holds, and how it is called as a whole.
+        let around = args.len() - 4;
+        let holds = args[around + 2];
+        args.truncate(around);
+        let header = self.sol.ty.plain.closure_fn;
+        let signature = self.sol.ty.mk(TermKind::FnPointer(header, 0), &[sig.params, gives]);
+        args.extend([kind, signature, holds]);
+        self.sol.ty.mk(TermKind::Closure(derust_traits::ids::ClosureId(item.0)), &args)
+    }
     /// A type of core with these arguments behind its lifetimes.
     pub fn lang_type(&mut self, adt: crate::items::AdtId, types: &[Ty]) -> Ty {
         let lives = self.sol.adt(adt).generics.kinds.len() - types.len();

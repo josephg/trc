@@ -520,6 +520,7 @@ impl FnCode {
             rests,
             like,
             whole,
+            ty,
         } = self;
         insts.clear();
         at.clear();
@@ -534,7 +535,7 @@ impl FnCode {
         required.clear();
         rests.clear();
         (*params, *kind, *closure, *begins, *is_constant, *coroutine) = (0, None, None, 0, false, None);
-        (*like, *whole) = (None, None);
+        (*like, *whole, *ty) = (None, None, None);
     }
     /// How many drops only a flag can tell of.
     pub fn flags(&self) -> usize {
@@ -596,6 +597,8 @@ pub struct FnCode {
     pub like: Option<ClosureId>,
     /// Of an `async` closure.
     pub whole: Option<WholeOf>,
+    /// The type of the closure or coroutine; none for the body itself and for constants.
+    pub ty: Option<Ty>,
 }
 
 /// The closure that stands for an `async` one if that is called by value or by the traits `Fn`: its coroutine takes

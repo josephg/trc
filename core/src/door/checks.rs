@@ -28,7 +28,7 @@ impl G {
     }
     /// With these bounds of today's rows, for whoever has no text.
     pub fn within_bounds(&self, bounds: &[Bound]) -> Within {
-        let kinds: Box<[_]> = vec![ParamKind::Type; t::params() as usize].into();
+        let kinds: Box<[_]> = vec![ParamKind::Type; t::NPARAM as usize].into();
         let mut said = vec![];
         self.clauses(bounds, &kinds, &mut said);
         self.within(said, kinds)
@@ -53,24 +53,14 @@ impl G {
             term
         }
     }
-    /// A fn pointer or object of today's types with these in the place of its parameters, by way of the terms, which know where
-    /// each lifetime stands.
-    pub fn pointer_for(&self, ty: Ty, args: &[Ty]) -> Ty {
-        let term = ty.term();
-        let mut asker = Asker::new(self, Rules::Old, Mode::Check);
-        let term = asker.instantiate(same(term), &self.terms_of(args));
-        let settled = self.settled_by(term, Envs::EMPTY);
-        let made = crate::door::erased::Eraser::new(self).of(settled, &mut |ty| ty);
-        made.unwrap_or_else(|_| unreachable!("a pointer made of a row is one"))
-    }
-    /// The same for one of today's types, in a body with these parameters.
-    pub fn settled_in(&self, ty: Ty, kinds: &[ParamKind], env: ids::EnvId) -> Ty {
+    /// The same for a type in a body.
+    pub fn settled_in(&self, ty: Ty, env: ids::EnvId) -> Ty {
         let settled = self.settled_by(ty.term(), env);
         crate::door::erased::Eraser::new(self).of(settled, &mut |ty| ty).unwrap_or(ty)
     }
     /// An associated type in `ty`, as far as these bounds and the impls tell what it is.
     pub fn settled_within(&self, ty: Ty, within: &Within) -> Ty {
-        self.settled_in(ty, &within.kinds, within.env)
+        self.settled_in(ty, within.env)
     }
     pub fn within_type(&self, a: AdtId) -> Within {
         let header = self.head_of_type(a);

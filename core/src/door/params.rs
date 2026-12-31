@@ -57,6 +57,16 @@ impl G {
             kinds
         })
     }
+    /// The parameters from `first` on get a number that is higher by `count`.
+    pub(super) fn moved_params(&self, term: Term, first: u32, count: u32) -> Term {
+        if count == 0 {
+            return term;
+        }
+        Terms::new(&self.terms).map(term, &mut |terms, part, _| match terms.kind(part) {
+            Kind::Param(n) if n >= first => Some(terms.make(Kind::Param(n + count), &[])),
+            _ => None,
+        })
+    }
     /// What a trait gets, `Self` first, by today's list of its arguments.
     pub(super) fn trait_args(&self, tr: TraitId, args: &Ty) -> Vec<Term> {
         self.trargs(tr, args).iter().map(|ty| ty.term()).collect()

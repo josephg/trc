@@ -448,11 +448,8 @@ impl si::Items for G {
             let mut b = Bucket::default();
             let terms = Terms::new(&self.terms);
             let mut l = vec![];
-            // Today's rows list those for `*const T is !null` under the type that stands for patterns, here they are
-            // among those for `*const T`.
-            let patterns = Some(self.lang_adt(La::PATTERN)).filter(|a| a.row() != 0);
-            let patterns = patterns.map(|a| self.adts[a].ty.bits()).filter(|_| head.is_some());
-            for list in old.into_iter().chain(patterns) {
+            // Those for `*const T is !null` are among those for `*const T`.
+            for list in old {
                 let mut next = self.first_impl(tr, list & !HEAD);
                 while let Some(i) = next {
                     if is_listed(self, &self.timpls[i]) {

@@ -340,7 +340,6 @@ impl Info {
             o.s(&c.vars);
             o.n(c.feats.0);
             o.n(c.limit as u64);
-            o.n(c.params as u64);
             o.s(c.named);
         });
         o.raw(self.files.paths);
@@ -576,7 +575,7 @@ fn forget_opaques(g: &G) {
         below |= !own;
     }
     // Where `reveal` keeps what it found.
-    for t in (if below { 0 } else { b.tys }..g.terms.end() as usize as u32).map(Ty::at) {
+    for t in (if below { 0 } else { b.tys }..g.terms.end()).map(Ty::at) {
         if let Some(Tk::Proj(it, _)) = g.itself(t) {
             if g.opaque(it) && g.atys[it].hid.get().is_none() {
                 g.found.row(t).put(0);
@@ -765,7 +764,7 @@ fn no_holes(g: &G) {
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp gives
         abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst written }
-        Clo { tok st caps inner at real kind params ret kept konst up asy within sibling whole lends }
+        Clo { tok st caps inner at ty real kind params ret kept konst up asy within sibling whole lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls imp }
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }

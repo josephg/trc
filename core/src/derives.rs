@@ -26,7 +26,7 @@ pub fn derives(g: &G) {
         if a.der & 127 == 0 {
             continue;
         }
-        let l = g.own_args(i);
+        let l = g.args_within(i);
         let ty = g.own_type(i);
         for (k, &(_, lang)) in DERIVES.iter().enumerate() {
             if a.der >> k & 1 == 0 {
@@ -264,7 +264,7 @@ pub fn copies(g: &G) {
         if a.derive & 3 != 1 << COPY.bits() {
             continue;
         }
-        let l = g.own_args(i);
+        let l = g.args_within(i);
         let me = g.own_type(i);
         if g.is_refused(&g.within_derive(i, COPY), CLONE, me) {
             tell(g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, me));

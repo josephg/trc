@@ -1,5 +1,6 @@
 //! The closures of a body as rows of the compiler, before their instructions are written.
 use super::*;
+use crate::door::erased::Eraser;
 
 impl Asked<'_, '_> {
     /// Gives each closure of `code` its row and its type.
@@ -10,13 +11,11 @@ impl Asked<'_, '_> {
             return Ok(());
         }
         let g = self.fx.g;
-        let params = self.listed((0..self.np).map(Ty::param).collect());
         let after = self.fx.p;
         let tok = |n: usize| code.fns[n].at.first().copied().unwrap_or(after);
         let mut rows = vec![];
         for (n, closure) in code.fns.iter().enumerate().skip(1) {
             if closure.is_constant {
-                self.by_number.push(t::UNIT);
                 self.flags.push(self.fx.b.lib);
                 rows.push(None);
                 continue;
@@ -30,10 +29,21 @@ impl Asked<'_, '_> {
                 row.kind.set(kind_of_coroutine(closure))
             }
             let id = g.new_clo(row);
-            let ty = g.closure_ty(id, g.tuple_of(params));
-            self.by_number.push(ty);
             rows.push(Some(id));
             self.types.closures.insert(closure.closure.ok_or(Refused::NoSuchValue)?, id);
+        }
+        // The type of one names those within it, so all have their rows by now.
+        let mut own_types = Eraser::new(g);
+        own_types.closures = self.types.closures.clone();
+        for (n, closure) in code.fns.iter().enumerate().skip(1) {
+            let Some(ty) = closure.ty.filter(|_| rows[n - 1].is_some()) else {
+                self.by_number.push(t::UNIT);
+                continue;
+            };
+            let own = own_types.of(ty, &mut |ty| ty).map_err(|_| Refused::Type)?;
+            g.clos[rows[n - 1].expect("it was just seen")].ty.set(own);
+            let ty = self.type_of(ty)?;
+            self.by_number.push(ty);
         }
         for (n, outer) in code.fns.iter().enumerate().skip(1) {
             for inner in outer.insts.iter().filter(|i| i.op == lc::Op::Closure) {

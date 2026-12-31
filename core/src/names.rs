@@ -290,7 +290,7 @@ impl G {
             if a.is_empty() {
                 self.blank(t)
             } else {
-                self.long(self.subst(t, a), &Life::default())
+                self.long(self.subst(t, a))
             }
         };
         if x.home.as_trait().is_some() {

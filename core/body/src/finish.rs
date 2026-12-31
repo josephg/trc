@@ -128,6 +128,10 @@ impl<W: Door> Check<'_, '_, W> {
                 return Some(self.refusal());
             }
         };
+        for (done, closure) in self.s.done.iter_mut().zip(&self.sol.s.closures).skip(1) {
+            let done = done.as_mut().expect("every function that was begun has ended");
+            done.code.ty = (!done.code.is_constant).then_some(closure.ty)
+        }
         if self.close_types(&hidden) {
             self.error_at(Wrong::TypeNotKnown, self.open_type());
             return Some(self.refusal());
@@ -686,9 +690,7 @@ impl<W: Door> Check<'_, '_, W> {
             for inst in &mut done.code.insts {
                 close(&mut inst.ty)
             }
-            for of in &mut done.code.signature {
-                close(of)
-            }
+            done.code.signature.iter_mut().chain(&mut done.code.ty).for_each(&mut close)
         }
         for done in self.s.done.iter_mut().flatten() {
             for (_, tell) in &mut done.telling.list {

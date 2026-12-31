@@ -686,8 +686,7 @@ impl Door for G {
                 Head::Pointer(Mutability::Not) => Some(t::PARAM0),
                 Head::Pointer(Mutability::Mut) => Some(Ty::param(1)),
                 Head::Dyn(Some(tr)) => {
-                    let shape = self.mkshape(Some(TraitId::at(tr.0)), &[], &[]);
-                    Some(self.dyn_owner(shape))
+                    Some(self.dyn_owner(Some(TraitId::at(tr.0))))
                 }
                 _ => None,
             };

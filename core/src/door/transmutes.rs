@@ -116,7 +116,7 @@ impl G {
             Some(Tk::FnPtr(..)) => return Size::Bytes(word),
             Some(Tk::Param(_)) => return Size::Open,
             Some(Tk::Proj(..)) => {
-                let is = self.settled_in(ty, here.kinds, here.env);
+                let is = self.settled_in(ty, here.env);
                 return if is == ty { Size::Open } else { self.size_by_parts(is, here, depth + 1) };
             }
             Some(Tk::Array(of, n)) => match n.ty() {

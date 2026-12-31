@@ -165,8 +165,8 @@ impl G {
             Some(of) if of == COPY || of == CLONE => self.builtin(of, args),
             Some(of) => self.sel(of, args).im.is_some(),
             None => {
-                let (a, t) = self.pair(args);
-                self.try_proj(tr.expect_item(), a) == Some(t)
+                let (itself, t) = self.pair(args);
+                self.try_proj(itself) == Some(t)
             }
         }
     }

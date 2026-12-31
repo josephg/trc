@@ -1,5 +1,5 @@
 //! Types as numbers: what is in a `Ty`, how one is made of others (`intern`), and questions about what occurs in one.
-use crate::{glob::*, layout::*, object::Object, plain::{bytes, list as rows_in}, util::*};
+use crate::{glob::*, layout::*, fx::object::Object, plain::{bytes, list as rows_in}, util::*};
 use derust_traits::{
     ids,
     term::{Abi, Flags, FnHeader, Kind, Mutability, Primitive, Term},
@@ -796,6 +796,7 @@ impl G {
         }
         match self.look(t) {
             Tk::Param(_) => ANY,
+            Tk::Pattern(of, ..) => self.head(of),
             // `impl<T: Tr> For<T> for T::Item` may be for any type.
             Tk::Proj(it, _) if !self.opaque(it) => ANY,
             Tk::App(a, ..) => self.adts[a].ty.bits(),

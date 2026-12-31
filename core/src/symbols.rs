@@ -541,7 +541,7 @@ impl<'a> Writer<'a> {
             Tk::Closure(c, l) => self.closure(c, g.tuple_of(l), env),
             Tk::Dyn(ob) => {
                 self.put("dyn ");
-                let crate::object::Parts { tr, args: a, items, autos } = g.parts_of_object(ob);
+                let crate::fx::object::Parts { tr, args: a, items, autos } = g.parts_of_object(ob);
                 let a: Vec<Ty> = a.iter().copied().filter(|t| *t != t::ERASED).collect();
                 if let Some(tr) = tr {
                     let x = &g.traits[tr];

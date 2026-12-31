@@ -509,8 +509,7 @@ impl G {
     /// Is a call of a fn of trait `tr` with these arguments one through a vtable?
     #[inline]
     pub fn virt(&self, tr: TraitId, args: Ty) -> bool {
-        self.has_dyn()
-            && self.is_dyn(self.trargs(tr, &args)[0])
+        self.is_dyn(self.trargs(tr, &args)[0])
             && self
                 .dyn_bounds(self.trargs(tr, &args)[0])
                 .contains(&Bound { tr: tr.into(), args })

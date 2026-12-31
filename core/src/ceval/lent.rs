@@ -34,7 +34,7 @@ fn has_cell(g: &G, x: Def) -> bool {
     g.cells(match g.adts[a].np {
         0 => x.ty(),
         _ => {
-            let args = g.own_args(a).into_iter().map(|arg| if arg == t::ERASED { arg } else { t::U8 });
+            let args = g.args_within(a).into_iter().map(|arg| if arg == t::ERASED { arg } else { t::U8 });
             g.intern_app(a, &args.collect::<Vec<_>>())
         }
     })

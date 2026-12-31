@@ -1371,7 +1371,6 @@ fn shown(g: &G, term: Term) -> String {
     let w = &g.terms;
     let name = |item: ids::Item| si::Items::name(g, item);
     let how = |mutability: Mutability| (mutability == Mutability::Mut) as u8;
-    let text = |id| w.text_of(id).to_string();
     let head = match w.kind(term) {
         Kind::Erased => "re".into(),
         Kind::Static => "rs".into(),
@@ -1394,7 +1393,7 @@ fn shown(g: &G, term: Term) -> String {
         // Whose arguments are others with rustc.
         Kind::Opaque(_) => return "opq".into(),
         Kind::Param(n) => format!("P {n}"),
-        Kind::Value(value) => format!("cv {}", text(value)),
+        Kind::Value(..) => format!("cv {:x}", w.bits_of(term).expect("it is a value")),
         Kind::Trait(id) => format!("tr {}", name(ids::Item::Trait(id))),
         Kind::NotTrait(id) => format!("ntr {}", name(ids::Item::Trait(id))),
         Kind::Equal => "pj".into(),

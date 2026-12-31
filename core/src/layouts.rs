@@ -754,6 +754,7 @@ impl G {
             return None;
         }
         let (i, l) = match self.look(t) {
+            Tk::Pattern(of, ..) => return Some(of),
             Tk::Struct(i) | Tk::Enum(i) => (i, &[][..]),
             Tk::App(i, s) => (i, self.list(s)),
             _ => return None,
@@ -1090,6 +1091,14 @@ impl G {
                 x = self.lx(r);
                 l
             }
+            // A fat pointer has its pattern in its address.
+            Tk::Pattern(of, from, to) => {
+                let l = self.layout(of);
+                let size = if mods(of) != 0 { (self.pk & 3) as u32 } else { l.size.trailing_zeros() };
+                x = self.lx(of);
+                x.niche = Niche::within(size, from, to);
+                l
+            }
             _ => fail(0, "type has no size"),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE {
@@ -1283,23 +1292,6 @@ impl G {
                 x = PLAIN;
             } else if self.is_lang(a, La::NON_NULL) {
                 x.niche = self.nonnull(0);
-            }
-            // `pattern_type!`: the arguments behind the type say from where to where, both as numbers without a sign. A
-            // fat pointer has it in its address.
-            else if a.row() != 0 && self.is_lang(a, La::PATTERN) {
-                let Some(Tk::App(_, s)) = self.itself(ty) else {
-                    unreachable!()
-                };
-                let at = |i| crate::ceval::wide_of(self, self.list(s)[i as usize]);
-                x.niche = Niche::within(
-                    if mods(self.list(s)[0]) != 0 {
-                        (self.pk & 3) as u32
-                    } else {
-                        l.size.trailing_zeros()
-                    },
-                    at(1),
-                    at(2),
-                );
             }
             // An integer or `char` that is not 0.
             else if self.is_lang(a, La::NON_ZERO) {

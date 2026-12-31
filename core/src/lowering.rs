@@ -714,7 +714,7 @@ impl<'g> Fx<'g> {
         }
         // `G::Output` is `[W; N]` where a bound says so.
         let settled = match &self.scope {
-            Some((kinds, env)) if self.g.hasp(ty) => self.g.settled_in(ty, kinds, *env),
+            Some((_, env)) if self.g.hasp(ty) => self.g.settled_in(ty, *env),
             _ => ty,
         };
         self.nz(settled)

@@ -356,6 +356,8 @@ impl Sort {
             Tk::FnDef(..) | Tk::FnPtr(..) => Sort::Fn,
             Tk::Closure(..) => Sort::Closure,
             Tk::Dyn(..) => Sort::Dyn,
+            Tk::Pattern(of, ..) => Sort::of(g, of),
+            Tk::Lifetime | Tk::Error => Sort::Param,
         }
     }
 }

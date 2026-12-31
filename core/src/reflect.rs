@@ -345,7 +345,7 @@ impl G {
         if self.no_size(t) || !self.is_dyn(d) {
             return None;
         }
-        let parts = self.parts_of_object(crate::object::Object::of(d));
+        let parts = self.parts_of_object(crate::fx::object::Object::of(d));
         if !parts.items.is_empty() || !parts.autos.is_empty() {
             return None;
         }
