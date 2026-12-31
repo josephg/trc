@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/ready.sh: may this work tree go onto main? Run it before each push; it takes some four minutes and ends with a clear yes or no.
 #   It builds the compiler of the tree as it is, with uncommitted changes, and runs our own programs and a few real projects and
-#   crates (tests/ready.txt) through the queue, with the borrow checker off. What passes on main has to pass.
+#   crates (tests/ready.txt) through the queue, with the borrow checker on. What passes on main has to pass.
 #   tools/ready.sh --update    also writes what passes now into tests/ready.txt: when something new works, or for another choice
 cd "$(dirname "$0")/.." || exit 1
 q=${Q:-$HOME/src/derust/queue/bin/q}

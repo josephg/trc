@@ -8,7 +8,6 @@ programs that go wrong all the same, which have to become right. --update writes
 import collections, concurrent.futures, glob, os, re, subprocess, sys, tempfile
 
 os.environ.setdefault("DERUST_STRICT", "1")
-os.environ.setdefault('DERUST_BORROWCK', 'no')  # tests/borrowck.py has the tests of the borrow checker
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIST = f"{HERE}/lowering.txt"
 sys.path.append(f"{HERE}/../tools")
