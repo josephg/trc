@@ -5,7 +5,6 @@
 use derust_traits::term::Flags;
 use super::*;
 
-/// See `Fx::uncover`.
 /// It is not known yet what an opaque type is.
 pub const LATER: &str = "cannot resolve opaque type";
 /// A body has told what its opaque types are, but has to be read again when that is known of the fns that it calls:

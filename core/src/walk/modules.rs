@@ -2,14 +2,6 @@
 use super::{items::Head, *};
 use crate::lex::*;
 
-/// How much a walk of a chunk had listed: nothing in that of a hole.
-#[derive(Clone, Copy, Default)]
-pub(super) struct ChunkLengths {
-    pub ended: usize,
-    mods: usize,
-    marks: usize,
-}
-
 impl Collect<'_> {
     /// `mod name {`: goes into it, see `items`. Or `mod name;`.
     pub(super) fn module(&mut self, h: &Head) {
@@ -201,12 +193,10 @@ impl Collect<'_> {
         walk.ended.push(chunk);
         self.m = ModuleRef::START;
     }
-    pub(super) fn chunk_lengths(&self) -> ChunkLengths {
+    pub(super) fn ended_chunks(&self) -> usize {
         match &self.what {
-            Walks::Chunk(walk) => {
-                ChunkLengths { ended: walk.ended.len(), mods: walk.mods.len(), marks: walk.marks.len() }
-            }
-            Walks::Hole(_) => ChunkLengths::default(),
+            Walks::Chunk(walk) => walk.ended.len(),
+            Walks::Hole(_) => 0,
         }
     }
 }

@@ -133,10 +133,6 @@ impl Term {
     pub(crate) fn place(self) -> usize {
         (self.bits & Self::NUMBER) as usize
     }
-    /// For a place that has no room for more. `Terms::of_bits` leads back.
-    pub(crate) fn bits(self) -> u32 {
-        self.bits
-    }
     /// Its place among the terms of the project, for tables beside those. Not of one that belongs to a body.
     #[inline]
     pub fn number(self) -> u32 {

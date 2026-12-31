@@ -336,8 +336,7 @@ impl<'g> Checker<'g> {
     }
 }
 
-/// The alignment and size of a value of type `t`, which ends in an object with this vtable. The same as
-/// `Fx::dyn_layout`.
+/// The alignment and size of a value of type `t`, which ends in an object with this vtable.
 #[cold]
 fn object_layout(g: &G, t: Ty, vtable: u32) -> (u32, u64) {
     if g.is_dyn(t) {

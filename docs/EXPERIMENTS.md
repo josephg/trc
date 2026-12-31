@@ -302,7 +302,7 @@ Closures at K=1 need 7% more instructions than by hand, before 15% (plain). Agai
 On leaf, only up to 235700f, against main without closures: l1-k1 14.57 -> 12.97 ms (by hand 11.38 -> 10.79), l1-k8 18.58 -> 16.32, l2-k8 20.64 -> 18.30, gen k1 15.51 -> 13.86, gen k8 31.07 -> 27.62, k100 22.38 -> 22.13, m1 228.9 -> 227.9.
 Measured on leaf since, as part of the whole only: 29.
 
-**A race that produced wrong code.** Looking for output that depends on threads, 4 of 4500 parallel compilations of gen-s1-k1 were wrong, also with older compilers: a layout was stored in two parts (see traits.md, "What several workers share").
+**A race that produced wrong code.** Looking for output that depends on threads, 4 of 4500 parallel compilations of gen-s1-k1 were wrong, also with older compilers: a layout was stored in two parts.
 Two runs per file and thread count, as in `tools/check.sh`, miss that nearly always. ThreadSanitizer reports it in a single run, and found a second, harmless one.
 
 **Left, by expected gain.** Collecting items and imports is serial, 24-28 ms of r1m at any `-j`: a fifth of the time at `-j 8`. Entering impls in the names table: 7-10 ms, serial; it includes one rehash of 2.7 ms. Instance arguments without a tuple when there is only one:

@@ -217,9 +217,6 @@ const PRIMITIVES: [(Ty, Primitive); 20] = [
     (t::F64, Primitive::F64),
     (t::F128, Primitive::F128),
 ];
-fn primitive(ty: Ty) -> Option<Primitive> {
-    PRIMITIVES.iter().find(|p| p.0 == ty).map(|p| p.1)
-}
 fn type_of(primitive: Primitive) -> Ty {
     PRIMITIVES.iter().find(|p| p.1 == primitive).expect("all are in the list").0
 }
@@ -230,7 +227,7 @@ fn same(term: Term) -> Scheme {
 }
 /// Whether the solver may find this impl.
 fn is_listed(g: &G, im: &TImpl) -> bool {
-    !(im.part || im.shown || im.neg && !g.is_auto(im.tr))
+    !(im.part || im.neg && !g.is_auto(im.tr))
 }
 
 impl Answers {
