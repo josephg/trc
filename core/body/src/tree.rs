@@ -231,7 +231,10 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Assign { op, sign, lhs, rhs } => self.walk_assign(id, op, sign, lhs, rhs),
             Node::Cast { of, to, sign } => self.walk_cast(id, of, to, sign, cx),
             Node::Ascribe { of, to } => {
+                let outer = self.s.f.diverges;
                 let val = self.walk(of, Cx { want: Want::Is(to), ..cx });
+                // Whether it is read is for what is around to say.
+                self.is_unread_never(&val, outer);
                 self.go(id);
                 // Nothing is coerced, so a place stays one.
                 if !self.sol.ty.try_unify(val.ty, to) {

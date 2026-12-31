@@ -585,8 +585,6 @@ impl<W: Door> Check<'_, '_, W> {
         self.told_at = self.value_at;
         let has_else = self.peek() == Kind::Else;
         let val = match declared {
-            // The variable has the type that is written, where the value's binds other lifetimes: `fn(&u8, &u8)` that
-            // becomes a `fn(&u8, &'a u8)`.
             // It does not become what it never is.
             Some(ty) if is_unread => {
                 if !self.sol.ty.try_unify(ty, val.ty) {
@@ -594,9 +592,14 @@ impl<W: Door> Check<'_, '_, W> {
                 }
                 val
             }
+            // The variable has the type that is written, where the value's binds other lifetimes: `fn(&u8, &u8)` that
+            // becomes a `fn(&u8, &'a u8)`.
             Some(ty) if hold.is_none() => Val { ty, ..self.fit(val, ty, false) },
             Some(ty) => {
-                self.sol.ty.try_unify(ty, val.ty);
+                // What a `ref` leads to is the value itself, so that is of this type as it is.
+                if !self.sol.ty.try_unify(ty, val.ty) {
+                    self.mismatch(val)
+                }
                 val
             }
             None if hold.is_none() && !is_unread => self.init_of_any(val),

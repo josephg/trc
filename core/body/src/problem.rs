@@ -204,6 +204,7 @@ wrongs! {
     NoSuchLabel 426 "use of undeclared label",
     NoSuchPath 433 "failed to resolve this path",
     SliceCount 527 "pattern requires another number of elements than the array has",
+    SliceOfUnknownLen 730 "cannot pattern-match on an array without a fixed length",
     SliceTooShort 528 "pattern requires more elements than the array has",
     SliceOfOthers 529 "expected an array or slice",
     BindsLikeStatic 530 "bindings cannot shadow this item",

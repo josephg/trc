@@ -1037,6 +1037,12 @@ impl<W: Door> Check<'_, '_, W> {
             let is = self.sol.ty.length(count);
             self.sol.ty.unify(len, is);
         }
+        // `[u8; N]`
+        if let Some(len) = len
+            && matches!(self.sol.ty.kind(len), TyKind::Param(_))
+        {
+            self.error_at(if rest { Wrong::SliceOfUnknownLen } else { Wrong::Mismatch }, tok)
+        }
         let len = len.map(|len| self.sol.ty.len_of(len).unwrap_or(count));
         if let Some(len) = len
             && (count > len || !rest && count < len)
