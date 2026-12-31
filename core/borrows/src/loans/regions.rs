@@ -475,6 +475,34 @@ impl<'w, W: Door> Regions<'w, W> {
         self.note(&relations, at, why);
         ty
     }
+    /// The same with the lifetimes that the type has already, where those that come new are equal to them. So a type
+    /// within itself is the same one again: `struct A<'a>(Cow<'a, [A<'a>]>)`.
+    pub fn normal_in_its_own(&mut self, ty: Term) -> Term {
+        if !self.asker.terms.has(ty, Flags::ASSOC) {
+            return ty;
+        }
+        let (value, relations) = self.asker.normal_with_lifetimes(ty, self.env);
+        self.note(&relations, None, Why::Other);
+        let own = self.lifetimes_in(ty);
+        let outlives = |a: Term, b: Term| {
+            relations.iter().any(|relation| {
+                let is_equal = matches!(relation.kind, RelationKind::Equal | RelationKind::EqualBelow);
+                relation.sides == [a, b] || is_equal && relation.sides == [b, a]
+            })
+        };
+        let mut known: Vec<(Term, Option<Term>)> = vec![];
+        for new in self.lifetimes_in(value) {
+            if !own.contains(&new) && !known.iter().any(|(of, _)| *of == new) {
+                known.push((new, own.iter().copied().find(|own| outlives(new, *own) && outlives(*own, new))))
+            }
+        }
+        if known.iter().all(|(_, is)| is.is_none()) {
+            return value;
+        }
+        self.asker
+            .terms
+            .map(value, &mut |_, part, _| known.iter().find(|(of, _)| *of == part).and_then(|(_, is)| *is))
+    }
     /// The goal holds, by types: what does it demand of lifetimes?
     pub fn demand(&mut self, goal: Term, at: Option<Point>, why: Why) {
         let terms = &self.asker.terms;
