@@ -48,6 +48,11 @@ pub enum Lint {
     StaticLent {
         mutable: bool,
     },
+    /// `by`, a method called for a value of this type that ends with the statement, gives a raw pointer.
+    PointerIntoTemporary {
+        ty: Ty,
+        by: FnId,
+    },
     /// A method that asks not to be called so gets a reference to what a raw pointer leads to.
     LentUnasked,
     /// The same of what an operator gives, by its name in the message.

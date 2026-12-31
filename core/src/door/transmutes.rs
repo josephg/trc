@@ -56,6 +56,10 @@ impl G {
             if from == to || is_hidden(from) || is_hidden(to) {
                 continue;
             }
+            if is_vain(from, to, self) {
+                let msg = "unnecessary transmute";
+                crate::fx::denied::found(self, place(*at), crate::lint::l::unnecessary_transmutes, msg)
+            }
             let sizes = [from, to].map(|ty| self.size_of_any(ty, &here));
             if !sizes.contains(&Size::Unsure) && (sizes[0] == Size::Open || sizes[0] != sizes[1]) {
                 let msg = "cannot transmute between types of different sizes, or dependently-sized types";
@@ -161,4 +165,18 @@ impl G {
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         asker.try_all(vec![Pending::new(goal.erased, here.env)]).verdict != Verdict::No
     }
+}
+
+/// Does the library have a fn for this `transmute` that is safe? rustc: `unnecessary_transmutes`.
+fn is_vain(from: Ty, to: Ty, g: &G) -> bool {
+    let is_bytes = |ty: Ty| mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Array(t::U8, _)));
+    let is_number = |ty: Ty| is_int(ty) || is_float(ty);
+    is_bytes(from) && is_number(to)
+        || is_number(from) && is_bytes(to)
+        || is_int(from) && is_int(to) && is_signed(from) != is_signed(to)
+        || is_int(from) && is_float(to)
+        || is_float(from) && is_int(to)
+        || from == t::CHAR && matches!(to, t::U32 | t::I32)
+        || matches!(from, t::U32 | t::I32) && to == t::CHAR
+        || from == t::BOOL && is_int(to)
 }

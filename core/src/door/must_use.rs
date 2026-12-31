@@ -5,6 +5,33 @@ use crate::stability::{def_at, item_attr};
 
 impl G {
     /// The words for a value of this type that a statement gives; `of`: the fn that it comes from.
+    /// Whether `by` gives a pointer into the memory that a value of this type owns: the name of the type then. rustc:
+    /// `#[lint::as_ptr]` and `owns_allocation`.
+    pub fn pointer_into(&self, ty: Term, by: ids::FnId) -> Option<String> {
+        let FnRow::Fn(f) = self.fn_row(by) else { return None };
+        if ty.is_local() || f >= self.base.fns {
+            return None;
+        }
+        crate::stability::item_attr_path(self, self.fn_word(&self.fns[f])?, "as_ptr")?;
+        let name_of = |ty: Term| match self.terms.kind(ty) {
+            Kind::Adt(id) if AdtId::at(id.0) < self.base.adts => self.name(self.adts[AdtId::at(id.0)].name),
+            Kind::Array => "[]",
+            Kind::Slice => "[",
+            Kind::Primitive(Primitive::Str) => "str",
+            _ => "",
+        };
+        let mut owner = ty;
+        let mut is_boxed = false;
+        while name_of(owner) == "Box" {
+            (owner, is_boxed) = (self.terms.children(owner)[0], true)
+        }
+        let owns = match name_of(owner) {
+            "String" | "MaybeUninit" | "UnsafeCell" | "CString" | "Vec" | "Cell" | "SyncUnsafeCell" | "[]" => true,
+            "[" | "str" | "CStr" => is_boxed,
+            _ => false,
+        };
+        owns.then(|| crate::door::erased::Eraser::new(self).of(ty, &mut |ty| ty).ok().map(|ty| self.tyname(ty)))?
+    }
     pub fn unused_value(&self, ty: Term, of: Option<ids::FnId>) -> Option<String> {
         let of_type = self.unused_type(ty, 0);
         let of_fn = || {

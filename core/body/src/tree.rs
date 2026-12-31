@@ -709,6 +709,11 @@ impl<W: Door> Check<'_, '_, W> {
         self.jump(name + 1);
         let ty_args = self.pass_args();
         let val = Val { first, ..val };
+        let is_made = |node| {
+            use Node::*;
+            matches!(node, Call { .. } | Method { .. } | Block | If(_) | Match { .. } | Loop { .. } | Struct { .. } | Binary { .. })
+        };
+        self.from_temporary = !self.in_args && is_made(self.node(receiver));
         let val = match self.call_method(val, self.s.tape.tok(name), ty_args, cx.want, name, last, own) {
             Some(call) => self.walk_args(call, args, None, id, own),
             None => self.args_of_nothing(args),
@@ -847,6 +852,7 @@ impl<W: Door> Check<'_, '_, W> {
         let last_other = (0..args.len()).rev().find(|n| self.closure_in(nth(self, *n)).is_none());
         let mut later = Vec::new();
         let mut settled = false;
+        let in_args = std::mem::replace(&mut self.in_args, true);
         for n in 0..args.len() {
             let arg = nth(self, n);
             let is_closure = self.closure_in(arg).is_some();
@@ -868,6 +874,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.arg(&mut call, n, val);
         }
         self.walk_late_args(&mut call, later);
+        self.in_args = in_args;
         self.go(id);
         self.call_done(call)
     }

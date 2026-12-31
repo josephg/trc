@@ -435,6 +435,10 @@ pub struct Check<'w, 's, W> {
     pub over_base: Fact,
     /// The node that is all of its scope.
     pub own_scope: Option<NodeId>,
+    /// Among the arguments of a call, but for what a `let` in there has.
+    pub in_args: bool,
+    /// What a method is looked up for next is a value that only this statement has.
+    pub from_temporary: bool,
     /// Within `unsafe { .. }`, or in an `unsafe fn`.
     pub in_unsafe: bool,
     /// The place that is walked next and is only assigned or gets a raw pointer, see `Lent`.
@@ -477,6 +481,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             own,
             over_base: Fact::None,
             own_scope: None,
+            in_args: false,
+            from_temporary: false,
             in_unsafe: item.is_unsafe,
             lent: None,
             spared: None,

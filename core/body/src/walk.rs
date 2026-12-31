@@ -389,7 +389,9 @@ impl<W: Door> Check<'_, '_, W> {
             if self.peek() == Kind::Let {
                 let is_written = self.tok().mark == NO_MARK;
                 let block = self.scope();
+                let in_args = std::mem::replace(&mut self.in_args, false);
                 self.let_(block, None);
+                self.in_args = in_args;
                 // Of a macro the `;` behind its call may be what ends this.
                 if self.at == close && is_written {
                     self.no_rust(close)

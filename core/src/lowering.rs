@@ -558,6 +558,14 @@ impl<'g> Fx<'g> {
                 let kind = if mutable { "mutable" } else { "shared" };
                 found(g, at, l::static_mut_refs, format!("creating a {kind} reference to mutable static"))
             }
+            Lint::PointerIntoTemporary { ty, by } => {
+                if let Some(ty) = g.pointer_into(ty, by) {
+                    let msg = format!(
+                        "this creates a dangling pointer because temporary `{ty}` is dropped at end of statement"
+                    );
+                    found(g, at, l::dangling_pointers_from_temporaries, msg)
+                }
+            }
             Lint::LentUnasked => {
                 let msg = "implicit autoref creates a reference to the dereference of a raw pointer";
                 found(g, at, l::dangerous_implicit_autorefs, msg)
