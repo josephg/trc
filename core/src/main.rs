@@ -21,12 +21,6 @@ mod shared;
 
 use derust_rows::{memory, plain, plain_keys, told, util, zeroed, zeroed_by};
 
-// Exceptions, which are to go.
-#[expect(unsafe_code)]
-mod finished;
-#[expect(unsafe_code)]
-mod ir;
-
 mod arm64;
 mod asm;
 mod asm_arm;
@@ -68,6 +62,7 @@ mod implementers;
 mod impls;
 mod importable;
 mod instances;
+mod ir;
 mod internal;
 mod invocation;
 mod numbers;
@@ -105,6 +100,7 @@ mod explaining;
 mod fail;
 mod features;
 mod fields;
+mod finished;
 mod flat;
 mod fx;
 mod glob;

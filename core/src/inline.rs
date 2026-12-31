@@ -7,7 +7,7 @@
 //!    and labels, hints. The finished body of a small fn is made once, by whoever asks first. Nobody takes in one that
 //!    calls itself, also through others, so it is the same whoever makes it (`callee1`).
 use crate::{
-    finished::{Finished, Packed, Place},
+    finished::{Finished, Place},
     glob::*,
     ir::*,
     lines::{Into, Line, Spot},
@@ -541,7 +541,7 @@ pub struct Inl<'g> {
     own: Vec<Own>,
     /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the
     /// order, 2: none, else a body.
-    seen: [Vec<(CallableBits, Ty, Packed)>; SORTS],
+    seen: [Vec<(CallableBits, Ty, Finished)>; SORTS],
     /// Which of these: 1 and 4 for what `pre::other` says, 2 with `few`.
     sort: usize,
     /// The limit is `FEW`.
@@ -781,7 +781,7 @@ impl<'g> Inl<'g> {
         }
         let c = (f.bits().wrapping_mul(0x9E37_79B1) ^ t.bits().wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
         let e = self.seen[self.sort][c];
-        if e.2 == Packed::default() || (e.0, e.1) != (f, t) {
+        if matches!(e.2, Finished::NotYet) || (e.0, e.1) != (f, t) {
             // One that is being made, or was found to be in a circle with one that is.
             if let Some(n) = self
                 .path
@@ -804,11 +804,11 @@ impl<'g> Inl<'g> {
             let r = self.callee1(f, t);
             // While a circle is not all seen, each call into it counts.
             if !matches!(r, Finished::NotYet) && (!matches!(r, Finished::Ring) || self.ring.is_empty()) {
-                self.seen[self.sort][c] = (f, t, r.into());
+                self.seen[self.sort][c] = (f, t, r);
             }
             return self.there(r);
         }
-        let k = self.there(e.2.into())?;
+        let k = self.there(e.2)?;
         if f < self.g.base.fns.into()
             && self.own_fn(f)
             && self.alone != Some((f, t))
@@ -1103,7 +1103,7 @@ impl<'g> Inl<'g> {
         let other = crate::pre::other();
         self.sort = other.ub as usize | (self.few as usize) << 1 | (other.overflow as usize) << 2;
         if self.seen[self.sort].is_empty() {
-            self.seen[self.sort] = vec![(FCLONE.into(), t::UNIT, Packed::default()); 4096];
+            self.seen[self.sort] = vec![(FCLONE.into(), t::UNIT, Finished::NotYet); 4096];
         }
     }
 

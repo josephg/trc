@@ -120,31 +120,41 @@ impl Ir<'_> {
 crate::plain! {
     Packed { n sret ret ncalls max_args ndrops def flags flat lines }
 }
-/// Room for what stays, in words, that one thread fills.
-#[derive(Default)]
-pub struct Shelf(&'static mut [u64]);
+/// Room for the lists of kept bodies, in words, that one thread fills.
+struct Shelf(&'static mut [u64]);
 impl Shelf {
-    pub fn new(room: &'static mut [u64]) -> Shelf {
-        Shelf(room)
-    }
-    fn take(&mut self, words: usize) -> &'static mut [u64] {
-        let (taken, rest) = std::mem::take(&mut self.0).split_at_mut(words);
-        self.0 = rest;
-        taken
-    }
     /// A copy of this list there.
     #[inline]
-    fn list<T: Copy>(&mut self, l: &[T]) -> &'static [T] {
+    fn list<T: Plain>(&mut self, l: &[T]) -> &'static [T] {
         const { assert!(std::mem::align_of::<T>() <= 8) };
-        let to = self.take(words(l)).as_mut_ptr() as *mut T;
-        // SAFETY: so many words are there for it alone, and are aligned to 8.
-        unsafe {
-            std::ptr::copy_nonoverlapping(l.as_ptr(), to, l.len());
-            std::slice::from_raw_parts(to, l.len())
+        let (taken, rest) = std::mem::take(&mut self.0).split_at_mut(words(l));
+        self.0 = rest;
+        let (whole, last) = bytes(l).as_chunks::<8>();
+        for (to, from) in taken.iter_mut().zip(whole) {
+            *to = u64::from_ne_bytes(*from);
         }
+        if let (Some(to), false) = (taken.last_mut(), last.is_empty()) {
+            let mut word = [0; 8];
+            word[..last.len()].copy_from_slice(last);
+            *to = u64::from_ne_bytes(word);
+        }
+        list(&bytes(taken)[..std::mem::size_of_val(l)])
     }
-    pub fn one<T: Copy>(&mut self, x: T) -> &'static T {
-        &self.list(&[x])[0]
+}
+/// A row of `G::kepts`.
+#[repr(u32)]
+pub enum KeptRow {
+    Empty,
+    Full(Kept),
+}
+crate::zeroed_by! { KeptRow: u32 = KeptRow::Empty }
+/// Gives the body a place in this compilation. Its lists have theirs.
+pub fn stays(g: &crate::glob::G, k: Kept) -> &'static Kept {
+    let row = &mut g.kepts.room(1)[0];
+    *row = KeptRow::Full(k);
+    match row {
+        KeptRow::Full(k) => k,
+        KeptRow::Empty => unreachable!("it was just filled"),
     }
 }
 #[inline]
@@ -291,9 +301,7 @@ impl Body {
         self.store(g)
     }
     pub fn store(&mut self, g: &crate::glob::G) -> &'static Kept {
-        let head = std::mem::size_of::<Kept>() / 8;
-        let n = head
-            + words(&self.insts)
+        let n = words(&self.insts)
             + words(&self.extra)
             + words(&self.locals)
             + words(&self.labels)
@@ -322,11 +330,11 @@ impl Body {
                 crate::memory::soon_written(bytes(room));
                 (*of, *shelf) = (whose, Shelf(room));
             }
-            self.put_on(shelf)
+            stays(g, self.put_on(shelf))
         })
     }
-    fn put_on(&self, p: &mut Shelf) -> &'static Kept {
-        let r = Kept {
+    fn put_on(&self, p: &mut Shelf) -> Kept {
+        Kept {
             insts: p.list(&self.insts),
             extra: p.list(&self.extra),
             locals: p.list(&self.locals),
@@ -366,8 +374,7 @@ impl Body {
             frame: self.frame,
             cost: self.cost,
             picks: self.picks,
-        };
-        p.one(r)
+        }
     }
     pub fn clear(&mut self) {
         self.insts.clear();
