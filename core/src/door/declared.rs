@@ -134,8 +134,10 @@ impl<'g> Reader<'g> {
     ) -> Result<T, Unread> {
         let around = Around { scope, own_trait: header.of, known: &header.clauses };
         let read = self.reader.read(&around, at, goes_on, read);
-        for wrong in self.reader.take_wrong() {
-            self.g.note_wrong(error_of(wrong));
+        let wrong = self.reader.take_wrong();
+        // Without a constant that is still to come, something may seem not to be there: all is read again with it.
+        if !super::rows::has_put_off() {
+            wrong.into_iter().for_each(|wrong| self.g.note_wrong(error_of(wrong)));
         }
         read
     }
