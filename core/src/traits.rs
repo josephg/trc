@@ -286,6 +286,10 @@ impl G {
     pub fn is_sought(&self, tr: TraitId, args: Ty) -> bool {
         GOALS.with_borrow(|goals| goals.contains(&(tr, args)))
     }
+    #[cold]
+    pub fn too_deep_type(&self, p: Ty) -> ! {
+        fail(0, format!("reached the recursion limit while normalizing `{}`", self.tyname(p)))
+    }
     /// A wrong object type may be why.
     #[cold]
     pub fn too_deep(&self, tr: TraitId, args: Ty) -> ! {

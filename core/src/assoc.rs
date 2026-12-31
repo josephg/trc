@@ -120,9 +120,11 @@ impl G {
             fail(x.tok, "cannot resolve opaque type")
         };
         let level = Nest::on(&DEPTH);
-        let r = crate::glob::showing(true, || {
-            let args: Vec<Ty> = self.list(a).iter().map(|t| self.known(*t)).collect();
-            self.subst(hidden, &args)
+        let r = self.revealed(p, hidden, || {
+            crate::glob::showing(true, || {
+                let args: Vec<Ty> = self.list(a).iter().map(|t| self.known(*t)).collect();
+                self.subst(hidden, &args)
+            })
         });
         drop(level);
         r

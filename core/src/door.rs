@@ -119,7 +119,8 @@ pub struct Answers {
     asked_of_objects: Table<(Vec<ids::AssocId>, Vec<(ids::AssocId, Term)>)>,
     /// Fns, types and traits whose values should be used.
     must_use: Found<Def, bool>,
-    by_type: Found<Ty, Term>,
+    /// See `G::revealed`.
+    revealed: Found<(Ty, Ty), Ty>,
     /// How a field of a tuple is named.
     numbers: Found<u32, String>,
     type_params: Table<Vec<(u32, ParamKind)>>,
@@ -262,7 +263,7 @@ impl Answers {
             std_fns: Table::new(),
             asked_of_objects: Table::new(),
             must_use: Found::new(),
-            by_type: Found::new(),
+            revealed: Found::new(),
             numbers: Found::new(),
             type_params: Table::new(),
             trait_params: Table::new(),

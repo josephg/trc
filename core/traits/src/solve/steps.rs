@@ -202,6 +202,10 @@ impl<I: Items> Asker<'_, I> {
         const STEPS_AFTER_DEEP: u32 = 300;
         self.left_after_deep.get_or_insert(STEPS_AFTER_DEEP);
     }
+    /// Was something left as it is because it lies too deep?
+    pub fn went_too_deep(&self) -> bool {
+        self.left_after_deep.is_some()
+    }
     /// It may still come to an end, or take twice as long at each level: what an associated type is hangs on that type
     /// itself, or something known is worked out anew as it lies too deep.
     pub(super) fn note_costly(&mut self) {

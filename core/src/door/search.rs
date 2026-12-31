@@ -15,6 +15,9 @@ impl G {
         } else {
             Mode::Check
         };
+        self.asker_in(mode)
+    }
+    fn asker_in(&self, mode: Mode) -> Asker<'_, G> {
         let mut asker = Asker::new(self, Rules::Old, mode);
         asker.settings.erased_is_any = true;
         asker
@@ -83,16 +86,25 @@ impl G {
     }
     /// What associated type `p` is. `None`: nothing gives it.
     pub fn given_type(&self, p: Ty) -> Option<Ty> {
-        let mut asker = self.asker_of_code(p);
+        let ty = match self.normal_type(self.asker_of_code(p), p)? {
+            // Behind an opaque type is a closure of a body that is just being written. Its row is found by that type.
+            Err(crate::door::erased::NoType::Closure) => self.known(self.normal_type(self.asker_in(Mode::Check), p)?.ok()?),
+            ty => ty.ok()?,
+        };
+        (ty != p).then_some(ty)
+    }
+    fn normal_type(&self, mut asker: Asker<'_, G>, p: Ty) -> Option<Result<Ty, crate::door::erased::NoType>> {
         let term = p.term();
         let mut open = vec![];
         let is = asker.normalize(term, &Pending::new(term, Envs::EMPTY), &mut open);
+        if asker.went_too_deep() {
+            self.too_deep_type(p)
+        }
         if !open.is_empty() && asker.try_all(open).verdict != Verdict::Yes {
             return None;
         }
         let is = asker.resolve(is);
-        let ty = crate::door::erased::Eraser::new(self).of(is, &mut |ty| ty).ok()?;
-        (ty != p).then_some(ty)
+        Some(crate::door::erased::Eraser::new(self).of(is, &mut |ty| ty))
     }
     /// Does `args: tr` follow from the bounds `env` on the parameters in it? For messages.
     pub fn follows(&self, tr: Asks, args: Ty, env: &[Bound]) -> bool {
