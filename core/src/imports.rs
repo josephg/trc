@@ -553,8 +553,8 @@ impl Imports {
             })
             .chain(self.globs.iter().copied())
             .collect();
-        if let Some(i) = bad.iter().copied().min() {
-            unresolved(g, &g.imports[cause(g, i, &bad) as usize]);
+        if !bad.is_empty() {
+            all_unresolved(g, bad)
         }
         if self.loose {
             self.again(g);
@@ -800,6 +800,26 @@ fn missing_name(g: &G, sym: u32, parent: Option<u32>, path_text: &str, last: boo
         }
         Some(parent) => format!("could not find `{name}` in `{}`", g.name(parent)),
     }
+}
+/// Fails: these imports find nothing. One error for each `use`, as in rustc.
+#[cold]
+fn all_unresolved(g: &G, mut bad: Vec<u32>) -> ! {
+    bad.sort();
+    let (mut told, mut errors) = (vec![], vec![]);
+    for i in &bad {
+        let im = &g.imports[cause(g, *i, &bad) as usize];
+        let statement = (1..=im.tok).rev().find(|q| g.tok(*q) == kw(s::USE) || g.tok(*q) == crate::lex::k::SEMI);
+        if told.contains(&statement) {
+            continue;
+        }
+        told.push(statement);
+        let Err(error) = guard(|| unresolved(g, im));
+        errors.push(error)
+    }
+    let mut errors = errors.into_iter();
+    let mut first = errors.next().expect("each of them fails");
+    first.more.get_or_insert_default().next.extend(errors);
+    first.raise()
 }
 /// Fails: `im` finds nothing. Which name of its path is the wrong one?
 #[cold]

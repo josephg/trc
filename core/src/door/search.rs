@@ -53,8 +53,9 @@ impl G {
         let mut goals = vec![];
         let head = asker.normalize(head, &Pending::new(head, Envs::EMPTY), &mut goals);
         let wanted = self.trait_args(self.timpls[im].tr, &args);
-        let head = asker.terms.children(head).to_vec();
-        if head.len() != wanted.len() || !head.iter().zip(&wanted).all(|(own, wanted)| asker.unify(*own, *wanted)) {
+        let goal = asker.terms.make(asker.terms.kind(head), &wanted);
+        let p = Pending::new(goal, Envs::EMPTY);
+        if !asker.unify_head(head, goal, &p, &mut goals) {
             return None;
         }
         if bounds {

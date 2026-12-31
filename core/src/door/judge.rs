@@ -159,6 +159,16 @@ impl<'g> Judge<'g> {
                 let (me, args) = names.split_first().expect("a trait has a `Self`");
                 self.g.unmet_error(site, TraitId::at(tr.0), me, args)
             }
+            // It has no such type because the trait does not hold, which is all that rustc says.
+            Kind::Equal
+                if let Some(holds) = self.trait_of_item(parts[0])
+                    && let Some(failure) = self.fails(holds) =>
+            {
+                self.unmet(holds, failure, at)
+            }
+            Kind::ConstHasType => {
+                CompileError::on(site, format!("the constant `{}` is not of type `{}`", names[0], names[1]))
+            }
             Kind::Equal => {
                 CompileError::on(site, format!("type mismatch resolving `{}`", names.join(" == "))).with_code(271)
             }
@@ -168,6 +178,10 @@ impl<'g> Judge<'g> {
             }
             _ => CompileError::on(site, "mismatched types").with_code(308),
         }
+    }
+    /// The goal `A: Trait` for `<A as Trait>::Item`.
+    fn trait_of_item(&mut self, item: Term) -> Option<Term> {
+        matches!(self.asker.terms.kind(item), Kind::Assoc(_)).then(|| self.asker.trait_goal_of(item))
     }
     pub(super) fn bound_text(&self, tr: ids::TraitId, me: &str, args: &[String]) -> String {
         format!("{me}: {}{}", self.g.name(self.g.traits[TraitId::at(tr.0)].name), crate::wording::listed(args))

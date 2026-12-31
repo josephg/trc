@@ -416,6 +416,22 @@ impl<I: Items> Asker<'_, I> {
         let goals = parts.iter().map(|&t| self.terms.make(Kind::Trait(id), &[t])).collect();
         one(Candidate::if_all(goals).uncertain())
     }
+    /// The first coroutine that a type holds, also behind opaque types: what is wrong with an auto trait is said of it.
+    pub fn coroutine_within(&self, term: Term) -> Option<CoroutineKind> {
+        let mut found = None;
+        self.terms.visit(term, &mut |part| {
+            found = found.or_else(|| match self.terms.kind(part) {
+                Kind::Coroutine(id) => self.items.coroutine(id).map(|coroutine| coroutine.kind),
+                Kind::Opaque(id) => match self.items.hidden(id).map(|hidden| self.terms.kind(hidden.erased)) {
+                    Some(Kind::Coroutine(id)) => self.items.coroutine(id).map(|coroutine| coroutine.kind),
+                    _ => None,
+                },
+                _ => None,
+            });
+            found.is_none()
+        });
+        found
+    }
     /// An impl whose head may be this one takes the rule away, whatever its conditions.
     fn has_impl_for_head(&mut self, id: TraitId, me: Term) -> bool {
         let head = Head::of(&self.terms, me);

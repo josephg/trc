@@ -107,18 +107,28 @@ impl G {
         // Threads have told them in any order.
         questions.sort_by_key(|question| question.at);
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
+        let mut wrong: Vec<CompileError> = vec![];
         for AskLater { goal, env, at } in questions {
             if asker.try_all(vec![Pending::new(goal, env)]).verdict == Verdict::Yes {
                 continue;
             }
             let about = asker.terms.children(goal).first().copied();
             let ty = about.map(|of| types::Types::new(self, &[]).of(of, &mut |ty| ty));
-            if let (Kind::Trait(of), Some(Ok(ty))) = (asker.terms.kind(goal), ty) {
-                self.unmet(Written::at(at), TraitId::at(of.0), ty).raise()
-            }
-            CompileError::new(at, "a bound is not met by what is behind an `impl Trait`")
-                .with_code(277)
-                .raise()
+            let within = about.and_then(|of| asker.coroutine_within(of));
+            wrong.push(match (asker.terms.kind(goal), ty) {
+                (Kind::Trait(of), _) if let (Some(kind), Some(what)) = (within, Door::between_threads(self, of)) => {
+                    let of = if kind == si::CoroutineKind::Async { "future" } else { "coroutine" };
+                    let what = if what == derust_body::door::BetweenThreads::Sent { "sent" } else { "shared" };
+                    CompileError::new(at, format!("{of} cannot be {what} between threads safely"))
+                }
+                (Kind::Trait(of), Some(Ok(ty))) => self.unmet(Written::at(at), TraitId::at(of.0), ty),
+                _ => CompileError::new(at, "a bound is not met by what is behind an `impl Trait`").with_code(277),
+            });
+        }
+        let mut wrong = wrong.into_iter();
+        if let Some(mut first) = wrong.next() {
+            first.more.get_or_insert_default().next.extend(wrong);
+            first.raise()
         }
     }
 }

@@ -421,7 +421,11 @@ fn what_else_is_wrong(g: &G) {
         fn_signatures(g, 1);
     }
     g.sigs.put(true);
+    if !g.feat(Feature::MinSpecialization) && !inside() {
+        gather(g, || overlaps(g));
+    }
     gather(g, || check_impls(g, 1));
+    gather(g, || life::check(g));
 }
 /// Whether bodies can be looked at after an error in a declaration. What an opaque type of an alias is they say only
 /// together.

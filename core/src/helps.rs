@@ -236,7 +236,8 @@ pub fn variable(g: &G, at: u32, name: &str) -> Option<u32> {
     loop {
         q -= 1;
         match g.tok(q) {
-            t if t == kw(s::LET) || t == kw(s::FOR) => {
+            // `impl Trait for Type` is no loop, and `x` is not there yet in `let x = x`.
+            t if t == kw(s::LET) && ends(g, q, k::SEMI) < at || t == kw(s::FOR) && is_loop(g, q) => {
                 if let Some(found) = in_pattern(g, q + 1, name) {
                     return Some(found);
                 }
@@ -254,6 +255,23 @@ pub fn variable(g: &G, at: u32, name: &str) -> Option<u32> {
             _ => {}
         }
     }
+}
+
+/// The next token of this kind that is in no brackets behind `q`, or where these brackets or the text end.
+fn ends(g: &G, mut q: u32, kind: u32) -> u32 {
+    loop {
+        q += 1;
+        match g.tok(q).kind() {
+            is if is == kind => return q,
+            k::LP | k::LB | k::LC => q += g.tok(q).payload(),
+            k::RP | k::RB | k::RC | k::EOF => return q,
+            _ => {}
+        }
+    }
+}
+/// Is there an `in` before the block of the `for` at `q`?
+fn is_loop(g: &G, q: u32) -> bool {
+    (q..ends(g, q, k::LC)).any(|q| g.tok(q) == kw(s::IN))
 }
 
 /// `name` where it is a variable of the pattern at `from`, or of one in a list of parameters.
