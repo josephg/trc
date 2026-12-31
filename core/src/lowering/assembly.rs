@@ -12,7 +12,9 @@ use super::*;
 use crate::asm::{Assembled, Class};
 use crate::itemattrs;
 use crate::target::Arch;
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// What an operand is, beside its register.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -87,6 +89,9 @@ pub(super) struct Assembly {
     labels: usize,
     /// Of a `global_asm!`: the name whose label is where the code begins.
     stands_for: Option<String>,
+    /// If the text gives several names to others, each has a fn of its own: the first of these has the code for all, and
+    /// the others jump into it. A text can have hundreds of names and megabytes.
+    first: Option<FnId>,
     /// Nothing comes back from it, and it has no labels.
     never_ends: bool,
     /// How many bytes each operand has in the block.
@@ -253,6 +258,7 @@ impl Unfolder<'_, '_> {
             options,
             labels: parts.labels.len(),
             stands_for: (whose == Whose::Global).then(|| self.global_name()).flatten(),
+            first: None,
             never_ends: options & NORETURN != 0 && parts.labels.is_empty(),
             slot: crate::asm::slot(g.target, operands.iter().any(|operand| operand.class == Class::Zmm)),
             operands,
@@ -261,6 +267,10 @@ impl Unfolder<'_, '_> {
         assembly.choose_registers(g);
         // The names of fns in it are needed first: see `lowered`.
         if whose == Whose::Global {
+            let is_shared = assembly.operands.is_empty() && g.target.arch == Arch::X64 && assembly.stands_for.is_some();
+            if is_shared && crate::asm::globals(&assembly.text).len() > 1 {
+                assembly.first = self.first_of_global();
+            }
             return (assembly, options, parts);
         }
         assembly.write_text(g);
@@ -285,6 +295,14 @@ impl Unfolder<'_, '_> {
         };
         let is_exported = g.exports.lock().unwrap().iter().any(|export| export.0.as_fn() == Some(f));
         is_exported.then(|| g.export_name(f).to_string())
+    }
+    /// The first of the fns that stand for the same `global_asm!` as this one.
+    fn first_of_global(&self) -> Option<FnId> {
+        let fns = &self.g.fns;
+        let crate::door::BodyRow::Fn(f) = crate::door::body_row(self.whose.body) else {
+            return None;
+        };
+        self.g.own_fns().find(|other| fns[*other].body() == fns[f].body())
     }
     /// The texts, one below the other, and where what is behind them begins.
     fn assembly_text(&mut self, of: Range<u32>) -> (String, u32) {
@@ -759,7 +777,8 @@ impl Assembly {
             };
             made.text = made.text.lines().map(renamed).collect::<Vec<_>>().join("\n");
         }
-        if let Some(name) = &self.stands_for {
+        let first = self.first.map(|first| g.export_name(first).to_string());
+        if let Some(name) = first.as_ref().or(self.stands_for.as_ref()) {
             made.text = crate::asm::entered(g.target, &made.text, &format!("{mark}{name}"));
         }
         made.write_text(g);
@@ -769,6 +788,9 @@ impl Assembly {
     /// For `core/lower`, once the types of its values are known. `is_symbol`: which inputs are addresses of fns and
     /// statics.
     pub(super) fn lowered(&self, g: &G, inputs: &[Ty], is_symbol: &[bool], outputs: &[Ty]) -> derust_lower::Assembly {
+        if let Some(jump) = self.jump(g) {
+            return jump;
+        }
         if self.is_global {
             let made = Assembly { is_global: false, ..self.as_global(g, inputs) };
             return made.lowered(g, inputs, is_symbol, outputs);
@@ -817,6 +839,9 @@ impl Assembly {
             made.map(|made| Assembled { code: self.text.clone().into_bytes(), ..made })
         };
         let made = made.unwrap_or_else(|message| fail(self.at, in_assembly(message)));
+        if self.first.is_some() {
+            g.assembled.lock().unwrap().insert(self.at, made.entries.into());
+        }
         let head = [if late.is_empty() { 0 } else { self.at }, made.align];
         let counts = lists.iter().map(|list| list.len() as u32);
         let words = counts.chain(head).chain(lists.iter().flatten().copied());
@@ -842,7 +867,35 @@ impl Assembly {
             inputs: places,
             outputs: results,
             code: g.obj(Obj { cst: false, ..Obj::constant(bytes, 4) }),
+            jumps_to: None,
         }
+    }
+    /// Where another fn has the code of the text: a jump to the label in there that this one stands for.
+    fn jump(&self, g: &G) -> Option<derust_lower::Assembly> {
+        let (first, name) = (self.first.filter(|_| self.is_global)?, self.stands_for.as_ref()?);
+        if g.export_name(first) == name {
+            return None;
+        }
+        let known = g.assembled.lock().unwrap().get(&self.at).cloned();
+        let entries = known.unwrap_or_else(|| {
+            let made = crate::asm::assemble(g.target, &self.as_global(g, &[]).text);
+            let made = made.unwrap_or_else(|message| fail(self.at, in_assembly(message)));
+            let entries: Arc<HashMap<String, u32>> = made.entries.into();
+            g.assembled.lock().unwrap().insert(self.at, entries.clone());
+            entries
+        });
+        let mark = if g.target.os == "macos" { "_" } else { "" };
+        let at = entries.get(&format!("{mark}{name}"))?;
+        // No registers, and an operand that comes later.
+        let mut bytes: Vec<u8> = [0, 0, 0, self.at, 1].into_iter().flat_map(u32::to_le_bytes).collect();
+        bytes.extend(format!("jmp {}+{at}", crate::asm::mark(0)).into_bytes());
+        Some(derust_lower::Assembly {
+            block: g.array_of(t::U128, Len::of(1)),
+            inputs: vec![],
+            outputs: vec![],
+            code: g.obj(Obj { cst: false, ..Obj::constant(bytes, 4) }),
+            jumps_to: Some(g.fn_ty(first, &[])),
+        })
     }
     pub(super) fn is_naked(&self) -> bool {
         self.is_naked

@@ -97,7 +97,6 @@ impl G {
     }
     /// Bounds of an item with the parameters `kinds`, without the two marks of a constant parameter.
     pub(super) fn clauses(&self, l: &[Bound], kinds: &[ParamKind], out: &mut Vec<Scheme>) {
-        let w = &self.terms;
         let mut add = |goal: Term| {
             if !out.iter().any(|c| c.erased == goal) {
                 out.push(same(goal));

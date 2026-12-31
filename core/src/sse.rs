@@ -1030,7 +1030,7 @@ impl Cg<X64> {
         }
         true
     }
-    /// `asm_(block, code)`: see asmx.rs.
+    /// `asm_(block, code)`: see lowering/assembly.rs.
     /// Returns where the text begins.
     pub fn blob1(&mut self, g: &G, b: &Ir, x: usize) -> usize {
         let l = &g.ob(ri(b.extra[x + 3])).bytes;
@@ -1071,7 +1071,7 @@ impl Cg<X64> {
         // Register, class, place.
         let go = |s: &mut Self, store: bool, w: u32| {
             let (r, at) = (w & 255, o + (w >> 16) as i32);
-            // See `narrow` in asmx.rs.
+            // See `narrow` in lowering/assembly.rs.
             let narrow = w >> 12 & 15;
             match w >> 8 & 15 {
                 0 => s.mem(store, narrow.checked_sub(1).unwrap_or(3) as u8, r, Self::SP, at),
