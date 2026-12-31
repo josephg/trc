@@ -252,9 +252,7 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
         let var = match self.stored.get(&id).copied() {
             Some(local) => {
                 let vars = self.vars(local).expect("it is one of this function");
-                for region in self.r.regions_in(ty) {
-                    self.r.belongs(region, vars.used)
-                }
+                self.r.has_type(vars.used, ty);
                 self.is_gone(local);
                 vars.used
             }
