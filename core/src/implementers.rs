@@ -217,20 +217,6 @@ pub fn starts_of_params(g: &G, tok: u32) -> Vec<u32> {
         _ => vec![],
     }
 }
-/// The names of the type and constant parameters of the `impl` at `head`.
-fn params_of_impl(g: &G, head: u32) -> Vec<String> {
-    if g.tok(head + 1) != k::LT {
-        return vec![];
-    }
-    let params = crate::spans::list(g, head + 2, g.skip_angles(head + 1) - 1);
-    let is_const = |q: u32| (g.tok(q) == kw(s::CONST)) as u32;
-    let names = params.into_iter().map(|q| q + is_const(q));
-    names
-        .filter(|q| g.tok(*q).kind() == k::IDENT)
-        .map(|q| g.tok_text(g.tok(q)).to_string())
-        .collect()
-}
-
 /// Does rustc know trait `of` of its library by a name of its own? Then it is one that everybody knows.
 fn is_well_known(g: &G, of: &Trait) -> bool {
     let word = (1..of.tok).rev().find(|q| g.tok(*q) == kw(s::TRAIT));
@@ -266,7 +252,8 @@ fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
         .rev()
         .find(|q| g.tok(*q) == kw(s::IMPL))
         .filter(|_| !is_derived);
-    let params = head.map_or(vec![], |head| params_of_impl(g, head));
+    let written = im.written.get().filter(|_| !is_derived);
+    let params = written.map_or(vec![], |id| g.names_of_params(crate::door::params::WithParams::Impl(id)));
     let named = |ty: Ty| {
         let name = crate::typenames::telling(|| g.tyname(ty));
         if is_derived {

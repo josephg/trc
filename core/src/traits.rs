@@ -384,6 +384,13 @@ impl G {
     }
     /// The definition that trait fn `f` applied to `args` means, and its arguments, `NONE` if it has none.
     pub fn resolved(&self, f: FnId, args: Ty) -> (CallableBits, Ty) {
+        // An object does not name the lifetimes that the fn has itself.
+        let missing = (self.fns[f].np as usize).saturating_sub(self.list(self.all_of(args)).len());
+        let args = if missing == 0 {
+            args
+        } else {
+            self.intern_tuple(&[self.list(self.all_of(args)), &vec![t::ERASED; missing]].concat())
+        };
         let a = self.all_of(args);
         let l = self.list(a);
         let tr = self.fns[f].home.expect_trait();

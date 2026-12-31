@@ -1415,7 +1415,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 }
             }
             self.expect(Kind::CloseParen)?;
+            let lifetimes = generics.kinds[1..].iter().take_while(|kind| **kind == ParamKind::Lifetime).count();
+            for _ in 0..lifetimes {
+                args.push(self.lifetime_left_out())
+            }
             args.push(self.sol.ty.make_tuple(&params));
+            // `trait A<T, V = T>` as `A(u8)`.
+            args = self.fill_up(Defaults::Trait(of), generics, args, 0)?;
             if let Some(binder) = self.binders.last_mut() {
                 binder.end_of_params()
             }

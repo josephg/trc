@@ -87,6 +87,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
                 leaves(g, g.list(a)[i as usize], off + g.field_off(t, i) as u32, f);
             }
         }
+        Tk::Pattern(of, ..) => leaves(g, of, off, f),
         Tk::Closure(c, a) => {
             let c = &g.clos[c];
             for i in 0..c.caps.peek().len() {

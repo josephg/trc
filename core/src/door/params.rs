@@ -137,16 +137,25 @@ impl G {
     /// Something that is known. Today's rows do not say which lifetimes in it a `for<..>` binds, and which are those of
     /// something outside, so it is taken to hold for all: that is too much for some, which only a borrow checker sees,
     /// and never too little. A demand stays as it is.
-    pub(super) fn as_fact(&self, fact: Scheme) -> Scheme {
+    /// `me`: whose own arguments keep their lifetimes, which are parameters here.
+    pub(super) fn as_fact(&self, fact: Scheme, me: &dyn Fn(Kind) -> bool) -> Scheme {
         let mut count = 0;
         let general = Terms::new(&self.terms).map(fact.written, &mut |terms, part, depth| {
+            if me(terms.kind(part)) {
+                let own = |(n, arg): (u32, &Term)| match terms.kind(*arg) {
+                    Kind::Erased => self.terms.make(Kind::Named(n), &[]),
+                    _ => *arg,
+                };
+                let args: Vec<Term> = (0..).zip(terms.children(part)).map(own).collect();
+                return Some(terms.make(terms.kind(part), &args));
+            }
             (terms.kind(part) == Kind::Erased).then(|| {
                 count += 1;
                 terms.make(Kind::Bound(depth, count - 1), &[])
             })
         });
         if count == 0 {
-            return fact;
+            return Scheme { written: general, ..fact };
         }
         Scheme { written: self.terms.make(Kind::ForAll(count), &[general]), ..fact }
     }
@@ -287,4 +296,48 @@ pub fn own_params(kinds: &[ParamKind]) -> Vec<Ty> {
         _ => Ty::param(n),
     };
     (0..).zip(kinds).map(own).collect()
+}
+
+#[derive(Clone, Copy)]
+pub enum WithParams {
+    Fn(FnId),
+    Adt(AdtId),
+    Alias(AliasId),
+    Trait(TraitId),
+    Impl(WrittenId),
+}
+impl G {
+    /// The names of all parameters but those of a fn that are `impl Trait`, for messages.
+    #[cold]
+    pub fn names_of_params(&self, of: WithParams) -> Vec<String> {
+        let of_alias;
+        let header = match of {
+            WithParams::Fn(f) if !self.has_text(f) => return vec![],
+            WithParams::Fn(f) => &self.signature_of_fn(f).header,
+            WithParams::Adt(a) => self.head_of_type(a),
+            WithParams::Alias(a) => {
+                of_alias = declared::read_or_fail(declared::Reader::new(self).of_alias(a)).0;
+                &of_alias
+            }
+            WithParams::Trait(tr) => self.header_of_trait(tr),
+            WithParams::Impl(id) => self.header_of_impl(id),
+        };
+        let mut names = vec![];
+        for (_, name, is) in &header.names {
+            if let BodyDef::Param(n) | BodyDef::ConstParam(n) = is {
+                names.resize((*n as usize + 1).max(names.len()), "'_".to_string());
+                names[*n as usize] = Door::text(self, *name).into();
+            }
+        }
+        let has_self = match of {
+            WithParams::Trait(_) => true,
+            WithParams::Fn(f) => self.fns[f].of_trait().is_some(),
+            _ => false,
+        };
+        if has_self {
+            names.resize(names.len().max(1), String::new());
+            names[0] = "Self".into();
+        }
+        names
+    }
 }

@@ -335,7 +335,7 @@ impl G {
         self.sized_params(&row.generics.kinds, self.relaxed_params(f), &mut said);
         let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)));
         // What stands for the arguments behind the parameters of a C fn is a parameter, too.
-        let rest = fun.vari.then(|| same((self.adts[self.lang_adt(La::VALIST)].ty).term()));
+        let rest = fun.vari.then(|| same(self.lang_ty(La::VALIST).term()));
         let types = row.params.iter().map(|ty| same(*ty)).chain(rest);
         // The patterns of a made body come with its text.
         let patterns = match &made {

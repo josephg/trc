@@ -116,7 +116,15 @@ impl<'g> Rows<'g> {
     fn bounds_of(&self, clause: Term, at: u32, out: &mut Vec<Bound>) {
         let g = self.g;
         let w = &g.terms;
-        let clause = Terms::new(w).inside_for(clause);
+        // Of what a `for<..>` binds the rows know nothing.
+        let clause = match w.kind(clause) {
+            Kind::ForAll(count) => {
+                let mut terms = Terms::new(w);
+                let inside = terms.inside_for(clause);
+                terms.open(inside, &vec![w.erased(); count.into()])
+            }
+            _ => clause,
+        };
         let parts = w.children(clause);
         match w.kind(clause) {
             Kind::Trait(id) => {

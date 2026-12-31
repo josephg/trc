@@ -1,4 +1,5 @@
 //! What rustc writes: names of types and parameters, and texts that depend on what is wrong. Only for errors.
+use crate::door::params::WithParams;
 use crate::fail::unless_wrong;
 use crate::glob::*;
 use crate::lex::Token;
@@ -36,15 +37,11 @@ pub fn replace_params(text: &str, name: impl Fn(usize) -> String) -> String {
     out
 }
 
-/// An item with parameters: from which token to which, whether `Self` is the first of them, and the lists of the
-/// others.
+/// An item with parameters: from which token to which.
 struct Scope {
     from: u32,
     to: u32,
-    is_trait: bool,
-    lists: [u32; 2],
-    /// The `(` of a fn, or 0.
-    head: u32,
+    item: WithParams,
 }
 
 /// The texts of the `impl Trait` in the parameters of the fn whose `(` is at `open`: rustc calls their types so.
@@ -83,14 +80,10 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
         if f.sig == 0 {
             continue;
         }
-        let of = f.of_trait();
-        let outer = of.map_or(f.igt, |t| g.traits[t].gt);
         look(Scope {
             from: before(f.gt, f.sig),
             to: end(f.sig),
-            is_trait: of.is_some(),
-            lists: [outer, f.gt],
-            head: f.sig,
+            item: WithParams::Fn(i),
         });
     }
     for i in g.own_adts() {
@@ -99,9 +92,7 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
             look(Scope {
                 from: before(a.gt, a.tok),
                 to: end(a.tok),
-                is_trait: false,
-                lists: [a.gt, 0],
-                head: 0,
+                item: WithParams::Adt(i),
             });
         }
     }
@@ -110,26 +101,22 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
         look(Scope {
             from: before(a.gt, a.tok),
             to: end(a.tok),
-            is_trait: false,
-            lists: [a.gt, 0],
-            head: 0,
+            item: WithParams::Alias(i),
         });
     }
     for i in g.own_traits() {
         let t = &g.traits[i];
         if t.tok != 0 {
             let from = if t.gt == 0 { t.tok } else { t.gt & !GC };
-            look(Scope { from: from - 1, to: end(t.tok), is_trait: true, lists: [t.gt, 0], head: 0 });
+            look(Scope { from: from - 1, to: end(t.tok), item: WithParams::Trait(i) });
         }
     }
-    for im in g.impls.all() {
+    for (n, im) in g.impls.all().iter().enumerate() {
         let from = if im.gt == 0 { im.ty_tok } else { im.gt & !GC };
         look(Scope {
             from: from - 1,
             to: end(im.ty_tok.max(im.for_tok)),
-            is_trait: false,
-            lists: [im.gt, 0],
-            head: 0,
+            item: WithParams::Impl(g.base.impls.nth(n as u32)),
         });
     }
     let Some(scope) = inner else {
@@ -137,15 +124,9 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
         let source = if at == NONE { at } else { g.srcpos(at) };
         return if source == at { vec![] } else { params_around(g, source) };
     };
-    let mut names = vec![];
-    if scope.is_trait {
-        names.push("Self".to_string());
-    }
-    for list in scope.lists.into_iter().filter(|q| *q != 0) {
-        let _ = unless_wrong(|| g.generics(list, |name, _| names.push(g.name(name).into())));
-    }
-    if scope.head != 0 {
-        names.extend(unnamed_params(g, scope.head));
+    let mut names = unless_wrong(|| g.names_of_params(scope.item)).unwrap_or_default();
+    if let WithParams::Fn(f) = scope.item {
+        names.extend(unnamed_params(g, g.fns[f].sig));
     }
     names
 }

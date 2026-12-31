@@ -57,6 +57,7 @@ impl G {
         let head = asker.normalize(head, &Pending::new(head, Envs::EMPTY), &mut goals);
         let wanted = self.trait_args(self.timpls[im].tr, &args);
         let goal = asker.terms.make(asker.terms.kind(head), &wanted);
+        let goal = asker.normalize(goal, &Pending::new(goal, Envs::EMPTY), &mut goals);
         let p = Pending::new(goal, Envs::EMPTY);
         if !asker.unify_head(head, goal, &p, &mut goals) {
             return None;
@@ -107,6 +108,15 @@ impl G {
         }
         let is = asker.resolve(is);
         Some(crate::door::erased::Eraser::new(self).of(is, &mut |ty| ty))
+    }
+    /// `ty` with what the associated types in it are that name a lifetime which it binds itself.
+    #[cold]
+    pub fn told_in_binder(&self, ty: Ty) -> Ty {
+        let mut asker = self.asker_of_code(ty);
+        let term = ty.term();
+        let is = asker.normalize(term, &Pending::new(term, Envs::EMPTY), &mut vec![]);
+        let is = asker.resolve(is);
+        crate::door::erased::Eraser::new(self).of(is, &mut |ty| ty).unwrap_or(ty)
     }
     /// Does `args: tr` follow from the bounds `env` on the parameters in it? For messages.
     pub fn follows(&self, tr: Asks, args: Ty, env: &[Bound]) -> bool {
