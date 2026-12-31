@@ -41,7 +41,7 @@ pub fn own_address(
         Linked::Fn(f) => code(CodeRef::of_fn(f)),
     };
     if at == 0 {
-        fail(
+        crate::fail::unsupported(
             0,
             format!("unsupported: a C library uses `{}` of another crate, which nothing else does", g.exported_name(f)),
         );

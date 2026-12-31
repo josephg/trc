@@ -24,7 +24,7 @@ impl Collect<'_> {
         let (behind, is_c) = g.abi(word);
         self.p = behind;
         if h.is_const_fn && self.t() != kw(s::FN) {
-            fail(self.p, "expected `fn`");
+            crate::fail::syntax(self.p, "expected `fn`");
         }
         let mut marks = FnMarks::default();
         marks.add_if(is_c && is_win, FnMark::Win);
@@ -132,7 +132,7 @@ impl Collect<'_> {
                 k::SEMI => break,
                 k::LC if self.at_body() => fail(at, "incorrect function inside `extern` block"),
                 k::LP | k::LB | k::LC => self.skip_group(),
-                k::EOF => fail(self.p, "expected `;`"),
+                k::EOF => crate::fail::syntax(self.p, "expected `;`"),
                 _ => self.p += 1,
             }
         }

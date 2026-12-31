@@ -1,6 +1,6 @@
 //! What is wrong between the braces of a `struct`, `union` or `enum`: `rustc` tells in which one, and what may be
 //! there.
-use crate::fail::{CompileError, Edit, Labelled, Remark};
+use crate::fail::{CompileError, Edit, Labelled, Remark, Why};
 use crate::glob::G;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
@@ -24,7 +24,7 @@ pub fn within(e: CompileError, kind: &str, name: u32) -> CompileError {
 #[cold]
 pub fn within_enum(g: &G, e: CompileError, name: u32) -> CompileError {
     let q = e.tok;
-    if q == 0 || e.msg.ends_with("definition cannot be nested inside `enum`") {
+    if q == 0 || e.why == Why::WithinEnum {
         return e;
     }
     // Only a `,` is missing, or it is about the fields of a variant.
@@ -104,7 +104,7 @@ pub fn item(g: &G, kind: &str, start: u32, q: u32, end: impl FnOnce(u32) -> Opti
             ..Remark::default()
         };
         let msg = format!("`{word}` definition cannot be nested inside `enum`");
-        return Some(CompileError::new(q, msg).unlabelled().remark(help));
+        return Some(CompileError::new(q, msg).because(Why::WithinEnum).unlabelled().remark(help));
     }
     if g.tok(q) == kw(s::STRUCT) && end(q).is_some() {
         let msg = format!("structs are not allowed in {kind} definitions");

@@ -13,7 +13,12 @@ pub const OVERFLOWS: &str = "constant evaluation overflows or panics";
 
 impl Machine<'_> {
     pub fn bad(&self, message: impl Into<String>) -> ! {
-        CompileError { is_of_run: true, ..CompileError::new(self.tok(), message) }.raise()
+        CompileError::new(self.tok(), message).because(Why::OfRun { is_ours: false }).raise()
+    }
+    /// It does what only this compiler can't.
+    #[cold]
+    pub fn bad_for_us(&self, message: impl Into<String>) -> ! {
+        CompileError::new(self.tok(), message).because(Why::OfRun { is_ours: true }).raise()
     }
     /// Where the statement of the initialiser is that is running.
     #[cold]

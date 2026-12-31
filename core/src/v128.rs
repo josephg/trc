@@ -207,7 +207,7 @@ impl Wasm {
             eprintln!("in Rust: {} {:?}", name, ps.iter().map(|t| g.tyname(*t)).collect::<Vec<_>>());
         }
         if !fun.has_body() {
-            fail(fun.sig, format!("unsupported: intrinsic `{}` with these operands", g.llvm_name(fun).unwrap_or(name)));
+            crate::fail::unsupported(fun.sig, format!("unsupported: intrinsic `{}` with these operands", g.llvm_name(fun).unwrap_or(name)));
         }
         false
     }

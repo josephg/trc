@@ -61,7 +61,7 @@ fn sig(s: (Sig, Vec<u8>)) -> Sig {
         return s.0;
     }
     if s.1.len() > 1000 - SMAX {
-        fail(0, "unsupported: more than 1000 parameters on wasm");
+        crate::fail::unsupported(0, "unsupported: more than 1000 parameters on wasm");
     }
     let mut m = MANY.lock().unwrap();
     1 << 63
@@ -1339,7 +1339,7 @@ impl Wasm {
         self.op(END);
         let body = self.code.n - n0 - GAP;
         if self.nloc > 50_000 || body > 7_600_000 {
-            fail(0, "unsupported: function too large for wasm");
+            crate::fail::unsupported(0, "unsupported: function too large for wasm");
         } // for all engines
         self.code.n = n0;
         let groups = std::mem::take(&mut self.groups);

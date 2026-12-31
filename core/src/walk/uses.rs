@@ -72,7 +72,7 @@ impl Collect<'_> {
                     return self.import(up, name, vis, only_types(name));
                 }
                 k::PATH => fail(at, "the crate root in paths can only be used in start position"),
-                _ => fail(at, "expected path"),
+                _ => crate::fail::syntax(at, "expected path"),
             }
         }
     }
@@ -128,7 +128,7 @@ impl Collect<'_> {
         loop {
             let t = self.t();
             if self.p >= end || !matches!(t.kind(), k::IDENT | k::KW) {
-                fail(self.p, "expected identifier");
+                crate::fail::syntax(self.p, "expected identifier");
             }
             up = self.step(up, t.payload(), self.p);
             self.p += 1;
@@ -138,7 +138,7 @@ impl Collect<'_> {
             self.p += 1;
         }
         if self.p < end {
-            fail(self.p, "unexpected generic arguments in path");
+            crate::fail::syntax(self.p, "unexpected generic arguments in path");
         }
         self.p = end + 1;
         up
@@ -187,7 +187,7 @@ impl Collect<'_> {
         // What there is of the library needs no crate yet.
         if !is_own && matches!(g.name(sym), "core" | "std" | "alloc") && g.krate(g.root.peek(), sym).is_none() {
             if name != sym && name != s::UNDERSCORE {
-                fail(tok, "unsupported: another name for a crate of the library");
+                crate::fail::unsupported(tok, "unsupported: another name for a crate of the library");
             }
             return;
         }

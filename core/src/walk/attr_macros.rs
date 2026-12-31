@@ -318,7 +318,7 @@ fn is_macro(g: &G, x: &X, held: &[Held], attribute: usize, derives: &mut Foreign
         }
         if is_last {
             let q = (from..to).find(|q| g.tok(*q) == k::BANG).unwrap();
-            fail(q, "expected one of `(`, `,`, `::`, or `=`, found `!`");
+            crate::fail::syntax(q, "expected one of `(`, `,`, `::`, or `=`, found `!`");
         }
         derives.unknown.get_or_insert(unknown(from));
         return IsMacro::Unknown;

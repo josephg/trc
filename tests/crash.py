@@ -36,6 +36,17 @@ def main():
             bad.append(f"a crash in a lint: {caught.returncode} {caught.stderr[:500]}")
         if os.path.exists(f"{folder}/caught"):
             bad.append("a crash in a lint leaves a program")
+        # A body that core/src/verify.rs finds to be wrong. Beside an error of the program the code is that of the program.
+        os.environ["VERIFY"] = "1"
+        wrong = run("wrong:a body", f"{folder}/a.rs", "-o", f"{folder}/wrong")
+        if wrong.returncode != 70 or not re.search(r"^error: internal compiler error: a body is wrong .*as asked for", wrong.stderr, re.M):
+            bad.append(f"a wrong body: {wrong.returncode} {wrong.stderr[:500]}")
+        with open(f"{folder}/b.rs", "w") as f:
+            f.write("fn main() {} fn f() -> u8 { 'a' }")
+        both = run("wrong:a body", f"{folder}/b.rs", "-o", f"{folder}/wrong")
+        if both.returncode != 1 or "mismatched types" not in both.stderr:
+            bad.append(f"a wrong body and an error: {both.returncode} {both.stderr[:500]}")
+        del os.environ["VERIFY"]
         # Many bodies, so that several threads check them.
         many = "".join(f"fn f{i}(x: u32) -> u32 {{ x + {i} }}\n" for i in range(20000))
         with open(f"{folder}/many.rs", "w") as f:

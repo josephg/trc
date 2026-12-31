@@ -1058,7 +1058,7 @@ impl Door for G {
         // Within a body what is behind may be wrong, too. In a declaration somebody else gathers.
         let is_in_body = in_body && self.ready.peek() == 3 && !crate::ceval::busy();
         value.map(Ty::term).map_err(|error| {
-            if !is_in_body || error.is_internal() {
+            if !is_in_body || error.why.is_internal() {
                 error.raise();
             }
             self.note_in_body(error);

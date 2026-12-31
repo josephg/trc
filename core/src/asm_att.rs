@@ -39,10 +39,10 @@ const NAMES: [(&str, &str); 24] = [
 ];
 
 /// A register, a number or a place; with `size`, how much there is at the place.
-fn operand(s: &str, size: Option<&str>) -> Result<String, String> {
+fn operand(s: &str, size: Option<&str>) -> Result<String, crate::asm::Refused> {
     if let Some(r) = s.strip_prefix('%') {
         if r.contains(':') {
-            return Err(format!("unsupported: a segment in `{s}` with `att_syntax`"));
+            return Err(crate::asm::Refused::by_us(format!("unsupported: a segment in `{s}` with `att_syntax`")));
         }
         return Ok(r.trim().into());
     }
@@ -74,7 +74,7 @@ fn operand(s: &str, size: Option<&str>) -> Result<String, String> {
         });
     }
     if l.len() > 3 {
-        return Err(format!("invalid operand `{s}`"));
+        return Err(format!("invalid operand `{s}`").into());
     }
     Ok(format!("{size}[{}]", o.join(" + ")))
 }
@@ -121,7 +121,7 @@ fn size(s: &str) -> Option<&'static str> {
     SIZES.iter().find(|z| s.len() == 1 && s.starts_with(z.0)).map(|z| z.1)
 }
 /// The instruction `op` with `args`.
-pub fn intel(op: &str, args: &[String]) -> Result<(String, Vec<String>), String> {
+pub fn intel(op: &str, args: &[String]) -> Result<(String, Vec<String>), crate::asm::Refused> {
     if matches!(op, "lock" | "rep" | "repe" | "repz" | "repne" | "repnz") {
         let Some(first) = args.first() else {
             return Ok((op.into(), vec![]));

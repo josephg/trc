@@ -34,7 +34,7 @@ pub fn early_sig(g: &G, f: FnId) {
     }
     if READING.with(|all| all.borrow().contains(&f)) {
         let name = g.name(g.fns[f].name);
-        fail(g.fns[f].sig, format!("cycle detected when computing the signature of `{name}`"));
+        crate::fail::cycle(g.fns[f].sig, format!("computing the signature of `{name}`"));
     }
     struct Read;
     impl Drop for Read {
@@ -80,7 +80,7 @@ fn fn_signatures(g: &G, threads: usize) {
     for a in g.own_aliases() {
         // What is wrong in an alias when its constant runs is an error only where the alias is used.
         if let Err(error) = guard(|| alias(g, &mut rows, a)) {
-            if !error.is_of_run {
+            if !matches!(error.why, Why::OfRun { .. }) {
                 gather(g, || error.raise())
             }
         }
@@ -142,7 +142,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     let mut rows = Rows::new(g);
     let row = rows.trait_(i);
     if row.implied.iter().any(|b| g.trait_of_bound(*b) == Some(i)) {
-        fail(t.tok, format!("cycle detected when computing the super clauses of `{}`", g.name(t.name)));
+        crate::fail::cycle(t.tok, format!("computing the super clauses of `{}`", g.name(t.name)));
     }
     let mut all = row.supers;
     let ns = all.len() as u32;
@@ -155,7 +155,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         (g.bounds.extend(&all), ns, na, all.len() as u32, BoundsAre::Read, row.is_sized);
     if let Some(m) = sup_cycle(g, i, i, i, &mut Default::default()) {
         let t = g.traits[m];
-        fail(t.tok, format!("cycle detected when computing the super clauses of `{}`", g.name(t.name)));
+        crate::fail::cycle(t.tok, format!("computing the super clauses of `{}`", g.name(t.name)));
     }
     // An alias holds for whatever has all of it.
     if t.is_alias() {
@@ -320,7 +320,7 @@ fn self_by_value(g: &G) {
         if g.self_sized(i) || g.in_core(t.module) {
             continue;
         }
-        let no = |tk| fail(tk, "the size for values of type `Self` cannot be known at compilation time");
+        let no = |tk| crate::fail::has_no_size(tk, "Self");
         for f in g.fns.slice(t.f0, t.nf as usize).iter().filter(|f| !f.sized) {
             let params = g.list(f.params);
             let as_values = f.has_body() && !g.feat(Feature::UnsizedFnParams);
@@ -450,7 +450,7 @@ pub fn signatures(g: &G, lib: bool, threads: usize) {
         gather(g, || derives(g));
         subt(" derives");
     } else if let Some(a) = own_adts(g).iter().find(|a| a.der & 127 != 0) {
-        fail(a.tok, "unsupported derive without our core");
+        crate::fail::unsupported(a.tok, "unsupported derive without our core");
     }
     what_drops(g);
     // Without any of these nothing depends on an impl, and most of what follows has nothing to do.
@@ -760,7 +760,7 @@ fn layouts(g: &G) {
         gather(g, || {
             let Err(error) = guard(|| placed(a.tok, lay)) else { return };
             // A field may be of a type that is not there, as a bound of it does not hold: that is what is wrong.
-            let wrong = if error.has_no_layout() { g.wrong_type(i) } else { vec![] };
+            let wrong = if error.why == Why::NoLayout { g.wrong_type(i) } else { vec![] };
             CompileError::all(wrong).unwrap_or(error).raise()
         });
     }
@@ -841,7 +841,7 @@ fn constants(g: &G, lib: bool, needs_std: bool) {
         for c in own_consts(g).iter().filter(has_type) {
             if c.kind == ConstKind::Static && !c.tls && has_init(g, c.tok) && !g.holds(sync.into(), c.ty.peek(), 0) {
                 let msg = format!("`{}` cannot be shared between threads safely", g.tyname(c.ty.peek()));
-                CompileError::new(c.tok + 1, msg).raise();
+                CompileError::new(c.tok + 1, msg).with_code(277).raise();
             }
         }
     }

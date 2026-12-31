@@ -22,7 +22,7 @@ enum O {
     W(String),
 }
 use O::*;
-type R = Result<u32, String>;
+type R = Result<u32, crate::asm::Refused>;
 const CONDS: [&str; 18] =
     ["eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv", "cs", "cc"];
 fn cond(s: &str) -> Option<u32> {
@@ -158,8 +158,8 @@ fn shift(s: &str) -> Option<O> {
     }
     Some(S(k as u32, num(a.strip_prefix('#').unwrap_or(a))?))
 }
-fn operand(s: &str) -> Result<O, String> {
-    let bad = || format!("invalid operand `{s}`");
+fn operand(s: &str) -> Result<O, crate::asm::Refused> {
+    let bad = || crate::asm::Refused::from(format!("invalid operand `{s}`"));
     if let Some(t) = s.strip_prefix('#') {
         return num(t).map(I).ok_or_else(bad);
     }
@@ -171,33 +171,33 @@ fn operand(s: &str) -> Result<O, String> {
         };
         let l = split(t);
         let Some(R(b, true, _)) = reg(&l[0]) else {
-            return Err(bad());
+            return Err(bad().into());
         };
         if b == 31 && l[0] != "sp" {
-            return Err(bad());
+            return Err(bad().into());
         }
         if l.len() == 1 {
             return Ok(M(b, 0, w));
         }
         if let Some(R(i, x, false)) = reg(&l[1]) {
             if w != 0 || l.len() > 3 {
-                return Err(bad());
+                return Err(bad().into());
             }
             let (o, n) = match l.get(2) {
                 None => (3, None),
                 Some(s) => match shift(s) {
                     Some(S(0, n)) => (3, Some(n)),
                     Some(S(k @ (10 | 11 | 14 | 15), n)) => (k - 8, s.contains('#').then_some(n)),
-                    _ => return Err(bad()),
+                    _ => return Err(bad().into()),
                 },
             };
             if x != (o & 1 != 0) {
-                return Err(bad());
+                return Err(bad().into());
             }
             return Ok(X(b, i, o, n));
         }
         if l.len() != 2 {
-            return Err(bad());
+            return Err(bad().into());
         }
         return num(l[1].strip_prefix('#').unwrap_or(&l[1])).map(|n| M(b, n, w)).ok_or_else(bad);
     }
@@ -240,32 +240,32 @@ fn kind(lg: &u32) -> u32 {
     [3, 0, 1][*lg as usize - 1]
 }
 /// The word of instruction `n` with the operands `l`. `to(label)`: how far it is, in bytes.
-pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R {
-    let bad = || format!("invalid operands for instruction `{n}`, or it is not known here");
+pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, crate::asm::Refused>) -> R {
+    let bad = || crate::asm::Refused::from(format!("invalid operands for instruction `{n}`, or it is not known here"));
     if let Some(c) = n.strip_prefix("b.") {
-        let [a] = l else { return Err(bad()) };
+        let [a] = l else { return Err(bad().into()) };
         let d = near(to(a)?, 19)?;
         return Ok(0x5400_0000 | d << 5 | cond(c).ok_or_else(bad)?);
     }
     match n {
         "b" | "bl" => {
-            let [a] = l else { return Err(bad()) };
+            let [a] = l else { return Err(bad().into()) };
             return Ok(if n == "b" { 0x1400_0000 } else { 0x9400_0000 } | near(to(a)?, 26)?);
         }
         "cbz" | "cbnz" => {
-            let [r, a] = l else { return Err(bad()) };
+            let [r, a] = l else { return Err(bad().into()) };
             let Some(R(r, x, false)) = reg(r) else {
-                return Err(bad());
+                return Err(bad().into());
             };
             return Ok(0x3400_0000 | (x as u32) << 31 | ((n == "cbnz") as u32) << 24 | near(to(a)?, 19)? << 5 | r);
         }
         "tbz" | "tbnz" => {
-            let [r, i, a] = l else { return Err(bad()) };
+            let [r, i, a] = l else { return Err(bad().into()) };
             let (Some(R(r, x, false)), Ok(I(i))) = (reg(r), operand(i)) else {
-                return Err(bad());
+                return Err(bad().into());
             };
             if i < 0 || i > if x { 63 } else { 31 } {
-                return Err(bad());
+                return Err(bad().into());
             }
             return Ok(0x3600_0000
                 | (i as u32 >> 5) << 31
@@ -275,13 +275,13 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
                 | r);
         }
         "adr" => {
-            let [r, a] = l else { return Err(bad()) };
+            let [r, a] = l else { return Err(bad().into()) };
             let Some(R(r, true, false)) = reg(r) else {
-                return Err(bad());
+                return Err(bad().into());
             };
             let d = to(a)?;
             if !(-(1 << 20)..1 << 20).contains(&d) {
-                return Err(bad());
+                return Err(bad().into());
             }
             let d = d as u32;
             return Ok(0x1000_0000 | (d & 3) << 29 | (d >> 2 & 0x7ffff) << 5 | r);
@@ -314,7 +314,7 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
                     "c" => 1,
                     "j" => 2,
                     "jc" => 3,
-                    _ => return Err(bad()),
+                    _ => return Err(bad().into()),
                 } << 6
         }
         ("hint", [I(i @ 0..128)]) => 0xd503_201f | (*i as u32) << 5,
@@ -359,7 +359,7 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
                 "pan" => (0, 4),
                 "uao" => (0, 3),
                 "spsel" => (0, 5),
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             };
             0xd500_401f | a << 16 | (*i as u32) << 8 | b << 5
         }
@@ -372,14 +372,14 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
                 ("dc", "civac") => (3, 14, 1),
                 ("dc", "cvap") => (3, 12, 1),
                 ("ic", "ivau") => (3, 5, 1),
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             };
             0xd508_7000 | a << 16 | m << 8 | b << 5 | r
         }
         ("ic", [W(s)]) => match &s[..] {
             "iallu" => 0xd508_751f,
             "ialluis" => 0xd508_711f,
-            _ => return Err(bad()),
+            _ => return Err(bad().into()),
         },
         ("prfm", [W(s), M(b, i, 0)]) if i & 7 == 0 && (0..32768).contains(i) => {
             let v = (|| {
@@ -407,7 +407,7 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
                 *i as u64
             } else {
                 if !(-(1i64 << 31)..1 << 32).contains(i) {
-                    return Err(bad());
+                    return Err(bad().into());
                 }
                 *i as u32 as u64
             };
@@ -424,14 +424,14 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
             } else if let Some(e) = logimm(v, *x) {
                 0x3200_03e0 | sf(*x) | e | d
             } else {
-                return Err(format!("`{}` does not fit into one instruction", l[1]));
+                return Err(format!("`{}` does not fit into one instruction", l[1]).into());
             }
         }
         ("movz" | "movk" | "movn", [R(d, x, false), I(i @ 0..65536), r @ ..]) => {
             let h = match r {
                 [] => 0,
                 [S(0, h)] if h & 15 == 0 && *h < if *x { 64 } else { 32 } => *h as u32 / 16,
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             };
             (match n {
                 "movz" => 0x5280_0000,
@@ -836,7 +836,7 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
             let (b, i) = match b {
                 R(b, y, false) if x == y => (*b, 0),
                 I(b @ 0..32) => (*b as u32, 1),
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             };
             0x3a40_0000
                 | sf(*x)
@@ -852,18 +852,18 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
             let (i, w) = match r {
                 [] => (*i, *w),
                 [I(j)] if *i == 0 && *w == 0 => (*j, 2),
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             };
             let (t, u, z, c) = match (a, b) {
                 (R(t, x, false), R(u, y, false)) if x == y => {
                     (*t, *u, 2 + *x as u32, if n == "ldpsw" { 1 << 30 } else { sf(*x) })
                 }
                 (F(t, x), F(u, y)) if x == y && *x > 1 => (*t, *u, *x, 1 << 26 | (x - 2) << 30),
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             };
             let z = if n == "ldpsw" { 2 } else { z };
             if i & ((1 << z) - 1) != 0 || !(-64..64).contains(&(i >> z)) || n.len() == 4 && w != 0 {
-                return Err(bad());
+                return Err(bad().into());
             }
             0x2800_0000
                 | c
@@ -931,7 +931,7 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
             } else if let Some(w) = n.strip_prefix("stlxr").and_then(|r| width(r, *y)).filter(|_| !x) {
                 0x0800_fc00 | w << 30 | s << 16 | m << 5 | t
             } else if x != y {
-                return Err(bad());
+                return Err(bad().into());
             } else if let Some((a, l, w)) = n.strip_prefix("cas").and_then(|r| order(r, *x)) {
                 0x08a0_7c00 | w << 30 | a << 22 | s << 16 | l << 15 | m << 5 | t
             } else if let Some((a, l, w)) = n.strip_prefix("swp").and_then(|r| order(r, *x)) {
@@ -968,7 +968,7 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
         }
         // Loads and stores.
         (_, [R(..) | F(..), M(..) | X(..), ..]) => return memory(n, &o).ok_or_else(bad),
-        _ => return Err(bad()),
+        _ => return Err(bad().into()),
     })
 }
 /// The operation of an atomic one, and what is left of the name.

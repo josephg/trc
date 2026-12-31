@@ -167,10 +167,10 @@ impl<'a, C: Gen> Program<'a, C> {
         );
         // The loader moves a program by any number of pages.
         if at.align > PAGE {
-            fail(0, "unsupported: a static with an alignment of more than a page");
+            crate::fail::unsupported(0, "unsupported: a static with an alignment of more than a page");
         }
         if c_objects.align > PAGE {
-            fail(0, "unsupported: section of a C library with an alignment of more than a page");
+            crate::fail::unsupported(0, "unsupported: section of a C library with an alignment of more than a page");
         }
         // `bl` reaches 128 MB.
         if at.data > 120 << 20 {
@@ -412,7 +412,7 @@ impl<'a, C: Gen> Program<'a, C> {
             .place(&self.at.bases, &self.routines.frames(self.unwinds), self.at.data as u32)
             .compact(at, self.personality_at as u32, &|t| addresses.of(t));
         if self.unwind_room.is_none_or(|room| table.len() > room) {
-            fail(0, "internal: tables for the unwinder");
+            crate::fail::internal("tables for the unwinder");
         }
         img.put(at, &table);
     }

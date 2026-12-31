@@ -475,7 +475,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             }
             _ => return,
         };
-        CompileError::new(q, msg).raise()
+        crate::fail::syntax(q, msg)
     }
     /// What a macro got as `$x:expr` or the like, in the invisible brackets at `q`.
     fn fragment(&mut self, q: u32, is_start: bool) -> Result<u32, NotTaken> {
@@ -716,7 +716,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         let mut names = vec![];
         if at < args.end {
             if g.tok(at) != k::COMMA {
-                fail(at, "expected `,`");
+                crate::fail::syntax(at, "expected `,`");
             }
             given = mac::arguments(g, at + 1, args.end);
         }

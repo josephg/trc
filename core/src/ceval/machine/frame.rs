@@ -328,7 +328,7 @@ impl Machine<'_> {
                 self.bad("constructing invalid value: encountered a value of an uninhabited type")
             }
             op::TRAP => self.panicked(f.at().and_then(|at| self.message_of(i, at))),
-            _ => self.bad("unsupported operation in constant"),
+            _ => self.bad_for_us("unsupported operation in constant"),
         };
         f.give(v)
     }

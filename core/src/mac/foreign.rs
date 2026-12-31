@@ -65,7 +65,7 @@ impl X<'_> {
             } else {
                 "attribute"
             };
-            fail(call, format!("expected macro, found {kind} macro `{}`", self.g.name(m.name)));
+            crate::fail::syntax(call, format!("expected macro, found {kind} macro `{}`", self.g.name(m.name)));
         }
         let l: Vec<u32> = (open + 1..open + self.g.tok(open).payload()).collect();
         self.foreign(m, call, &[], &l, None)

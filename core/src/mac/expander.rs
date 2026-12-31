@@ -325,9 +325,9 @@ impl<'g> X<'g> {
         let error = if given.contains(&farthest) {
             CompileError::new(farthest, format!("no rules expected {}", no_rule::given(g, farthest)))
         } else if given.is_empty() {
-            CompileError::new(call, at_end)
+            CompileError::new(call, at_end).because(Why::Syntax)
         } else {
-            CompileError::new(given.end - 1, at_end).marking(Extent::Behind)
+            CompileError::new(given.end - 1, at_end).because(Why::Syntax).marking(Extent::Behind)
         };
         let stuck = guard(|| self.matcher.stuck(g, &m.rules, given, call)).ok().flatten();
         no_rule::explained(g, error, m, stuck).raise()

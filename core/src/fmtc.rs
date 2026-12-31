@@ -367,7 +367,7 @@ pub(super) fn numbered(g: &G, tk: u32, text: &[u8], names: Vec<(String, usize)>,
 pub(super) fn fn_named(g: &G, m: ModId, name: &str) -> FnId {
     let def = g.syms.find(name).map_or(Def::NONE, |n| g.lookup(m, n, 1));
     if dk(def) != d::FN {
-        fail(0, format!("internal compiler error: the compiler's own crate for this has no fn `{name}`"));
+        crate::fail::internal(format!("the compiler's own crate for this has no fn `{name}`"));
     }
     FnId::of(def)
 }

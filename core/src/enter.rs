@@ -33,7 +33,7 @@ impl Mods {
     pub fn module(&self, m: ModuleRef) -> ModId {
         match m.get() {
             Near::Own(number) => ModId::at(self.base + number),
-            Near::Out(levels) => *self.up.get(levels as usize).unwrap_or_else(|| fail(0, "expected item")),
+            Near::Out(levels) => *self.up.get(levels as usize).unwrap_or_else(|| crate::fail::syntax(0, "expected item")),
             Near::Final(number) => number,
         }
     }

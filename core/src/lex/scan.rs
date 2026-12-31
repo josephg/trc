@@ -7,7 +7,7 @@ use super::blocks::{block, classify, starts_name, word};
 use super::docs::{self, NOTHING};
 use super::literals::{fraction, number, quoted, skip_raw, skip_str, ONE};
 use super::names::{forced, named, prefix, raw_name, suffix, wide, wide_name};
-use super::{half, k, key_of, kw, odd, s, tok, LexErr, Loose, Syms, Token, NKW, PREFIX, UNMATCHED};
+use super::{half, k, key_of, kw, odd, s, tok, LexErr, Loose, Syms, Token, NKW, PREFIX, Fault};
 use crate::unicode;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
@@ -335,7 +335,7 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
             return Err(self.wrong_partner(state, o, st));
         }
         if state.doc.next == cur.n {
-            return Err(LexErr(state.doc.at, NOTHING));
+            return Err(LexErr(state.doc.at, Fault::Else(NOTHING)));
         }
         self.out[o as usize].store(tok(opening, cur.n as u32 - o), Relaxed);
         self.push(state, cur, closing, st);
@@ -346,10 +346,10 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
     #[inline(never)]
     fn close_loose(&self, state: &mut State, mut cur: Cursor, st: usize, closing: u32) -> Result<Cursor, LexErr> {
         let Some(loose) = state.loose.as_mut().filter(|_| closing == k::RC) else {
-            return Err(LexErr(st, UNMATCHED));
+            return Err(LexErr(st, Fault::Unmatched));
         };
         if state.doc.next == cur.n {
-            return Err(LexErr(state.doc.at, NOTHING));
+            return Err(LexErr(state.doc.at, Fault::Else(NOTHING)));
         }
         loose.close.push(cur.n as u32);
         self.push(state, &mut cur, closing, st);
@@ -405,7 +405,7 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
         let (mut depth, mut p) = (1, st + 2);
         while depth > 0 {
             if p >= self.end {
-                return Err(LexErr(st, "unterminated block comment"));
+                return Err(LexErr(st, Fault::Else("unterminated block comment")));
             }
             match (src[p], src[p + 1]) {
                 (b'*', b'/') => {
@@ -475,10 +475,10 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
             return Ok(());
         }
         match self.token(state.doc.next) {
-            k::SEMI => Err(LexErr(state.doc.at, NOTHING)),
+            k::SEMI => Err(LexErr(state.doc.at, Fault::Else(NOTHING))),
             t if t == kw(s::ELSE) => {
                 let at = docs::behind(self.src, state.doc.at);
-                Err(LexErr(at, "expected expression, found keyword `else`"))
+                Err(LexErr(at, Fault::Syntax("expected expression, found keyword `else`")))
             }
             _ => Ok(()),
         }
@@ -539,7 +539,7 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
             if is_kind {
                 (s, raw) = (name, src[st - 1] == b'r');
             } else if self.strict {
-                return Err(LexErr(name, PREFIX));
+                return Err(LexErr(name, Fault::Else(PREFIX)));
             }
         }
         let e = if raw {
@@ -559,7 +559,7 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
         let (src, p) = (self.src, st + 1);
         if self.strict {
             if let Some(name) = self.name_before(cur.n, st) {
-                return Err(LexErr(name, PREFIX));
+                return Err(LexErr(name, Fault::Else(PREFIX)));
             }
         }
         let (sym, e) = if starts_name(next) && src[st + 2] != b'\'' {
@@ -567,10 +567,10 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
         } else if next > 127 && named(src, p) && src[p + unicode::first(&src[p..]).map_or(0, |c| c.1)] != b'\'' {
             let (sym, e) = wide_name(src, p, self.syms);
             if src[e] == b'\'' {
-                return Err(LexErr(st, ONE));
+                return Err(LexErr(st, Fault::Else(ONE)));
             }
             if src[e] == b'#' && self.strict {
-                return Err(LexErr(st, PREFIX));
+                return Err(LexErr(st, Fault::Else(PREFIX)));
             }
             (sym, e)
         } else {
@@ -589,14 +589,14 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
         let e = p + src[p..].iter().take_while(|c| word(**c)).count();
         let own_name = |e: usize| self.syms.intern(key_of(src, p, e - p), p as u32);
         match src[e] {
-            b'\'' => Err(LexErr(st, ONE)),
+            b'\'' => Err(LexErr(st, Fault::Else(ONE))),
             b'#' if self.strict => {
                 if &src[p..e] != b"r" || !named(src, e + 1) {
-                    return Err(LexErr(st, PREFIX));
+                    return Err(LexErr(st, Fault::Else(PREFIX)));
                 }
                 let (sym, end) = raw_name(src, e + 1, self.syms)?;
                 if src[end] == b'\'' {
-                    return Err(LexErr(st, ONE));
+                    return Err(LexErr(st, Fault::Else(ONE)));
                 }
                 // `'r#loop` is another than `'loop`, which nothing may be called.
                 let reserved = sym < NKW && sym != s::STATIC || self.syms.e24 && sym == s::GEN;
@@ -660,7 +660,7 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
             }
         }
         if state.doc.next == cur.n && next == b'!' {
-            return Err(LexErr(st, "an inner attribute is not permitted following an outer doc comment"));
+            return Err(LexErr(st, Fault::Else("an inner attribute is not permitted following an outer doc comment")));
         }
         self.push(state, &mut cur, k::HASH, st);
         Ok(cur)
@@ -696,7 +696,7 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
                 }
                 self.go_on(&mut cur, e);
             }
-            _ if self.strict => return Err(LexErr(s, PREFIX)),
+            _ if self.strict => return Err(LexErr(s, Fault::Else(PREFIX))),
             _ => {
                 self.push(state, &mut cur, k::HASH, st);
                 self.go_on(&mut cur, st + 1);
@@ -747,17 +747,17 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
     fn finish(&self, state: &mut State, cur: Cursor) -> Result<usize, LexErr> {
         let n = cur.n;
         if state.doc.next == n {
-            return Err(LexErr(state.doc.at, NOTHING));
+            return Err(LexErr(state.doc.at, Fault::Else(NOTHING)));
         }
         self.check_last_doc(state, n)?;
         if cur.tail > self.end {
-            return Err(LexErr(self.end, "token straddles chunk"));
+            return Err(LexErr(self.end, Fault::Else("token straddles chunk")));
         }
         if let Some(l) = &mut state.loose {
             l.open = std::mem::take(&mut state.open);
         } else if let Some(&o) = state.open.last() {
             let at = state.pos.as_ref().map_or(self.end, |v| v[o as usize] as usize);
-            return Err(LexErr(at, "unclosed bracket"));
+            return Err(LexErr(at, Fault::Unclosed));
         }
         self.out[n].store(k::EOF, Relaxed);
         if AT {
@@ -775,7 +775,7 @@ fn only_in_macros(c: u8, st: usize) -> Result<u32, LexErr> {
         b'$' => odd::DOLLAR,
         b'?' => odd::QUEST,
         b'~' => odd::TILDE,
-        _ => return Err(LexErr(st, "unexpected character")),
+        _ => return Err(LexErr(st, Fault::Syntax("unexpected character"))),
     })
 }
 
@@ -809,7 +809,7 @@ fn wrong_bracket(src: &[u8], st: usize, end: usize, mut open: Vec<u32>) -> LexEr
             b'\'' if src[p + 2] == b'\'' => p += 2,
             _ if closes != 0 => loop {
                 match open.pop() {
-                    None => return LexErr(p, "unexpected closing delimiter"),
+                    None => return LexErr(p, Fault::Unexpected),
                     Some(o) if o != closes && open.contains(&closes) => {}
                     _ => break,
                 }
@@ -818,5 +818,5 @@ fn wrong_bracket(src: &[u8], st: usize, end: usize, mut open: Vec<u32>) -> LexEr
         }
         p += 1;
     }
-    LexErr(st, "mismatched closing bracket")
+    LexErr(st, Fault::Mismatched)
 }

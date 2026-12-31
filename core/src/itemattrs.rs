@@ -39,7 +39,7 @@ pub fn renamed_derive(g: &G, q: u32) -> Option<u32> {
 fn no_derive(g: &G, q: u32) -> ! {
     let t = g.tok(q);
     if t.kind() == k::STR {
-        fail(q, "expected path to a trait, found literal");
+        crate::fail::syntax(q, "expected path to a trait, found literal");
     }
     if t.kind() == k::LP {
         fail(q, "traits in `#[derive(...)]` don't accept arguments");
@@ -48,10 +48,10 @@ fn no_derive(g: &G, q: u32) -> ! {
         fail(q, "traits in `#[derive(...)]` don't accept values");
     }
     if t.kind() == k::KW {
-        fail(q, format!("expected identifier, found keyword `{}`", g.name(t.payload())));
+        crate::fail::syntax(q, format!("expected identifier, found keyword `{}`", g.name(t.payload())));
     }
     if t.kind() != k::IDENT {
-        fail(q, "expected identifier");
+        crate::fail::syntax(q, "expected identifier");
     }
     let name = g.name(t.payload());
     let (from, to) = around(g, q);
@@ -68,7 +68,7 @@ fn no_derive(g: &G, q: u32) -> ! {
         if !g.feature(f.1) && (g.tok(q - 1) == k::PATH || written(k::PATH)) {
             fail(q, format!("use of unstable library feature `{}`", f.1));
         }
-        fail(q, "unsupported derive");
+        crate::fail::unsupported(q, "unsupported derive");
     }
     if g.tok(q - 1) == k::PATH
         && matches!(g.name(g.tok(q - 2).payload()), "core" | "std")
@@ -85,7 +85,7 @@ fn no_derive(g: &G, q: u32) -> ! {
         || written(kw(s::AS))
         || g.crates.iter().any(|c| !g.in_lib(c.root)) && (written(k::PATH) || written(k::LC) || written(k::COMMA))
     {
-        fail(q, "unsupported derive");
+        crate::fail::unsupported(q, "unsupported derive");
     }
     fail(q, format!("cannot find derive macro `{name}` in this scope"))
 }
@@ -314,7 +314,7 @@ fn attrs1(g: &G, mut p: u32, n: u32, mut r: Attributes) -> (u32, Attributes) {
     while g.tok(p) == k::HASH && (g.tok(p + 1) == k::BANG) as u32 == n - 1 {
         p += n;
         if g.tok(p).kind() != k::LB {
-            fail(p, "expected `[`");
+            crate::fail::syntax(p, "expected `[`");
         }
         let end = p + g.tok(p).payload();
         let was_foreign = r.foreign();
@@ -499,7 +499,7 @@ fn macro_export(g: &G, p: u32, end: u32, r: &mut Attributes) {
 /// `cfg(..)` or `cfg_attr(.., ..)` at `p`.
 fn conditional(g: &G, p: u32, r: &mut Attributes) {
     if g.tok(p + 1).kind() != k::LP {
-        fail(p + 1, "expected `(`");
+        crate::fail::syntax(p + 1, "expected `(`");
     }
     let (mut q, e) = (p + 2, p + 1 + g.tok(p + 1).payload());
     let on = g.cfg(&mut q);
@@ -513,12 +513,12 @@ fn conditional(g: &G, p: u32, r: &mut Attributes) {
         return;
     }
     if g.tok(q) != k::COMMA {
-        fail(q, "expected `,`");
+        crate::fail::syntax(q, "expected `,`");
     }
     if on {
         each_cfg_attr(g, p, |a, q| {
             if q == a {
-                fail(q, "expected an attribute");
+                crate::fail::syntax(q, "expected an attribute");
             }
             attr(g, a, q, r)
         });
@@ -549,12 +549,12 @@ fn derive(g: &G, p: u32, end: u32, r: &mut Attributes) {
         }
         if g.tok(q) == k::COMMA {
             if q == p + 2 || g.tok(q - 1) == k::COMMA {
-                fail(q, "expected identifier, found `,`");
+                crate::fail::syntax(q, "expected identifier, found `,`");
             }
             continue;
         }
         if g.tok(q).kind() == k::IDENT && g.tok(q - 1).kind() == k::IDENT {
-            fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q).payload())));
+            crate::fail::syntax(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q).payload())));
         }
         if g.mac.procs.peek() && matches!(g.tok(q).kind(), k::IDENT | k::MACID) && g.tok(q + 1) == k::BANG {
             r.add(Attribute::Foreign);
@@ -647,7 +647,7 @@ fn path_lit(g: &G, p: u32, end: u32) -> u32 {
         q += 1;
     }
     if g.tok(p + 1) != k::EQ || g.tok(q).kind() != k::STR || q >= end {
-        fail(p, "malformed `path` attribute input");
+        crate::fail::malformed_attribute(p, "path");
     }
     g.tok(q).payload()
 }

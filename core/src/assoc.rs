@@ -285,7 +285,9 @@ impl G {
         // The impl was not found because this type is needed to find it. The search for a better reason would come back
         // here, and again.
         if self.is_sought(tr, of) {
-            fail(0, format!("overflow evaluating the requirement `{} == _`", self.tyname(p)));
+            CompileError::new(0, format!("overflow evaluating the requirement `{} == _`", self.tyname(p)))
+                .with_code(275)
+                .raise();
         }
         self.unmet(Written::NOWHERE, tr, of).raise()
     }

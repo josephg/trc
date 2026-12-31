@@ -64,7 +64,7 @@ impl X<'_> {
     fn in_code(&mut self, tokens: Tokens, kind: Fragment, place: Place) {
         let g = self.g;
         if !kind.is_plain() && self.space.pos > self.space.start && g.tok(self.space.pos - 1) == k::DOT {
-            fail(tokens.start, format!("unexpected token: `{}` metavariable", g.frag_name(kind)));
+            crate::fail::syntax(tokens.start, format!("unexpected token: `{}` metavariable", g.frag_name(kind)));
         }
         // `$a;` with a macro call in it is one as a statement, which may make several.
         if place.may_begin && place.may_end && kind.is_expr() {

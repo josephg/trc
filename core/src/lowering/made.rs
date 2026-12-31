@@ -318,7 +318,7 @@ impl G {
                     others.find(|f| self.fns[*f].sig == fun.sig).expect("`main` has the same place")
                 };
                 let Some(start) = self.real_std("rt", "lang_start", 1) else {
-                    fail(fun.sig, "derust can't compile this yet: a program without the real std")
+                    CompileError::not_yet(fun.sig, "a program without the real std").raise()
                 };
                 names.push(("__start".into(), of_fn(FnId::of(start))));
                 names.push(("__run".into(), of_fn(run)));
@@ -348,7 +348,7 @@ impl G {
             let row = &self.consts[id];
             let size = self.layout(row.ty.peek()).size;
             if mods(row.ty.peek()) == 0 && self.hasp(row.ty.peek()) || size % self.pw != 0 {
-                fail(row.tok, "derust can't compile this yet: a static of this type with code that runs before `main`");
+                CompileError::not_yet(row.tok, "a static of this type with code that runs before `main`").raise();
             }
             names.push((format!("__early{n}"), bi::Def::Const(ids::ConstId(id.bits()))));
             // One fn pointer, or an array of them.

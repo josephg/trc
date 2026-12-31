@@ -47,7 +47,7 @@ impl<'g> Judge<'g> {
     /// against the declaration: whoever has to compile it tells of that.
     pub(super) fn look(&mut self, at: u32, f: impl FnOnce(&mut Self)) {
         if let Err(mut error) = guard(|| f(self)) {
-            if error.is_not_yet {
+            if error.why == Why::NotYet {
                 return;
             }
             if error.tok == 0 {

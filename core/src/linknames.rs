@@ -657,10 +657,10 @@ impl G {
                 continue;
             };
             let Some(f) = f.as_fn() else {
-                fail(x.sig, "unsupported: this names a static of the program");
+                crate::fail::unsupported(x.sig, "unsupported: this names a static of the program");
             };
             if self.fns[f].cabi != x.cabi {
-                fail(x.sig, "unsupported: this names a fn of the program that has another ABI");
+                crate::fail::unsupported(x.sig, "unsupported: this names a fn of the program that has another ABI");
             }
             let (old, same) = (self.import_of(id.into()), External::Same(f.into()));
             self.set_import(&mut here, id.into(), same);
@@ -693,10 +693,10 @@ impl G {
                 continue;
             };
             let Some(c) = f.as_static() else {
-                fail(x.tok - 1, "unsupported: this names a fn of the program");
+                crate::fail::unsupported(x.tok - 1, "unsupported: this names a fn of the program");
             };
             if x.val.peek() == 1 {
-                fail(x.tok - 1, "unsupported: `extern_weak` for a static of the program");
+                crate::fail::unsupported(x.tok - 1, "unsupported: `extern_weak` for a static of the program");
             }
             let (old, same) = (self.import_of(id.into()), External::Same(c.into()));
             self.set_import(&mut here, id.into(), same);

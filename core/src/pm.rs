@@ -1118,10 +1118,10 @@ fn lexed(g: &G, t: &str, edition: &str) -> Result<(Vec<u32>, Vec<u32>), String> 
         Some(&mut loose),
     )
     .map_err(|e| {
-        if e.1 == UNMATCHED {
+        if e.1 == crate::lex::Fault::Unmatched {
             format!("unexpected closing delimiter: `{}`", g.src[e.0] as char)
         } else {
-            e.1.into()
+            e.1.text().into()
         }
     })?;
     let b: Vec<u32> = b.into_iter().take(n).map(AtomicU32::into_inner).collect();
@@ -1157,7 +1157,7 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
     // compiled to. An alias of its own, whose type is such a call, is read again by each crate that names it.
     let again = crate::image::away().is_some() || !g.mine(call);
     if !first && !again {
-        fail(call, format!("unsupported: a call of the foreign macro `{}` here", g.name(m.name)));
+        crate::fail::unsupported(call, format!("unsupported: a call of the foreign macro `{}` here", g.name(m.name)));
     }
     let (kind, what) = match m.native {
         Native::Derive => (0, "proc-macro derive"),

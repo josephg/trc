@@ -285,7 +285,7 @@ fn only_by_compiler(g: &G, im: &Impl, tr: TraitId) {
     let t = &g.traits[tr];
     let refuse = |name: &str| fail(im.ty_tok, format!("explicit impls for the `{name}` trait are not permitted"));
     if t.is_alias() {
-        fail(im.ty_tok, format!("expected trait, found trait alias `{}`", g.name(t.name)));
+        crate::fail::syntax(im.ty_tok, format!("expected trait, found trait alias `{}`", g.name(t.name)));
     }
     if t.is(La::TSIZED) {
         refuse("Sized");
@@ -770,10 +770,10 @@ pub fn impl_types(g: &G, rows: &mut Rows, im: &Impl, id: TImplId) {
                 ),
             );
         }
-        let Some(ty) = row.value else { fail(at, "expected `=`") };
+        let Some(ty) = row.value else { crate::fail::syntax(at, "expected `=`") };
         g.iitems.set((ti.items + g.iitem(of_trait, ti.tr)) as usize, ImplItem::of_ty(ty));
         if g.lacking(ty) && !g.atys[it].rlx {
-            fail(at, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty)));
+            crate::fail::has_no_size(at, &g.tyname(ty));
         }
     }
 }

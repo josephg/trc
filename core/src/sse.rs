@@ -261,7 +261,7 @@ impl Cg<X64> {
             );
         }
         if !fun.has_body() {
-            fail(
+            crate::fail::unsupported(
                 fun.sig,
                 format!(
                     "unsupported: intrinsic `{}` with these operands",
@@ -1062,7 +1062,7 @@ impl Cg<X64> {
         let x = b.insts[i].b as usize;
         let (block, code) = (b.extra[x + 2], b.extra[x + 3]);
         if rk(block) != ADDR || rk(code) != OBJ {
-            fail(g.fns[FnId::at(b.insts[i].a)].sig, "unsupported: `asm!` in a coroutine");
+            crate::fail::unsupported(g.fns[FnId::at(b.insts[i].a)].sig, "unsupported: `asm!` in a coroutine");
         }
         let l = &g.ob(ri(code)).bytes;
         let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());

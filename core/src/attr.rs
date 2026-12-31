@@ -291,17 +291,17 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut Attributes) {
     // A `$x:meta`, `unsafe(..)`.
     if t.kind() == k::NTO {
         if !matches!(g.fragment_at(p), Fragment::Meta | Fragment::Path) {
-            fail(p, "expected identifier, found metavariable");
+            crate::fail::syntax(p, "expected identifier, found metavariable");
         }
         return attr(g, p + 1, p + t.payload(), r);
     }
     if t == kw(s::UNSAFE) {
         if g.tok(p + 1).kind() != k::LP {
-            fail(p + 1, "expected `(`");
+            crate::fail::syntax(p + 1, "expected `(`");
         }
         let n = g.tok(p + 2);
         if n == kw(s::UNSAFE) {
-            fail(p + 2, "expected identifier, found keyword `unsafe`");
+            crate::fail::syntax(p + 2, "expected identifier, found keyword `unsafe`");
         }
         if n.kind() == k::IDENT
             && matches!(
@@ -342,7 +342,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut Attributes) {
             && (matches!(g.tok(first).payload(), s::CRATE | s::SELF | s::SUPER)
                 || crate::pm::is_crate(g, g.tok(first))))
     {
-        fail(first, "expected identifier");
+        crate::fail::syntax(first, "expected identifier");
     }
     let n = g.name(g.tok(first).payload());
     if first != p || g.tok(p + 1) == k::PATH {
@@ -350,7 +350,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut Attributes) {
         while g.tok(q + 1) == k::PATH {
             q += 2;
             if !matches!(g.tok(q).kind(), k::IDENT | k::KW) {
-                fail(q, "expected identifier");
+                crate::fail::syntax(q, "expected identifier");
             }
         }
         if matches!(n, "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") {
@@ -378,7 +378,9 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut Attributes) {
             return refuse(g, end, p, "use of unstable library feature `contracts`");
         }
         if matches!(n, "core" | "std") {
-            refuse(g, end, p, "unsupported: this path to an attribute of the library");
+            if stays(g, end, p) {
+                crate::fail::unsupported(p, "unsupported: this path to an attribute of the library");
+            }
             return;
         }
         if g.mac.procs.peek() {
@@ -579,19 +581,19 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         }
         "feature" => {
             if g.tok(p + 1).kind() != k::LP {
-                fail(p, "malformed `feature` attribute input");
+                crate::fail::malformed_attribute(p, "feature");
             }
             let on = on_top(g, p);
             for q in p + 2..end - 1 {
                 let t = g.tok(q);
                 if (q - p) % 2 != 0 {
                     if t != k::COMMA {
-                        fail(q, "malformed `feature` attribute input");
+                        crate::fail::malformed_attribute(q, "feature");
                     }
                     continue;
                 }
                 if t.kind() != k::IDENT {
-                    fail(q, "malformed `feature` attribute input");
+                    crate::fail::malformed_attribute(q, "feature");
                 }
                 if !on {
                     continue;
@@ -605,7 +607,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
                     known(g, q, n);
                 }
                 if FEATURES.contains(&n) && !lib {
-                    fail(q, format!("unsupported feature `{n}`"));
+                    crate::fail::unsupported(q, format!("unsupported feature `{n}`"));
                 }
             }
             // Also if all of them are stable by now.
@@ -645,7 +647,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
             match &str_bytes(g.lit(value(g, p, end)), 0)[..] {
                 b"semiopaque" | b"semitransparent" | b"transparent" => r.add(Attribute::SemiOpaque),
                 b"opaque" => {}
-                _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value"),
+                _ => crate::fail::unsupported(p, "unsupported attribute `rustc_macro_transparency` with this value"),
             }
         }
         // The real core has no other name for these.
@@ -703,7 +705,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
                 fail(p, "the `rustc_splat` attribute cannot be used here");
             }
             if g.tok(q - 1) == kw(s::FN) {
-                fail(p, "unsupported: `rustc_splat` in the type of a fn pointer");
+                crate::fail::unsupported(p, "unsupported: `rustc_splat` in the type of a fn pointer");
             }
             r.add(Attribute::Splat);
         }
@@ -825,7 +827,11 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if fn_behind(g, end).is_none() => {
             refuse(g, end, p, format!("the `{n}` attribute cannot be used on this item"))
         }
-        _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, missing(g, n)),
+        _ if KNOWN.contains(&n) || n.starts_with("rustc_") => {
+            if stays(g, end, p) {
+                missing(g, p, n).raise();
+            }
+        }
         // Of a derive, or a macro.
         _ if g.mac.procs.peek() => {
             if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) {
@@ -911,7 +917,9 @@ fn section(g: &G, p: u32, end: u32, r: &mut Attributes) {
         _ => &[b"init_array", b"fini_array", b".ctors", b".dtors", b".init", b".fini"],
     };
     if names.iter().any(|n| has(n)) {
-        refuse(g, end, p, "unsupported: code that runs before `main`");
+        if stays(g, end, p) {
+            crate::fail::unsupported(p, "unsupported: code that runs before `main`");
+        }
     }
 }
 /// Is the item with the attribute that ends at `q` a static?
@@ -1079,7 +1087,9 @@ pub fn malformed(g: &G, p: u32, end: u32) {
     {
         refuse(g, end, q, "attribute items not separated with `,`");
     }
-    refuse(g, end, p, format!("malformed `{}` attribute input", g.name(g.tok(p).payload())));
+    if stays(g, end, p) {
+        crate::fail::malformed_attribute(p, g.name(g.tok(p).payload()));
+    }
 }
 /// `#[test]` cuts off an item, but nothing else: a field, a variant, an arm.
 #[cold]
@@ -1088,7 +1098,7 @@ fn on_item(g: &G, p: u32, end: u32, n: &str) {
     if (g.tok(q).kind() == k::IDENT || g.tok(q) == kw(s::UNDERSCORE))
         && matches!(g.tok(q + 1).kind(), k::COLON | k::COMMA | k::LP | k::LC | k::RC | k::EQ | k::FATARROW | k::OR)
     {
-        fail(p, format!("expected non-macro attribute, found attribute macro `{n}`"));
+        crate::fail::syntax(p, format!("expected non-macro attribute, found attribute macro `{n}`"));
     }
 }
 /// What an attribute may be before.
@@ -1296,7 +1306,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
         "test" => word,
         "global_allocator" => {
             if !word {
-                fail(p, "malformed `global_allocator` attribute input");
+                crate::fail::malformed_attribute(p, "global_allocator");
             }
             if matches!(place(g, p, end), 0..=4 | 6..=31) {
                 refuse(g, end, crate::attrform::item(g, end), "allocators must be statics");
@@ -1383,10 +1393,13 @@ pub fn lints(g: &G, p: u32, end: u32) {
         q += 1;
         // Read before any `cfg`.
         if g.tok(q).kind() == k::LP && g.tok(q + 1).kind() == k::IDENT {
-            fail(p, format!("malformed `{}` attribute input", g.name(g.tok(p).payload())));
+            crate::fail::malformed_attribute(p, g.name(g.tok(p).payload()));
         }
         if q < e && g.tok(q) != k::COMMA {
-            return refuse(g, end, q, "expected `,`");
+            if stays(g, end, q) {
+                crate::fail::syntax(q, "expected `,`");
+            }
+            return;
         }
         q += 1;
     }
@@ -1404,7 +1417,7 @@ fn no_link_kind(g: &G, q: u32, kind: &[u8]) -> ! {
                 "link kind `raw-dylib` is unstable on ELF platforms".into()
             }
             "raw-dylib" if !elf => "link kind `raw-dylib` is only supported on Windows targets".into(),
-            "link-arg" | "raw-dylib" => format!("unsupported: link kind `{kind}`"),
+            "link-arg" | "raw-dylib" => crate::fail::unsupported(q, format!("unsupported: link kind `{kind}`")),
             _ => format!("malformed `link` attribute: there is no kind `{kind}`"),
         },
     )
@@ -1449,9 +1462,11 @@ fn number(g: &G, q: u32) {
 }
 /// What to say of the attribute `n`, which we do not have: without its feature nobody has it.
 #[cold]
-fn missing(g: &G, n: &str) -> String {
+fn missing(g: &G, p: u32, n: &str) -> CompileError {
+    let error = |msg: String| CompileError::new(p, msg);
+    let ours = || error(format!("unsupported attribute `{n}`")).because(Why::Unsupported);
     if n.starts_with("proc_macro") {
-        return format!("the `{n}` attribute is only usable with crates of the `proc-macro` crate type");
+        return error(format!("the `{n}` attribute is only usable with crates of the `proc-macro` crate type"));
     }
     let (feature, lib) = match n {
         "alloc_error_handler" | "cfg_accessible" => (n, true),
@@ -1472,17 +1487,17 @@ fn missing(g: &G, n: &str) -> String {
         "rustc_unroll" => ("loop_hints", false),
         "rustc_always_gca" => ("gca_min_const_items", false),
         "test_runner" => ("custom_test_frameworks", false),
-        _ if n.starts_with("rustc_") => return format!("cannot find attribute `{n}` in this scope"),
-        _ => return format!("unsupported attribute `{n}`"),
+        _ if n.starts_with("rustc_") => return error(format!("cannot find attribute `{n}` in this scope")),
+        _ => return ours(),
     };
     if g.feature(feature) {
-        return format!("unsupported attribute `{n}`");
+        return ours();
     }
-    if lib {
+    error(if lib {
         format!("use of unstable library feature `{n}`")
     } else {
         format!("the `{n}` attribute is an experimental feature")
-    }
+    })
 }
 /// Does the crate name `tool` in a `register_tool`, or in the attribute `one` that is for its attributes or its lints
 /// alone?
@@ -1575,7 +1590,7 @@ fn value(g: &G, p: u32, end: u32) -> u32 {
         }
     }
     if g.tok(p + 1) != k::EQ || g.tok(q).kind() != k::STR || q >= end {
-        fail(p, format!("malformed `{}` attribute input", g.name(g.tok(p).payload())));
+        crate::fail::malformed_attribute(p, g.name(g.tok(p).payload()));
     }
     g.tok(q).payload()
 }
@@ -1594,7 +1609,7 @@ fn link(g: &G, p: u32, end: u32) {
         return;
     }
     if g.tok(p + 1).kind() != k::LP {
-        fail(p, "malformed `link` attribute input");
+        crate::fail::malformed_attribute(p, "link");
     }
     let (mut q, mut name, mut wasm, mut kind, mut on) = (p + 2, None, false, LibKind::Dynamic, true);
     while q < end - 1 {
@@ -1612,7 +1627,7 @@ fn link(g: &G, p: u32, end: u32) {
             continue;
         }
         if g.tok(q).kind() != k::IDENT || !matches!(n, "name" | "kind" | "modifiers" | "wasm_import_module") {
-            fail(q, "unsupported argument of `link`");
+            crate::fail::unsupported(q, "unsupported argument of `link`");
         }
         let v = str_bytes(g.lit(value(g, q, end)), 0);
         if n == "name" {
@@ -1627,7 +1642,7 @@ fn link(g: &G, p: u32, end: u32) {
         q += 3;
         if q < end - 1 {
             if g.tok(q) != k::COMMA {
-                fail(q, "expected `,`");
+                crate::fail::syntax(q, "expected `,`");
             }
             q += 1;
         }
@@ -1758,12 +1773,12 @@ pub fn repr(g: &G, p: u32, attributes: &Attributes, a: &Adt) -> u32 {
     let (en, mut r, mut rust, mut any) = (a.is_enum(), 0u32, false, false);
     for AttrText { at: p, end } in attributes.reprs() {
         if g.tok(p + 1).kind() != k::LP {
-            fail(p, "malformed `repr` attribute input");
+            crate::fail::malformed_attribute(p, "repr");
         }
         let mut q = p + 2;
         while q < end - 1 {
             if g.tok(q).kind() != k::IDENT {
-                fail(q, "malformed `repr` attribute input");
+                crate::fail::malformed_attribute(q, "repr");
             }
             let (at, n) = (q, g.name(g.tok(q).payload()));
             any = true;
@@ -1849,7 +1864,7 @@ pub fn repr(g: &G, p: u32, attributes: &Attributes, a: &Adt) -> u32 {
             }
             if q < end - 1 {
                 if g.tok(q) != k::COMMA {
-                    fail(q, "expected `,`");
+                    crate::fail::syntax(q, "expected `,`");
                 }
                 q += 1;
             }
@@ -2091,7 +2106,7 @@ pub fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
 /// `proc_macro_derive(Name, attributes(a, b))` at `p`.
 fn mac_name(g: &G, p: u32) -> (String, Vec<String>) {
     if g.tok(p + 1).kind() != k::LP {
-        fail(p, "malformed `proc_macro_derive` attribute input");
+        crate::fail::malformed_attribute(p, "proc_macro_derive");
     }
     let id = |q: u32, what: &str| {
         let t = g.tok(q);
@@ -2100,7 +2115,7 @@ fn mac_name(g: &G, p: u32) -> (String, Vec<String>) {
         } else if t.kind() == k::KW {
             fail(q, format!("`{}` cannot be a name of {what}", g.name(t.payload())))
         } else {
-            fail(p, "malformed `proc_macro_derive` attribute input")
+            crate::fail::malformed_attribute(p, "proc_macro_derive")
         }
     };
     let (name, end, mut l) = (id(p + 2, "derive macro"), p + 1 + g.tok(p + 1).payload(), vec![]);
@@ -2110,7 +2125,7 @@ fn mac_name(g: &G, p: u32) -> (String, Vec<String>) {
     }
     if q < end {
         if g.tok(q).kind() != k::IDENT || g.name(g.tok(q).payload()) != "attributes" || g.tok(q + 1).kind() != k::LP {
-            fail(p, "malformed `proc_macro_derive` attribute input");
+            crate::fail::malformed_attribute(p, "proc_macro_derive");
         }
         let e = q + 1 + g.tok(q + 1).payload();
         q += 2;
@@ -2118,7 +2133,7 @@ fn mac_name(g: &G, p: u32) -> (String, Vec<String>) {
             l.push(id(q, "derive helper attribute"));
             q += 1;
             if q < e && g.tok(q) != k::COMMA {
-                fail(p, "malformed `proc_macro_derive` attribute input");
+                crate::fail::malformed_attribute(p, "proc_macro_derive");
             }
             q += 1;
         }
@@ -2128,7 +2143,7 @@ fn mac_name(g: &G, p: u32) -> (String, Vec<String>) {
         }
     }
     if q != end {
-        fail(p, "malformed `proc_macro_derive` attribute input");
+        crate::fail::malformed_attribute(p, "proc_macro_derive");
     }
     (name, l)
 }

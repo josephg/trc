@@ -374,7 +374,9 @@ impl<'g> Rows<'g> {
         let (ret, params) = types.split_last().expect("the result comes last");
         // rustc has 16 bits for that, too.
         if u16::try_from(params.len()).is_err() {
-            fail(fun.sig + 1, "function can not have more than 65535 arguments")
+            // The first of them; what a macro has made of its arguments is wrong in the macro.
+            let at = if fun.sig < crate::X0 { fun.sig + 1 } else { fun.sig };
+            fail(at, "function can not have more than 65535 arguments")
         }
         (fun.nig, fun.np) = (around.kinds.len() as u32, header.kinds.len() as u32);
         (fun.nil, fun.nl) = (lifetimes_among(&around.kinds), lifetimes_among(&header.kinds));
@@ -481,7 +483,7 @@ impl<'g> Rows<'g> {
         if let Some(gives) = read.gives {
             let future = *w.children(read.pointer).last().expect("the result comes last");
             let Some(tr) = g.lang_trait(G::flow_tr(g.flow_of(fun))) else {
-                fail(fun.sig, "unsupported: async without the traits of core")
+                crate::fail::unsupported(fun.sig, "unsupported: async without the traits of core")
             };
             let (me, gives) = (self.ty(*read.parts.last().expect("the result comes last"), fun.sig), self.ty(g.type_in_fn(read, gives), fun.sig));
             let itself = g.proj_ty(g.traits[tr].t0, &[me]);
@@ -512,7 +514,7 @@ impl G {
         match crate::fail::guard(known) {
             Ok(settled) => settled,
             // That is a gap of ours, and nothing about the bound.
-            Err(error) if error.is_not_yet => error.raise(),
+            Err(error) if error.why == Why::NotYet => error.raise(),
             Err(_) => ty,
         }
     }

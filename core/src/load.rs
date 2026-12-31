@@ -51,10 +51,6 @@ const DEEP: u32 = 256;
 pub const TEXT: &str = "<text>";
 pub const ENV: &str = "<env>";
 pub const UNSET: &str = "<unset>";
-thread_local! {
-    /// Names of assets that were only found to be needed when it was too late, once a go is given up.
-    pub static WANTED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
-}
 /// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
 pub struct File {
     pub path: &'static str,
@@ -184,7 +180,7 @@ pub struct Files {
     toks: AtomicUsize,
     /// Those of images, in order.
     pub old: Phase<Vec<crate::shared::One<Libs>>>,
-    /// See `WANTED`.
+    /// See `drive::Again`.
     pub wanted: Mutex<Vec<String>>,
     /// Files of modules that were looked for and are not there: with them the crate would be another one, or wrong.
     pub absent: Mutex<Vec<String>>,
