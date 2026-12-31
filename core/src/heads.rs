@@ -123,7 +123,7 @@ impl G {
     fn lifetime(&self, q0: u32, q: u32) {
         let t = self.tok(q);
         if t.payload() == s::UNDERSCORE {
-            fail(q, crate::life::RESERVED);
+            fail(q, "`'_` cannot be used here");
         }
         if t.payload() == s::STATIC {
             fail(q, format!("invalid lifetime parameter name: `'{}`", self.name(t.payload())));
@@ -178,11 +178,6 @@ impl G {
             q += 1;
         }
         self.tok(end) == k::GE && open == 1 || self.tok(end) == k::SHREQ && open == 2
-    }
-    /// Notes that life.rs must look at the lifetimes in something, number `i` of its table.
-    #[cold]
-    pub fn note_life(&self, what: LifeIn, i: usize) {
-        self.lifeq.lock().unwrap()[what as usize].push(i as u32);
     }
     /// The lifetime at `q` has a name that one can have.
     pub fn life(&self, q: u32) {

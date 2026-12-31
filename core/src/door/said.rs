@@ -102,7 +102,7 @@ impl G {
         }
     }
     /// One that has a text.
-    pub(super) fn signature_of_fn(&self, f: FnId) -> &Signature {
+    pub fn signature_of_fn(&self, f: FnId) -> &Signature {
         let said = &self.answers().said.fns;
         said.there(f.bits()).unwrap_or_else(|| self.signature_by(f, &mut Reader::new(self)))
     }
@@ -135,7 +135,7 @@ impl G {
         })
     }
     /// Does its signature stand in the text? Also where the body does not, or there is none.
-    pub(super) fn has_text(&self, f: FnId) -> bool {
+    pub fn has_text(&self, f: FnId) -> bool {
         let fun = &self.fns[f];
         f >= NBF && fun.sig != 0 && !fun.derived() && !matches!(fun.code.get(), FnCode::Start(_) | FnCode::Lost)
     }

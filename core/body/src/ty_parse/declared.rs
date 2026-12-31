@@ -137,9 +137,9 @@ impl<'w, W: Door> Declarations<'w, W> {
     }
 }
 
-/// The parameters in the list `<..>` that begins at token `at`, in the order in which they stand there, and the place
-/// behind it.
-pub fn listed_params(tape: &Tape, at: usize) -> (Vec<(ParamKind, Symbol)>, usize) {
+/// The parameters in the list `<..>` that begins at token `at`, in the order in which they stand there, each with its
+/// place in the text, and the place behind the list.
+pub fn listed_params(tape: &Tape, at: usize) -> (Vec<(ParamKind, Symbol, u32)>, usize) {
     let mut params = Vec::new();
     // How many `<` are open within the list.
     let (mut at, mut depth, mut is_next) = (at + 1, 0, true);
@@ -151,9 +151,9 @@ pub fn listed_params(tape: &Tape, at: usize) -> (Vec<(ParamKind, Symbol)>, usize
         }
         if std::mem::take(&mut is_next) {
             match tok.kind {
-                Kind::Lifetime => params.push((ParamKind::Lifetime, tok.sym)),
-                Kind::Const => params.push((ParamKind::Const, tape.sym(at as u32 + 1))),
-                Kind::Ident => params.push((ParamKind::Type, tok.sym)),
+                Kind::Lifetime => params.push((ParamKind::Lifetime, tok.sym, tok.at)),
+                Kind::Const => params.push((ParamKind::Const, tape.sym(at as u32 + 1), tok.at)),
+                Kind::Ident => params.push((ParamKind::Type, tok.sym, tok.at)),
                 _ => {}
             }
         }
@@ -182,6 +182,8 @@ pub struct Signed {
     pub names: Vec<Option<Symbol>>,
     /// What a lifetime is that the result leaves out, for the inside of the pointer.
     pub left_out: Option<Ty>,
+    /// The same as in `Spot::is`.
+    pub elided: Option<Ty>,
 }
 
 /// What stands on the left of a `:`.
@@ -199,6 +201,7 @@ struct Due {
     /// The lifetimes of the `for<..>` before the subject.
     names: Vec<Symbol>,
     at: usize,
+    unsaid: Unsaid,
 }
 
 impl<W: Door> TyParser<'_, '_, W> {
@@ -215,6 +218,7 @@ impl<W: Door> TyParser<'_, '_, W> {
             self.at = at;
             self.bounds_from_here(Subject::Known(me), &[], &mut due)
         }
+        self.unsaid = Unsaid::WrongInBound;
         if let Some(at) = list {
             self.at = at;
             self.bounds_of_list(&mut demands, &mut due)?
@@ -288,6 +292,7 @@ impl<W: Door> TyParser<'_, '_, W> {
     pub fn const_types(&mut self, list: usize) -> Res<Vec<ConstParam>> {
         let mut found = Vec::new();
         self.at = list;
+        self.unsaid = Unsaid::WrongInBound;
         self.open_angle();
         while !self.at_close_angle() && self.peek() != Kind::End {
             if self.eat(Kind::Const) {
@@ -317,6 +322,7 @@ impl<W: Door> TyParser<'_, '_, W> {
     }
     /// What parameter `name` in this list is if it is left out: the type or constant behind its `=`.
     pub fn default_in(&mut self, list: usize, name: Symbol, of_const: Option<Ty>) -> Res<Option<Ty>> {
+        self.unsaid = Unsaid::WrongInBound;
         self.at = list;
         self.open_angle();
         while !self.at_close_angle() && self.peek() != Kind::End {
@@ -486,7 +492,12 @@ impl<W: Door> TyParser<'_, '_, W> {
                 self.tape.type_end(self.at as u32) as usize
             };
             self.expect(Kind::Colon)?;
+            let count = due.len();
             self.bounds_from_here(Subject::At(subject), &names, due);
+            // `where &str:,`
+            if due.len() == count {
+                due.push(Due { subject: Subject::At(subject), names, at: self.at, unsaid: self.unsaid })
+            }
             if !self.eat(Kind::Comma) {
                 break;
             }
@@ -498,7 +509,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         while !matches!(self.peek(), Kind::Comma | Kind::Eq | Kind::OpenBrace | Kind::Semi | Kind::Where | Kind::End)
             && !self.at_close_angle()
         {
-            due.push(Due { subject, names: names.to_vec(), at: self.at });
+            due.push(Due { subject, names: names.to_vec(), at: self.at, unsaid: self.unsaid });
             self.skip_one();
             if !self.eat(Kind::Plus) {
                 break;
@@ -548,6 +559,19 @@ impl<W: Door> TyParser<'_, '_, W> {
                 }
                 names.push(tok.sym)
             }
+            if tok.kind == Kind::Lifetime {
+                match self.sol.door.text(tok.sym) {
+                    "'static" => self.wrong_lifetime(OfLifetime::CapturesStatic, self.at),
+                    "'_" => {
+                        self.nobody_says(self.at, false);
+                        self.spot(self.at, Way::Elided, self.sol.ty.plain.erased)
+                    }
+                    _ if self.declared_lifetime(tok.sym).is_none() => {
+                        self.wrong_lifetime(OfLifetime::NotDeclared(tok.sym), self.at)
+                    }
+                    _ => {}
+                }
+            }
             if matches!(tok.kind, Kind::Ident | Kind::SelfType) {
                 match self.ask(Space::Types, tok).or_else(|| self.ask(Space::Values, tok)) {
                     Some(Def::Param(n) | Def::ConstParam(n)) => params.push(n),
@@ -578,6 +602,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         self.half = false;
         self.binders.clear();
         self.at = due.at;
+        self.unsaid = due.unsaid;
         let paren = self.eat(Kind::OpenParen);
         // `T: ?Sized`, `T: const A`, `T: [const] A`
         let is_relaxed = self.eat(Kind::Question);
@@ -608,15 +633,27 @@ impl<W: Door> TyParser<'_, '_, W> {
         let of_lifetime = self.peek() == Kind::Lifetime;
         let mut names = due.names.clone();
         if !of_lifetime {
-            names.extend(self.for_lifetimes()?);
+            let second = self.at;
+            let own = self.for_lifetimes()?;
+            if !names.is_empty() && !own.is_empty() {
+                self.wrong_lifetime(OfLifetime::ForInFor, second)
+            }
+            names.extend(own);
             // `for<'a> [const] Fn(&'a T)`
             self.modifiers()
         }
         // Both `for<..>`, that of the predicate and that of the bound, are one, as with rustc.
         self.binders.push(Binder::new(names));
         let subject = self.subject(due.subject)?;
+        if matches!(self.peek(), Kind::Comma | Kind::OpenBrace | Kind::Semi | Kind::Eq | Kind::End) {
+            return Ok(());
+        }
         if of_lifetime {
             let shorter = self.lifetime();
+            // `'a: 'b 'c: 'd`
+            if self.peek() == Kind::Lifetime {
+                return Err(Wrong::Syntax.into());
+            }
             let is_lifetime = self.sol.ty.a.terms.kind(subject).is_lifetime();
             let kind = if is_lifetime {
                 TermKind::Outlives
@@ -688,7 +725,9 @@ impl<W: Door> TyParser<'_, '_, W> {
             while self.may_begin_bound() || matches!(self.peek(), Kind::Question | Kind::Const | Kind::OpenBracket) {
                 self.modifiers();
                 let names = self.for_lifetimes()?;
-                self.binders.last_mut().expect("a bound has one").names.extend(names);
+                let binder = self.binders.last_mut().expect("a bound has one");
+                let first = binder.names.len();
+                binder.names.extend(names);
                 if self.peek() == Kind::Lifetime {
                     let shorter = self.lifetime();
                     out.push(self.sol.ty.mk(TermKind::TypeOutlives, &[named, shorter]))
@@ -697,6 +736,9 @@ impl<W: Door> TyParser<'_, '_, W> {
                 } else {
                     self.trait_bound(named, false, out)?;
                 }
+                // They are those of this bound alone: the next one may have the same names.
+                let binder = self.binders.last_mut().expect("a bound has one");
+                binder.names[first..].fill(NAMELESS);
                 if !self.eat(Kind::Plus) || !self.may_begin_bound() && self.peek() != Kind::Question {
                     break;
                 }
@@ -717,6 +759,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                 Wrong::ImplNotAllowed.into()
             });
         };
+        let start = self.at;
         self.at += 1;
         self.impls.push((is, self.at));
         loop {
@@ -725,12 +768,49 @@ impl<W: Door> TyParser<'_, '_, W> {
                 break;
             }
         }
+        // What is wrong in it was told.
+        if self.captures(start) {
+            self.impls.pop();
+        }
         Ok(is)
+    }
+    /// The `impl Trait` from `start` to here may not name a lifetime of a `for<..>` or a `Fn(..)` around it, nor capture
+    /// all that there are.
+    fn captures(&mut self, start: usize) -> bool {
+        let is_open = |binder: &&Binder| binder.of != BinderOf::Item && !binder.names.is_empty();
+        let Some(outer) = self.binders.iter().rfind(is_open) else { return false };
+        let toks = &self.tape.toks;
+        let has = |kind: Kind| toks.kinds(start..self.at).any(|other| other == kind);
+        let named = toks.range(start..self.at).any(|tok| {
+            tok.kind == Kind::Lifetime
+                && self.binders.iter().filter(is_open).any(|binder| match self.sol.door.text(tok.sym) {
+                    // Within it `'_` may belong to another `Fn(..) -> ..`.
+                    "'_" => binder.names.contains(&NAMELESS) && !has(Kind::Arrow),
+                    _ => binder.names.contains(&tok.sym),
+                })
+        });
+        let captures_all = self.captures_all || self.sol.door.edition_at(toks.at(start)) >= 2024;
+        let is_wrong = named || captures_all && !has(Kind::Use);
+        if is_wrong {
+            let is_of_object = outer.of == BinderOf::Object;
+            self.wrong_lifetime(
+                if is_of_object { OfLifetime::CapturedFromObject } else { OfLifetime::CapturedFromImpl },
+                start,
+            )
+        }
+        is_wrong
+    }
+    /// The type of an alias.
+    pub fn type_of_alias(&mut self) -> Res<Ty> {
+        self.captures_all = true;
+        self.ty()
     }
     /// The bounds of each `impl Trait` that `signature` has met, also of those within such bounds: of `parameters`
     /// without a name, or of opaque types.
     pub fn demands_of_unnamed(&mut self, parameters: bool) -> Res<Demands> {
         let mut demands = Demands::default();
+        self.in_result = !parameters;
+        let around = self.unsaid;
         loop {
             let is_param = |ty: Ty, sol: &Solver<W>| matches!(sol.ty.a.terms.kind(ty), TermKind::Param(_));
             let next = self.impls.iter().position(|(is, _)| is_param(*is, self.sol) == parameters);
@@ -739,8 +819,10 @@ impl<W: Door> TyParser<'_, '_, W> {
             };
             self.at = at;
             let mut due = Vec::new();
+            self.unsaid = if parameters { Unsaid::WrongInArgument } else { around };
             self.bounds_from_here(Subject::Known(is), &[], &mut due);
-            demands = self.all_of(due, demands)?
+            demands = self.all_of(due, demands)?;
+            self.unsaid = around
         }
     }
     /// `ty::name` by the bounds that are known by now, in which lifetimes are as they are written.
@@ -804,6 +886,15 @@ impl<W: Door> TyParser<'_, '_, W> {
         }
     }
 
+    /// See `TyParser::shows_lifetimes`, of an `async fn` that is read now.
+    pub fn shows_lifetimes(&mut self, shows: bool) {
+        self.shows_lifetimes = shows
+    }
+    /// The type of a constant or static; `is_of_item`: of a trait or an impl.
+    pub fn type_of_const(&mut self, is_of_item: bool) -> Res<Ty> {
+        (self.unsaid, self.shows_lifetimes) = (Unsaid::Known, is_of_item);
+        self.ty()
+    }
     /// Behind the last type of a header there is nothing, but for a `where`.
     pub fn end_of_header(&mut self) -> Res<()> {
         match self.peek() {
@@ -814,7 +905,8 @@ impl<W: Door> TyParser<'_, '_, W> {
     /// The type of an impl without a trait. Each lifetime that is left out in a header is bound by a binder around all
     /// of it, and the caller gives it a name. How many there are comes with it.
     pub fn header_type(&mut self) -> Res<(Ty, u16)> {
-        self.binders.push(Binder { elides: Elides::New, ..Binder::new(Vec::new()) });
+        self.binders.push(Binder { of: BinderOf::Item, elides: Elides::New, ..Binder::new(Vec::new()) });
+        self.shows_lifetimes = true;
         let ty = self.ty()?;
         // `T::Name`, for which no bound is known yet.
         if self.peek() == Kind::PathSep {
@@ -855,7 +947,8 @@ impl<W: Door> TyParser<'_, '_, W> {
     /// it does not name come last.
     pub fn signature(&mut self, header: FnHeader, late: Vec<Symbol>, me: Option<Ty>) -> Res<Signed> {
         self.binders.clear();
-        self.binders.push(Binder { elides: Elides::New, ..Binder::new(late.clone()) });
+        (self.spots, self.in_result) = (Some(Vec::new()), false);
+        self.binders.push(Binder { of: BinderOf::Item, elides: Elides::New, ..Binder::new(late.clone()) });
         self.expect(Kind::OpenParen)?;
         let mut tys = Vec::new();
         // What is left out in the result is the lifetime with which `self` is lent, if it is lent once.
@@ -868,6 +961,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                 self.eat(Kind::Comma);
                 break;
             }
+            self.binders[0].end_of_param();
             let from = self.at;
             let ty = match me.filter(|_| tys.is_empty()) {
                 Some(me) => self.receiver(me)?,
@@ -898,14 +992,20 @@ impl<W: Door> TyParser<'_, '_, W> {
             }
         }
         self.expect(Kind::CloseParen)?;
+        self.shows_lifetimes = false;
+        self.binders[0].end_of_param();
         // Nobody else has one, so it is what the receiver has.
-        if self.binders[0].inputs.is_empty() && self.binders[0].named.is_empty() {
+        if self.binders[0].before.0 == 0 {
             (self.binders[0].inputs, self.binders[0].named) = in_self
         }
         self.binders[0].end_of_params();
         if let Some(of_self) = of_self {
+            if let Elides::Input(None) = of_self {
+                (self.binders[0].inputs, self.binders[0].named) = (vec![], vec![])
+            }
             self.binders[0].elides = of_self
         }
+        self.in_result = true;
         tys.push(self.result()?);
         let binder = self.binders.pop().expect("it was pushed");
         let order = match self.sol.door.binds_lifetimes() {
@@ -928,8 +1028,20 @@ impl<W: Door> TyParser<'_, '_, W> {
             (Elides::SelfLent(lifetime), ..) => Some(lifetime),
             _ => None,
         };
+        let elided = match (binder.elides, &binder.inputs[..], &binder.named[..]) {
+            (Elides::Input(Some(which)), ..) => Some(self.sol.ty.mk(TermKind::Bound(0, which), &[])),
+            _ => left_out,
+        };
+        // What the bounds of an opaque type in the result leave out is the same.
+        if left_out.is_some() {
+            self.unsaid = Unsaid::Known
+        }
         let pointer = self.sol.ty.mk(TermKind::FnPointer(header, order.len() as u16), &tys);
-        Ok(Signed { pointer, names, left_out })
+        Ok(Signed { pointer, names, left_out, elided })
+    }
+    /// How the lifetimes are written in the signature, with the bounds of each `impl Trait` in it.
+    pub fn take_spots(&mut self) -> Vec<Spot> {
+        self.spots.take().unwrap_or_default()
     }
     /// `self`, `&'a mut self`, `mut self: Rc<Self>`, if the first parameter is one of these.
     fn receiver(&mut self, me: Ty) -> Res<Option<Ty>> {
@@ -947,6 +1059,9 @@ impl<W: Door> TyParser<'_, '_, W> {
         }
         let mutable = self.eat(Kind::Mut);
         if !self.eat(Kind::SelfValue) || self.peek() == Kind::PathSep {
+            if let Some(at) = lifetime.flatten() {
+                self.wrong_lifetime(OfLifetime::InPattern(self.tape.toks.sym(at)), at)
+            }
             self.at = from;
             return Ok(None);
         }
@@ -962,13 +1077,21 @@ impl<W: Door> TyParser<'_, '_, W> {
         }
         Ok(Some(me))
     }
-    /// The lifetime of the only `&Self` in the type of a receiver.
+    /// The lifetime of the references in the type of a receiver that have `Self` behind them, as in `&Rc<Self>`: if there
+    /// are several, nobody can tell.
     fn lends(&self, ty: Ty, me: Ty) -> Option<Elides> {
         let ts = &self.sol.ty.a.terms;
         let mut found = vec![];
         ts.visit(ty, &mut |part| {
-            if part != me && matches!(ts.kind(part), TermKind::Ref(_)) && ts.child(part, 1) == me {
-                found.push(ts.child(part, 0))
+            if part != me && matches!(ts.kind(part), TermKind::Ref(_)) {
+                let mut has_me = false;
+                ts.visit(ts.child(part, 1), &mut |inner| {
+                    has_me |= inner == me;
+                    !has_me
+                });
+                if has_me {
+                    found.push(ts.child(part, 0))
+                }
             }
             part != me
         });
@@ -978,7 +1101,8 @@ impl<W: Door> TyParser<'_, '_, W> {
                 TermKind::Bound(_, which) => Elides::Input(Some(which)),
                 _ => Elides::SelfLent(only),
             }),
-            _ => None,
+            [] => None,
+            _ => Some(Elides::Input(None)),
         }
     }
     /// Whether the receiver that begins at this token has its type by the name `Self`, or by that of the type itself.

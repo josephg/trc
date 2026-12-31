@@ -145,7 +145,6 @@ fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
     let typed = Typed::not_yet(c);
     head(g, fx, c);
     typed.known();
-    g.note_life(LifeIn::Const, c.row());
     if k.import.is_some() {
         return None;
     }

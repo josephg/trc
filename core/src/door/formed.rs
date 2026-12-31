@@ -156,12 +156,19 @@ impl<'g> Judge<'g> {
     pub fn type_formed(&mut self, a: AdtId) {
         let g = self.g;
         let x = &g.adts[a];
+        let list = x.gt & !GC;
+        if list != 0 && (list..g.end_of_list(list)).any(|q| g.tok(q) == k::EQ) {
+            for n in 0..g.head_of_type(a).kinds.len() as u32 {
+                self.look(x.tok, |_| _ = Door::default_of(g, Defaults::Adt(ids::AdtId(a.bits())), n));
+            }
+        }
         self.look(x.tok, |judge| {
             let (header, fields) = g.header_of_type(a);
             let mut said = g.schemes(&header.clauses);
             g.sized_params(&header.kinds, g.relaxed_type(a), &mut said);
             judge.assume(&header.kinds, said);
             judge.clauses_formed(&header.clauses, x.tok);
+            judge.bounds_differ(header, &header.clauses, ((x.gt | x.lt) & !GC).max(1));
             judge.relaxed_formed(header, 0, x.tok);
             let last = fields.len().wrapping_sub(1);
             for (i, (ty, row)) in fields.iter().zip(g.fields.slice(x.f0, x.nf as usize)).enumerate() {
@@ -204,6 +211,10 @@ impl<'g> Judge<'g> {
                 judge.assume(&read.header.kinds, said);
             }
             judge.clauses_formed(&own, fun.sig - 1);
+            if own.len() > 1 {
+                let list = g.own_list_of_fn(fun);
+                judge.bounds_differ(&read.header, &own, if list == 0 { fun.sig } else { list });
+            }
             let outer = match (fun.of_trait(), fun.imp.get()) {
                 (Some(tr), _) => g.header_of_trait(tr).kinds.len(),
                 (None, Some(id)) => g.header_of_impl(id).kinds.len(),
@@ -243,6 +254,9 @@ impl<'g> Judge<'g> {
             g.sized_by_header(header, &mut said);
             judge.assume(&header.kinds, said);
             judge.clauses_formed(&header.clauses, im.ty_tok);
+            if im.for_tok != 0 {
+                judge.bounds_differ(header, &header.clauses, ((im.gt | im.lt) & !GC).max(1));
+            }
             let parts = match header.of {
                 Some((_, goal)) => g.terms.children(goal).to_vec(),
                 None => vec![me],
@@ -325,6 +339,19 @@ impl<'g> Judge<'g> {
             let Some(args) = (0..of_impl.kinds.len()).map(as_the_type_has_it).collect::<Option<Vec<_>>>() else {
                 return;
             };
+            let as_written: Vec<Term> = (0..of_impl.kinds.len() as u32)
+                .map(|n| {
+                    let own = [Kind::Param(n), Kind::Named(n)];
+                    let place = given.iter().position(|arg| own.contains(&w.kind(*arg))).expect("it was just found");
+                    match header.kinds[place] {
+                        ParamKind::Lifetime => w.make(Kind::Named(place as u32), &[]),
+                        _ => w.make(Kind::Param(place as u32), &[]),
+                    }
+                })
+                .collect();
+            let x = g.impl_at(written);
+            let list = ((x.gt | x.lt) & !GC).max(1);
+            judge.lifetimes_of_drop_fit(of_impl, header, &g.header_of_type(a).1, &as_written, a, (im.tok, list));
             for clause in g.schemes(&of_impl.clauses) {
                 let goal = judge.asker.instantiate(clause, &args);
                 if judge.fails(goal).is_some() {
@@ -481,7 +508,7 @@ impl<'g> Judge<'g> {
                 said.extend(header.of.map(|of| g.as_written(of.1)));
             }
             judge.assume(&header.kinds, said);
-            let ty = declared::read_or_fail(reader.type_at(&header, x.module, x.tok + 1));
+            let ty = declared::read_or_fail(reader.type_of_const(&header, x.module, x.tok + 1));
             // What is wrong in the type itself may have been noted just now.
             if g.is_wrong_within(x.tok..g.skip_ty(x.tok + 1)) {
                 return;

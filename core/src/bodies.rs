@@ -14,7 +14,7 @@ use crate::{
     inline::Inl,
     instances::{body_slot, instances, own_body, seen, DUMP},
     keys::BatchId,
-    lex, life,
+    lex,
     link::{self, Batch, FnPlace},
     mac, mention, opt, opts,
     par::par,
@@ -175,7 +175,6 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             attrform::doc_macros(g);
             attrform::forbids(g)
         });
-        errs.check(g, || life::bodies(g));
         bodies
     }
 

@@ -174,7 +174,7 @@ impl<'g> Fx<'g> {
             NotTaken::Wrong(errors) => errors
                 .iter()
                 .filter(|error| error.wrong != derust_body::problem::Wrong::InConstant)
-                .map(|error| said(error.at, error.wrong.words(), error.wrong.code()))
+                .map(|error| said(error.at, &crate::door::declared::words_of(self.g, error.wrong), error.wrong.code()))
                 .collect(),
             NotTaken::NotConst(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
             NotTaken::Borrows(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
@@ -403,15 +403,6 @@ impl<'g> Fx<'g> {
         }
         let lints = checked.lints.to_vec();
         let unstable = checked.unstable.to_vec();
-        // What macros write is not looked at.
-        let lifetimes = checked
-            .lifetimes
-            .iter()
-            .copied()
-            .filter(|at| *at < crate::load::X0 && g.mine(*at));
-        if self.cur.is_some() && !checked.lifetimes.is_empty() && !self.of_lib() {
-            g.lifes.lock().unwrap().extend(lifetimes)
-        }
         core.checked.code = core.reader.take_code(std::mem::take(&mut core.checked.code));
         if let Some(facts) = &facts {
             print!("{}", crate::door::facts::lines(g, facts, &core.checked.code));

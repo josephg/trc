@@ -1322,14 +1322,14 @@ fn asked(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     }
     if lint.wants(l::elided_lifetimes_in_paths) {
         found.extend(
-            crate::life::hidden(g).into_iter().map(|q| {
+            crate::lifetime_lints::hidden(g).into_iter().map(|q| {
                 (q, l::elided_lifetimes_in_paths, "hidden lifetime parameters in types are deprecated".into())
             }),
         );
     }
     if lint.wants(l::mismatched_lifetime_syntaxes) {
         found.extend(
-            crate::life::mismatched(g)
+            crate::lifetime_lints::mismatched(g)
                 .into_iter()
                 .map(|(q, m)| (q, l::mismatched_lifetime_syntaxes, m)),
         );
