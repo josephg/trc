@@ -15,19 +15,11 @@ mod system;
 
 // Until the design of ownership replaces them.
 #[expect(unsafe_code)]
-mod memory;
-#[expect(unsafe_code)]
 mod par;
 #[expect(unsafe_code)]
-mod plain;
-#[expect(unsafe_code)]
 mod shared;
-#[expect(unsafe_code)]
-mod told;
-#[expect(unsafe_code)]
-mod util;
-#[expect(unsafe_code)]
-mod zeroed;
+
+use derust_rows::{memory, plain, plain_keys, told, util, zeroed, zeroed_by};
 
 // Exceptions, which are to go.
 #[expect(unsafe_code)]
@@ -188,6 +180,7 @@ mod stdpack;
 mod stores;
 mod symbols;
 mod target;
+mod telling;
 mod transmute;
 #[rustfmt::skip] // generated
 mod unicode;
@@ -236,6 +229,7 @@ fn main() {
     std::env::remove_var("DERUST_TREE");
     let world = std::env::var("DERUST_WORLD").ok();
     std::env::remove_var("DERUST_WORLD");
+    derust_rows::stop::when_full(limits::when_full);
     keeper::serve();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if world.is_none() && tree.is_none() && front::is_for_project(&args) {

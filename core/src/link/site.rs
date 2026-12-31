@@ -49,7 +49,7 @@ impl Site {
         if threads == 1 {
             will_fill(img, total);
         } else {
-            all_used(threads, &[img]);
+            all_used(threads, &[img], |n, f| drop(crate::par::map(threads, n, |_| (), |_, i| f(i))));
         }
         Site { img, kept: 0, worker: NONE, aside_from: 0, aside: vec![] }
     }
@@ -111,6 +111,6 @@ pub fn image_is_written() {
 /// New memory for a finished program, which all threads will write.
 pub fn new_image(n: usize, threads: usize) -> Stretch {
     let all = reserve(n);
-    all_used(threads, &[all]);
+    all_used(threads, &[all], |n, f| drop(crate::par::map(threads, n, |_| (), |_, i| f(i))));
     all
 }

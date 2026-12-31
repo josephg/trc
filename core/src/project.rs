@@ -25,10 +25,9 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Is this process one for a project?
-static ON: AtomicBool = AtomicBool::new(false);
 #[inline]
 pub fn on() -> bool {
-    ON.load(Relaxed)
+    derust_rows::stop::in_project()
 }
 /// What a crate is compiled with besides its options: variables of the environment, and the directory that paths begin
 /// in.
@@ -1708,7 +1707,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     let blank = opts::Opts { externs: more, base, symbols, ..o.clone() };
     let (on, std, _) = drive::stand(&blank)?;
     let on = on.ok_or("a project needs the library")?;
-    ON.store(true, Relaxed);
+    derust_rows::stop::set_in_project(true);
     let other = |c: &Call| c.kind == Kind::Program && crate::compile::has_other_checks(&c.o, on.bare());
     OTHER_CHECKS.store(all.iter().any(other), Relaxed);
     let mut wraps = all

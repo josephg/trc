@@ -127,26 +127,7 @@ pub fn cores() -> usize {
 pub fn size() -> usize {
     SIZE.load(Relaxed).max(1)
 }
-thread_local!(static AMONG: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-/// Does this thread work on something that others may be working on, too: within `par`, `map` or `crowd`? Also if it is
-/// the only one this time.
-#[inline]
-pub fn is_among() -> bool {
-    AMONG.get() != 0
-}
-/// Does `f` as one of several threads would.
-#[inline]
-fn among<R>(f: impl FnOnce() -> R) -> R {
-    struct Leave;
-    impl Drop for Leave {
-        fn drop(&mut self) {
-            AMONG.set(AMONG.get() - 1);
-        }
-    }
-    AMONG.set(AMONG.get() + 1);
-    let _leave = Leave;
-    f()
-}
+use derust_rows::stop::among;
 /// Runs `f(worker)` on `n` threads (inline when n == 1). Only one thread may use this, and not from within `f`.
 pub fn par(n: usize, f: impl Fn(usize) + Sync) {
     let f = |i| among(|| f(i));

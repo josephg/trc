@@ -1,5 +1,5 @@
 //! `Told` and `ToldRef`: a value in a table that several threads read and write.
-use crate::{glob::*, zeroed::Zeroed};
+use crate::{key::{Key, Maybe}, zeroed::Zeroed};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering, Ordering::*};
 
@@ -35,16 +35,18 @@ pub trait Word: Copy {
     fn bits(self) -> <Self::In as Atom>::Bits;
     fn of_bits(bits: <Self::In as Atom>::Bits) -> Self;
 }
+/// How a type lies in a `Told`: `Type: Atom, value => its bits, bits => the value;`
+#[macro_export]
 macro_rules! words { ($($t:ty: $atom:ident, $x:ident => $bits:expr, $b:ident => $of:expr;)*) => { $(
-    impl Word for $t {
+    impl $crate::told::Word for $t {
         type In = $atom;
         #[inline(always)]
-        fn bits(self) -> <$atom as Atom>::Bits {
+        fn bits(self) -> <$atom as $crate::told::Atom>::Bits {
             let $x = self;
             $bits
         }
         #[inline(always)]
-        fn of_bits($b: <$atom as Atom>::Bits) -> Self {
+        fn of_bits($b: <$atom as $crate::told::Atom>::Bits) -> Self {
             $of
         }
     }
@@ -65,57 +67,9 @@ words! {
     u8: AtomicU8, x => x, b => b;
     u32: AtomicU32, x => x, b => b;
     i64: AtomicU64, x => x as u64, b => b as i64;
-    GiverBits: AtomicU32, x => x.bits(), b => GiverBits::of_bits(b);
-    AliasIs: AtomicU8, x => x as u8, b => {
-        const READING: u8 = AliasIs::Reading as u8;
-        const READ: u8 = AliasIs::Read as u8;
-        const NOT_WELL_FORMED: u8 = AliasIs::NotWellFormed as u8;
-        match b {
-            READING => AliasIs::Reading,
-            READ => AliasIs::Read,
-            NOT_WELL_FORMED => AliasIs::NotWellFormed,
-            _ => AliasIs::Unread,
-        }
-    };
-    List: AtomicU64, x => x.bits(), b => List::of_bits(b);
-    CloInBits: AtomicU64, x => x.bits(), b => CloInBits::of_bits(b);
-    CloKind: AtomicU8, x => x as u8, b => {
-        const ALL: [CloKind; 9] = {
-            use CloKind::*;
-            [Unread, FnOnce, FnMut, Fn, Async, Gen, AsyncGen, Coroutine, StaticCoroutine]
-        };
-        *ALL.get(b as usize).unwrap_or(&CloKind::Unread)
-    };
-    DiscIs: AtomicU8, x => x as u8, b => {
-        const ALL: [DiscIs; 4] = [DiscIs::Unknown, DiscIs::Evaluating, DiscIs::Known, DiscIs::KnownWide];
-        *ALL.get(b as usize).unwrap_or(&DiscIs::Unknown)
-    };
     (u32, u32): AtomicU64, x => (x.0 as u64) << 32 | x.1 as u64, b => ((b >> 32) as u32, b as u32);
     usize: AtomicU64, x => x as u64, b => b as usize;
     bool: AtomicU8, x => x as u8, b => b != 0;
-    FnId: AtomicU32, x => x.bits(), b => FnId::at(b);
-    ModId: AtomicU32, x => x.bits(), b => ModId::at(b);
-    ModuleRun: AtomicU64, x => (x.first.bits() as u64) << 32 | x.n as u64,
-        b => ModuleRun { first: ModId::at((b >> 32) as u32), n: b as u32 };
-    Holds: AtomicU8, x => x.bits(), b => Holds::of_bits(b);
-    Nature: AtomicU8, x => x.bits(), b => Nature::of_bits(b);
-    Ty: AtomicU32, x => x.bits(), b => Ty::of_bits(b);
-    CallableBits: AtomicU32, x => x.bits(), b => CallableBits::of_bits(b);
-    Layout: AtomicU64, x => x.pack(), b => Layout::unpack(b);
-    // What to call, and an offset: `None` is 0.
-    Option<(CodeRef, u32)>: AtomicU64, x => x.map_or(0, |(code, off)| (code.bits() as u64) << 32 | (off + 1) as u64),
-        b => {
-        (b != 0).then(|| (CodeRef::from_bits((b >> 32) as u32), b as u32 - 1))
-    };
-    ValueIs: AtomicU8, x => x as u8, b => {
-        const EVALUATING: u8 = ValueIs::Evaluating as u8;
-        const KNOWN: u8 = ValueIs::Known as u8;
-        match b {
-            KNOWN => ValueIs::Known,
-            EVALUATING => ValueIs::Evaluating,
-            _ => ValueIs::Unknown,
-        }
-    };
 }
 
 /// A value that any thread may read and write at any time. It takes as much room as `T` does.

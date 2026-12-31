@@ -10,6 +10,7 @@ dependencies = [
  "derust-borrows",
  "derust-lower",
  "derust-plan",
+ "derust-rows",
  "derust-traits",
  "rustc-hash",
  "tinyvec",
@@ -80,6 +81,14 @@ dependencies = [
  "glob",
  "semver",
  "toml",
+]
+
+[[package]]
+name = "derust-rows"
+version = "0.1.0"
+dependencies = [
+ "rustc-hash",
+ "tinyvec",
 ]
 
 [[package]]

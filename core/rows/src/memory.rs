@@ -137,7 +137,7 @@ pub fn reserve(bytes: usize) -> Stretch {
     static END: AtomicUsize = AtomicUsize::new(0);
     // What is smaller than this is there to be used.
     // In a project hundreds of crates ask, and each mapping makes all faults and the end of the process slower.
-    let least = if crate::project::on() { 0 } else { 64 << 20 };
+    let least = if crate::stop::in_project() { 0 } else { 64 << 20 };
     if !(least..=ALL / 8).contains(&bytes) {
         let p = reserve_one(bytes);
         MAPS.add(p.p as usize, bytes);
@@ -239,7 +239,8 @@ pub fn will_fill(l: Stretch, n: usize) {
 /// Several threads will write all of these stretches of memory, each of them everywhere. On Linux they first get the
 /// pages, each thread its own part: faults of several threads close to each other wait for one another, and on a huge
 /// page each clears one and all but one are thrown away.
-pub fn all_used(threads: usize, l: &[Stretch]) {
+/// `run` does its second argument for each number below its first, on several threads.
+pub fn all_used(threads: usize, l: &[Stretch], run: impl FnOnce(usize, &(dyn Fn(usize) + Sync))) {
     if cfg!(target_os = "linux") && threads > 1 {
         let mut parts = vec![];
         for all in l {
@@ -254,7 +255,7 @@ pub fn all_used(threads: usize, l: &[Stretch]) {
                 s = t;
             }
         }
-        crate::par::map(threads, parts.len(), |_| (), |_, i| written_soon(parts[i].0, parts[i].1 - parts[i].0));
+        run(parts.len(), &|i| written_soon(parts[i].0, parts[i].1 - parts[i].0));
     }
 }
 /// Like `reserve`, for memory filled front to back, of which about the first `sure` bytes will certainly be written.

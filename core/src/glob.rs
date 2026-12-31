@@ -1271,7 +1271,7 @@ pub struct G {
     pub tails: Column<AtomicU8>,
     /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`; what differs in the checks
     /// for overflow has none.
-    pub dtarget: [ByType<Told<Option<(CodeRef, u32)>>>; 2],
+    pub dtarget: [ByType<Told<crate::telling::DropCode>>; 2],
     /// Per type, memoised: the address of the list `dyn_bounds`.
     pub dynb: ByType<ToldRef<Box<[Bound]>>>,
     /// The shapes of `dyn` types, see object.rs.

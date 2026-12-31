@@ -1,6 +1,6 @@
 //! Tables of the compiler (`VArr`), which never move and pay only for the pages that they touch, and small helpers.
 use crate::{
-    keys::Key,
+    key::Key,
     memory::{reserve, reserve_sure, Lent, Stretch},
     zeroed::Zeroed,
 };
@@ -131,9 +131,9 @@ impl<T, K: Key> VArr<T, K> {
     fn full(&self) -> ! {
         self.count().store(self.cap(), Release);
         if self.table != 0 {
-            crate::glob::fail(0, FULL)
+            crate::stop::is_full(FULL, false)
         }
-        crate::limits::is_full(FULL)
+        crate::stop::is_full(FULL, true)
     }
     /// For who holds a lock when it adds a few rows, before it takes that: the lock would break for all others if it
     /// found the table full. `AT_ONCE` rows are left for all threads together that have asked at the same time.
@@ -141,7 +141,7 @@ impl<T, K: Key> VArr<T, K> {
     pub fn has_room(&self) {
         const AT_ONCE: usize = 1 << 10;
         if self.len() + AT_ONCE > self.cap() {
-            crate::limits::is_full(FULL);
+            crate::stop::is_full(FULL, true);
         }
     }
     #[inline]
@@ -229,7 +229,7 @@ impl<T, K: Key> VArr<T, K> {
     #[allow(clippy::mut_from_ref)]
     #[track_caller]
     pub fn at(&self, i: K) -> &mut T {
-        assert!(!crate::par::is_among(), "a row of a table is changed while others may read it");
+        assert!(!crate::stop::is_among(), "a row of a table is changed while others may read it");
         let i = i.row();
         self.has(i);
         // SAFETY: the row is there, and no other thread is at work. That this one has no other reference to it is up to
@@ -367,7 +367,7 @@ impl<T> Phase<T> {
     #[allow(clippy::mut_from_ref)]
     #[track_caller]
     pub fn get_mut(&self) -> &mut T {
-        assert!(!crate::par::is_among(), "something for serial phases is written while others may read it");
+        assert!(!crate::stop::is_among(), "something for serial phases is written while others may read it");
         // SAFETY: no other thread is at work, as the line above makes sure. That this thread has no other reference to
         // it is up to the caller.
         unsafe { &mut *self.0.get() }
@@ -427,7 +427,7 @@ pub fn mix(a: u64, b: u64) -> u64 {
 #[derive(Default)]
 pub struct Pages<T> {
     /// Which of `pages` has the numbers that begin with this.
-    at: HashMap<u32, u32, crate::ids::Bh>,
+    at: HashMap<u32, u32, crate::hash::Bh>,
     pages: Vec<[T; PAGE_OF]>,
     /// The last one that was asked for.
     last: std::cell::Cell<(u32, u32)>,

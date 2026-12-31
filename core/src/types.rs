@@ -373,13 +373,6 @@ pub fn is_signed(t: Ty) -> bool {
 pub fn params(n: u32) -> Vec<Ty> {
     (0..n).map(|i| Ty::param(i)).collect()
 }
-impl std::ops::Index<std::ops::RangeFull> for VArr<u32> {
-    type Output = VArr<u32>;
-    fn index(&self, _: std::ops::RangeFull) -> &VArr<u32> {
-        self
-    }
-}
-
 /// Resolves inferred types and those that depend on generic parameters (see `Body::keep`).
 #[inline]
 pub fn res(g: &G, lt: &[Ty], t: Ty) -> Ty {

@@ -268,7 +268,7 @@ impl G {
         let other = crate::pre::other();
         // What calls the fns of a crate with other checks for overflow is rare: it finds out each time.
         let known = (!other.overflow).then(|| self.dtarget[other.ub as usize].row(t));
-        if let Some(target) = known.and_then(|known| known.get()) {
+        if let Some(target) = known.and_then(|known| known.get().0) {
             return target;
         }
         if self.no_size(t) {
@@ -309,7 +309,7 @@ impl G {
             r
         };
         if let Some(known) = known {
-            known.set(Some((r, off)));
+            known.set(crate::telling::DropCode(Some((r, off))));
         }
         (r, off)
     }

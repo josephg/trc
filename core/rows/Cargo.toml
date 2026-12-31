@@ -1,0 +1,9 @@
+[package]
+name = "derust-rows"
+version = "0.1.0"
+edition = "2021"
+description = "The memory of the compiler: arrays that never move and lie in an image as they are"
+
+[dependencies]
+tinyvec = { version = "=1.13.3", default-features = false, features = ["alloc"] }
+rustc-hash = "2"

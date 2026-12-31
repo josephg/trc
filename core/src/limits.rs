@@ -86,6 +86,13 @@ static FULL: OnceLock<&str> = OnceLock::new();
 pub fn is_full(what: &'static str) -> ! {
     is_full_at(0, what)
 }
+/// For the tables: `of_process` says whether it is one that the whole process shares.
+pub fn when_full(what: &'static str, of_process: bool) -> ! {
+    if of_process {
+        is_full(what)
+    }
+    crate::glob::fail(0, what)
+}
 /// The same, found at token `tok`.
 #[cold]
 #[inline(never)]
