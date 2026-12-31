@@ -971,7 +971,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn walk_return(&mut self, id: NodeId, of: Option<NodeId>) -> Val {
         let first = self.first(id);
-        let want = self.s.f.ret.map_or(Want::None, |ty| self.hint(ty));
+        let want = self.return_want();
         let val = of.map(|of| self.walk(of, Cx::want(want)));
         self.return_(val, first);
         self.go(id);
@@ -1258,7 +1258,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             let mut arm = self.arm_begin(&mut m, pat, !matches!(guard, Guard::None));
             if let Guard::Conds(conds) = guard {
-                let mut cond = self.conds_begin(&arm);
+                let mut cond = self.conds_begin(&mut arm);
                 self.walk_conds(&mut cond, conds);
                 self.conds_hold(&m, &mut arm);
                 let val = self.ready(body, Cx { want: m.want, extend: cx.extend, ..Cx::NONE });

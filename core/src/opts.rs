@@ -20,7 +20,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use words::{Name, Words};
 
 /// What the options say of lints, of names in `cfg` and to the linker. Each crate of a project has its own.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Given {
     /// Lints that they turn off or make a warning, `*` for all.
     off: Vec<String>,
@@ -29,6 +29,8 @@ pub struct Given {
     pub lints: crate::lint::Said,
     /// Crates given with `--extern nounused:NAME=FILE`: that nothing names them is no lint.
     pub silent: Vec<String>,
+    /// Crates of `--extern` that the go before did not name and that this one is without: they are unused, too.
+    pub left_out: Vec<String>,
     /// If there is something to check.
     pub cfgs: Option<crate::checkcfg::Expected>,
     pub link: crate::linkargs::Args,

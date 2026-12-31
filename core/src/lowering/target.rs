@@ -98,7 +98,11 @@ impl Asked<'_, '_> {
             };
             return self.callee_of(body);
         }
-        let told = if !g.loud || !fun.track && fun.home.as_trait().is_none() {
+        // A fn called by the method of `Fn` and its kind sees that method, but by `const_eval_select` its caller: see
+        // `Fx::spread`.
+        let is_choice = || self.fx.cur.is_some_and(|f| g.fns[f].intr == crate::builtin::intr::CHOOSE);
+        let of_fn_trait = fun.home.as_trait().is_some_and(is_fn_trait);
+        let told = if !g.loud || !fun.track && fun.home.as_trait().is_none() || of_fn_trait && !is_choice() {
             None
         } else {
             Some(if fun.track {
@@ -416,7 +420,7 @@ impl Target for Asked<'_, '_> {
     }
     fn ends(&mut self, sized: li::Ty, unsized_: li::Ty) -> (li::Ty, li::Ty) {
         let (sized, unsized_) = self.fx.g.unsized_end(back(sized), back(unsized_));
-        (out(sized), out(unsized_))
+        (out(self.fx.with_items(sized)), out(self.fx.with_items(unsized_)))
     }
     fn has_cell(&mut self, ty: li::Ty) -> bool {
         let (g, ty) = (self.fx.g, back(ty));

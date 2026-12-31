@@ -74,7 +74,9 @@ pub fn drive(o: &opts::Opts) -> i32 {
         let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
         let spare = SPARE.take();
         if !spare.is_empty() {
-            o.to_mut().externs.retain(|e| !spare.contains(&e.0));
+            let o = o.to_mut();
+            o.externs.retain(|e| !spare.contains(&e.0));
+            std::sync::Arc::make_mut(&mut o.given).left_out.extend(spare);
         }
         let r = r.and_then(|r| {
             for n in l.into_iter().filter(|_| r == Err(Stop::More)) {

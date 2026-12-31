@@ -18,6 +18,8 @@ import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, f"{ROOT}/tools")
+# The one that is tested here; tools/upstream.py leaves it out.
+os.environ["DERUST_BORROWCK"] = "yes"
 import upstream  # noqa: E402
 
 # Of features that nobody can use yet: types that are lent on as `&mut` is, and bounds that say `String: Copy`.

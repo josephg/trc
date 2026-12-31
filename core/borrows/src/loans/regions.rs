@@ -4,7 +4,7 @@
 use super::formed::Implied;
 use crate::steps::Spot;
 use derust_body::door::Door;
-use derust_traits::ids::{AdtId, EnvId};
+use derust_traits::ids::{AdtId, CoroutineId, EnvId};
 use derust_traits::items::{Items, ParamKind, Variance};
 use derust_traits::solve::{Asker, Relation, RelationKind};
 use derust_traits::term::{Flags, Kind, Term};
@@ -125,6 +125,8 @@ pub struct Regions<'w, W: Door> {
     pub log: Log,
     pub edges: Vec<Edge>,
     pub tests: Vec<Test>,
+    /// The coroutines of this body that have something to drop where they rest.
+    pub resting: Vec<CoroutineId>,
     /// Those from outside.
     pub outside: Vec<(Region, Outside)>,
     numbers: FxHashMap<Term, Region>,
@@ -148,6 +150,7 @@ impl<'w, W: Door> Regions<'w, W> {
             log: Log::default(),
             edges: vec![],
             tests: vec![],
+            resting: vec![],
             outside: vec![],
             numbers: FxHashMap::default(),
             placeholders: 0,
@@ -159,6 +162,7 @@ impl<'w, W: Door> Regions<'w, W> {
     /// Ready for a body with these bounds: no type of an earlier one means anything any more.
     pub fn begin_body(&mut self, env: EnvId, kinds: &[ParamKind]) {
         self.consts.clear();
+        self.resting.clear();
         let consts = (0..).zip(kinds).filter(|(_, kind)| **kind == ParamKind::Const);
         self.consts.extend(consts.map(|(n, _)| n));
         self.asker.next_body();
@@ -210,12 +214,16 @@ impl<'w, W: Door> Regions<'w, W> {
     pub fn term_of(&self, region: Region) -> Option<Term> {
         self.numbers.iter().find(|(_, is)| **is == region).map(|(term, _)| *term)
     }
-    /// All that what is lent for this lifetime may get into.
-    pub fn reached(&self, from: Region) -> Vec<Region> {
+    /// By lifetime: into which ones what is lent for it gets at once.
+    pub fn next(&self) -> Vec<Vec<Region>> {
         let mut next_of: Vec<Vec<Region>> = vec![vec![]; self.log.regions.len()];
         for edge in &self.edges {
             next_of[edge.longer.0 as usize].push(edge.shorter)
         }
+        next_of
+    }
+    /// All that what is lent for this lifetime may get into. `next_of`: see `next`.
+    pub fn reached(next_of: &[Vec<Region>], from: Region) -> Vec<Region> {
         let mut seen = vec![false; next_of.len()];
         seen[from.0 as usize] = true;
         let mut found = vec![from];

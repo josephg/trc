@@ -81,6 +81,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             in_declaration: false,
         };
         for param in params {
+            if param.is_empty() {
+                unfolder.sign(Kind::Underscore, param.start)
+            }
             unfolder.tokens(param, Around::Other)?;
             unfolder.sign(Kind::End, 0);
         }
@@ -141,6 +144,14 @@ impl<'a, 'g> Unfolder<'a, 'g> {
     }
     fn sign(&mut self, kind: Kind, at: u32) {
         self.push(kind, Symbol(0), at);
+    }
+    /// Is there a comma in the text from `from` on that is in no brackets?
+    fn has_comma(&self, from: usize) -> bool {
+        let mut depth = 0;
+        self.text.toks[from..].iter().any(|tok| {
+            depth += i32::from(tok.kind.is_open()) - i32::from(tok.kind.is_close());
+            depth == 0 && tok.kind == Kind::Comma
+        })
     }
     fn last(&self) -> Option<Kind> {
         self.text.toks.last().map(|tok| tok.kind)
@@ -225,9 +236,18 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 }
                 k::LP | k::LB => {
                     let end = q + token.payload();
-                    let before = self.x.live;
+                    let (before, cuts) = (self.x.live, self.cuts);
                     g.token_for_body(q, of.end, &mut self.text.toks);
+                    let inside = self.text.toks.len();
                     self.tokens(q + 1..end, Around::Other)?;
+                    // `(#[cfg(..)] 1, 2)` is a tuple of one then, and no `2` in brackets.
+                    if self.cuts > cuts && token.kind() == k::LP && self.text.toks.len() > inside {
+                        let mut parts = std::iter::successors(Some(q + 1), |at| Some(g.behind_tree(*at)));
+                        let was_list = parts.by_ref().take_while(|at| *at < end).any(|at| g.tok(at) == k::COMMA);
+                        if was_list && !self.has_comma(inside) {
+                            self.sign(Kind::Comma, end)
+                        }
+                    }
                     g.token_for_body(end, of.end, &mut self.text.toks);
                     self.x.live = before;
                     end + 1

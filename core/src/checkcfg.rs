@@ -20,11 +20,12 @@ use std::{
 const KNOWN: &str = include_str!("cfgs.txt");
 
 /// What a name may be: with anything, or with these values, `None` being without one.
+#[derive(Clone)]
 enum Values {
     Any,
     These(HashSet<Option<String>>),
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Expected {
     names: HashMap<String, Values>,
     /// Are names that are not among them expected too?

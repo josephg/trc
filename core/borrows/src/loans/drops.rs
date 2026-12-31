@@ -21,30 +21,11 @@ impl<W: Door> Regions<'_, W> {
     pub fn has_drop(&self, id: AdtId) -> bool {
         !self.items.impls(Door::lang(self.items).drop, Some(Head::Adt(id))).is_empty()
     }
-    /// Is there anything to do when a value of this type ends? If nobody knows, there is.
-    fn needs_drop(&mut self, ty: Term, depth: usize) -> bool {
-        let children = self.asker.terms.children(ty).to_vec();
-        match self.asker.terms.kind(ty) {
-            _ if depth > DEEP => true,
-            Kind::Ref(_) | Kind::Pointer(_) | Kind::FnPointer(..) | Kind::Function(_) | Kind::Primitive(_) => false,
-            Kind::Tuple => children.iter().any(|of| self.needs_drop(*of, depth + 1)),
-            Kind::Array | Kind::Slice | Kind::Pattern(_) => self.needs_drop(children[0], depth + 1),
-            Kind::Closure(_) => children.last().is_some_and(|of| self.needs_drop(*of, depth + 1)),
-            Kind::Adt(id) => {
-                let Some(row) = derust_traits::items::Items::adt(self.items, id) else {
-                    return true;
-                };
-                if row.is_manually_drop || row.is_phantom {
-                    return false;
-                }
-                self.has_drop(id)
-                    || row.fields.iter().any(|field| {
-                        let field = self.asker.written_with(*field, &children);
-                        let field = self.normal(field, None, super::Why::Other);
-                        self.needs_drop(field, depth + 1)
-                    })
-            }
-            _ => true,
+    pub fn is_empty_array(&self, ty: Term) -> bool {
+        let terms = &self.asker.terms;
+        terms.kind(ty) == Kind::Array && {
+            let len = terms.child(ty, 1);
+            !len.is_local() && derust_body::types::length_of(self.items.terms(), len) == Some(0)
         }
     }
     fn add_needed(&mut self, ty: Term, needed: &mut Vec<Term>, seen: &mut Vec<Term>, depth: usize) {
@@ -56,15 +37,13 @@ impl<W: Door> Regions<'_, W> {
         match self.asker.terms.kind(ty) {
             Kind::Ref(_) | Kind::Pointer(_) | Kind::FnPointer(..) | Kind::Function(_) | Kind::Primitive(_) => {}
             Kind::Tuple => children.iter().for_each(|of| self.add_needed(*of, needed, seen, depth + 1)),
+            // `[T; 0]`
+            Kind::Array if self.is_empty_array(ty) => {}
             Kind::Array | Kind::Slice | Kind::Pattern(_) => self.add_needed(children[0], needed, seen, depth + 1),
             Kind::Closure(_) => self.add_needed(*children.last().expect("its captures"), needed, seen, depth + 1),
-            // Of one in which nothing is to be dropped nothing is asked, whatever it has made since.
-            Kind::Coroutine(_) => {
-                let captures = *children.last().expect("its captures");
-                if self.needs_drop(captures, 0) {
-                    needed.extend(children)
-                }
-            }
+            // While it rests it may have something of its own to drop, which may refer to all that it holds.
+            Kind::Coroutine(id) if self.resting.contains(&id) => needed.extend(children),
+            Kind::Coroutine(_) => self.add_needed(*children.last().expect("its captures"), needed, seen, depth + 1),
             Kind::AsyncClosure(_) => self.add_needed(children[children.len() - 2], needed, seen, depth + 1),
             Kind::Adt(id) if depth < DEEP => {
                 let Some(row) = derust_traits::items::Items::adt(self.items, id) else {

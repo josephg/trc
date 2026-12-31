@@ -424,6 +424,8 @@ impl G {
             if !self.has_text(own) {
                 continue;
             }
+            // The signatures of the crate are read after its fields, one of which may name another item of this impl.
+            self.opaques_there(own);
             let Some(value) = self.part_beside(result(of_trait), result(own), &is_it) else {
                 continue;
             };
@@ -434,6 +436,12 @@ impl G {
             return Some(self.as_written(self.type_in_fn(self.signature_of_fn(own), value, &to)));
         }
         None
+    }
+    /// The rows of the opaque types of `f` are there, by its text alone.
+    fn opaques_there(&self, f: FnId) {
+        if !self.sigs.peek() && f >= self.base.fns.max(NBF) && self.fns[f].opaques.is_none() {
+            super::rows::Rows::new(self).make_opaques(f)
+        }
     }
     /// Where a part of `pattern` is what is looked for, `term` has this. The two are alike around it.
     fn part_beside(&self, pattern: Term, term: Term, is_it: &dyn Fn(Term) -> bool) -> Option<Term> {

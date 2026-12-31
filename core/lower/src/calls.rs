@@ -43,6 +43,10 @@ impl<T: Target> Pass<'_, T> {
                     && let Some(way) = self.intrinsic(what, args, list, ret)?
                 {
                     self.s.values[self.inst as usize] = Value { way, row: Some(ret) };
+                    // `transmute` to a `!`: nobody gets further.
+                    if self.s.rows.row(ret).ty == self.k.never && !self.w.dead {
+                        self.w.trap_never()
+                    }
                     return Ok(());
                 }
                 if !callee.has_body {

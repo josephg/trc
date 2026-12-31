@@ -24,7 +24,7 @@
 //!
 //! `validate_rvalue`: how it was computed
 //! - copy, tuple, array, struct, variant, `[x; N]`: the same [`tuple`, `repeated`, `in_struct`]
-//! - a union: `UnionInConstant`
+//! - a union: the same if its first field is written, else `UnionInConstant`
 //! - a closure of constants: the same [`closure`]; what one captures is a variable
 //! - the number of a variant: the same [`variant`, `variant_of_part`]
 //! - casts, but from an address to a number: the same [`cast`, `pointer`]; from address to address, too
@@ -150,13 +150,17 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             kind => matches!(kind, TyKind::Tuple(_)),
         }
     }
-    /// From a reference to an array to one to a slice.
-    fn loses_length(&self, from: Ty, to: Ty) -> bool {
+    /// From a reference to an array to one to a slice, or from one to anything that has a size to one to an object.
+    fn loses_size(&self, from: Ty, to: Ty) -> bool {
         let behind = |ty| match self.sol.ty.kind(ty) {
             TyKind::Ref { to, .. } => Some(self.sol.ty.kind(self.sol.ty.shallow(to))),
             _ => None,
         };
-        matches!((behind(from), behind(to)), (Some(TyKind::Array(..)), Some(TyKind::Slice(_))))
+        match (behind(from), behind(to)) {
+            (Some(from), Some(TyKind::Slice(_))) => matches!(from, TyKind::Array(..)),
+            (Some(from), Some(TyKind::Dyn(..))) => !matches!(from, TyKind::Dyn(..)),
+            _ => false,
+        }
     }
     /// The number of an element, if it is a constant and there is such an element.
     fn element_number(&self, of: ConstIx, index: Operand) -> Option<u32> {
@@ -194,8 +198,8 @@ impl<'w, W: Door> Check<'_, 'w, W> {
                 let of = self.constant_of(operand, spent)?;
                 let was = self.s.out.consts[of.index()].0;
                 match (self.is_address(was), inst.op) {
-                    // `&[] as &[u8]`, whose elements are told by the cast.
-                    (_, Op::Use) if self.loses_length(was, inst.ty) => Const::Coerce { coercion: Coercion::Unsize, of },
+                    // `&[] as &[u8]`, whose elements are told by the cast, and `&1 as &dyn Debug`, whose number is told later.
+                    (_, Op::Use) if self.loses_size(was, inst.ty) => Const::Coerce { coercion: Coercion::Unsize, of },
                     // The name of a fn is no pointer yet.
                     (true, Op::Use) if !matches!(self.sol.ty.kind(was), TyKind::FnDef(..)) => return Ok(of),
                     (true, _) if !self.is_address(inst.ty) => return Err(Not::Constant),
@@ -251,8 +255,13 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         if self.s.loose[local.index()]
             && matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_union)
         {
-            self.constant_of(held, &mut Vec::new())?;
-            return Err(Not::Told(Missing::UnionInConstant));
+            let at = self.constant_of(held, &mut Vec::new())?;
+            // Written like a struct with one field, for which it has to be the first.
+            let first = self.proj_ty(ty, Proj::Field { variant: 0, field: 0 });
+            if len > 0 || self.sol.ty.resolve(first) != self.sol.ty.resolve(self.s.out.consts[at.index()].0) {
+                return Err(Not::Told(Missing::UnionInConstant));
+            }
+            return Ok(self.new_const(ty, Const::Tree { variant: 0, parts: vec![at] }));
         }
         // What made the temporary stays, as it is stored there.
         let at = self.constant_of(held, &mut Vec::new())?;

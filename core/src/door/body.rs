@@ -39,7 +39,7 @@ impl G {
             return Ok(bi::BodyId(f.bits()));
         }
         match self.param_patterns(fun.sig) {
-            Some(patterns) if patterns.len() == self.list(fun.params).len() => Ok(bi::BodyId(f.bits())),
+            Some(patterns) if patterns.len() == self.list(fun.params).len() + usize::from(fun.vari) => Ok(bi::BodyId(f.bits())),
             _ => Err(NotShown::ParameterText),
         }
     }
@@ -329,7 +329,9 @@ impl G {
         let mut said = row.needs.clone();
         self.sized_params(&row.generics.kinds, self.relaxed_params(f), &mut said);
         let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)));
-        let types = row.params.iter().map(|ty| same(*ty));
+        // What stands for the arguments behind the parameters of a C fn is a parameter, too.
+        let rest = fun.vari.then(|| same(self.term(self.adts[self.lang_adt(La::VALIST)].ty)));
+        let types = row.params.iter().map(|ty| same(*ty)).chain(rest);
         // The patterns of a made body come with its text.
         let patterns = match &made {
             Some(made) => vec![0..0; made.params.len()],

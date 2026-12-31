@@ -132,8 +132,20 @@ impl<I: Items> Asker<'_, I> {
             }
         });
         let before = out.len();
+        // The value of an impl has lifetimes of its own, which the placeholders are matched with: `type Item<'a> = &'a T`.
+        let lifetimes = self.lifetimes;
+        let relations = self.for_lifetimes.relations.len();
+        self.begin_to_relate();
         let new = self.replace(inside, p, out);
         let new = self.resolve(new);
+        let new = self.zonk(new);
+        self.lifetimes = lifetimes;
+        if !self.relates_lifetimes() {
+            self.for_lifetimes.relations.truncate(relations);
+            for goal in &mut out[before..] {
+                goal.goal = self.without_trial(goal.goal);
+            }
+        }
         // Not told yet. A variable could not name the lifetimes of the binder, so it stays as it is, as with rustc:
         // `opt_normalize_projection_term` gives nothing.
         if self.is_type_var(new) && self.rules == Rules::Old {

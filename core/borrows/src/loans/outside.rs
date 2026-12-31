@@ -17,22 +17,31 @@ pub(super) fn check<W: Door>(
     faults: &mut Vec<Found>,
 ) {
     let outside = r.outside.clone();
+    let next_of = r.next();
     let mut needs: Vec<Need> = vec![];
     let mut told = seen.known.clone();
     for (from, is) in &outside {
         if *is == Outside::Static {
             continue;
         }
-        let reached = r.reached(*from);
+        let reached = Regions::<W>::reached(&next_of, *from);
         for (shorter, what) in outside.iter().filter(|(region, _)| reached.contains(region)) {
             if is_known(&seen.known, *from, *shorter) {
                 continue;
             }
             let is_for_others = f > 0 && !matches!(is, Outside::Any | Outside::Bound);
             if is_for_others {
-                // Whatever lives as long as any lifetime does so for ever.
-                let for_ever = matches!(what, Outside::Any | Outside::Bound);
-                let shorter = if for_ever { Region(0) } else { *shorter };
+                // One that each call chooses has no name out there. In its place stands one that is known to be longer,
+                // as `'e` in `for<'s> Fn(&'s Scope<'s, 'e>)`, or else `'static`. rustc: `non_local_upper_bound`.
+                let is_any = matches!(what, Outside::Any | Outside::Bound);
+                let is_longer = |(of, is): &&(Region, Outside)| {
+                    matches!(is, Outside::Around | Outside::Named(_)) && is_known(&seen.known, *of, *shorter)
+                };
+                let shorter = match outside.iter().find(is_longer).filter(|_| is_any) {
+                    Some((longer, _)) => *longer,
+                    None if is_any => Region(0),
+                    None => *shorter,
+                };
                 // Of many that are all alike only a chain is told.
                 if is_known(&told, *from, shorter) {
                     continue;
@@ -41,7 +50,7 @@ pub(super) fn check<W: Door>(
                     continue;
                 };
                 told.push((*from, shorter));
-                let (why, spot) = blame(r, seen, *from, shorter, for_ever);
+                let (why, spot) = blame(r, seen, *from, shorter, is_any);
                 needs.push(Need { longer, shorter: term, why, spot: spot.found(code) });
                 continue;
             }
@@ -63,12 +72,14 @@ pub(super) fn check<W: Door>(
     // TODO what a closure needs of such a type is not handed on.
     if f == 0 && seen.is_fn {
         for test in r.tests.clone() {
-            let mut wanted = r.reached(test.shorter);
+            let mut wanted = Regions::<W>::reached(&next_of, test.shorter);
             wanted.push(test.shorter);
             wanted.retain(|region| outside.iter().any(|(of, _)| of == region));
             // One that was chosen here lives as long as all that it gets into.
             let lives = |longer: &Region, all: &[Region]| {
-                let mut longer: Vec<Region> = std::iter::once(*longer).chain(r.reached(*longer)).collect();
+                let mut longer: Vec<Region> = std::iter::once(*longer)
+                    .chain(Regions::<W>::reached(&next_of, *longer))
+                    .collect();
                 longer.retain(|region| outside.iter().any(|(of, _)| of == region));
                 all.iter()
                     .all(|to| longer.iter().any(|longer| is_known(&seen.known, *longer, *to)))

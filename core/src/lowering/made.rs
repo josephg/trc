@@ -242,7 +242,11 @@ impl Fx<'_> {
             names: vec![],
         };
         let takes = callable.tuple(g);
-        self.text_of_made(&[me, takes], gives, &made, (&callable.of, &callable.bounds), None)
+        self.text_of_made(&[me, takes], gives, &made, (&callable.of, &callable.bounds), None);
+        // What it calls is told the place of whoever calls this, or else that of the method.
+        if g.asks_for_caller(t) {
+            (self.b.track, self.b.def) = (true, g.place_of_method(t, by));
+        }
     }
     /// The body of `FCORO`: drops the coroutine of type `t` behind a pointer. It is called once more, and its number
     /// says why: see `states.rs` of `core/lower`.
@@ -693,22 +697,24 @@ impl G {
                         let how = match (x.fields.is_empty(), x.is_named) {
                             (true, _) => format!("{formatter}::write_str(f, {:?})", x.name),
                             (_, is_named) => {
-                                let begin = if is_named { "debug_struct" } else { "debug_tuple" };
-                                let fields: String = x
-                                    .fields
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(n, name)| {
-                                        let value = part(format!("a{n}"));
-                                        let plain = name.strip_prefix("r#").unwrap_or(name);
-                                        if is_named {
-                                            format!(".field({plain:?}, &{value})")
-                                        } else {
-                                            format!(".field(&{value})")
-                                        }
-                                    })
-                                    .collect();
-                                format!("{formatter}::{begin}(f, {:?}){fields}.finish()", x.name)
+                                let (begin, of) = if is_named {
+                                    ("debug_struct", "DebugStruct")
+                                } else {
+                                    ("debug_tuple", "DebugTuple")
+                                };
+                                let of = format!("{CORE}::fmt::{of}");
+                                // By their paths: a trait in scope may have methods of these names.
+                                let begun = format!("&mut {formatter}::{begin}(f, {:?})", x.name);
+                                let all = x.fields.iter().enumerate().fold(begun, |before, (n, name)| {
+                                    let value = part(format!("a{n}"));
+                                    let plain = name.strip_prefix("r#").unwrap_or(name);
+                                    if is_named {
+                                        format!("{of}::field({before}, {plain:?}, &{value})")
+                                    } else {
+                                        format!("{of}::field({before}, &{value})")
+                                    }
+                                });
+                                format!("{of}::finish({all})")
                             }
                         };
                         format!("{} => {how},", x.pattern("a"))

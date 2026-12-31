@@ -50,6 +50,8 @@ impl<'a> First<'a> {
                 self.seen[place.local.index()].writes += 1;
                 self.gone.retain(|gone| gone.local != place.local)
             }
+            // It is followed in any case.
+            Step::Do { place, .. } if self.seen[place.local.index()].follows => {}
             Step::Do { how, place, way } if self.is_live => {
                 if !self.gone.is_empty() && self.gone.iter().any(|gone| self.meet(*gone, place)) {
                     self.seen[place.local.index()].follows = true

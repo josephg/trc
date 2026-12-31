@@ -7,7 +7,7 @@ use crate::{link::LibKind, undefined::Unresolved};
 /// warning. This is the only place that decides it.
 const UNKNOWN_IS_ERROR: bool = true;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Args {
     /// As from `-l`: name or file, kind.
     pub libs: Vec<(String, LibKind)>,

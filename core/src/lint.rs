@@ -710,6 +710,7 @@ fn unused_crates(g: &G) {
         .externs
         .iter()
         .map(|(n, _)| &n[..])
+        .chain(g.orders.left_out.iter().map(|n| &n[..]))
         .filter(|n| !silent(n))
         .map(|n| (n, g.syms.find(n)))
         .collect();

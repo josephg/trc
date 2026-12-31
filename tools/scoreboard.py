@@ -16,6 +16,7 @@ DATA = os.path.expanduser("~/src/derust-results/scoreboard/data.jsonl")
 TOOLS = [
     (["ui", "ui-valid", "ui-refused"], "--cores 6 --limit 90m", "UPSTREAM_COMMIT='- - -' UPSTREAM_LOG=$TMPDIR/log python3 -W ignore tools/upstream.py --cc $DERUST --suite ui --rust $(python3 tools/rusttests.py) -j $CORES"),
     (["own"], "--cores 4 --limit 10m", "python3 tests/lowering.py $DERUST"),
+    (["borrowck-wrong", "borrowck-valid"], "--cores 4 --limit 20m", "python3 tests/borrowck.py $DERUST"),
     (["crates"], "--cores 4 --limit 10m", "python3 tools/realcrates.py $DERUST -j $CORES"),
     (["trees"], "--cores 4 --limit 20m", "python3 tools/realcrates.py $DERUST --trees -j $CORES"),
     (["crate-tests"], "--cores 6 --limit 30m", "python3 tools/cratetests.py $DERUST --sample -j $CORES"),

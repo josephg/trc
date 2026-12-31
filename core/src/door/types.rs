@@ -82,7 +82,13 @@ impl<'g> Types<'g> {
         let kids = w.children(term);
         Ok(match w.kind(term) {
             Kind::Primitive(p) => type_of(p),
-            Kind::Param(n) => Ty::param(params::number_in_rows(&self.params, n)),
+            Kind::Param(n) => {
+                let number = params::number_in_rows(&self.params, n);
+                if number >= t::params() {
+                    t::one_more(number)
+                }
+                Ty::param(number)
+            }
             // `()` is a type of its own. An empty list of arguments is not that.
             Kind::Tuple if kids.is_empty() => t::UNIT,
             Kind::Tuple => g.intern_tuple(&self.all(kids, settle)?),
