@@ -159,7 +159,7 @@ impl G {
         if count == 0 {
             return fact;
         }
-        self.as_written(self.terms.make(Kind::ForAll(count), &[general]))
+        Scheme { written: self.terms.make(Kind::ForAll(count), &[general]), ..fact }
     }
     /// The bounds in scope of a body, with what their associated types are, as in rustc: in an impl with `type Item =
     /// u8` the bound `F: Fn(Self::Item)` is one on `Fn(u8)`. What can't be told, or hangs on a lifetime of a `for`,
