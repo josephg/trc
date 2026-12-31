@@ -401,7 +401,7 @@ impl Fx<'_> {
     /// The fn `name` of core's type `ty`.
     fn core_def(&self, ty: Ty, name: &str) -> FnId {
         let g = self.g;
-        let found = g.syms.find(name).map_or(Def::NONE, |name| g.names.get(Owner::of_type(ty), name).val);
+        let found = g.syms.find(name).map_or(Def::NONE, |name| g.names.get(Owner::of_type(g.owner(ty)), name).val);
         let found = if dk(found) == d::CANDS { g.cands[di(found)].def } else { found };
         if dk(found) != d::FN {
             self.err(format!("the library has no `{name}`"));

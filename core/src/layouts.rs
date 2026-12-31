@@ -708,8 +708,10 @@ impl G {
     pub fn inner(&self, t: Ty) -> Ty {
         if t.is_prim()
             || mods(t) != 0
-            || !matches!(self.itself(t), Some(Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..))
-                if self.adts[a].thin != Thin::No)
+            || !match self.itself(t) {
+                Some(Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)) => self.adts[a].thin != Thin::No,
+                other => matches!(other, Some(Tk::Pattern(..))),
+            }
         {
             t
         } else {
@@ -1092,7 +1094,8 @@ impl G {
                 x.niche = Niche::within(size, from, to);
                 l
             }
-            _ => fail(0, "type has no size"),
+            Tk::Lifetime => panic!("the size of a lifetime"),
+            _ => fail(0, format!("internal: the size of `{}` is asked for", self.tyname(ty))),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE {
             self.lxi.row(ty).set(self.lxs.extend(&[x.keep()]) + 1);

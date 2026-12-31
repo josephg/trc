@@ -223,7 +223,8 @@ impl G {
         let read = self.signature_of_fn(f);
         read.gives.map(|gives| self.type_in_fn(read, gives))
     }
-    fn type_in_fn(&self, read: &Signature, part: Term) -> Term {
+    /// A part of the signature that stands within its binder, for a body.
+    pub(super) fn type_in_fn(&self, read: &Signature, part: Term) -> Term {
         let w = &self.terms;
         let count = match w.kind(read.pointer) {
             Kind::FnPointer(_, count) => count,

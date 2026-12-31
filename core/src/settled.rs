@@ -86,10 +86,11 @@ impl<'g> Fx<'g> {
         if t.is_prim() {
             return t;
         }
-        let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)) = g.look(t) else {
-            return t;
+        let is_wrapper = match g.look(t) {
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => g.adts[a].thin != Thin::No,
+            other => matches!(other, Tk::Pattern(..)),
         };
-        if g.adts[a].thin == Thin::No || g.own_inner(t) {
+        if !is_wrapper || g.own_inner(t) {
             return t;
         }
         if !g.plain(t) {
