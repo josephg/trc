@@ -402,8 +402,9 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
 /// 6. `main` or the tests;
 /// 7. constants and statics, lifetimes.
 ///
-/// `G::ready` says how far this is, for those who ask from within a constant. `lib`: there is no `main`.
-pub fn signatures(g: &G, lib: bool) {
+/// `G::ready` says how far this is, for those who ask from within a constant. `lib`: there is no `main`. `threads`: so
+/// many share the check of what is declared.
+pub fn signatures(g: &G, lib: bool, threads: usize) {
     opaque_in_aliases(g);
     unnamed_items(g);
     let own_traits = g.traits.len() > NBT.row();
@@ -481,7 +482,7 @@ pub fn signatures(g: &G, lib: bool) {
         }
     }
     subt("overlaps");
-    check_impls(g);
+    check_impls(g, threads);
     check_types(g);
     if !inside() && g.main.peek().is_some() && g.mac.limit.load(Relaxed) == 0 {
         fail(0, "queries overflow the depth limit!");
@@ -730,10 +731,10 @@ fn layouts(g: &G) {
 }
 
 /// Do the impls fit their traits, and the types the bounds of what they are made of?
-fn check_impls(g: &G) {
+fn check_impls(g: &G, threads: usize) {
     // Those of std are right.
     if !inside() && !g.old.making {
-        g.wrong.lock().unwrap().extend(g.wrong_declarations());
+        g.wrong.lock().unwrap().extend(g.wrong_declarations(threads));
     }
     if g.feat(Feature::ConstTraitImpl) {
         fx::cond::places(g);

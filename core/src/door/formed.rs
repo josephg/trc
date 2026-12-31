@@ -453,49 +453,104 @@ impl Judge<'_> {
     }
 }
 
+/// What is looked at of a declaration, by its number among all of the crate. The errors come in this order.
+#[derive(Clone, Copy)]
+enum Look {
+    Type,
+    Trait,
+    ImplHeader,
+    Impl,
+    Fn,
+    Const,
+    Alias,
+    ConstsOfType,
+    ConstsOfImpl,
+    ConstsOfTrait,
+    ConstsOfFn,
+}
+impl Judge<'_> {
+    fn look_at(&mut self, what: Look, n: usize) {
+        let g = self.g;
+        match what {
+            Look::Type => self.type_formed(AdtId::new(n)),
+            Look::Trait => self.trait_formed(TraitId::new(n)),
+            Look::ImplHeader => self.impl_formed(&g.impls.all()[n]),
+            Look::Impl => {
+                let id = TImplId::new(n);
+                self.impl_fits(id);
+                self.derive_fits(id);
+                self.drop_fits(id);
+            }
+            Look::Fn => self.fn_formed(FnId::new(n)),
+            Look::Const => {
+                let x = &g.consts[ConstId::new(n)];
+                if x.tok != 0 && !x.is_promoted() && g.tok(x.tok) == k::COLON {
+                    self.const_formed(ConstId::new(n))
+                }
+            }
+            Look::Alias => self.alias_formed(AliasId::new(n)),
+            Look::ConstsOfType => {
+                let a = AdtId::new(n);
+                let x = &g.adts[a];
+                self.const_params_formed(x.module, None, [x.gt, 0]);
+                if x.gt & GC != 0 {
+                    self.const_defaults_formed(Defaults::Adt(ids::AdtId(a.bits())), &g.kinds_of_type(a), x.gt & !GC);
+                }
+            }
+            Look::ConstsOfImpl => {
+                let im = &g.impls.all()[n];
+                self.const_params_formed(im.module, None, [im.gt, 0])
+            }
+            Look::ConstsOfTrait => {
+                let x = &g.traits[TraitId::new(n)];
+                self.const_params_formed(x.module, None, [x.gt, 0])
+            }
+            Look::ConstsOfFn => {
+                let f = FnId::new(n);
+                let x = &g.fns[f];
+                if x.gt & GC != 0 && g.has_text(f) {
+                    self.const_params_formed(x.module, x.of_trait(), [x.igt, x.gt])
+                }
+            }
+        }
+    }
+}
+
 impl G {
-    /// All that the crate declares, looked at by the rules of `fits.rs` and of this file.
-    pub fn wrong_declarations(&self) -> Vec<CompileError> {
-        let mut judge = judge::Judge::new(self);
-        self.own_adts().for_each(|a| judge.type_formed(a));
-        (self.base.traits.max(NBT).row()..self.traits.len()).for_each(|tr| judge.trait_formed(TraitId::new(tr)));
-        self.impls.all().iter().for_each(|im| judge.impl_formed(im));
-        for id in self.own_timpls() {
-            judge.impl_fits(id);
-            judge.derive_fits(id);
-            judge.drop_fits(id);
-        }
-        (self.base.fns.max(NBF).row()..self.fns.len()).for_each(|f| judge.fn_formed(FnId::new(f)));
-        for c in (self.base.consts.row()..self.consts.len()).map(ConstId::new) {
-            let x = &self.consts[c];
-            if x.tok != 0 && !x.is_promoted() && self.tok(x.tok) == k::COLON {
-                judge.const_formed(c)
-            }
-        }
-        for a in (self.base.aliases.row()..self.aliases.len()).map(AliasId::new) {
-            judge.alias_formed(a)
-        }
-        // Constants among the parameters of all that has some.
-        for a in self.own_adts() {
-            let x = &self.adts[a];
-            judge.const_params_formed(x.module, None, [x.gt, 0]);
-            if x.gt & GC != 0 {
-                judge.const_defaults_formed(Defaults::Adt(ids::AdtId(a.bits())), &self.kinds_of_type(a), x.gt & !GC);
-            }
-        }
-        for im in self.impls.all() {
-            judge.const_params_formed(im.module, None, [im.gt, 0])
-        }
-        for tr in (self.base.traits.max(NBT).row()..self.traits.len()).map(TraitId::new) {
-            let x = &self.traits[tr];
-            judge.const_params_formed(x.module, None, [x.gt, 0])
-        }
-        for f in (self.base.fns.max(NBF).row()..self.fns.len()).map(FnId::new) {
-            let x = &self.fns[f];
-            if x.gt & GC != 0 && self.has_text(f) {
-                judge.const_params_formed(x.module, x.of_trait(), [x.igt, x.gt])
-            }
-        }
+    /// All that the crate declares, looked at by the rules of `fits.rs` and of this file. Each declaration is judged for
+    /// itself, so several threads share them.
+    pub fn wrong_declarations(&self, threads: usize) -> Vec<CompileError> {
+        /// So many are taken at once.
+        const SHARE: usize = 32;
+        let types = self.base.adts.row()..self.adts.len();
+        let traits = self.base.traits.max(NBT).row()..self.traits.len();
+        let impls = 0..self.impls.all().len();
+        let fns = self.base.fns.max(NBF).row()..self.fns.len();
+        // Constants among the parameters come last, of all that has some.
+        let all = [
+            (Look::Type, types.clone()),
+            (Look::Trait, traits.clone()),
+            (Look::ImplHeader, impls.clone()),
+            (Look::Impl, self.base.timpls.row()..self.timpls.len()),
+            (Look::Fn, fns.clone()),
+            (Look::Const, self.base.consts.row()..self.consts.len()),
+            (Look::Alias, self.base.aliases.row()..self.aliases.len()),
+            (Look::ConstsOfType, types),
+            (Look::ConstsOfImpl, impls),
+            (Look::ConstsOfTrait, traits),
+            (Look::ConstsOfFn, fns),
+        ];
+        let shares: Vec<_> = all
+            .iter()
+            .flat_map(|(what, all)| all.clone().step_by(SHARE).map(|n| (*what, n..all.end.min(n + SHARE))))
+            .collect();
+        let found = crate::par::map(threads, shares.len(), |_| Judge::new(self), |judge, i| {
+            let (what, share) = shares[i].clone();
+            share.for_each(|n| judge.look_at(what, n));
+            std::mem::take(&mut judge.wrong)
+        });
+        let mut judge = Judge::new(self);
+        found.into_iter().flatten().for_each(|error| judge.tell(error));
         judge.wrong.extend(self.wrong_names());
         judge.wrong
     }

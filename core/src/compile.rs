@@ -188,7 +188,7 @@ impl Build<'_> {
         let size = Size::of(g);
         self.clock.mark("collect");
 
-        let r = guard(|| signatures(g, o.lib));
+        let r = guard(|| signatures(g, o.lib, self.threads));
         all_there(g)?;
         if r.as_ref().is_err_and(|e| superfluous(g, o, std::slice::from_ref(e))) {
             return Err(Stop::More);
