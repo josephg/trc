@@ -230,6 +230,16 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Assign { op: None, lhs, rhs, .. } if self.is_pattern(lhs) => self.take_apart(id, lhs, rhs),
             Node::Assign { op, sign, lhs, rhs } => self.walk_assign(id, op, sign, lhs, rhs),
             Node::Cast { of, to, sign } => self.walk_cast(id, of, to, sign, cx),
+            Node::Ascribe { of, to } => {
+                let val = self.walk(of, Cx { want: Want::Is(to), ..cx });
+                self.go(id);
+                // Nothing is coerced, so a place stays one.
+                if !self.sol.ty.try_unify(val.ty, to) {
+                    self.error(Wrong::Mismatch, val.first);
+                    return self.error_val();
+                }
+                self.node_done(id, val)
+            }
             Node::Question(of) => self.walk_question(id, of, cx),
             Node::Index { of, index } => self.walk_index(id, of, index, cx),
             Node::Field { of, name } => self.walk_field(id, of, name, cx),

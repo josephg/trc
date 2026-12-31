@@ -42,11 +42,15 @@ impl G {
         Some(CompileError::new(at, msg).with_code(191))
     }
     fn asked_of_object(&self, of: ids::TraitId) -> &[ids::AssocId] {
+        &self.items_of_object(of).0
+    }
+    /// What an object of this trait has to say, and what its bounds say already.
+    pub(super) fn items_of_object(&self, of: ids::TraitId) -> &(Vec<ids::AssocId>, Vec<(ids::AssocId, Term)>) {
         self.answers().asked_of_objects.get(of.0, || {
             let w = &self.answers().terms;
             let itself = self.header_of_trait(TraitId::at(of.0)).of.expect("a trait has one").1;
             let above = self.elaborated(vec![self.as_written(itself)]);
-            let (mut asked, mut told) = (vec![], vec![]);
+            let (mut asked, mut told) = (vec![], Vec::<(ids::AssocId, Term)>::new());
             // `where Self: Other` may be what no object has.
             let me = w.make(Kind::Param(0), &[]);
             let needs_more = |it: ATyId| {
@@ -58,7 +62,7 @@ impl G {
                 match w.kind(inside) {
                     Kind::Equal => {
                         if let Kind::Assoc(id) = w.kind(w.children(inside)[0]) {
-                            told.push(id)
+                            told.push((id, w.children(inside)[1]))
                         }
                     }
                     Kind::Trait(id) => {
@@ -73,8 +77,8 @@ impl G {
                     _ => {}
                 }
             }
-            asked.retain(|id| !told.contains(id));
-            asked
+            asked.retain(|id| !told.iter().any(|told| told.0 == *id));
+            (asked, told)
         })
     }
 }

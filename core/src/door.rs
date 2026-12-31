@@ -115,7 +115,7 @@ pub struct Answers {
     deprecated: Table<bool>,
     /// Fns of the library that rustc knows something about.
     std_fns: Table<Option<std_calls::Known>>,
-    asked_of_objects: Table<Vec<ids::AssocId>>,
+    asked_of_objects: Table<(Vec<ids::AssocId>, Vec<(ids::AssocId, Term)>)>,
     /// Fns, types and traits whose values should be used.
     must_use: Found<Def, bool>,
     by_type: Found<Ty, Term>,

@@ -962,7 +962,18 @@ impl<W: Door> Check<'_, '_, W> {
                 } else {
                     self.sol.ty.a.declared_facts(ty).into_iter().map(|f| f.fact).collect()
                 };
-                for goal in goals {
+                for mut goal in goals {
+                    // `F: for<'a> Fn(<u32 as Ref<'a, F>>::Input)` may name the closure only until that is replaced.
+                    let ts = &self.sol.ty.a.terms;
+                    let inner = ts.inside_for(goal);
+                    if matches!(ts.kind(inner), TermKind::Trait(_))
+                        // What is asked of another closure, with an item of this one, is not for this one.
+                        && self.sol.ty.shallow(ts.child(inner, 0)) == ty
+                        && ts.children(inner)[1..].iter().any(|arg| self.sol.ty.mentions(*arg, ty))
+                    {
+                        goal = self.sol.normal(goal);
+                        self.flush()
+                    }
                     let ts = &self.sol.ty.a.terms;
                     let (count, inner) = match ts.kind(goal) {
                         TermKind::ForAll(n) => (n, ts.child(goal, 0)),
