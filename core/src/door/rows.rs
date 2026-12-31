@@ -336,6 +336,7 @@ impl<'g> Rows<'g> {
             (x.b0, x.nb) = (g.bounds.extend(&bounds), bounds.len() as u32);
             (x.w0, x.nw) = (g.bounds.extend(&needs), needs.len() as u32);
             x.has_size = !said.relaxed.contains(&term);
+            g.keep_opaque(ATyId::at(id.0), &(term, clauses));
         }
     }
     /// The type of a constant or static, whose `:` is at its token.

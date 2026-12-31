@@ -18,14 +18,6 @@ pub struct Made {
     pub names: Vec<(String, bi::Def)>,
 }
 impl Made {
-    /// A body for so many parameters that ends in a panic with this text.
-    pub fn panics(params: usize, says: &str) -> Made {
-        Made {
-            params: vec!["_".into(); params],
-            text: format!("{{ {CORE}::panicking::panic({says:?}) }}"),
-            names: vec![],
-        }
-    }
     /// As the reader wants it, all at token `at`.
     pub fn tokens(&self, g: &G, at: u32, to: &mut Text) {
         *to = Text::default();

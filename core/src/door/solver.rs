@@ -1,5 +1,5 @@
 //! What the solver asks.
-use super::*;
+use super::{kept::part, *};
 
 impl si::Items for G {
     fn terms(&self) -> &Global {
@@ -243,6 +243,14 @@ impl si::Items for G {
             let w = &self.terms;
             let is_it = |kind: Kind| kind == Kind::Opaque(id);
             let of_fn = match x.of.peek().get() {
+                // In an alias or an impl.
+                _ if x.said != 0 => self.kept(x.said, part::HEAD).map(|(me, goals): (Term, Vec<Term>)| {
+                    let mut said = self.schemes(&goals);
+                    if x.has_size {
+                        said.extend(self.is_sized(self.as_written(me).erased));
+                    }
+                    (me, said)
+                }),
                 Giver::Fn(f) if self.has_text(f) => {
                     let fun = &self.fns[f];
                     match fun.of_trait() {
