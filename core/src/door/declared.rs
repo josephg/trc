@@ -950,7 +950,7 @@ impl<'g> Reader<'g> {
         let g = self.g;
         let x = &g.consts[c];
         if let Some(tr) = x.home.as_trait() {
-            return self.of_trait(tr);
+            return Ok(g.header_of_trait(tr).clone());
         }
         let mut header = Header::default();
         if let Some(id) = x.imp.get() {
