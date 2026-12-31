@@ -23,6 +23,7 @@ impl Default for Ty {
 derust_rows::zeroed_by! {
     Ty = t::UNIT;
 }
+#[cfg(not(feature = "trial"))]
 derust_rows::plain_keys! { Ty: u32; }
 derust_rows::words! {
     Ty: AtomicU32, x => x.bits(), b => Ty::of_bits(b);

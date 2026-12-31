@@ -8,6 +8,8 @@ use std::{fs, io, path::Path, str::SplitAsciiWhitespace};
 
 /// Lifetimes that only the signature of a function binds have numbers from here on.
 pub(crate) const FIRST_LATE: u32 = 1000;
+/// In the upper half of a constant whose lower half is a number of `World::texts`.
+const NO_NUMBER: u32 = u32::MAX;
 
 /// What the numbers of a file stand for. 0 is nobody.
 struct Numbered {
@@ -245,7 +247,14 @@ impl World {
             "opq" => Kind::Opaque(OpaqueId(w.item().0)),
             "free" | "inh" => Kind::Alias(AliasId(w.item().0)),
             "PT" | "PC" => Kind::Param(w.index()),
-            "pat" => Kind::Pattern(self.terms.text(w.word())),
+            // The type, and in place of its two ends the text that rustc has for the pattern.
+            "pat" => {
+                let text = self.text(w.word());
+                let mut children = w.rest();
+                let of = children[0];
+                children.push(self.terms.make(Kind::Value(text, NO_NUMBER), &[of]));
+                return self.terms.make(Kind::Pattern, &children);
+            }
             "ub" => Kind::UnsafeBinder(w.number() as u16),
             "err" | "cerr" => Kind::Error,
             // A type that `for` binds is unstable.
@@ -259,7 +268,19 @@ impl World {
             "VC" => Kind::ConstVar(w.index()),
             // constants
             "cu" => Kind::Unevaluated(ConstId(w.item().0)),
-            "cv" => Kind::Value(self.terms.text(w.word())),
+            // `BITS/BYTES`, or how rustc shows it.
+            "cv" => {
+                let word = w.word();
+                let bits = word.split_once('/').and_then(|(bits, _)| u128::from_str_radix(bits, 16).ok());
+                let children = w.rest();
+                return match bits {
+                    Some(bits) => self.terms.value(bits, children[0]),
+                    None => {
+                        let text = self.text(word);
+                        self.terms.make(Kind::Value(text, NO_NUMBER), &children)
+                    }
+                };
+            }
             // goals
             "tr" => Kind::Trait(TraitId(w.item().0)),
             "ntr" => Kind::NotTrait(TraitId(w.item().0)),
@@ -279,14 +300,18 @@ impl World {
         self.terms.make(kind, &w.rest())
     }
     /// A lifetime parameter that only the signature of a function binds: it gets a number behind those of all items.
-    fn late_lifetime(&self, w: &mut Words) -> Kind {
+    fn late_lifetime(&mut self, w: &mut Words) -> Kind {
         let (function, name) = w.pair();
         let function = w.item_at(function).0;
         let name = match name.parse::<usize>() {
             Ok(_) => w.item_at(name).0.to_string(),
             Err(_) => name.to_string(),
         };
-        Kind::Named(FIRST_LATE + self.terms.text(&format!("{function}:{name}")).0)
+        Kind::Named(FIRST_LATE + self.text(&format!("{function}:{name}")))
+    }
+    fn text(&mut self, text: &str) -> u32 {
+        let next = self.texts.len() as u32;
+        *self.texts.entry(text.into()).or_insert(next)
     }
     /// `SAFE,VARIADIC,ABI:LIFETIMES`.
     fn fn_pointer(&self, word: &str) -> Kind {
@@ -294,7 +319,7 @@ impl World {
         let mut parts = header.splitn(3, ',');
         let safe = parts.next() == Some("1");
         let variadic = parts.next() == Some("1");
-        let abi = self.terms.text(parts.next().expect("an ABI"));
+        let abi = Abi::of(parts.next().expect("an ABI"));
         Kind::FnPointer(FnHeader { abi, safe, variadic }, lifetimes.parse().expect("a number of lifetimes"))
     }
 

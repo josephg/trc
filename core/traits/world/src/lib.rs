@@ -35,6 +35,9 @@ struct ItemInfo {
 
 pub struct World {
     terms: Global,
+    notes: Notes,
+    /// Names of lifetimes that only signatures have, and what rustc shows of constants that are no numbers.
+    texts: FxHashMap<Box<str>, u32>,
     envs: Envs,
     known: [Known; Known::TABLES],
     lang: Lang,
@@ -84,6 +87,8 @@ impl World {
         World {
             envs: Envs::new(&terms, None),
             terms,
+            notes: Notes::default(),
+            texts: FxHashMap::default(),
             known: Known::tables(),
             lang: Lang::default(),
             items: vec![ItemInfo { hash: 0, path: "?".into(), krate: CrateId(0) }],
@@ -131,7 +136,8 @@ impl World {
         let Kind::Named(n) = self.terms.kind(lifetime) else {
             return None;
         };
-        let text = self.terms.text_of(TextId(n.checked_sub(read::FIRST_LATE)?));
+        let number = n.checked_sub(read::FIRST_LATE)?;
+        let (text, _) = self.texts.iter().find(|text| *text.1 == number)?;
         let (_, name) = text.split_once(':')?;
         self.path(ItemNumber(name.parse().ok()?)).rsplit("::").next()
     }
@@ -195,13 +201,9 @@ impl World {
         )
     }
 
-    /// Room for as many terms again as there are.
-    pub fn make_room(&mut self) {
-        self.terms.settle(self.terms.len() as usize);
-    }
     /// Forgets all answers.
     pub fn forget(&mut self) {
-        self.terms.forget_notes();
+        self.notes = Notes::default();
         self.known = Known::tables();
     }
 }
@@ -209,6 +211,9 @@ impl World {
 impl Items for World {
     fn terms(&self) -> &Global {
         &self.terms
+    }
+    fn notes(&self) -> &Notes {
+        &self.notes
     }
     fn envs(&self) -> &Envs {
         &self.envs
