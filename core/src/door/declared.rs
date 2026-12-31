@@ -1262,7 +1262,7 @@ pub fn report(g: &G) -> String {
         said("type", behind_name - 1, read)
     }
     let mut impls: HashMap<FnId, std::rc::Rc<Header>> = HashMap::new();
-    let mut unread = HashSet::new();
+    let mut unread = FxHashSet::default();
     let fns_of = |im: &Impl| {
         g.items(im)
             .iter()

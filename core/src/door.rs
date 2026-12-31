@@ -20,7 +20,7 @@ use derust_traits::term::{Abi, FnHeader, Notes, Global, Kind, Mutability, Primit
 use derust_traits::terms::Terms;
 use numbers::ImplRow;
 pub use numbers::{body_row, BodyRow, FnRow};
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -95,6 +95,14 @@ mod variances;
 #[cfg(not(test))]
 const _: () = assert!(!derust_traits::trial::IS_ON);
 
+/// What a list of bounds comes to.
+struct Followed {
+    /// With what the traits in them demand.
+    all: Box<[Scheme]>,
+    /// These as what is known, if no associated type is in them: what one of those is may be told later.
+    env: Option<ids::EnvId>,
+}
+
 /// All that the new parts have been told about a crate, and what the solver has found out from it.
 pub struct Answers {
     notes: Notes,
@@ -107,9 +115,9 @@ pub struct Answers {
     others_see: Vec<std::sync::OnceLock<ids::Crates>>,
     edition: u32,
     /// Those that the crate has turned on.
-    features: HashSet<u32>,
+    features: FxHashSet<u32>,
     /// Traits of which some impl is for some of the types of another one.
-    special: HashSet<ids::TraitId>,
+    special: FxHashSet<ids::TraitId>,
 
     heads: heads::Heads,
     headers: Arc<said::Headers>,
@@ -151,6 +159,8 @@ pub struct Answers {
     // For bodies.
     /// By `ids::FnId`.
     body_fns: Marked<bi::Func>,
+    /// By the bounds of an item, as they are written.
+    followed: Found<Vec<Scheme>, Followed>,
     body_adts: Table<bi::Adt>,
     /// Of those whose fields are just being read, for a length in one of them that names the type itself.
     unfinished: (Table<si::Adt>, Table<bi::Adt>),
@@ -240,10 +250,12 @@ impl Answers {
             future_output: g.lang_trait(La::FUTURE).map(|tr| ids::AssocId(g.traits[tr].t0.bits())),
             dyn_metadata: Some(g.lang[La::DYNMETA as usize].peek()).filter(|n| *n != 0).map(ids::AdtId),
         };
-        let special = g
-            .all_impls()
-            .map(|i| &g.timpls[i])
-            .filter(|im| im.par.is_some() && is_listed(g, im));
+        // Those of other crates stay as they were for the first of these.
+        let (known, new) = match before {
+            Some(before) => (before.special.clone(), g.own_timpls().collect()),
+            None => (Default::default(), g.all_impls().collect::<Vec<_>>()),
+        };
+        let special = new.iter().map(|i| &g.timpls[*i]).filter(|im| im.par.is_some() && is_listed(g, im));
         Some(Answers {
             envs: Envs::new(&g.terms, lang.sized),
             // The tables of what is known are new, so this is.
@@ -258,7 +270,7 @@ impl Answers {
             others_see: g.crates.iter().map(|_| Default::default()).collect(),
             edition: g.crates.last().and_then(|c| c.edition.parse().ok()).unwrap_or(2021),
             features: g.mac.named.lock().unwrap().iter().copied().collect(),
-            special: special.map(|im| trait_id(im.tr)).collect(),
+            special: known.into_iter().chain(special.map(|im| trait_id(im.tr))).collect(),
             heads: heads::Heads::new(),
             headers: before.map_or_else(|| Arc::new(said::Headers::new()), |before| before.headers.clone()),
             said: before
@@ -288,6 +300,7 @@ impl Answers {
             values: Found::new(),
             buckets: Found::new(),
             body_fns: Marked::new(),
+            followed: Found::new(),
             body_adts: Table::new(),
             unfinished: (Table::new(), Table::new()),
             body_traits: Table::new(),

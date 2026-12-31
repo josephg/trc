@@ -24,6 +24,8 @@ pub struct Observer<'w> {
 
 const LIMIT: u16 = 128;
 const FUEL: u64 = 100_000;
+/// How many pairs of parts `are_unlike` looks at.
+const PATIENCE: u32 = 500;
 
 pub fn overlap<I: Items>(items: &I, from: Observer, a: ImplId, b: ImplId, trace: Option<fn(&str)>) -> Overlap {
     overlap_in(items, from, a, b, trace, None)
@@ -51,12 +53,46 @@ pub struct Inherent {
 }
 /// The same for two of these. rustc: `overlapping_inherent_impls`.
 pub fn inherent_overlap<I: Items>(items: &I, from: Observer, a: &Inherent, b: &Inherent) -> Overlap {
+    if are_unlike(items.terms(), a.me.erased, b.me.erased, &mut PATIENCE.clone()) {
+        return Overlap::Apart;
+    }
     let mut asker = Asker::new(items, Rules::New, Mode::Overlap);
     asker.set_here(from.here);
     asker.sees = from.sees;
     asker.settings = Settings { limit: LIMIT, fuel: FUEL, strict_view: true, ..Settings::default() };
     let [a, b] = [a, b].map(|own| Headed { params: &own.params, head: own.me, clauses: &own.clauses });
     asker.may_overlap(a, b, None)
+}
+/// Do the heads of two impls differ already in what their types are made of, whatever their parameters stand for? Most
+/// pairs do, and then nothing has to be instantiated.
+fn are_unlike(terms: &Global, a: Term, b: Term, patience: &mut u32) -> bool {
+    /// What stands for something else, or takes the solver to compare.
+    fn is_open(kind: Kind) -> bool {
+        use Kind::*;
+        matches!(kind, Param(_) | Assoc(_) | Opaque(_) | Alias(_) | Unevaluated(_) | Error | Pattern | UnsafeBinder(_))
+            || kind.variable().is_some()
+            || matches!(kind, Slot(..))
+    }
+    // A type may have the same part twice at each level.
+    if *patience == 0 {
+        return false;
+    }
+    *patience -= 1;
+    let kinds = (terms.kind(a), terms.kind(b));
+    if a == b || is_open(kinds.0) || is_open(kinds.1) || kinds.0.is_lifetime() || kinds.1.is_lifetime() {
+        return false;
+    }
+    let are_same = match kinds {
+        // How many lifetimes it binds may show only when an associated type in it is replaced.
+        (Kind::FnPointer(a, _), Kind::FnPointer(b, _)) => a == b,
+        (Kind::DynTrait(a, _), Kind::DynTrait(b, _)) => a == b,
+        (Kind::DynAssoc(a, _), Kind::DynAssoc(b, _)) => a == b,
+        // One that says no and one that says yes are about the same trait.
+        (Kind::Trait(_) | Kind::NotTrait(_), Kind::Trait(_) | Kind::NotTrait(_)) => true,
+        (a, b) => a == b,
+    };
+    let (a, b) = (terms.children(a), terms.children(b));
+    !are_same || a.len() != b.len() || a.iter().zip(b).any(|(a, b)| are_unlike(terms, *a, *b, patience))
 }
 fn overlap_in<I: Items>(
     items: &I,
@@ -66,6 +102,10 @@ fn overlap_in<I: Items>(
     trace: Option<fn(&str)>,
     mut reads: Option<(&mut Vec<Read>, Trial)>,
 ) -> Overlap {
+    // Who notes what was read wants that for this answer, too.
+    if reads.is_none() && are_unlike(items.terms(), items.impl_(a).head.erased, items.impl_(b).head.erased, &mut PATIENCE.clone()) {
+        return Overlap::Apart;
+    }
     let trial = reads.as_ref().map(|(_, trial)| *trial);
     let asker = |mode| {
         let mut asker = Asker::new(items, Rules::New, mode);

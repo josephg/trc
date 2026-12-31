@@ -2,7 +2,7 @@
 //! Types whose fields name each other are worked out together: each begins as if it did not depend on anything, and what
 //! the fields say is added until nothing changes.
 use super::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 /// One of the types that are being worked out.
 struct Open<'g> {
