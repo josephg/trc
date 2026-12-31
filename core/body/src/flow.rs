@@ -99,6 +99,13 @@ pub struct Expected {
     /// Of an `async` closure: what its future comes to.
     returns: Option<Ty>,
 }
+/// The signature that a bound asks of an `async` closure, until its coroutine has a type.
+pub struct SigOfAsync {
+    count: u16,
+    params: Ty,
+    /// What the coroutine comes to, perhaps with a lifetime that the `for` of the bound binds.
+    returns: Ty,
+}
 impl Expected {
     fn tell_kind(&mut self, kind: ClosureKind) {
         self.kind = Some(self.kind.filter(|k| (*k as u8) < kind as u8).unwrap_or(kind));
@@ -1008,9 +1015,7 @@ impl<W: Door> Check<'_, '_, W> {
                                 (found.count, found.params) = (count, self.tuple_parts(args))
                             }
                             if is_value {
-                                // The body of the coroutine knows no lifetime of the `for`.
-                                let any = vec![self.sol.ty.plain.erased; count.into()];
-                                found.returns = Some(self.sol.ty.a.terms.open(value, &any))
+                                found.returns = Some(value)
                             } else {
                                 found.ret = Some(value)
                             }
@@ -1079,7 +1084,12 @@ impl<W: Door> Check<'_, '_, W> {
             // What the traits `Fn` give is the coroutine of the second closure.
             expected.ret = None;
             if let Some(returns) = expected.returns {
-                self.sol.ty.try_unify(of_async.returns, returns);
+                // The body of the coroutine knows no lifetime of the `for`.
+                let any = vec![self.sol.ty.plain.erased; expected.count.into()];
+                let open = self.sol.ty.a.terms.open(returns, &any);
+                if !self.sol.ty.try_unify(of_async.returns, open) {
+                    expected.returns = None
+                }
             }
         }
         if let Some(kind) = expected.kind {
@@ -1178,12 +1188,12 @@ impl<W: Door> Check<'_, '_, W> {
         };
         self.sol.ty.unify(own_ret, ret);
         let bound_tuple = self.sol.ty.make_tuple(&bound);
-        let closure_fn = self.sol.ty.plain.closure_fn;
-        let sig = self
-            .sol
-            .ty
-            .mk(TermKind::FnPointer(closure_fn, count), &[bound_tuple, bound_ret]);
-        self.sol.ty.unify(self.sol.s.closures[id.index()].sig_var, sig);
+        // Of an `async` closure the bound says what the coroutine comes to, for which it may have bound a lifetime:
+        // `sig_of_async` puts it there, once the coroutine has a type.
+        match (self.sol.s.closures[id.index()].of_async, expected.returns) {
+            (Some(_), Some(returns)) => self.s.sig_of_async = Some(SigOfAsync { count, params: bound_tuple, returns }),
+            _ => self.tell_sig(id, count, bound_tuple, bound_ret),
+        }
         self.s.f.code.params = all.len() as u32;
         let mut plain = Vec::new();
         for (&pat, &ty) in pats.iter().zip(&all) {
@@ -1207,6 +1217,20 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         self.begin_value(ret)
+    }
+    fn tell_sig(&mut self, id: ClosureId, count: u16, params: Ty, ret: Ty) {
+        let kind = TermKind::FnPointer(self.sol.ty.plain.closure_fn, count);
+        let sig = self.sol.ty.mk(kind, &[params, ret]);
+        self.sol.ty.unify(self.sol.s.closures[id.index()].sig_var, sig);
+    }
+    /// The signature of an `async` closure that gives this coroutine.
+    pub fn sig_of_async(&mut self, id: ClosureId, coroutine: Ty) {
+        let Some(SigOfAsync { count, params, returns }) = self.s.sig_of_async.take() else { return };
+        let own = self.sol.s.closures[id.index()].of_async.expect("it is one").returns;
+        let told = self.sol.ty.shallow(own);
+        let is_own = |part| part == own || part == told;
+        let ret = self.sol.ty.a.terms.map_children(coroutine, |_, part| if is_own(part) { returns } else { part });
+        self.tell_sig(id, count, params, ret)
     }
     /// The variable of a pattern that is no more than a name.
     pub fn plain_param(&mut self, pat: PatId, ty: Ty) -> Option<LocalId> {
