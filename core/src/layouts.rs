@@ -1092,7 +1092,8 @@ impl G {
                 x.niche = Niche::within(size, from, to);
                 l
             }
-            _ => fail(0, "type has no size"),
+            Tk::Lifetime => panic!("the size of a lifetime"),
+            _ => fail(0, format!("internal: the size of `{}` is asked for", self.tyname(ty))),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE {
             self.lxi.row(ty).set(self.lxs.extend(&[x.keep()]) + 1);
