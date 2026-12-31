@@ -281,6 +281,8 @@ impl Flags {
     pub const DECLARED: Flags = Flags(1 << 10);
 
     pub const STATIC: Flags = Flags(1 << 11);
+    /// `dyn Trait`.
+    pub const OBJECT: Flags = Flags(1 << 12);
     /// Lifetimes that a term of a try that relates them may have where others have an erased one.
     pub const TOLD_LIFETIME: Flags = Flags::LIFETIME_VAR.or(Flags::NAMED).or(Flags::STATIC);
 
@@ -313,6 +315,7 @@ impl Flags {
             Kind::Error => Flags::ERROR,
             Kind::Slot(..) => Flags::SLOT,
             Kind::Adt(_) | Kind::Function(_) | Kind::DynTrait(..) => Flags::DECLARED,
+            Kind::Dyn => Flags::OBJECT,
             _ => Flags::NONE,
         }
     }

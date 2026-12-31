@@ -62,17 +62,6 @@ impl<'g> Judge<'g> {
             self.wrong.push(error);
         }
     }
-    /// The parameters and, last, the result in the type of a fn, whose lifetimes are of no interest here.
-    pub(super) fn parts_of_pointer(&mut self, pointer: Term) -> Vec<Term> {
-        let w = &self.g.answers().terms;
-        let count = match w.kind(pointer) {
-            Kind::FnPointer(_, count) => count as usize,
-            _ => 0,
-        };
-        let any = vec![w.erased(); count];
-        let parts = w.children(pointer).iter();
-        parts.map(|part| self.g.as_written(self.asker.terms.open(*part, &any)).erased).collect()
-    }
     fn failure(verdict: Verdict) -> Option<Failure> {
         match verdict {
             Verdict::Yes | Verdict::Maybe => None,

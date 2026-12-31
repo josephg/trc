@@ -278,7 +278,7 @@ impl<'w> Terms<'w> {
     /// With `Erased` for every free lifetime.
     pub fn erase(&mut self, term: Term) -> Term {
         self.map(term, &mut |terms, t, _| {
-            if !terms.has(t, Flags::LIFETIME) {
+            if !terms.has(t, Flags::TOLD_LIFETIME) {
                 return Some(t);
             }
             let is_free = matches!(terms.kind(t), Kind::Named(_) | Kind::Static | Kind::LifetimeVar(_));

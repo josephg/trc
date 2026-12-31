@@ -297,6 +297,9 @@ impl G {
     /// The text of `f`, if nobody has written one.
     pub fn made_body(&self, f: FnId) -> Option<Made> {
         let fun = &self.fns[f];
+        if fun.is_written() {
+            return None;
+        }
         let numbered = |count: usize| (0..count).map(|n| format!("a{n}")).collect::<Vec<_>>();
         let params = numbered(self.list(fun.params).len());
         let of_fn = |f: FnId| bi::Def::Fn(ids::FnId(f.bits()));

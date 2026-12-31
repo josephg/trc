@@ -33,6 +33,8 @@ pub struct Signature {
     pub outer: usize,
     /// A pointer to it. It binds the lifetimes that each call chooses anew.
     pub pointer: Term,
+    /// The parameters and, last, the result, with all lifetimes erased.
+    pub parts: Vec<Term>,
     /// The names of those lifetimes, `None` where one is left out, and then of those that it does not name.
     pub late: Vec<Option<Symbol>>,
     /// The lifetimes that the opaque types in the result capture, for the inside of the pointer: each with what it is
@@ -702,6 +704,7 @@ impl<'g> Reader<'g> {
             header,
             outer: around.clauses.len(),
             pointer,
+            parts: vec![],
             late: names,
             captures,
             gives: None,
@@ -716,6 +719,17 @@ impl<'g> Reader<'g> {
             signature.gives = Some(std::mem::replace(parts.last_mut().expect("the result comes last"), future));
             signature.pointer = w.make(w.kind(pointer), &parts);
         }
+        let mut terms = Terms::new(w);
+        let count = match w.kind(signature.pointer) {
+            Kind::FnPointer(_, count) => count,
+            _ => 0,
+        };
+        let any = vec![w.erased(); count.into()];
+        let erased = |part: &Term| {
+            let part = terms.open(*part, &any);
+            terms.erase(part)
+        };
+        signature.parts = w.children(signature.pointer).iter().map(erased).collect();
         Ok((signature, late))
     }
     /// See `Signature::captures`. From edition 2024 on that is all lifetimes, and those of an `async fn` always;

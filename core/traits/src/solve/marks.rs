@@ -35,6 +35,16 @@ impl<'w, I: Items> Asker<'w, I> {
         };
         self.has_plainly(self.terms.child(goal, 0), mark, env)
     }
+    /// Whether a type of a declaration surely has a size and makes sense, by what it is itself, and has nothing in it
+    /// that somebody else looks at: objects, associated and opaque types. `are_sized`: all parameters are.
+    pub fn asks_nothing(&mut self, term: Term, are_sized: bool) -> bool {
+        const OTHERS: Flags = Flags::OBJECT.or(Flags::ASSOC).or(Flags::OPAQUE).or(Flags::ERROR).or(Flags::VAR);
+        self.uses_marks()
+            && !self.terms.has(term, OTHERS)
+            && (are_sized || !self.terms.has(term, Flags::PARAM))
+            && self.may_rely_on(term, Noted::Sized)
+            && self.may_rely_on(term, Noted::Formed)
+    }
     /// Whether a type is `Sized` by what it is itself and the bounds in scope. `false`: it must be asked in the common
     /// way.
     pub fn is_plainly_sized(&mut self, term: Term, env: EnvId) -> bool {
