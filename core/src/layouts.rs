@@ -415,6 +415,28 @@ impl G {
             | (n as i64) << 8
             | (to as i64) << 32
     }
+    /// Who asks for the size of a type that is not known. A wrong program may lead here; a right one never does.
+    #[cold]
+    fn has_no_layout(&self, ty: Ty) -> ! {
+        if self.broken.peek() {
+            // It follows from what was told.
+            CompileError::echo().raise();
+        }
+        match self.itself(ty) {
+            Some(Tk::Proj(it, args)) if !self.opaque(it) && !self.hasp(ty) => {
+                let (tr, of) = (self.trait_of(it), self.trait_args_in(it, args));
+                if !self.holds(tr.into(), of, 0) {
+                    self.unmet(Written::NOWHERE, tr, of).raise()
+                }
+            }
+            _ => {}
+        }
+        // Only the instance knows it, which a length or the like can't wait for.
+        if self.hasp(ty) && crate::ceval::busy() {
+            fail(0, "constant expression depends on a generic parameter");
+        }
+        fail(0, format!("{} `{}` is asked for", crate::fail::NO_LAYOUT, self.tyname(ty)))
+    }
     /// The size of array `t`, which may be too big for `Layout`: then only its size may be asked for.
     #[cold]
     pub fn big_size(&self, t: Ty) -> u64 {
@@ -1095,7 +1117,7 @@ impl G {
                 l
             }
             Tk::Lifetime => panic!("the size of a lifetime"),
-            _ => fail(0, format!("internal: the size of `{}` is asked for", self.tyname(ty))),
+            _ => self.has_no_layout(ty),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE {
             self.lxi.row(ty).set(self.lxs.extend(&[x.keep()]) + 1);

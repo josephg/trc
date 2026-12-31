@@ -565,6 +565,17 @@ impl<'g> Judge<'g> {
 impl G {
     /// All that the crate declares, looked at by the rules of `fits.rs` and of this file. Each declaration is judged for
     /// itself, so several threads share them.
+    /// Is something in this type wrong, which was told?
+    pub fn has_error(&self, ty: Ty) -> bool {
+        self.terms.has(ty.term(), derust_traits::term::Flags::ERROR)
+    }
+    /// What is wrong with the declaration of this type alone.
+    #[cold]
+    pub fn wrong_type(&self, a: AdtId) -> Vec<CompileError> {
+        let mut judge = Judge::new(self);
+        judge.look_at(Look::Type, a.row());
+        judge.wrong
+    }
     pub fn wrong_declarations(&self, threads: usize) -> Vec<CompileError> {
         /// So many are taken at once.
         const SHARE: usize = 32;

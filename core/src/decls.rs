@@ -763,7 +763,14 @@ fn layouts(g: &G) {
                 g.discs(i);
             }
         };
-        placed(a.tok, lay);
+        gather(g, || {
+            let Err(error) = guard(|| placed(a.tok, lay)) else { return };
+            // A field may be of a type that is not there, as a bound of it does not hold: that is what is wrong.
+            let mut wrong = if error.has_no_layout() { g.wrong_type(i).into_iter() } else { vec![].into_iter() };
+            let Some(mut first) = wrong.next() else { error.raise() };
+            first.more.get_or_insert_default().next.extend(wrong);
+            first.raise()
+        });
     }
     subt("layouts");
 }
@@ -806,7 +813,10 @@ fn check_types(g: &G) {
 /// Evaluates the constants and statics, and checks them. `needs_std`: see `entry::check`.
 fn constants(g: &G, lib: bool, needs_std: bool) {
     ceval::all(g);
-    for c in own_consts(g) {
+    // One that is wrong may have no type.
+    let is_wrong = |ty: Ty| ty == Ty::NONE || g.has_error(ty);
+    let has_type = |c: &&Konst| !is_wrong(c.ty.peek());
+    for c in own_consts(g).iter().filter(has_type) {
         if c.kind.is_static() && c.ty.peek() != t::UNIT && mods(c.ty.peek()) == 0 && g.lx(c.ty.peek()).un {
             fail(c.tok - 1, "static of uninhabited type");
         }
@@ -833,7 +843,7 @@ fn constants(g: &G, lib: bool, needs_std: bool) {
     }
     if g.has_our_core() {
         let sync = g.lang_tr(La::SYNC);
-        for c in own_consts(g) {
+        for c in own_consts(g).iter().filter(has_type) {
             if c.kind == ConstKind::Static && !c.tls && has_init(g, c.tok) && !g.holds(sync.into(), c.ty.peek(), 0) {
                 let msg = format!("`{}` cannot be shared between threads safely", g.tyname(c.ty.peek()));
                 CompileError::new(c.tok + 1, msg).raise();
