@@ -567,6 +567,8 @@ impl G {
             || Some(tr) == of.own
             || seen(of.module)
             || of.blocks.iter().any(|m| seen(*m))
+            // An alias brings the traits that it names.
+            || self.stands.iter().any(|(named, alias)| *named == tr && self.trait_of_scope(of, *alias))
     }
 }
 

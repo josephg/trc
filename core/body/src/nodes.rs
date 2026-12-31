@@ -105,6 +105,11 @@ pub enum Node {
         lhs: NodeId,
         rhs: NodeId,
     },
+    /// `type_ascribe!(a, T)`
+    Ascribe {
+        of: NodeId,
+        to: Ty,
+    },
     Cast {
         of: NodeId,
         to: Ty,

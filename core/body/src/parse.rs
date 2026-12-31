@@ -470,7 +470,18 @@ impl<W: Door> Check<'_, '_, W> {
                 while self.peek() != Kind::Not {
                     self.next()
                 }
-                self.jump(self.s.tape.close(self.at + 1) + 1);
+                let close = self.s.tape.close(self.at + 1);
+                if self.sol.door.text(self.s.tape.tok(self.at - 1).sym) == "type_ascribe" {
+                    self.next();
+                    self.expect(Kind::OpenParen);
+                    let of = self.parse_expr(Tight::Assign);
+                    self.expect(Kind::Comma);
+                    let to = self.read_ty();
+                    self.eat(Kind::Comma);
+                    self.jump(close + 1);
+                    return Node::Ascribe { of, to };
+                }
+                self.jump(close + 1);
                 Node::Macro
             }
             Kind::SelfValue if self.peek_at(1) != Kind::PathSep => {
