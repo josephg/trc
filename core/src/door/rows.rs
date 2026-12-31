@@ -44,6 +44,7 @@ pub fn puts_constant_off() -> bool {
     is_put_off
 }
 
+
 /// What an item asks of its parameters.
 #[derive(Default)]
 pub struct Asked {
@@ -91,11 +92,17 @@ pub struct Rows<'g> {
     reader: Reader<'g>,
     traits: HashMap<TraitId, Rc<Header>>,
     impls: HashMap<u32, Rc<Header>>,
+    /// `type_at` has come upon a type with an error.
+    pub met_error: bool,
 }
 impl<'g> Rows<'g> {
     pub fn new(g: &'g G) -> Self {
         assert!(g.has_door(), "a crate without core has no declarations");
-        Rows { g, reader: Reader::new(g), traits: HashMap::new(), impls: HashMap::new() }
+        Rows { g, reader: Reader::new(g), traits: HashMap::new(), impls: HashMap::new(), met_error: false }
+    }
+
+    pub fn g(&self) -> &'g G {
+        self.g
     }
 
     // ---- parts
@@ -319,6 +326,7 @@ impl<'g> Rows<'g> {
     }
     pub fn type_at(&mut self, header: &Header, module: ModId, at: u32) -> Ty {
         let term = read_or_fail(self.reader.type_at(header, module, at));
+        self.met_error |= self.g.answers().terms.has(term, derust_traits::term::Flags::ERROR);
         self.ty(term, &header.kinds, at)
     }
     pub fn alias(&mut self, a: AliasId) -> Ty {
@@ -361,7 +369,7 @@ impl<'g> Rows<'g> {
         self.type_at(&header, x.module, x.tok + 1)
     }
     /// Reads the text of the signature of a fn, for who enters it into its row later. Several threads may do that, so it
-    /// changes no row: what asks for one that is not there yet is put off, and so is what is wrong.
+    /// changes no row: what asks for one that is not there yet is put off, and so is what is wrong with all of it.
     pub fn read_signature(&mut self, f: FnId) {
         if !Self::has_no_text(&self.g.fns[f]) {
             let _ = guard(|| without_constants(|| _ = self.g.signature_by(f, &mut self.reader)));

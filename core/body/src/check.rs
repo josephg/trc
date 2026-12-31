@@ -209,6 +209,8 @@ pub struct BodyState {
     pub written: FxHashMap<Written, Ty>,
     /// The same of the path that is read, by where each stands in it.
     pub path_types: Vec<(PathPart, Ty)>,
+    /// Why the last path that means nothing does so, and at which token.
+    pub unnamed: crate::path::NoName,
     /// Whether `FnCode::told` is wanted.
     pub tells: crate::told::Tells,
     /// Emptied before each use.
@@ -257,6 +259,7 @@ impl BodyState {
             holes_of_type,
             written,
             path_types,
+            unnamed,
             tells,
             walk: _,
         } = self;
@@ -306,6 +309,7 @@ impl BodyState {
         holes_of_type.clear();
         written.clear();
         path_types.clear();
+        *unnamed = Default::default();
         lend_lists(f, spare_code);
     }
 }
@@ -766,7 +770,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     pub fn error_at(&mut self, problem: impl Into<Problem>, at: u32) {
         let problem = problem.into();
         // After another error, a type that nothing tells is no news.
-        if matches!(problem, Problem::Wrong(Wrong::TypeNotKnown | Wrong::ImplNotKnown))
+        if matches!(problem, Problem::Wrong(Wrong::TypeNotKnown | Wrong::ImplNotKnown | Wrong::AssocNotKnown))
             && (!self.s.errors.is_empty() || !self.sol.s.errors.is_empty())
         {
             return;

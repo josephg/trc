@@ -279,6 +279,11 @@ impl Judge<'_> {
         let g = self.g;
         let (fun, of_trait) = (&g.fns[f], &g.fns[asked]);
         let (is, wanted) = (g.signature_of_fn(f), g.signature_of_fn(asked));
+        // Nobody can tell whether that would fit.
+        let has_error = |of: &Signature| g.answers().terms.has(of.pointer, derust_traits::term::Flags::ERROR);
+        if has_error(is) || has_error(wanted) {
+            return;
+        }
         let kind = if fun.has_self { "method" } else { "associated function" };
         let what = (kind, fun.name);
         if !self.marks_fit(fun, of_trait) || !self.self_fits(fun, of_trait) {
@@ -397,8 +402,8 @@ impl Judge<'_> {
             }
         }
         let needs = own_clauses(f, is, g.header_of_impl(written));
-        let asked_parts: Vec<Scheme> = self.parts_of_pointer(asked.1.pointer).into_iter().map(same).collect();
-        let given = self.parts_of_pointer(is.pointer);
+        let asked_parts: Vec<Scheme> = asked.1.parts.iter().copied().map(same).collect();
+        let given = is.parts.clone();
         let is_plain = asked_parts.iter().zip(&given).all(|(asked, given)| {
             *given == self.asker.instantiate(*asked, args)
         });

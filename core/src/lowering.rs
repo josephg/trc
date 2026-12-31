@@ -39,14 +39,16 @@ mod target;
 mod unfold;
 
 /// The text of a declaration for the reader of types, with its macros expanded; or what it lacks for that, and where.
-pub fn text_of_declaration(
-    g: &G,
+/// `expander`: one that has expanded nothing yet, for the next one.
+pub fn text_of_declaration<'g>(
+    g: &'g G,
+    expander: &mut Option<X<'g>>,
     module: ModId,
     of: std::ops::Range<u32>,
 ) -> Result<derust_body::token::Text, (derust_body::problem::Missing, u32)> {
     let mut text = Default::default();
     let start = of.start;
-    match unfold::Unfolder::declaration(g, module, of, &mut text) {
+    match unfold::Unfolder::declaration(g, expander, module, of, &mut text) {
         Ok(()) => Ok(text),
         Err(NotTaken::Lacks(what, at)) => Err((what, at)),
         Err(_) => Err((derust_body::problem::Missing::Macro, start)),
@@ -219,6 +221,9 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let fun = &g.fns[f];
         self.can_be_read()?;
+        if g.broken.peek() && (fun.code.get() == FnCode::Derived || !crate::decls::has_readable_bodies(g)) {
+            CompileError::echo().raise()
+        }
         let body = g.can_enter(f).map_err(NotTaken::NotShown)?;
         let mut core = self.core();
         let open = fun.body();
@@ -438,6 +443,10 @@ impl<'g> Fx<'g> {
         }
         for (lint, at) in lints {
             self.tell_lint(lint, at);
+        }
+        // Nobody will run it, but for a constant that something else needs.
+        if g.broken.peek() && !self.kctx {
+            CompileError::echo().raise()
         }
         // Whether its value lends what may be changed shows in that.
         self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(&core.code, params);

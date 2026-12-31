@@ -462,7 +462,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         // BACK: an operand that waits is written out before something can change it; until then nothing was.
         self.s.f.waits[i] = Wait { op: new, ty, done: true, own };
     }
-    fn lacks_size(&mut self, ty: Ty) -> bool {
+    pub fn lacks_size(&mut self, ty: Ty) -> bool {
         let ty = self.sol.ty.resolve(ty);
         !self.sol.ty.a.terms.has(ty, Flags::VAR.or(Flags::ERROR))
             && !self.sol.ty.a.is_plainly_sized(ty, self.sol.env)

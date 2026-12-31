@@ -44,6 +44,7 @@ struct Reader<'g> {
     a: Adt,
     /// Those of all variants so far, which are to lie side by side in `G::fields`. Others may be read in between.
     found: Vec<Field>,
+    is_spoiled: bool,
 }
 
 #[inline(never)]
@@ -56,7 +57,7 @@ fn read(g: &G, adt: AdtId) {
     x.state = FieldsAre::Reading;
     let mut rows = Rows::new(g);
     let header = rows.header_of_type(adt);
-    let mut reader = Reader { g, rows, header, adt, a, found: vec![] };
+    let mut reader = Reader { g, rows, header, adt, a, found: vec![], is_spoiled: false };
     each_list(g, &a, |variant, p, kind| {
         let first = reader.found.len();
         if kind != Form::Unit {
@@ -72,6 +73,9 @@ fn read(g: &G, adt: AdtId) {
             }
         }
     });
+    if reader.is_spoiled || reader.rows.met_error {
+        g.spoiled.lock().unwrap().push(adt);
+    }
     let found = reader.found;
     // Its lifetimes are looked at once more, by its text.
     g.note_life(LifeIn::Adt, adt.row());
@@ -101,7 +105,13 @@ impl Reader<'_> {
             if p >= end {
                 break;
             }
-            p = self.field(p, end, kind, first);
+            let next = guard(|| self.field(p, end, kind, first));
+            p = next.unwrap_or_else(|error| {
+                crate::fail::gather(g, || error.raise());
+                self.is_spoiled = true;
+                let next = g.skip_field(p, end);
+                next - u32::from(g.tok(next - 1) == k::COMMA)
+            });
             if p < end {
                 if g.tok(p) == k::EQ {
                     fail(p, "default values on fields are experimental");

@@ -2,7 +2,7 @@
 use super::*;
 use crate::builtin::is_fn_trait;
 use crate::fx::slots::RET;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use derust_traits::term::Flags;
 
 /// Why a term is no type of today.
@@ -26,8 +26,8 @@ pub enum NoType {
 pub struct Types<'g> {
     g: &'g G,
     /// Those of its closures and coroutines.
-    pub closures: HashMap<ids::ClosureId, Ty>,
-    known: HashMap<Term, Ty>,
+    pub closures: FxHashMap<ids::ClosureId, Ty>,
+    known: FxHashMap<Term, Ty>,
     /// Whether the parts of a pointer or object are made, which is settled as a whole.
     is_within_marked: bool,
     /// The parameters of the body's item.
@@ -38,8 +38,8 @@ impl<'g> Types<'g> {
     pub fn new(g: &'g G, params: &[ParamKind]) -> Self {
         Types {
             g,
-            closures: HashMap::new(),
-            known: HashMap::new(),
+            closures: FxHashMap::default(),
+            known: FxHashMap::default(),
             is_within_marked: false,
             params: params.into(),
         }
@@ -89,6 +89,8 @@ impl<'g> Types<'g> {
                 }
                 Ty::param(number)
             }
+            // The rows have no type for that. Nobody makes anything of them then.
+            Kind::Error if g.broken.peek() => t::NEVER,
             // `()` is a type of its own. An empty list of arguments is not that.
             Kind::Tuple if kids.is_empty() => t::UNIT,
             Kind::Tuple => g.intern_tuple(&self.all(kids, settle)?),

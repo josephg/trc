@@ -1502,6 +1502,10 @@ pub struct G {
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated.
     /// Errors in declarations, with which all else can be read. They are told with those of the bodies.
     pub wrong: Mutex<Vec<CompileError>>,
+    /// Something that is declared has an error: only what else is wrong is looked for now, nothing is made.
+    pub broken: Told<bool>,
+    /// The types of which a field could not be read.
+    pub spoiled: Mutex<Vec<AdtId>>,
     /// Errors that rustc only looks for if there are no others.
     pub lasts: Mutex<Vec<CompileError>>,
 

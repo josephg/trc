@@ -67,7 +67,7 @@ impl G {
         });
         numbers::scope_of_block(block)
     }
-    fn scope(&self, id: bi::ScopeId) -> &Scope {
+    pub(super) fn scope(&self, id: bi::ScopeId) -> &Scope {
         match numbers::scope_row(id) {
             ScopeRow::Body(body) => &self.entered(body).scope,
             ScopeRow::Block(block) => {
@@ -296,8 +296,11 @@ impl G {
         let row = Door::func(self, ids::FnId(f.bits()));
         let kinds = &row.generics.kinds;
         let term = |ty: Ty| self.numbered(self.term(ty), kinds);
-        let lists = declared::Reader::new(self).params_in(fun.module, fun.of_trait(), [fun.igt, fun.gt]);
-        let mut names = declared::read_or_fail(lists).0;
+        let mut names = vec![];
+        if fun.of_trait().is_some() || (fun.igt | fun.gt) & !GC != 0 {
+            let lists = declared::Reader::new(self).params_in(fun.module, fun.of_trait(), [fun.igt, fun.gt]);
+            names = declared::read_or_fail(lists).0;
+        }
         names.extend(self.lifetimes_in(f));
         let made = self.made_body(f);
         for (name, is) in made.iter().flat_map(|made| &made.names) {
@@ -543,7 +546,7 @@ impl G {
         out
     }
     /// Do the globs of a module give different things for a name that it does not have itself?
-    fn gives_several(&self, m: ModId, sym: u32, ns: usize) -> bool {
+    pub(super) fn gives_several(&self, m: ModId, sym: u32, ns: usize) -> bool {
         self.modules[m].globs != 0 && self.clash(m, sym, ns)
     }
     /// A trait that module `m` has by `use a::*;` is not in scope if its name means something else there, or another
@@ -635,6 +638,16 @@ impl Door for G {
             }
         };
         self.body_def(x, space)
+    }
+    fn why_unnamed(
+        &self,
+        from: Option<bi::ScopeId>,
+        module: Option<ModuleId>,
+        at: u32,
+        space: Space,
+        name: Symbol,
+    ) -> derust_body::problem::Wrong {
+        self.why_nothing_is_named(from, module, at, space, name)
     }
     fn traits_with(&self, from: bi::ScopeId, name: Symbol) -> &[ids::TraitId] {
         let t = self.answers();

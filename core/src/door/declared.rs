@@ -33,6 +33,8 @@ pub struct Signature {
     pub outer: usize,
     /// A pointer to it. It binds the lifetimes that each call chooses anew.
     pub pointer: Term,
+    /// The parameters and, last, the result, with all lifetimes erased.
+    pub parts: Vec<Term>,
     /// The names of those lifetimes, `None` where one is left out, and then of those that it does not name.
     pub late: Vec<Option<Symbol>>,
     /// The lifetimes that the opaque types in the result capture, for the inside of the pointer: each with what it is
@@ -74,16 +76,18 @@ impl Header {
 pub struct Reader<'g> {
     g: &'g G,
     reader: Declarations<'g, G>,
+    /// What expands the macros in them, unless the last one had some: their tokens stay where they are.
+    expander: Option<crate::mac::X<'g>>,
 }
 impl<'g> Reader<'g> {
     pub fn new(g: &'g G) -> Self {
-        Reader { g, reader: Declarations::new(g) }
+        Reader { g, reader: Declarations::new(g), expander: None }
     }
     /// The next text, of an item in this module.
     fn begin(&mut self, module: ModId, mut of: std::ops::Range<u32>) -> Result<&Tape, Unread> {
         // What ends in a list whose last token is one with a `=` ends behind that.
         of.end += self.g.ends_list_before_sign(of.end) as u32;
-        let text = crate::fx::lowering::text_of_declaration(self.g, module, of);
+        let text = crate::fx::lowering::text_of_declaration(self.g, &mut self.expander, module, of);
         let mut text = text.map_err(|(missing, at)| (missing.into(), at))?;
         Ok(self.reader.begin(&mut text))
     }
@@ -118,12 +122,28 @@ impl<'g> Reader<'g> {
     }
     fn read<T>(
         &mut self,
-        (header, scope): (&Header, bi::ScopeId),
+        around: (&Header, bi::ScopeId),
         at: usize,
         read: impl FnOnce(&mut TyParser<'_, 'g, G>) -> Result<T, Problem>,
     ) -> Result<T, Unread> {
+        self.read_on(around, at, true, read)
+    }
+    /// `goes_on`: what is wrong with a part is told, and the rest read. Else the first thing that is wrong comes back.
+    fn read_on<T>(
+        &mut self,
+        (header, scope): (&Header, bi::ScopeId),
+        at: usize,
+        goes_on: bool,
+        read: impl FnOnce(&mut TyParser<'_, 'g, G>) -> Result<T, Problem>,
+    ) -> Result<T, Unread> {
         let around = Around { scope, own_trait: header.of, known: &header.clauses };
-        self.reader.read(&around, at, read)
+        let read = self.reader.read(&around, at, goes_on, read);
+        let wrong = self.reader.take_wrong();
+        // Without a constant that is still to come, something may seem not to be there: all is read again with it.
+        if !super::rows::has_put_off() {
+            wrong.into_iter().for_each(|wrong| self.g.note_wrong(error_of(wrong)));
+        }
+        read
     }
     /// What the item demands in the text that has begun: `list` and `where_` are tokens of ours, or 0.
     fn add_demands(&mut self, header: &mut Header, scope: bi::ScopeId, list: u32, where_: u32) -> Result<(), Unread> {
@@ -200,22 +220,23 @@ impl<'g> Reader<'g> {
     pub(super) fn bound_above(&mut self, tr: TraitId, n: usize) -> Result<Vec<Term>, Unread> {
         // The other bounds count only for a path like `T::Name` in this one. They may name what stands above `tr`:
         // `trait A: B where Self::Name: C`.
-        match self.bound_above_with(tr, n, vec![]) {
+        match self.bound_above_with(tr, n, vec![], false) {
             Err((Problem::Wrong(derust_body::problem::Wrong::NoSuchAssocType), _)) => {
                 let g = self.g;
                 let others = g.bounds_around_items(tr, || Reader::new(g).params_of_trait(tr));
-                self.bound_above_with(tr, n, others)
+                self.bound_above_with(tr, n, others, true)
             }
+            Err((Problem::Wrong(_), _)) => self.bound_above_with(tr, n, vec![], true),
             read => read,
         }
     }
-    fn bound_above_with(&mut self, tr: TraitId, n: usize, others: Vec<Term>) -> Result<Vec<Term>, Unread> {
+    fn bound_above_with(&mut self, tr: TraitId, n: usize, others: Vec<Term>, goes_on: bool) -> Result<Vec<Term>, Unread> {
         let mut header = self.head_of_trait(tr)?;
         header.clauses = others;
         let scope = self.scope(&header, self.g.traits[tr].module, vec![]);
         let [supers, _, where_] = self.begin_trait(tr)?;
         let me = header.me.expect("a trait has one");
-        self.read((&header, scope), 0, |p| p.bound_above(me, supers, where_, n))
+        self.read_on((&header, scope), 0, goes_on, |p| p.bound_above(me, supers, where_, n))
     }
     /// A trait with the bounds on its parameters that can be told without those on `Self`.
     fn params_of_trait(&mut self, tr: TraitId) -> Result<Header, Unread> {
@@ -454,7 +475,7 @@ impl<'g> Reader<'g> {
         let names_self = |tok: &Tok| tok.kind == derust_body::token::Kind::SelfType;
         let scope = if im.for_tok != 0 && self.reader.tape().toks[at..me_at].iter().any(names_self) {
             let w = &g.answers().terms;
-            match self.read((&header, scope), me_at, |p| p.header_type()) {
+            match self.read_on((&header, scope), me_at, false, |p| p.header_type()) {
                 Ok((me, count)) => {
                     let me = Terms::new(w).open(me, &vec![w.erased(); count as usize]);
                     header.me = Some(me);
@@ -470,7 +491,7 @@ impl<'g> Reader<'g> {
         };
         let from = if im.for_tok == 0 { at } else { me_at };
         let (list_at, where_at) = (list, g.where_of_header(im.ty_tok));
-        let (mut both, of, left_out) = match self.read((&header, scope), from, read) {
+        let (mut both, of, left_out) = match self.read_on((&header, scope), from, false, read) {
             // The header names an associated type by a bound that comes with it: `impl<F: A> B<F::C> for D`.
             Err((Problem::Wrong(derust_body::problem::Wrong::NoSuchAssocType), _)) => {
                 let place = |at: u32| (at != 0).then(|| self.reader.place_of(at));
@@ -480,6 +501,7 @@ impl<'g> Reader<'g> {
                 header.clauses.clear();
                 both
             }
+            Err((Problem::Wrong(_), _)) => self.read((&header, scope), from, read)?,
             read => read?,
         };
         let left_out = u32::from(left_out);
@@ -676,7 +698,9 @@ impl<'g> Reader<'g> {
         }
         let scope = self.scope(&header, fun.module, impls);
         header.names.truncate(names);
-        self.add_demands(&mut header, scope, list, where_)?;
+        if list != 0 || where_ != 0 || unnamed != 0 {
+            self.add_demands(&mut header, scope, list, where_)?;
+        }
         let how = terms::header_of(w, fun);
         // Of an `unsafe fn` in the text; that of one with features is safe for its own type.
         let abi = if g.rust_call(fun) { w.text("rust-call") } else { how.abi };
@@ -698,6 +722,7 @@ impl<'g> Reader<'g> {
             header,
             outer: around.clauses.len(),
             pointer,
+            parts: vec![],
             late: names,
             captures,
             gives: None,
@@ -712,6 +737,17 @@ impl<'g> Reader<'g> {
             signature.gives = Some(std::mem::replace(parts.last_mut().expect("the result comes last"), future));
             signature.pointer = w.make(w.kind(pointer), &parts);
         }
+        let mut terms = Terms::new(w);
+        let count = match w.kind(signature.pointer) {
+            Kind::FnPointer(_, count) => count,
+            _ => 0,
+        };
+        let any = vec![w.erased(); count.into()];
+        let erased = |part: &Term| {
+            let part = terms.open(*part, &any);
+            terms.erase(part)
+        };
+        signature.parts = w.children(signature.pointer).iter().map(erased).collect();
         Ok((signature, late))
     }
     /// See `Signature::captures`. From edition 2024 on that is all lifetimes, and those of an `async fn` always;
@@ -787,7 +823,9 @@ impl<'g> Reader<'g> {
         let fun = &g.fns[f];
         let first = fun.sig + g.tok(fun.sig).payload() + 1;
         let end = g.where_or_end_of_header(first);
-        if first == end {
+        // A macro may write one.
+        let may_be_one = |q: u32| g.tok(q) == kw(s::IMPL) || matches!(g.tok(q).kind(), k::BANG | k::MACID);
+        if !(first..end).any(may_be_one) {
             return Ok(vec![]);
         }
         let tape = self.begin(fun.module, first..end)?;
@@ -1193,17 +1231,19 @@ impl G {
 
 /// Of something that must be there for whoever asks. An error in a declaration leaves by a panic, as all such do.
 pub fn read_or_fail<T>(read: Result<T, Unread>) -> T {
-    read.unwrap_or_else(|(why, at)| match why {
+    read.unwrap_or_else(|unread| error_of(unread).raise())
+}
+fn error_of((why, at): Unread) -> CompileError {
+    match why {
         Problem::Wrong(wrong) => {
             let error = CompileError::new(at, wrong.words());
             match wrong.code() {
                 Some(code) => error.with_code(code),
                 None => error,
             }
-            .raise()
         }
-        Problem::Missing(missing) => CompileError::not_yet(at, &format!("{missing:?} in a declaration")).raise(),
-    })
+        Problem::Missing(missing) => CompileError::not_yet(at, &format!("{missing:?} in a declaration")),
+    }
 }
 impl G {
     /// A term of a declaration, as it is written, also with its lifetimes erased.

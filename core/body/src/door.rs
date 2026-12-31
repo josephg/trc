@@ -1,7 +1,7 @@
 //! The only way out of a body: `Door` says what it can ask, and `Noted` writes down each question before it asks.
 
 use crate::items::*;
-use crate::problem::Missing;
+use crate::problem::{Missing, Wrong};
 use crate::token::{Literal, LiteralRead, Symbol, Text, Tok};
 use crate::types::{AssocId, ClosureItem, Ty};
 use derust_traits::env::{Env, Envs};
@@ -39,6 +39,10 @@ pub trait Door: Items {
     /// What `module::name` means for who stands in `from`: nothing if it can't be seen from there, or if globs give
     /// several things of that name.
     fn within(&self, from: Option<ScopeId>, module: ModuleId, space: Space, name: Symbol) -> Option<Def>;
+    /// Why `name`, which stands at `at`, means nothing in `from`, or in `module`, if there is one before it.
+    fn why_unnamed(&self, _: Option<ScopeId>, _: Option<ModuleId>, _at: u32, _: Space, _: Symbol) -> Wrong {
+        Wrong::NoSuchName
+    }
     /// Is what only `module` and those in it may see visible in this scope?
     fn reaches(&self, from: ScopeId, module: ModuleId) -> bool;
     /// The traits in scope that have an item of this name.
@@ -442,6 +446,11 @@ impl<'w, W: Door> Noted<'w, W> {
         let from = from.or(self.scope);
         self.note(Question::Within(from, module, space, name));
         self.door.within(from, module, space, name)
+    }
+    /// `Door::why_unnamed`.
+    #[cold]
+    pub fn why_unnamed(&self, from: Option<ScopeId>, module: Option<ModuleId>, name: Tok, space: Space) -> Wrong {
+        self.door.why_unnamed(from.or(self.scope), module, name.at, space, name.sym)
     }
     /// May the item `name` of the trait `of` be named as one of any type?
     pub fn is_in_scope(&mut self, of: TraitId, scope: Scopes, name: Symbol) -> bool {

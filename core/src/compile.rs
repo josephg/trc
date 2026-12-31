@@ -142,6 +142,11 @@ impl Build<'_> {
         }
 
         let mut lib: &mut [u8] = &mut [];
+        if g.broken.peek() {
+            let first = AtomicUsize::new(g.base.insts as usize);
+            self.bodies::<C>(&size, &first, &errs)?;
+            unreachable!("an error is known")
+        }
         if makes_image(job) {
             lib = told(g, guard(|| library::<C>(g, job, self.threads)))?;
             self.clock.mark("image");
@@ -196,7 +201,7 @@ impl Build<'_> {
         r.map_err(|e| stopped(g, e))?;
         lint::start(g, o.lib);
         g.strict.put(mention::strict(g));
-        g.growing.put(g.codeless && crate::growing::occur(g));
+        g.growing.put(g.codeless && !g.broken.peek() && crate::growing::occur(g));
         self.clock.mark("sigs");
         if self.plan.in_order {
             self.threads = self.plan.threads;
@@ -218,6 +223,12 @@ impl Build<'_> {
         let (g, o) = (self.g, self.job.o);
         let bodies = Bodies::<C>::compile(g, o, size, self.threads, self.plan.free, errs);
         bodies.check_rest(o);
+        if g.broken.peek() {
+            for wrong in std::mem::take(&mut *g.wrong.lock().unwrap()) {
+                errs.add(g, wrong);
+            }
+            return Err(errs.tell(g).err().unwrap_or(Stop::Failed));
+        }
         // Little of the program may be its own, and much be found behind it.
         let most = if self.job.base.is_none() {
             1
@@ -516,8 +527,14 @@ fn stopped(g: &G, e: CompileError) -> Stop {
     if shared::is_full(g.win.no, 0) {
         return Stop::Room;
     }
-    report(g, &e);
-    Stop::Failed
+    let wrong = std::mem::take(&mut *g.wrong.lock().unwrap());
+    if wrong.is_empty() {
+        report(g, &e);
+        return Stop::Failed;
+    }
+    let errs = Errors::default();
+    wrong.into_iter().chain([e]).for_each(|wrong| errs.add(g, wrong));
+    errs.tell(g).err().unwrap_or(Stop::Failed)
 }
 
 /// How much the crate has to read, with all its files.

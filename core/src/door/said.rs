@@ -38,7 +38,10 @@ fn read_to_keep<T>(read: Result<T, Unread>) -> T {
 
 impl G {
     pub(super) fn header_of_trait(&self, tr: TraitId) -> &Header {
-        let read = || read_to_keep(Reader::new(self).of_trait(tr));
+        let read = || {
+            let read = || read_to_keep(Reader::new(self).of_trait(tr));
+            heads::while_reading(self, heads::Part::HeaderOfTrait(tr), (self.traits[tr].name, self.traits[tr].tok), read)
+        };
         self.answers().said.traits.get(tr.bits(), read)
     }
     pub(super) fn header_of_impl(&self, id: WrittenId) -> &Header {
@@ -84,20 +87,22 @@ impl G {
     pub(super) fn signature_by<'g>(&'g self, f: FnId, reader: &mut Reader<'g>) -> &'g Signature {
         self.answers().said.fns.get(f.bits(), || {
             let fun = &self.fns[f];
-            let none = Header::default();
-            let around = self.header_around(f).unwrap_or(&none);
-            // Within a `default impl` its trait holds, though the impl does not say so to anybody else.
-            let mut inside = Header::default();
-            let is_default = fun.imp.get().is_some_and(|id| self.impl_at(id).part);
-            let around = match around.of.filter(|_| is_default) {
-                Some((_, goal)) => {
-                    inside.clone_from(around);
-                    inside.clauses.push(goal);
-                    &inside
-                }
-                None => around,
-            };
-            read_to_keep(reader.of_fn(f, around))
+            heads::while_reading(self, heads::Part::Signature(f), (fun.name, fun.sig), || {
+                let none = Header::default();
+                let around = self.header_around(f).unwrap_or(&none);
+                // Within a `default impl` its trait holds, though the impl does not say so to anybody else.
+                let mut inside = Header::default();
+                let is_default = fun.imp.get().is_some_and(|id| self.impl_at(id).part);
+                let around = match around.of.filter(|_| is_default) {
+                    Some((_, goal)) => {
+                        inside.clone_from(around);
+                        inside.clauses.push(goal);
+                        &inside
+                    }
+                    None => around,
+                };
+                read_to_keep(reader.of_fn(f, around))
+            })
         })
     }
     pub(super) fn has_text(&self, f: FnId) -> bool {
@@ -167,10 +172,8 @@ impl G {
     /// The parameters of fn `f`, which has a text, and its result behind them, for its parameters as `kinds` has them.
     /// The lifetimes that a call chooses are erased.
     pub(super) fn types_of_fn(&self, f: FnId, kinds: &[ParamKind]) -> Vec<Term> {
-        let w = &self.answers().terms;
         let read = self.signature_of_fn(f);
-        let parts = w.children(read.pointer).iter();
-        parts.map(|part| self.type_in_fn(read, *part, kinds)).collect()
+        read.parts.iter().map(|part| self.renumbered(*part, &read.header.kinds, kinds)).collect()
     }
     /// The same for a borrow checker: with all lifetimes, and for all parameters of the text.
     pub(super) fn all_said(&self, f: FnId) -> Option<bi::Said<'_>> {
