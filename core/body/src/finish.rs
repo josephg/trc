@@ -257,15 +257,13 @@ impl<W: Door> Check<'_, '_, W> {
     /// rustc: `ObligationCauseCode::VariableType`.
     fn check_locals_have_size(&mut self) {
         // The parameters come first.
-        let may_lack = self.sol.door.has_named_feature(self.scope_id(), "unsized_fn_params");
         let params = self
             .s
             .done
             .first()
             .and_then(|done| done.as_ref())
             .map_or(0, |whole| whole.code.params as usize);
-        let first = if may_lack { params } else { 0 };
-        for n in first..self.s.out.locals.len() {
+        for n in 0..self.s.out.locals.len() {
             let Local { ty, name: Some(_), at, .. } = self.s.out.locals[n] else {
                 continue;
             };
@@ -275,7 +273,8 @@ impl<W: Door> Check<'_, '_, W> {
             {
                 continue;
             }
-            if self.sol.has(ty, self.sol.lang.sized) == Tri::No {
+            let may_lack = |this: &Self| n < params && this.sol.door.has_named_feature(this.scope_id(), "unsized_fn_params");
+            if self.sol.has(ty, self.sol.lang.sized) == Tri::No && !may_lack(self) {
                 self.error_at(Wrong::TraitNotThere, at)
             }
         }

@@ -74,16 +74,18 @@ impl Header {
 pub struct Reader<'g> {
     g: &'g G,
     reader: Declarations<'g, G>,
+    /// What expands the macros in them, unless the last one had some: their tokens stay where they are.
+    expander: Option<crate::mac::X<'g>>,
 }
 impl<'g> Reader<'g> {
     pub fn new(g: &'g G) -> Self {
-        Reader { g, reader: Declarations::new(g) }
+        Reader { g, reader: Declarations::new(g), expander: None }
     }
     /// The next text, of an item in this module.
     fn begin(&mut self, module: ModId, mut of: std::ops::Range<u32>) -> Result<&Tape, Unread> {
         // What ends in a list whose last token is one with a `=` ends behind that.
         of.end += self.g.ends_list_before_sign(of.end) as u32;
-        let text = crate::fx::lowering::text_of_declaration(self.g, module, of);
+        let text = crate::fx::lowering::text_of_declaration(self.g, &mut self.expander, module, of);
         let mut text = text.map_err(|(missing, at)| (missing.into(), at))?;
         Ok(self.reader.begin(&mut text))
     }
@@ -676,7 +678,9 @@ impl<'g> Reader<'g> {
         }
         let scope = self.scope(&header, fun.module, impls);
         header.names.truncate(names);
-        self.add_demands(&mut header, scope, list, where_)?;
+        if list != 0 || where_ != 0 || unnamed != 0 {
+            self.add_demands(&mut header, scope, list, where_)?;
+        }
         let how = terms::header_of(w, fun);
         // Of an `unsafe fn` in the text; that of one with features is safe for its own type.
         let abi = if g.rust_call(fun) { w.text("rust-call") } else { how.abi };
@@ -787,7 +791,9 @@ impl<'g> Reader<'g> {
         let fun = &g.fns[f];
         let first = fun.sig + g.tok(fun.sig).payload() + 1;
         let end = g.where_or_end_of_header(first);
-        if first == end {
+        // A macro may write one.
+        let may_be_one = |q: u32| g.tok(q) == kw(s::IMPL) || matches!(g.tok(q).kind(), k::BANG | k::MACID);
+        if !(first..end).any(may_be_one) {
             return Ok(vec![]);
         }
         let tape = self.begin(fun.module, first..end)?;

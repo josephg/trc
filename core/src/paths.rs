@@ -14,6 +14,9 @@ impl G {
                 g.generics(q, |n, _| l.push(n));
             }
         }
+        if l.is_empty() && !fun.anon {
+            return (0, 0);
+        }
         // The head of a trait impl has been read.
         let head = if fun.home.is_impl() { 0 } else { fun.igt & !GC };
         // Parameters that are `Sized` elsewhere, which outdoes `?Sized`.

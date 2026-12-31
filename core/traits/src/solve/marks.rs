@@ -26,7 +26,7 @@ impl<'w, I: Items> Asker<'w, I> {
 
     /// Whether the type of a goal `T: Sized` or "T makes sense" surely has it. `false`: it must be asked in the common
     /// way.
-    pub(super) fn holds_plainly(&mut self, goal: Term, env: EnvId) -> bool {
+    pub fn holds_plainly(&mut self, goal: Term, env: EnvId) -> bool {
         let is_sized = |t: &Trait| matches!(t.lang, Some(LangTrait::Sized | LangTrait::MetaSized));
         let mark = match self.terms.kind(goal) {
             Kind::Trait(id) if self.items.trait_(id).is_some_and(is_sized) => Noted::Sized,

@@ -39,14 +39,16 @@ mod target;
 mod unfold;
 
 /// The text of a declaration for the reader of types, with its macros expanded; or what it lacks for that, and where.
-pub fn text_of_declaration(
-    g: &G,
+/// `expander`: one that has expanded nothing yet, for the next one.
+pub fn text_of_declaration<'g>(
+    g: &'g G,
+    expander: &mut Option<X<'g>>,
     module: ModId,
     of: std::ops::Range<u32>,
 ) -> Result<derust_body::token::Text, (derust_body::problem::Missing, u32)> {
     let mut text = Default::default();
     let start = of.start;
-    match unfold::Unfolder::declaration(g, module, of, &mut text) {
+    match unfold::Unfolder::declaration(g, expander, module, of, &mut text) {
         Ok(()) => Ok(text),
         Err(NotTaken::Lacks(what, at)) => Err((what, at)),
         Err(_) => Err((derust_body::problem::Missing::Macro, start)),

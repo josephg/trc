@@ -83,7 +83,7 @@ impl<'g> Judge<'g> {
     /// Why `goal` does not hold here, if that is sure.
     pub(super) fn fails(&mut self, goal: Term) -> Option<Failure> {
         let is_said = |known: &Scheme| known.erased == goal || known.written == goal;
-        if self.said.iter().any(is_said) {
+        if self.said.iter().any(is_said) || self.asker.holds_plainly(goal, self.env) {
             return None;
         }
         Self::failure(self.asker.try_all(vec![Pending::new(goal, self.env)]).verdict)
