@@ -442,11 +442,11 @@ impl<W: Door> Check<'_, '_, W> {
         )
     }
 
-    /// `ref`, `mut` or `&` below a reference that was not written: allowed before edition 2024, but not known here.
     /// `ref`, `mut` or `&` at `tok`, where a pattern around it has gone behind a reference by itself. Since edition
-    /// 2024 that is an error, before the mode began anew there.
+    /// 2024 that is an error, before the mode began anew there. A body of another crate was checked by that one, and
+    /// here nobody knows any more which edition the macros have that wrote it.
     fn begins_anew(&mut self, mode: Option<bool>, tok: u32) {
-        if mode.is_some() && self.sol.door.edition_at(tok) >= 2024 {
+        if mode.is_some() && self.sol.door.is_of_this_crate(self.scope_id()) && self.sol.door.edition_at(tok) >= 2024 {
             self.error_at(Wrong::BindingMode, tok)
         }
     }

@@ -57,12 +57,15 @@ impl Held<'_> {
         first[..self.f.params as usize].fill(Known { drops: true, is_lent: false });
         let mut before: Vec<Option<State>> = vec![None; run.len() + 1];
         before[0] = Some(first);
+        // By instruction: may its result have something to drop, by any way that leads there?
+        let mut made = vec![false; self.f.insts.len()];
         let mut waits = vec![0];
         while let Some(n) = waits.pop() {
             let Some(&number) = run.get(n) else { continue };
             let inst = &self.f.insts[number as usize];
             let mut state = before[n].clone().expect("it is reached");
-            self.step(inst, &mut state);
+            made[number as usize] |= self.makes_droppable(inst, &state, &made);
+            self.step(inst, &mut state, &made);
             let labels: Vec<u32> = match inst.op {
                 Op::Jump => vec![inst.a],
                 Op::Unless | Op::Exit => vec![inst.b],
@@ -132,13 +135,13 @@ impl Held<'_> {
             next = node.next;
         }
     }
-    fn step(&self, inst: &Inst, state: &mut State) {
+    fn step(&self, inst: &Inst, state: &mut State, made: &[bool]) {
         let to = match inst.op {
             Op::Store => Some(self.code.places[inst.a as usize]),
             Op::Join => Some(self.code.places[self.code.joins[inst.a as usize].place.index()]),
             _ => None,
         };
-        let has = to.is_some() && self.may_drop(Operand::of_bits(inst.b), state);
+        let has = to.is_some() && self.may_drop(Operand::of_bits(inst.b), state, made);
         self.code.each_operand(inst, |operand| {
             let View::Move(place) = operand.view() else { return };
             let place = self.code.places[place.index()];
@@ -161,33 +164,23 @@ impl Held<'_> {
             _ => {}
         }
     }
-    fn may_drop(&self, value: Operand, state: &State) -> bool {
+    fn may_drop(&self, value: Operand, state: &State, made: &[bool]) -> bool {
         match value.view() {
             View::Const(at) => self.constant_may_drop(at),
             View::Copy(_) => false,
             View::Move(place) => state[self.code.places[place.index()].local.index()].drops,
-            View::Value(_) => {
-                let Some(inst) = value.inst() else { return false };
-                let inst = self.f.insts[inst.index()];
-                let operand = Operand::of_bits(inst.a);
-                match inst.op {
-                    Op::Make if !(self.has_own_drop)(inst.ty) => {
-                        let parts = &self.code.lists[inst.a as usize..][..inst.b as usize];
-                        // What was moved in before is gone by now: then the type of the part tells.
-                        parts.iter().any(|part| match part.view() {
-                            View::Move(place) => {
-                                let place = self.code.places[place.index()];
-                                place.len > 0 || (self.may_type_drop)(self.code.locals[place.local.index()].ty)
-                            }
-                            _ => self.may_drop(*part, state),
-                        })
-                    }
-                    Op::Use | Op::Coerce | Op::Repeat if !matches!(operand.view(), View::Move(_)) => {
-                        self.may_drop(operand, state)
-                    }
-                    _ => (self.may_type_drop)(inst.ty),
-                }
-            }
+            View::Value(_) => value.inst().is_some_and(|inst| made[inst.index()]),
+        }
+    }
+    /// The same for the result of `inst`, which is about to run: what it moves is still there.
+    fn makes_droppable(&self, inst: &Inst, state: &State, made: &[bool]) -> bool {
+        match inst.op {
+            Op::Make if !(self.has_own_drop)(inst.ty) => self.code.lists[inst.a as usize..][..inst.b as usize]
+                .iter()
+                .any(|part| self.may_drop(*part, state, made)),
+            Op::Use | Op::Coerce | Op::Repeat => self.may_drop(Operand::of_bits(inst.a), state, made),
+            Op::Make | Op::Closure | Op::Call => (self.may_type_drop)(inst.ty),
+            _ => false,
         }
     }
     fn constant_may_drop(&self, at: ConstIx) -> bool {
@@ -199,7 +192,7 @@ impl Held<'_> {
             Const::Empty => (self.has_own_drop)(*ty),
             Const::Item(id, _) => (self.constant_drops)(*id),
             Const::Int(_) | Const::Float(_) | Const::Str(_) | Const::Ref(_) => false,
-            _ => true,
+            _ => (self.may_type_drop)(*ty),
         }
     }
 }
