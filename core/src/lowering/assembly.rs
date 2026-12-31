@@ -93,6 +93,18 @@ pub(super) struct Assembly {
     slot: u32,
 }
 
+/// Of a `global_asm!` with several names.
+pub struct Labels {
+    /// The name of the first of the fns that stand for it, which has the code.
+    first: String,
+    /// Where in that the names are.
+    at: std::collections::HashMap<String, u32>,
+}
+/// What names for the linker have in front.
+fn mark_of_names(g: &G) -> &'static str {
+    if g.target.os == "macos" { "_" } else { "" }
+}
+
 /// What `options` may say, by bit.
 const OPTIONS: [&str; 9] =
     ["pure", "nomem", "readonly", "preserves_flags", "noreturn", "nostack", "att_syntax", "raw", "may_unwind"];
@@ -143,6 +155,8 @@ enum Part {
     Symbol(Range<u32>),
     /// What `Parts::lent` has here.
     Lent(usize),
+    /// The first of the fns that stand for a `global_asm!`: the one that `__global_asm` writes.
+    First,
 }
 
 impl Unfolder<'_, '_> {
@@ -158,11 +172,63 @@ impl Unfolder<'_, '_> {
         if !matches!(g.target.arch, Arch::Arm64 | Arch::X64) {
             fail(q, "unsupported: `asm!` for this target");
         }
-        let (assembly, options, parts) = self.read_assembly(q, q + 2..after - 1, kind);
+        let (assembly, options, parts) = match self.further_entry(q, q + 2..after - 1, kind) {
+            Some(entry) => entry,
+            None => self.read_assembly(q, q + 2..after - 1, kind),
+        };
         let ends = (assembly.never_ends, options & NORETURN != 0);
         self.assemblies.push(assembly);
         self.write_assembly(q, self.assemblies.len() - 1, kind, ends, parts)?;
         Ok(after)
+    }
+
+    /// The body of a fn that stands for one more name in a `global_asm!`: a jump to there in the code of the first of
+    /// them. A text can have hundreds of names and megabytes, so it is not read for each. `None`: this is the first, or
+    /// the text has to be read here all the same.
+    #[cold]
+    fn further_entry(&mut self, at: u32, of: Range<u32>, whose: Whose) -> Option<(Assembly, u32, Parts)> {
+        let g = self.g;
+        // The linker adds a distance to an address only there.
+        if whose != Whose::Global || g.target.arch != Arch::X64 {
+            return None;
+        }
+        let own = self.global_name()?;
+        let labels = g.asm_labels.lock().unwrap().entry(at).or_default().clone();
+        let labels = labels.get_or_init(|| self.labels_of(at, of)).as_ref()?;
+        if own == labels.first {
+            return None;
+        }
+        let distance = labels.at.get(&format!("{}{own}", mark_of_names(g)))?;
+        let mut first = Operand::new(at, None, Kind::Late(Some(0)), Class::Const);
+        (first.input, first.is_used) = (Some(0), true);
+        let assembly = Assembly {
+            at,
+            is_naked: true,
+            is_global: false,
+            options: NORETURN,
+            labels: 0,
+            stands_for: None,
+            never_ends: true,
+            slot: crate::asm::slot(g.target, false),
+            operands: vec![first],
+            text: crate::asm::far_entry(*distance),
+        };
+        Some((assembly, NORETURN, Parts { inputs: vec![Part::First], ..Parts::default() }))
+    }
+    /// Where the names of the `global_asm!` at `at` lead to, if there are several and no operand has a say in it. What
+    /// is wrong in the text is told when it is read for the first of them.
+    fn labels_of(&mut self, at: u32, of: Range<u32>) -> Option<Labels> {
+        let g = self.g;
+        let mark = mark_of_names(g);
+        let names = crate::asm::globals(&self.assembly_text(of.clone()).0);
+        let first = names.first().filter(|_| names.len() > 1)?;
+        let first = first.strip_prefix(mark).unwrap_or(first).to_string();
+        let (assembly, _, _) = self.read_assembly(at, of, Whose::Global);
+        if !assembly.operands.is_empty() {
+            return None;
+        }
+        let whole = Assembly { stands_for: Some(first.clone()), ..assembly }.as_global(g, &[]);
+        Some(Labels { first, at: crate::asm::assemble(g.target, &whole.text).ok()?.entries })
     }
 
     fn read_assembly(&mut self, at: u32, of: Range<u32>, whose: Whose) -> (Assembly, u32, Parts) {
@@ -489,6 +555,7 @@ impl Unfolder<'_, '_> {
                 self.tokens(of, Around::Other)?
             }
             Part::Lent(n) => cut(g, at, &format!("*io{n}"), &mut self.text.toks),
+            Part::First => cut(g, at, "&raw const global_asm_", &mut self.text.toks),
         }
         cut(g, at, ",", &mut self.text.toks);
         Ok(())
@@ -728,7 +795,7 @@ impl Assembly {
     /// that name. The code begins with what this fn stands for.
     fn as_global(&self, g: &G, inputs: &[Ty]) -> Assembly {
         let mut made = self.clone();
-        let mark = if g.target.os == "macos" { "_" } else { "" };
+        let mark = mark_of_names(g);
         for label in crate::asm::globals(&self.text) {
             let Some(name) = label.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) else {
                 continue;

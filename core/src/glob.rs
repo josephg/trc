@@ -1504,6 +1504,8 @@ pub struct G {
     pub nakeds: Mutex<Vec<u32>>,
     /// `#[rustc_dump_layout(..)]`: the attribute, the item.
     pub dumps: Mutex<Vec<(u32, u32)>>,
+    /// By the token of a `global_asm!`.
+    pub asm_labels: Mutex<HashMap<u32, Arc<std::sync::OnceLock<Option<crate::fx::lowering::assembly::Labels>>>>>,
     /// The statics that assembly defines, in sections of its own: their names, and the objects.
     pub asm_statics: crate::shared::One<Mutex<std::collections::BTreeMap<String, u32>>>,
     /// see lint.rs
