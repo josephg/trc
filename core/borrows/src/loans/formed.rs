@@ -75,6 +75,10 @@ impl<W: Door> Regions<'_, W> {
                     let shorter = self.demanded_by(id, goal);
                     to.extend(shorter.into_iter().map(|shorter| Implied(children[0], shorter)));
                     // `trait A<'a, T>: B<Item = &'a T>`: the object is what it says of `Item`, too.
+                    if self.objects_around.contains(&ty) {
+                        continue;
+                    }
+                    self.objects_around.push(ty);
                     for goal in self.with_all_above(goal) {
                         let Kind::Trait(id) = self.asker.terms.kind(goal) else { continue };
                         let args = self.asker.terms.children(goal).to_vec();
@@ -85,6 +89,7 @@ impl<W: Door> Regions<'_, W> {
                             }
                         }
                     }
+                    self.objects_around.pop();
                 }
             }
             // What these bind has no name out here, but `dyn Fn(&'a T)` says that `T: 'a`.

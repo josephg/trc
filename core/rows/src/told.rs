@@ -177,8 +177,8 @@ fn all_threads_get_the_same() {
 }
 #[test]
 fn what_is_set_is_read() {
-    for x in [ValueIs::Unknown, ValueIs::Evaluating, ValueIs::Known] {
-        let told = Told::new(ValueIs::Unknown);
+    for x in [0u8, 1, 2] {
+        let told = Told::new(0u8);
         told.set(x);
         assert!(told.get() == x && told.clone().peek() == x);
     }

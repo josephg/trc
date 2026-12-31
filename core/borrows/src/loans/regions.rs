@@ -139,6 +139,8 @@ pub struct Regions<'w, W: Door> {
     pub known_outlives: Vec<Implied>,
     /// How many of these the bounds in scope say: they hold in the closures, too.
     pub known_by_bounds: usize,
+    /// The objects whose items are looked at: `trait A: B<Item = Box<dyn A>>` names itself.
+    pub objects_around: Vec<Term>,
     pub of_adts: FxHashMap<AdtId, Rc<[Implied]>>,
 }
 
@@ -160,6 +162,7 @@ impl<'w, W: Door> Regions<'w, W> {
             consts: vec![],
             known_outlives: vec![],
             known_by_bounds: 0,
+            objects_around: vec![],
             of_adts: FxHashMap::default(),
         }
     }
@@ -378,6 +381,11 @@ impl<'w, W: Door> Regions<'w, W> {
             let (own, captured) = self.items.captured_by(id);
             let missing = (own + captured).saturating_sub(children.len());
             if missing == captured {
+                // A lifetime among its own arguments means nothing.
+                let for_ever = self.asker.terms.make(Kind::Static, &[]);
+                for own in new.iter_mut().filter(|own| self.asker.terms.kind(**own) == Kind::Erased) {
+                    *own = for_ever
+                }
                 let erased = self.asker.terms.global.erased();
                 new.extend(std::iter::repeat_n(erased, captured))
             }

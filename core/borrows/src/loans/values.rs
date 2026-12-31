@@ -491,15 +491,19 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
         let row = Items::signature(self.door, id)?;
         Some(self.r.asker.written_with(row.signature, args))
     }
-    /// With a new lifetime for each parameter of the text that is one and that the arguments don't count.
+    /// With a new lifetime for each parameter that is one, unless the arguments say which.
     fn all_arguments(&mut self, said: &Said, args: &[Term]) -> Vec<Term> {
         let mut args = args.iter().copied().peekable();
         let mut all = vec![];
         for kind in said.kinds {
-            let next_is_lifetime = args.peek().is_some_and(|arg| self.r.asker.terms.kind(*arg).is_lifetime());
-            all.push(match kind {
-                ParamKind::Lifetime if !next_is_lifetime => self.r.new_lifetime(),
-                _ => args.next().unwrap_or(self.erased),
+            let given = match kind {
+                ParamKind::Lifetime => args.next_if(|arg| self.r.asker.terms.kind(*arg).is_lifetime()),
+                _ => args.next(),
+            };
+            all.push(match given {
+                None if *kind != ParamKind::Lifetime => self.erased,
+                Some(given) if given != self.erased => given,
+                _ => self.r.new_lifetime(),
             })
         }
         all
