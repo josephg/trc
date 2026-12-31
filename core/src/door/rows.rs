@@ -364,7 +364,7 @@ impl<'g> Rows<'g> {
         let none = Header::default();
         let around = g.header_around(f).unwrap_or(&none);
         let header = &read.header;
-        let types = self.types(g.terms.children(read.pointer), fun.sig);
+        let types = self.types(&read.parts, fun.sig);
         let (ret, params) = types.split_last().expect("the result comes last");
         (fun.nig, fun.np) = (around.kinds.len() as u16, header.kinds.len() as u16);
         (fun.nil, fun.nl) = (lifetimes_among(&around.kinds) as u16, lifetimes_among(&header.kinds) as u16);
@@ -474,7 +474,7 @@ impl<'g> Rows<'g> {
             let Some(tr) = g.lang_trait(G::flow_tr(g.flow_of(fun))) else {
                 fail(fun.sig, "unsupported: async without the traits of core")
             };
-            let (me, gives) = (self.ty(future, fun.sig), self.ty(gives, fun.sig));
+            let (me, gives) = (self.ty(*read.parts.last().expect("the result comes last"), fun.sig), self.ty(g.type_in_fn(read, gives), fun.sig));
             let itself = g.proj_ty(g.traits[tr].t0, &[me]);
             let output = Bound { tr: Asks::item(g.traits[tr].t0), args: g.intern_tuple(&[itself, gives]) };
             enter(future, vec![Bound { tr: tr.into(), args: me }, output]);

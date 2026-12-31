@@ -1095,7 +1095,6 @@ impl G {
                 l
             }
             Tk::Lifetime => panic!("the size of a lifetime"),
-            Tk::Proj(..) if std::env::var_os("DBGP").is_some() => panic!("the size of {}: {}", self.tyname(ty), derust_traits::terms::Terms::new(&self.terms).show(ty.term(), &|_| "x".into())),
             _ => fail(0, format!("internal: the size of `{}` is asked for", self.tyname(ty))),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE {
