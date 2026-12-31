@@ -260,8 +260,11 @@ impl<W: Door> Check<'_, '_, W> {
             if ranges[..n].iter().any(meets) {
                 self.s.lints.found.push((Lint::RangesMeet, at))
             }
+            if !is_open || *to >= largest {
+                continue;
+            }
             let gap = to + 1;
-            if !is_open || *to >= largest || others().any(|(first, last)| first <= gap && gap <= last) {
+            if others().any(|(first, last)| first <= gap && gap <= last) {
                 continue;
             }
             let is_last = gap == largest;

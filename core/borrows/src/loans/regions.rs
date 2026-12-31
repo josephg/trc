@@ -8,7 +8,7 @@ use derust_body::told::LEFT_OUT;
 use derust_traits::ids::{AdtId, CoroutineId, EnvId, FnId};
 use derust_traits::items::{Items, ParamKind, Variance};
 use derust_traits::solve::{Asker, Relation, RelationKind};
-use derust_traits::term::{Flags, Kind, Term};
+use derust_traits::term::{Flags, Kind, Mutability, Term};
 use rustc_hash::FxHashMap;
 use solve::log::{Log, BACKWARD, FORWARD, NONE, UNIVERSAL};
 use std::rc::Rc;
@@ -475,6 +475,34 @@ impl<'w, W: Door> Regions<'w, W> {
         self.note(&relations, at, why);
         ty
     }
+    /// The same with the lifetimes that the type has already, where those that come new are equal to them. So a type
+    /// within itself is the same one again: `struct A<'a>(Cow<'a, [A<'a>]>)`.
+    pub fn normal_in_its_own(&mut self, ty: Term) -> Term {
+        if !self.asker.terms.has(ty, Flags::ASSOC) {
+            return ty;
+        }
+        let (value, relations) = self.asker.normal_with_lifetimes(ty, self.env);
+        self.note(&relations, None, Why::Other);
+        let own = self.lifetimes_in(ty);
+        let outlives = |a: Term, b: Term| {
+            relations.iter().any(|relation| {
+                let is_equal = matches!(relation.kind, RelationKind::Equal | RelationKind::EqualBelow);
+                relation.sides == [a, b] || is_equal && relation.sides == [b, a]
+            })
+        };
+        let mut known: Vec<(Term, Option<Term>)> = vec![];
+        for new in self.lifetimes_in(value) {
+            if !own.contains(&new) && !known.iter().any(|(of, _)| *of == new) {
+                known.push((new, own.iter().copied().find(|own| outlives(new, *own) && outlives(*own, new))))
+            }
+        }
+        if known.iter().all(|(_, is)| is.is_none()) {
+            return value;
+        }
+        self.asker
+            .terms
+            .map(value, &mut |_, part, _| known.iter().find(|(of, _)| *of == part).and_then(|(_, is)| *is))
+    }
     /// The goal holds, by types: what does it demand of lifetimes?
     pub fn demand(&mut self, goal: Term, at: Option<Point>, why: Why) {
         let terms = &self.asker.terms;
@@ -589,6 +617,12 @@ impl<'w, W: Door> Regions<'w, W> {
                 self.relate(short, wanted, Variance::Covariant, at, why);
                 return self.relate(from, to, Variance::Covariant, at, why);
             }
+        }
+        // A `&mut` that is taken for a `&`.
+        if let (Kind::Ref(Mutability::Mut), Kind::Ref(Mutability::Not)) = (terms.kind(sub), terms.kind(sup)) {
+            let [(long, from), (short, to)] = [sub, sup].map(|of| (terms.child(of, 0), terms.child(of, 1)));
+            self.relate(long, short, Variance::Covariant, at, why);
+            return self.relate(from, to, Variance::Covariant, at, why);
         }
         // The same within a `Pin`.
         if let (Kind::Adt(id), Kind::Adt(other)) = (terms.kind(sub), terms.kind(sup))
