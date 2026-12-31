@@ -3,7 +3,7 @@
 //! pointer, a length or the table of an object, and the drop gets the address before that.
 
 use crate::calls::CallAs;
-use crate::ir::{Body, Node, Op as Out, Ref, Shape, Ty, NONE};
+use crate::ir::{Body, Node, Op as Out, Ref, Ty, NONE, N_TO, N_REST};
 use crate::lower::{Lowerer, Pass, Res};
 use crate::places::Way;
 use crate::rows::RowId;
@@ -16,15 +16,15 @@ pub enum Glue {
     Drop,
 }
 
-impl<S: Shape> Lowerer<S> {
+impl Lowerer {
     /// The body of `what` for the type `ty`, which has no size.
     pub fn glue(
         &mut self,
-        target: &mut impl Target<Shape = S>,
+        target: &mut impl Target,
         what: Glue,
         ty: Ty,
         unwinds: bool,
-    ) -> Res<&mut Body<S>> {
+    ) -> Res<&mut Body> {
         self.alone(target, unwinds, |pass| pass.glue(what, ty))
     }
 }
@@ -130,7 +130,7 @@ impl<T: Target> Pass<'_, T> {
                 let mut due = vec![NONE];
                 for (offset, ty) in of.parts.iter().rev() {
                     let up = due[due.len() - 1];
-                    self.w.b.nodes.push(Node { ty: *ty, at, offset: *offset, x: 0, b: NONE, up });
+                    self.w.b.nodes.push(Node { ty: *ty, p: at.0, off: *offset, x: 0, b: NONE, up });
                     due.push(self.w.b.nodes.len() as u32 - 1);
                 }
                 if let Some((number, args)) = &of.own {
@@ -177,10 +177,10 @@ impl<T: Target> Pass<'_, T> {
         let here = self.w.two(Out::ELEM, element, at, Ref::local(n));
         if self.w.unwinds {
             let left = self.w.two(Out::WSUB, word, count, Ref::local(n));
-            let to = Node { ty: element, at: left, offset: 0, x: Node::TO, b: NONE, up: NONE };
+            let to = Node { ty: element, p: left.0, off: 0, x: N_TO, b: NONE, up: NONE };
             let nodes = &mut self.w.b.nodes;
             nodes.push(to);
-            nodes.push(Node { at: here, x: Node::REST, up: nodes.len() as u32 - 1, ..to });
+            nodes.push(Node { p: here.0, x: N_REST, up: nodes.len() as u32 - 1, ..to });
             let top = nodes.len() as u32 - 1;
             self.set_due(top);
         }

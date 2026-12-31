@@ -110,8 +110,10 @@ impl G {
             })
         })
     }
+    /// Does its signature stand in the text? Also where the body does not, or there is none.
     pub(super) fn has_text(&self, f: FnId) -> bool {
-        f >= NBF && self.fns[f].is_written() && self.fns[f].sig != 0
+        let fun = &self.fns[f];
+        f >= NBF && fun.sig != 0 && !fun.derived() && !matches!(fun.code.get(), FnCode::Start(_) | FnCode::Lost)
     }
 
     /// `T: Sized` for each type among the parameters of this header that does not say otherwise.
@@ -187,11 +189,15 @@ impl G {
         let parts: Vec<Term> = parts.iter().map(|part| add(self, &mut terms, f, captures, *part, 0)).collect();
         self.terms.make(self.terms.kind(pointer), &parts)
     }
-    /// How many lifetimes an opaque type captures, which stand behind its types for a borrow checker.
-    pub(super) fn captured_by(&self, id: ids::OpaqueId) -> usize {
+    /// How many arguments an opaque type has, and how many lifetimes it captures, which stand behind these for a borrow
+    /// checker.
+    pub(super) fn captured_by(&self, id: ids::OpaqueId) -> (usize, usize) {
         match self.atys[ATyId::at(id.0)].of.peek().get() {
-            Giver::Fn(f) if self.has_text(f) => self.signature_of_fn(f).captures.len(),
-            _ => 0,
+            Giver::Fn(f) if self.has_text(f) => {
+                let read = self.signature_of_fn(f);
+                (read.header.kinds.len(), read.captures.len())
+            }
+            _ => (0, 0),
         }
     }
     /// The names of the types and constants among the parameters of a header.

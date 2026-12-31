@@ -9,32 +9,6 @@ use crate::{
 use std::marker::PhantomData;
 
 pub use derust_rows::key::{Key, Maybe};
-/// Of the tables that have something for each type.
-impl Key for Ty {
-    type New = Ty;
-    #[inline(always)]
-    fn new(row: usize) -> Ty {
-        Ty::at(row as u32)
-    }
-    #[inline(always)]
-    fn row_of(new: Ty) -> usize {
-        new.row()
-    }
-    #[inline(always)]
-    fn of_row(row: usize) -> Ty {
-        // `Maybe` holds any type this way.
-        Ty::of_bits(row as u32)
-    }
-    #[inline(always)]
-    #[cfg_attr(debug_assertions, track_caller)]
-    fn row(self) -> usize {
-        self.term().number() as usize
-    }
-    #[inline(always)]
-    fn word(self) -> usize {
-        self.bits() as usize
-    }
-}
 /// Types of keys, in 4 bytes. They have an order, which is that of the rows, but nothing can be added to one.
 macro_rules! keys { ($($(#[$about:meta])* $key:ident $(= $kind:ident)?)*) => { $(
     $(#[$about])*
@@ -1018,7 +992,6 @@ crate::plain_keys! {
     ATyId: u32;
     TraitId: u32;
     crate::insts::CodeRef: u32;
-    Ty: u32;
     CallableBits: u32;
     ModId: u32;
     Vis: u32;

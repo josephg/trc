@@ -5,6 +5,7 @@ edition = "2024"
 description = "Makes instructions with addresses and registers of the checked code of a body, for bodies that somebody wants"
 
 [dependencies]
+derust-ir = { path = "../ir" }
 derust-body = { path = "../body" }
 derust-traits = { path = "../traits" }
 rustc-hash = "2"

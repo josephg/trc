@@ -1028,7 +1028,7 @@ mod tests {
             depth: 0,
             flags,
             starts: Starts::UNASKED,
-            gap: [0],
+            held: 0,
         }
     }
     /// `let held = n; while n > 0 { n -= 1 } to = from; f(&from) + held`, more or less.

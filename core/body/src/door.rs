@@ -164,10 +164,10 @@ pub trait Door: Items {
     fn said(&self, _: FnId) -> Option<Said<'_>> {
         None
     }
-    /// How many lifetimes an opaque type captures. In what `said` gives they stand behind its types, and its bounds
-    /// have them as `Named` behind these.
-    fn captured_by(&self, _: OpaqueId) -> usize {
-        0
+    /// How many arguments an opaque type has, and how many lifetimes it captures. In what `said` gives these stand
+    /// behind its arguments, and its bounds have them as `Named` behind these.
+    fn captured_by(&self, _: OpaqueId) -> (usize, usize) {
+        (0, 0)
     }
     /// The same of the fn that has this body, whose types have the numbers that they have in it.
     fn said_of_body(&self, _: BodyId) -> Option<Said<'_>> {

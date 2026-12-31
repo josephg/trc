@@ -1184,7 +1184,7 @@ impl Door for G {
             FnRow::Constructor(..) => None,
         }
     }
-    fn captured_by(&self, id: ids::OpaqueId) -> usize {
+    fn captured_by(&self, id: ids::OpaqueId) -> (usize, usize) {
         G::captured_by(self, id)
     }
     fn said_of_body(&self, id: bi::BodyId) -> Option<bi::Said<'_>> {

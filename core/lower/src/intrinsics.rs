@@ -2,7 +2,7 @@
 //! has one for each of them.
 
 use crate::calls::CallAs;
-use crate::ir::{Op as Out, Ref, Ty, NEVER, NONE};
+use crate::ir::{self, Op as Out, Ref, Ty, NONE};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, RowId, Tail};
@@ -23,7 +23,7 @@ impl<T: Target> Pass<'_, T> {
     fn variant_as(&mut self, of: Ty, at: Ref, to: Ty) -> Ref {
         let n = self.w.one(Out::DISC, of, at, 0);
         if self.k.is_wasm {
-            self.w.one(Out::CAST, to, n, self.k.ints[7].0)
+            self.w.one(Out::CAST, to, n, self.k.ints[7].bits())
         } else {
             n
         }
@@ -40,7 +40,7 @@ impl<T: Target> Pass<'_, T> {
         let word = self.k.usize_;
         Ok(Some(match what {
             Intrinsic::Stop | Intrinsic::Nowhere => {
-                let x = if what == Intrinsic::Nowhere { NEVER } else { 0 };
+                let x = if what == Intrinsic::Nowhere { ir::Mode::from(ir::Trap::Never).bits() } else { 0 };
                 self.w.raw(Out::TRAP, x, self.k.unit, 0, 1);
                 self.w.dead = true;
                 Way::Nothing
@@ -197,7 +197,7 @@ impl<T: Target> Pass<'_, T> {
             }
             Intrinsic::TypeName => {
                 let ty = self.s.rows.row(of.ok_or(Refused::NotAType)?).ty;
-                let name = self.w.raw(Out::FNADDR, 0, word, NAME_OF_TYPE, ty.0);
+                let name = self.w.raw(Out::FNADDR, 0, word, NAME_OF_TYPE, ty.bits());
                 Way::Two(name, self.w.raw(Out::SIZEOF, 0, ty, self.k.asks_name, 0))
             }
             Intrinsic::Caller => {

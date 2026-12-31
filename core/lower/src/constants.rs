@@ -104,7 +104,7 @@ impl<T: Target> Pass<'_, T> {
                     let [low, high] = self
                         .k
                         .const_param_words
-                        .map(|which| self.w.raw(Out::ACONST, 0, word, which, param.0));
+                        .map(|which| self.w.raw(Out::ACONST, 0, word, which, param.bits()));
                     return Ok(Value { way: Way::Two(low, high), row: Some(id) });
                 }
                 let param = self.s.rows.row(param).ty;
@@ -113,10 +113,10 @@ impl<T: Target> Pass<'_, T> {
                 }
                 if row.class != Class::One || row.form != Form::Other {
                     // A struct, a text and the like lies in an object.
-                    let at = self.w.raw(Out::ACADDR, 0, self.k.usize_, self.k.const_param, param.0);
+                    let at = self.w.raw(Out::ACADDR, 0, self.k.usize_, self.k.const_param, param.bits());
                     return Ok(self.read(Place { spot: Spot::At(at, 0), row: id }));
                 }
-                Way::One(self.w.raw(Out::ACONST, 0, row.ty, self.k.const_param, param.0))
+                Way::One(self.w.raw(Out::ACONST, 0, row.ty, self.k.const_param, param.bits()))
             }
             Const::Format => return no(Refused::Literal),
             Const::Ref(inner) => self.lent_constant(*inner)?,

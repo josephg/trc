@@ -1,6 +1,6 @@
 //! Calls, and what `format_args!` makes.
 
-use crate::ir::{self, goes, told, Op as Out, Ref, Ty};
+use crate::ir::{self, Op as Out, Ref, Ty, pn};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Passing, RowId, Tail};
@@ -146,7 +146,7 @@ impl<T: Target> Pass<'_, T> {
     pub fn generic(&mut self, number: u32, at: u32) -> u32 {
         let b = &mut self.w.b;
         b.gcalls.push((number, at, b.gargs.len() as u32 - at));
-        ir::GENERIC | (b.gcalls.len() as u32 - 1)
+        ir::GENF | (b.gcalls.len() as u32 - 1)
     }
 
     /// Gets the arguments ready. One in memory goes by address, and is the callee's: what is moved there is not looked
@@ -162,7 +162,7 @@ impl<T: Target> Pass<'_, T> {
     /// A number as an argument, see `Known::is_wasm`.
     pub fn typed(&mut self, r: Ref, ty: Ty) -> Ref {
         if self.k.is_wasm && self.w.known(r).is_some() {
-            self.w.one(Out::CAST, ty, r, ty.0)
+            self.w.one(Out::CAST, ty, r, ty.bits())
         } else {
             r
         }
@@ -247,7 +247,7 @@ impl<T: Target> Pass<'_, T> {
         let at = w.b.extra.len() as u32;
         let count = args.len() as u32;
         w.b.extra
-            .extend([count | how.flag | if in_registers { ir::RESULT_AT_ADDRESS } else { 0 }, to.0]);
+            .extend([count | how.flag | if in_registers { ir::GRET } else { 0 }, to.0]);
         for (n, (r, _)) in args.iter().enumerate() {
             if n < 8 && !typed {
                 w.goes_to_argument(*r, n as u16);
@@ -256,11 +256,11 @@ impl<T: Target> Pass<'_, T> {
             w.b.extra.push(r.0);
         }
         if typed {
-            w.b.extra.extend(args.iter().map(|(_, ty)| ty.0));
+            w.b.extra.extend(args.iter().map(|(_, ty)| ty.bits()));
         }
         w.b.most_args = w.b.most_args.max(if typed { 2 * count } else { count });
         args.clear();
-        let r = w.raw_panics(if typed { Out::CALLG } else { Out::CALL }, goes::OPEN, row.ty, target, at);
+        let r = w.raw_panics(if typed { Out::CALLG } else { Out::CALL }, 0, row.ty, target, at);
         w.b.calls += 1;
         w.called(r);
         self.s.args = args;
@@ -274,7 +274,7 @@ impl<T: Target> Pass<'_, T> {
             Class::Unit => Way::Nothing,
             Class::Two if is_pair => self.read(Place { spot: Spot::At(to, 0), row: ret }).way,
             Class::One => Way::One(r),
-            Class::Two => Way::Two(r, self.w.raw(Out::RET2, goes::OPEN, self.k.usize_, r.0, 0)),
+            Class::Two => Way::Two(r, self.w.raw(Out::RET2, 0, self.k.usize_, r.0, 0)),
             Class::Memory => way,
         };
         Ok((r.n(), way))
@@ -429,7 +429,7 @@ impl<T: Target> Pass<'_, T> {
                 let target = self.generic(number, first);
                 let inst = self.emit(target, ret, CallAs::TYPED)?;
                 if !is_known {
-                    self.tell_call(inst, Some(told::MAYBE_CALL));
+                    self.tell_call(inst, Some(pn::MAY));
                 }
                 if is_owed && !self.w.dead {
                     self.drop_callee(id, at)?;
@@ -507,7 +507,7 @@ impl<T: Target> Pass<'_, T> {
                     };
                     let value = self.one(parts[arg as usize])?;
                     self.w.store(word, array, offset, value);
-                    let show = self.w.raw(Out::FNADDR, 0, word, 0, by.0);
+                    let show = self.w.raw(Out::FNADDR, 0, word, 0, by.bits());
                     self.w.store(word, array, offset + self.k.word_size(), show);
                 }
                 array

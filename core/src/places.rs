@@ -3,45 +3,8 @@
 //! `rt_report` of core/src/lib/routines.rs reads it. Design: docs/design/panics.md.
 use crate::plain::Written;
 use crate::{glob::*, ir::*, load::File};
+pub use derust_ir::{pn, HERE};
 
-/// Kinds of messages. Up to `EXPLICIT` they are in `TEXTS`, from `INDEX` on with operands.
-pub mod pn {
-    /// By the operator.
-    pub const OP: u32 = 0;
-    pub const ADD: u32 = 1;
-    pub const SUB: u32 = 2;
-    pub const MUL: u32 = 3;
-    pub const NEG: u32 = 4;
-    pub const SHL: u32 = 5;
-    pub const SHR: u32 = 6;
-    /// `ZERO` more: by zero.
-    pub const DIV: u32 = 7;
-    pub const REM: u32 = 8;
-    pub const ZERO: u32 = 2;
-    pub const EXPLICIT: u32 = 11;
-    pub const INDEX: u32 = 12;
-    pub const ORDER: u32 = 15;
-    /// The text stands there: all of it | what `assert!` was given.
-    pub const TEXT: u32 = 18;
-    pub const COND: u32 = 19;
-    /// See `ubchk.rs`: these end the program, and nobody can catch them. The operands of `ALIGN` are the address,
-    /// rotated right by the lowest bits, which have to be 0, and 1 less, which makes the largest number of null; and
-    /// the largest that it may be: this is even, or 1 more and odd if it was to be a reference.
-    pub const NULL: u32 = 20;
-    pub const NULLREF: u32 = 21;
-    pub const ALIGN: u32 = 22;
-    pub const ENUM: u32 = 23;
-    /// No panic: a call of a fn with `#[track_caller]`, whose panics tell this place.
-    pub const CALL: u32 = 24;
-    /// The same if that is what the fn turns out to be: it is known by its trait. Not in the table.
-    pub const MAY: u32 = 25;
-    /// In place of a type: the operand is told in hexadecimal | those of `ALIGN`.
-    pub const HEX: u32 = 64;
-    pub const ROT: u32 = 65;
-}
-/// With a kind: although the fn has `#[track_caller]`, this tells its own place and not that of its caller, as it is
-/// from a fn without that was taken in.
-pub const HERE: u32 = 1 << 8;
 /// By kind: with the operands in place of the bytes 1 and 2; then the other parts of the message.
 const TEXTS: [&str; 31] = [
     "",

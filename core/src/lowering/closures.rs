@@ -208,7 +208,7 @@ impl Asked<'_, '_> {
         for part in &code.projs[place.from as usize..][..place.len as usize] {
             let g = self.fx.g;
             ty = match (*part, g.itself(ty)) {
-                (lc::Proj::Deref, _) => back(self.inner(out(ty))?),
+                (lc::Proj::Deref, _) => self.inner(ty)?,
                 (lc::Proj::Index(_) | lc::Proj::At { .. }, Some(Tk::Array(of, _) | Tk::Slice(of))) => of,
                 (lc::Proj::Sub { from, to }, Some(Tk::Array(of, n))) => {
                     g.array_of(of, Len::of(n.or_many() - from - to))
@@ -216,8 +216,8 @@ impl Asked<'_, '_> {
                 (lc::Proj::Sub { .. }, _) => ty,
                 (lc::Proj::Field { variant, field }, _) => {
                     let mut fields = vec![];
-                    self.fields(out(ty), variant, &mut fields)?;
-                    back(fields.get(field as usize).ok_or(Refused::NoSuchPart)?.ty)
+                    self.fields(ty, variant, &mut fields)?;
+                    fields.get(field as usize).ok_or(Refused::NoSuchPart)?.ty
                 }
                 _ => return Err(Refused::NoSuchPart),
             };

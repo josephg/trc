@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "derust-body",
  "derust-borrows",
+ "derust-ir",
  "derust-lower",
  "derust-plan",
  "derust-rows",
@@ -68,10 +69,19 @@ name = "derust-holding"
 version = "0.1.0"
 
 [[package]]
+name = "derust-ir"
+version = "0.1.0"
+dependencies = [
+ "derust-rows",
+ "derust-traits",
+]
+
+[[package]]
 name = "derust-lower"
 version = "0.1.0"
 dependencies = [
  "derust-body",
+ "derust-ir",
  "derust-traits",
  "rustc-hash",
 ]

@@ -1,6 +1,6 @@
 //! Where the value of a place is: in registers, or at an address and an offset.
 
-use crate::ir::{self, local, Op as Out, Ref};
+use crate::ir::{self, Op as Out, Ref, NAMED};
 use crate::lower::{Changed, Pass, Res, FLOAT};
 use crate::pointers::Access;
 use crate::rows::{Class, Form, RowId, Tail, Tells};
@@ -111,7 +111,7 @@ impl<T: Target> Pass<'_, T> {
             && self.is_interpreted
             && self.code.locals[n].name.is_some()
         {
-            self.w.b.at_local(at.n(), |x| x.flags |= local::NAMED)
+            self.w.b.change_local(at.n(), |x| x.flags |= NAMED)
         }
         let home = &mut self.s.homes[n];
         (home.spot, home.row) = (Some(spot), Some(id));
@@ -441,7 +441,7 @@ impl<T: Target> Pass<'_, T> {
         let (word, _) = self.word_of(class);
         match way {
             Way::One(r) if r.kind() == ir::Kind::Local => Way::One(if scalar & FLOAT != 0 {
-                self.w.one(Out::CAST, ty, r, ty.0)
+                self.w.one(Out::CAST, ty, r, ty.bits())
             } else {
                 let zero = self.w.number(0);
                 self.w.two(Out::OR, ty, r, zero)
@@ -570,7 +570,7 @@ impl<T: Target> Pass<'_, T> {
         let row = *self.s.rows.row(id);
         let variant = self.s.rows.variant(self.t, id, n)?;
         if !row.laid || variant.tells == Tells::Asked {
-            let (at, offset) = if offset > ir::FAR {
+            let (at, offset) = if offset > ir::Inst::FAR {
                 (self.w.address(at, offset), 0)
             } else {
                 (at, offset)

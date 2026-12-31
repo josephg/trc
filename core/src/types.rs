@@ -59,6 +59,18 @@ impl HasTypes for Ty {
         g.children(self)
     }
 }
+pub use derust_traits::erased::*;
+
+/// What a name may stand for that is a type: a struct, an enum or one of `t`.
+pub trait AsDef {
+    fn def(self) -> Def;
+}
+impl AsDef for Ty {
+    #[inline(always)]
+    fn def(self) -> Def {
+        mkdef(d::TYPE, self.bits())
+    }
+}
 impl G {
     /// What `t` itself is: nothing for a pointer, for a local type or none.
     #[inline(always)]
@@ -82,11 +94,11 @@ impl G {
     /// What a type is made of, lifetimes among it.
     #[inline]
     pub fn children(&self, t: Ty) -> &[Ty] {
-        rows_in(bytes(self.terms.children(t.0)))
+        rows_in(bytes(self.terms.children(t.term())))
     }
     /// All children of `t`: of a tuple what is in it.
     pub fn all_of(&self, t: Ty) -> List {
-        List { of: t, from: 0, n: self.terms.children(t.0).len() as u16 }
+        List { of: t, from: 0, n: self.terms.children(t.term()).len() as u16 }
     }
     /// A tuple of these, as a list.
     pub fn add_list(&self, l: &[Ty]) -> List {
@@ -108,25 +120,6 @@ impl G {
     }
 }
 
-/// A type as layouts, instances and instructions know it: a term of the project without variables whose free lifetimes
-/// are erased, `G::erased` makes it. In the instructions of a generic body a number may stand for one that is another
-/// for each instance: `local`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(transparent)]
-pub struct Ty(Term);
-impl std::fmt::Debug for Ty {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Ty({:#x})", self.bits())
-    }
-}
-impl Default for Ty {
-    fn default() -> Ty {
-        t::UNIT
-    }
-}
-crate::zeroed_by! {
-    Ty = t::UNIT;
-}
 /// The length of an array type: a number below 2^31, or a type that stands for it. That is a parameter, in `Fx` also a
 /// variable, or the `Tk::Val` of a larger number: never one whose value fits here.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -210,50 +203,6 @@ impl Len {
         Len(bits)
     }
 }
-pub const REF: u32 = 1;
-pub const MUTREF: u32 = 2;
-pub const CPTR: u32 = 3;
-pub const MPTR: u32 = 4;
-pub mod t {
-    use super::{Primitive, Term, Ty};
-    pub const UNIT: Ty = Ty(Term::UNIT);
-    pub const NEVER: Ty = Ty(Term::primitive(Primitive::Never));
-    pub const BOOL: Ty = Ty(Term::primitive(Primitive::Bool));
-    pub const CHAR: Ty = Ty(Term::primitive(Primitive::Char));
-    pub const I128: Ty = Ty(Term::primitive(Primitive::I128));
-    pub const I8: Ty = Ty(Term::primitive(Primitive::I8));
-    pub const I16: Ty = Ty(Term::primitive(Primitive::I16));
-    pub const I32: Ty = Ty(Term::primitive(Primitive::I32));
-    pub const I64: Ty = Ty(Term::primitive(Primitive::I64));
-    pub const ISIZE: Ty = Ty(Term::primitive(Primitive::Isize));
-    pub const U8: Ty = Ty(Term::primitive(Primitive::U8));
-    pub const U16: Ty = Ty(Term::primitive(Primitive::U16));
-    pub const U32: Ty = Ty(Term::primitive(Primitive::U32));
-    pub const U64: Ty = Ty(Term::primitive(Primitive::U64));
-    pub const USIZE: Ty = Ty(Term::primitive(Primitive::Usize));
-    pub const U128: Ty = Ty(Term::primitive(Primitive::U128));
-    pub const STR: Ty = Ty(Term::primitive(Primitive::Str));
-    pub const F32: Ty = Ty(Term::primitive(Primitive::F32));
-    pub const F64: Ty = Ty(Term::primitive(Primitive::F64));
-    pub const F16: Ty = Ty(Term::primitive(Primitive::F16));
-    pub const F128: Ty = Ty(Term::primitive(Primitive::F128));
-    /// `u8` for 0, up to `u64` for 3.
-    #[track_caller]
-    pub fn unsigned(log2: u32) -> Ty {
-        [U8, U16, U32, U64][log2 as usize]
-    }
-    /// The same with a sign.
-    #[track_caller]
-    pub fn signed(log2: u32) -> Ty {
-        [I8, I16, I32, I64][log2 as usize]
-    }
-    /// Where a lifetime stands, and a type that is wrong already.
-    pub const ERASED: Ty = Ty(Term::ERASED);
-    pub const ERROR: Ty = Ty(Term::ERROR);
-    /// `PARAM0 + i` is generic parameter `i` of the enclosing item (impl parameters come first).
-    pub const PARAM0: Ty = Ty(Term::param(0));
-    pub const NPARAM: u32 = Term::PARAMS;
-}
 /// The signature of a pointer to a fn: the types of its parameters and, last, that of the result.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct FnSig {
@@ -305,7 +254,7 @@ impl G {
             return Tk::Prim;
         }
         let kids = || self.children(t);
-        match self.terms.kind(t.0) {
+        match self.terms.kind(t.term()) {
             Kind::Primitive(_) => Tk::Prim,
             Kind::Param(n) => Tk::Param(n),
             Kind::Tuple => Tk::Tuple(self.all_of(t)),
@@ -331,9 +280,9 @@ impl G {
                 let row = self.row_of_closure(kind).expect("only bodies have closures without a row");
                 Tk::Closure(row, l.part(0, l.len() - own))
             }
-            Kind::Value(..) => Tk::Val(kids()[0], self.terms.bits_of(t.0).expect("it is a value")),
+            Kind::Value(..) => Tk::Val(kids()[0], self.terms.bits_of(t.term()).expect("it is a value")),
             Kind::Pattern => {
-                let end = |n: usize| self.terms.bits_of(kids()[n].0).expect("it is a value");
+                let end = |n: usize| self.terms.bits_of(kids()[n].term()).expect("it is a value");
                 Tk::Pattern(kids()[0], end(1), end(2))
             }
             Kind::Dyn => Tk::Dyn(Object::of(t)),
@@ -356,119 +305,6 @@ pub fn parts_of_closure(kind: Kind) -> u32 {
 /// What is written before the type below a pointer of each kind.
 pub const POINTERS: [&str; 5] = ["", "&", "&mut ", "*const ", "*mut "];
 
-impl Ty {
-    /// No type: nothing is expected, or it is not known.
-    pub const NONE: Ty = Ty::of_bits(u32::MAX);
-    /// Row `row` of the tables by type. A type that lies in a word is `of_bits`.
-    #[inline(always)]
-    pub fn at(row: u32) -> Ty {
-        Ty(<Term as Key>::of_row(row as usize))
-    }
-    /// The same type for the solver.
-    #[inline(always)]
-    pub fn term(self) -> Term {
-        self.0
-    }
-    /// A term that `G::erased` would give back as it is.
-    #[inline(always)]
-    pub fn known_erased(term: Term) -> Ty {
-        debug_assert!(!term.is_local());
-        Ty(term)
-    }
-    /// Generic parameter `i`.
-    #[inline(always)]
-    pub const fn param(i: u32) -> Ty {
-        Ty(Term::param(i))
-    }
-    /// As what a name stands for: a struct, an enum or one of `t`.
-    #[inline(always)]
-    pub fn def(self) -> Def {
-        mkdef(d::TYPE, self.bits())
-    }
-    /// For images, hashes and the words of the IR.
-    #[inline(always)]
-    pub const fn bits(self) -> u32 {
-        self.0.word()
-    }
-    #[inline(always)]
-    pub const fn of_bits(bits: u32) -> Ty {
-        Ty(Term::of_word(bits))
-    }
-    #[inline(always)]
-    pub fn local(i: u32) -> Ty {
-        Ty::of_bits(LOCAL | i)
-    }
-    /// The same, for one that is as much a pointer as `t`.
-    #[inline(always)]
-    pub fn local_like(i: u32, t: Ty) -> Ty {
-        Ty::of_bits(LOCAL | mods(t) << 28 | i)
-    }
-    #[inline(always)]
-    pub fn is_local(self) -> bool {
-        self.0.is_local()
-    }
-    #[inline(always)]
-    pub fn any_local<const N: usize>(l: [Ty; N]) -> bool {
-        l.iter().any(|t| t.is_local())
-    }
-    #[inline(always)]
-    pub fn local_number(self) -> u32 {
-        self.bits() & ((1 << 28) - 1)
-    }
-    /// Neither a pointer nor local nor none.
-    #[inline(always)]
-    pub fn is_row(self) -> bool {
-        !self.is_local() && !is_ptr(self)
-    }
-    #[inline(always)]
-    pub fn is_prim(self) -> bool {
-        self == t::UNIT || self.0.as_primitive().is_some()
-    }
-    /// A primitive type whose values have a size: any but `str`.
-    #[inline(always)]
-    pub fn is_sized_prim(self) -> bool {
-        self.is_prim() && self != t::STR
-    }
-    #[inline(always)]
-    pub fn is_param(self) -> bool {
-        self.0.as_param().is_some()
-    }
-    #[inline(always)]
-    #[track_caller]
-    pub fn param_number(self) -> u32 {
-        self.0.as_param().expect("it is a parameter")
-    }
-}
-pub const LOCAL: u32 = 1 << 31;
-/// More than there can be, for tables with a row for each.
-pub const TYPES: usize = 1 << 27;
-/// What kind of pointer it is, `REF` and the like, or 0.
-#[inline]
-pub fn mods(t: Ty) -> u32 {
-    (t.bits() & !LOCAL) >> 28
-}
-#[inline]
-pub fn is_ptr(t: Ty) -> bool {
-    mods(t) != 0
-}
-#[inline]
-pub fn is_int(t: Ty) -> bool {
-    t.0.as_primitive().is_some_and(|p| p.is_integer())
-}
-/// Any number without a fraction, `bool` or `char`.
-#[inline]
-pub fn is_ordinal(t: Ty) -> bool {
-    is_int(t) || matches!(t, t::BOOL | t::CHAR)
-}
-#[inline]
-pub fn is_float(t: Ty) -> bool {
-    t.0.as_primitive().is_some_and(|p| p.is_float())
-}
-#[inline]
-pub fn is_signed(t: Ty) -> bool {
-    use Primitive::*;
-    matches!(t.0.as_primitive(), Some(I8 | I16 | I32 | I64 | I128 | Isize))
-}
 /// The first `n` parameters, as types: the arguments of an item within itself.
 pub fn params(n: u32) -> Vec<Ty> {
     (0..n).map(|i| Ty::param(i)).collect()
@@ -538,7 +374,7 @@ impl G {
     /// The type of this kind with these children.
     #[inline]
     pub fn make(&self, kind: Kind, children: &[Ty]) -> Ty {
-        Ty(self.terms.make(kind, rows_in(bytes(children))))
+        Ty::known_erased(self.terms.make(kind, rows_in(bytes(children))))
     }
     /// A pointer to a safe fn of Rust.
     pub fn fn_pointer(&self, params: &[Ty], ret: Ty) -> Ty {
@@ -572,7 +408,7 @@ impl G {
         self.array(e, self.len_ty(n))
     }
     pub fn len_of(&self, n: Ty) -> Len {
-        match self.terms.length_of(n.0) {
+        match self.terms.length_of(n.term()) {
             Some(n) if n < Len::END as u64 => Len::of(n as u32),
             _ => Len::of_ty(n),
         }
@@ -581,18 +417,18 @@ impl G {
     /// type is too large.
     pub fn len_ty(&self, n: Len) -> Ty {
         match n.get() {
-            Length::Number(n) => Ty(self.terms.length(n as u64)),
+            Length::Number(n) => Ty::known_erased(self.terms.length(n as u64)),
             Length::Type(t) => t,
         }
     }
     /// The constant of type `ty` with these bits, of which only those count that the type has.
     pub fn val128(&self, ty: Ty, v: u128) -> Ty {
-        Ty(self.terms.value(v & self.mask(ty), ty.0))
+        Ty::known_erased(self.terms.value(v & self.mask(ty), ty.term()))
     }
     /// The bits that a number of this type has.
     fn mask(&self, ty: Ty) -> u128 {
         use Primitive::*;
-        let bits = match ty.0.as_primitive() {
+        let bits = match ty.term().as_primitive() {
             Some(Bool | I8 | U8) => 8,
             Some(I16 | U16) => 16,
             Some(I32 | U32 | Char) => 32,
@@ -647,7 +483,7 @@ impl G {
     }
     #[inline]
     pub fn has(&self, t: Ty, flags: Flags) -> bool {
-        self.terms.has(t.0, flags)
+        self.terms.has(t.term(), flags)
     }
     /// Does a generic parameter occur in this (global) type, or an opaque type? In bodies that is as open as one.
     #[inline]
@@ -675,7 +511,7 @@ impl G {
     pub fn canon(&self, t: Ty) -> bool {
         debug_assert!(mods(t) == 0);
         let l = self.children(t);
-        !l.is_empty() && l.iter().zip(0..).all(|(t, i)| t.0.as_param() == Some(i))
+        !l.is_empty() && l.iter().zip(0..).all(|(t, i)| t.term().as_param() == Some(i))
     }
     /// Is a struct or enum in it that is not visible in the whole crate?
     pub fn is_hidden_type(&self, t: Ty) -> bool {
@@ -702,22 +538,22 @@ impl G {
         if !self.hasv(t) {
             return t;
         }
-        if let Some(n) = t.0.as_param() {
+        if let Some(n) = t.term().as_param() {
             return args[n as usize];
         }
         let l = self.children(t);
         let mut few = Few::new();
         let l = few.fill(l.iter().map(|t| self.subst(*t, args)));
-        let (Kind::Assoc(ids::AssocId(id)) | Kind::Opaque(ids::OpaqueId(id))) = self.terms.kind(t.0) else {
-            return self.make(self.terms.kind(t.0), l);
+        let (Kind::Assoc(ids::AssocId(id)) | Kind::Opaque(ids::OpaqueId(id))) = self.terms.kind(t.term()) else {
+            return self.make(self.terms.kind(t.term()), l);
         };
-        let (it, is) = (ATyId::at(id), self.make(self.terms.kind(t.0), l));
+        let (it, is) = (ATyId::at(id), self.make(self.terms.kind(t.term()), l));
         if self.opaque(it) {
             return if shown() { self.reveal(is) } else { is };
         }
         // What names a lifetime that something around it binds stays, as the solver has it.
         let stays = self.hasp(is)
-            || self.terms.is_open(is.0)
+            || self.terms.is_open(is.term())
             || self.ready.peek() == 1 && l.iter().any(|t| self.hasj(*t))
             || self.ready.peek() == 0 && !self.metadata(it) && !(it < self.base.atys && l.iter().all(|t| self.of_base(*t)));
         if stays {
@@ -747,7 +583,7 @@ impl G {
             return to;
         }
         let l: Vec<Ty> = self.children(t).iter().map(|t| self.swap(*t, from, to)).collect();
-        self.make(self.terms.kind(t.0), &l)
+        self.make(self.terms.kind(t.term()), &l)
     }
     /// The types in a tuple or list.
     #[inline]
@@ -777,7 +613,7 @@ impl G {
         self.has(t, Flags::CLOSURE) || self.has(t, Flags::DECLARED) && self.has_fn_with_opaques(t)
     }
     fn has_fn_with_opaques(&self, t: Ty) -> bool {
-        match self.terms.kind(t.0) {
+        match self.terms.kind(t.term()) {
             Kind::Function(id) if self.fns[self.fn_of_number(id)].opaques.is_some() => true,
             _ => self.children(t).iter().any(|t| self.has_fn_with_opaques(*t)),
         }
@@ -825,12 +661,12 @@ impl G {
     }
     /// These types, which stand right within a `for<..>` with so many lifetimes, without it.
     pub fn out_of_binder<'a>(&self, types: &'a [Ty], binds: u16) -> std::borrow::Cow<'a, [Ty]> {
-        if !types.iter().any(|t| self.terms.is_open(t.0)) {
+        if !types.iter().any(|t| self.terms.is_open(t.term())) {
             return types.into();
         }
         let any = vec![Term::ERASED; binds.into()];
         let mut terms = derust_traits::terms::Terms::new(&self.terms);
-        types.iter().map(|t| Ty(terms.open(t.0, &any))).collect()
+        types.iter().map(|t| Ty::known_erased(terms.open(t.term(), &any))).collect()
     }
     /// The arguments of trait reference `args`, `Self` first.
     pub fn trargs<'a>(&'a self, tr: TraitId, args: &'a Ty) -> &'a [Ty] {
@@ -842,12 +678,12 @@ impl G {
     /// Does parameter `i` occur in `t`, but for the arguments of associated types?
     pub fn occurs(&self, t: Ty, i: u32) -> bool {
         self.hasp(t)
-            && (t.0.as_param() == Some(i)
+            && (t.term().as_param() == Some(i)
                 || !self.is_proj(t) && self.children(t).iter().any(|part| self.occurs(*part, i)))
     }
     /// Does a parameter for which `f` holds occur in `t`, also in associated types?
     pub fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
-        self.hasp(t) && (t.0.as_param().is_some_and(f) || self.children(t).iter().any(|part| self.mentions(*part, f)))
+        self.hasp(t) && (t.term().as_param().is_some_and(f) || self.children(t).iter().any(|part| self.mentions(*part, f)))
     }
     /// Does associated type `it`, of any type, occur in `t`?
     pub fn names_type(&self, t: Ty, it: ATyId) -> bool {
@@ -920,7 +756,7 @@ impl G {
             };
         }
         match self.look(t) {
-            Tk::Prim => t.0.as_primitive().map_or("()", |p| p.name()).into(),
+            Tk::Prim => t.term().as_primitive().map_or("()", |p| p.name()).into(),
             Tk::Lifetime => "'_".into(),
             Tk::Error => "{type error}".into(),
             Tk::PartOfObject => "dyn".into(),

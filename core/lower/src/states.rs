@@ -2,13 +2,13 @@
 //! number and all that it keeps lie behind the pointer that it is called with, as the captures of a closure do.
 
 use crate::calls::CallAs;
-use crate::ir::{told, Node, Op as Out, Ref, Ty, NONE};
+use crate::ir::{Node, Op as Out, Ref, Ty, NONE, pn};
 use crate::lower::{Pass, Res};
 use crate::order::Span;
 use crate::places::{Place, Spot, Value, Way};
 use crate::resting::{Resting, What};
 use crate::rows::{Class, Row, RowId};
-use crate::target::{no, Refused, Target};
+use crate::target::{Refused, Target};
 use derust_body::code::{By, Coroutine, FnCode, Inst, InstId, LabelId, Op, Operand, PlaceId, View};
 use derust_traits::items::CoroutineKind;
 
@@ -290,7 +290,7 @@ impl<T: Target> Pass<'_, T> {
         self.pinned = true;
         let (inst, _) = self.emit_to(number, never, CallAs::PLAIN, None)?;
         self.pinned = false;
-        self.w.tell_at(inst, self.fun.at.first().copied().unwrap_or(0), told::CALL);
+        self.w.tell_at(inst, self.fun.at.first().copied().unwrap_or(0), pn::CALL);
         Ok(())
     }
 
@@ -342,7 +342,7 @@ impl<T: Target> Pass<'_, T> {
             self.w
                 .b
                 .nodes
-                .push(Node { ty: *ty, at: *at, offset: *offset, x: 0, b: NONE, up });
+                .push(Node { ty: *ty, p: at.0, off: *offset, x: 0, b: NONE, up });
             due.push(self.w.b.nodes.len() as u32 - 1);
         }
         for (ty, at, offset) in found {
