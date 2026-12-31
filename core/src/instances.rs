@@ -651,7 +651,6 @@ fn stub<C: Gen>(g: &G, ins: Instance, c: &mut C, r: &mut link::Batch) -> bool {
                 due: &[],
                 nodes: &[],
                 bigcross: &[],
-                hops: &[],
                 ncalls: 0,
                 ndrops: 0,
                 stop: 0,

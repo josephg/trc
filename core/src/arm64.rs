@@ -351,8 +351,7 @@ impl Cg<Arm64> {
             _ => GE,
         }
     }
-    fn to_label(&mut self, b: &Ir, l: u32, word: u32) {
-        let l = Self::label(b, l);
+    fn to_label(&mut self, l: u32, word: u32) {
         self.fix.push((self.code.n as u32, l));
         self.w(word);
         if self.labpos[l as usize] != u32::MAX {
@@ -738,8 +737,8 @@ impl Emit for Cg<Arm64> {
             self.w(0xa8c17be0);
         }
     }
-    fn jump(&mut self, b: &Ir, l: u32) {
-        self.to_label(b, l, 0x14000000);
+    fn jump(&mut self, l: u32) {
+        self.to_label(l, 0x14000000);
     }
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst) {
         let t = ins.op() == op::BRT;
@@ -751,20 +750,20 @@ impl Emit for Cg<Arm64> {
             let k = self.k(g, b, c.ty);
             if k & FL != 0 {
                 self.fcmp(b, k, c.a, c.b);
-                return self.to_label(b, ins.b, 0x54000000 | Self::fcc(c.op()) ^ !t as u32);
+                return self.to_label(ins.b, 0x54000000 | Self::fcc(c.op()) ^ !t as u32);
             }
             // Zero tests need no flags.
             if b.cval(c.b) == Some(0) && matches!(c.op(), op::EQ | op::NE) {
                 let r = self.reg(b, c.a, A);
-                self.to_label(b, ins.b, 0x34000000 | sf(k) | (((c.op() == op::NE) == t) as u32) << 24 | r);
+                self.to_label(ins.b, 0x34000000 | sf(k) | (((c.op() == op::NE) == t) as u32) << 24 | r);
             } else {
                 self.cmp(b, k, c.a, c.b);
                 let cc = Self::cc(c.op(), k) ^ !t as u32;
-                self.to_label(b, ins.b, 0x54000000 | cc);
+                self.to_label(ins.b, 0x54000000 | cc);
             }
         } else {
             let r = self.reg(b, ins.a, A);
-            self.to_label(b, ins.b, 0x34000000 | (t as u32) << 24 | r);
+            self.to_label(ins.b, 0x34000000 | (t as u32) << 24 | r);
         }
     }
     fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32> {
@@ -997,8 +996,8 @@ impl Emit for Cg<Arm64> {
         self.w(0x54000000 | cc);
         self.code.n - 4
     }
-    fn jump_if(&mut self, b: &Ir, l: u32, cc: u32) {
-        self.to_label(b, l, 0x54000000 | cc);
+    fn jump_if(&mut self, l: u32, cc: u32) {
+        self.to_label(l, 0x54000000 | cc);
     }
     fn set_if(&mut self, d: u32, cc: u32) {
         self.w(0x1a9f07e0 | d | (cc ^ 1) << 12);

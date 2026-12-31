@@ -83,9 +83,6 @@ impl Fx<'_> {
             self.b.ltres = std::mem::take(&mut c.body.ltres);
             self.p = c.tok;
             self.b.settle(g);
-            if !self.b.arrs.is_empty() {
-                crate::arrays::arrays(g, &mut self.b);
-            }
             self.verify(crate::verify::Step::Finished);
             c.body.ltres = std::mem::take(&mut self.b.ltres);
             g.set_clo_kept(c.id, self.b.keep(g));

@@ -452,8 +452,8 @@ impl Gen for Wasm {
                 .resize(b.insts.len() * 2, Tmp { k: Tk_::Dead, ty: 0, own: false, n: 0, off: 0 });
         }
         let rt = res(g, b.ltres, b.ret);
-        self.order(b);
         let mut seq = std::mem::take(&mut self.seq);
+        seq.clear();
         self.trees.plan(g, b, &mut seq);
         self.seq = seq;
         self.kinds.clear();
@@ -527,7 +527,7 @@ impl Gen for Wasm {
             match ins.op() {
                 op::LABEL => {
                     self.unpend();
-                    let l = root(b, ins.a);
+                    let l = ins.a;
                     while *self.ctrl.last().unwrap() == l {
                         self.ctrl.pop();
                         self.op(END);
@@ -535,7 +535,7 @@ impl Gen for Wasm {
                     self.open(&mut next, 2 * p as u32 + 1);
                 }
                 op::JMP => {
-                    let l = root(b, ins.a);
+                    let l = ins.a;
                     if self.orelse(b, p, l) {
                         self.unpend();
                         self.op(ELSE);
@@ -549,7 +549,7 @@ impl Gen for Wasm {
                     continue;
                 }
                 op::BRT | op::BRF => {
-                    let l = root(b, ins.b);
+                    let l = ins.b;
                     let no = ins.op() == op::BRF;
                     let no = if rk(ins.a) == TMP && b.insts[ri(ins.a)].goes() == Goes::Branch {
                         let c = b.insts[ri(ins.a)];
@@ -731,7 +731,7 @@ impl Gen for Wasm {
                 op::CHKIDX | op::CHKLE => {
                     self.check(g, b, 10, if ins.op() == op::CHKIDX { op::GE } else { op::GT }, ins);
                 }
-                op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
+                op::NOP | op::RET2 => {}
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR if ins.uses == 0 => {
                     let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, Ty::of_bits(ins.b)));
@@ -975,12 +975,6 @@ impl Gen for Wasm {
         }
         self.end(n0, r0, r | (1 + a as u64) << 3, 0);
     }
-}
-fn root(b: &Ir, mut l: u32) -> u32 {
-    while b.labels[l as usize].alias != 0 {
-        l = b.labels[l as usize].alias;
-    }
-    l
 }
 /// Of a comparison of integers, as an opcode.
 fn opposite(o: u8) -> u8 {
@@ -1391,19 +1385,6 @@ impl Wasm {
             self.free(l, t);
         }
     }
-    fn order(&mut self, b: &Ir) {
-        self.seq.clear();
-        if b.hops.is_empty() {
-            return;
-        }
-        let (mut hops, mut i) = (b.hops.to_vec(), 0);
-        hops.sort_by_key(|h| h.0);
-        while i < b.insts.len() {
-            let h = hops.get(hops.partition_point(|h| h.0 as usize <= i));
-            self.seq.extend(i as u32..h.map_or(b.insts.len() as u32, |h| h.0));
-            i = h.map_or(b.insts.len(), |h| h.1 as usize);
-        }
-    }
     fn len(&self, b: &Ir) -> usize {
         if self.seq.is_empty() {
             b.insts.len()
@@ -1423,7 +1404,7 @@ impl Wasm {
     fn falls(&self, b: &Ir, p: usize, l: u32) -> bool {
         p + 1 < self.len(b) && {
             let x = b.insts[self.sq(p + 1)];
-            x.op() == op::LABEL && root(b, x.a) == l
+            x.op() == op::LABEL && x.a == l
         }
     }
     /// The next label.
@@ -1462,7 +1443,7 @@ impl Wasm {
         let mut before = (0, NONE);
         let (n, mut p, mut bb) = (self.len(b), 0, 0u32);
         let jump = |s: &mut Self, l: u32, p: usize, bb: u32| {
-            let l = root(b, l) as usize;
+            let l = (l) as usize;
             if s.pos[l] != NONE {
                 s.last[l] = p as u32 + 1;
             } else {
@@ -1495,7 +1476,7 @@ impl Wasm {
                     }
                 }
                 op::LABEL => {
-                    let l = root(b, ins.a) as usize;
+                    let l = (ins.a) as usize;
                     if self.pos[l] == NONE {
                         self.pos[l] = p as u32;
                     }
@@ -1507,11 +1488,11 @@ impl Wasm {
                 }
                 op::BRT | op::BRF => {
                     jump(self, ins.b, p, bb);
-                    self.by[root(b, ins.b) as usize] = bb;
+                    self.by[(ins.b) as usize] = bb;
                     bb = 2 * p as u32 + 2;
                 }
                 op::JMP | op::TRAP | op::RET | op::RETG => {
-                    if ins.op() == op::JMP && !self.falls(b, p, root(b, ins.a)) {
+                    if ins.op() == op::JMP && !self.falls(b, p, ins.a) {
                         jump(self, ins.a, p, bb);
                     }
                     if ins.op() == op::TRAP && (ins.a, ins.b) != (0, 1) {
@@ -1522,7 +1503,7 @@ impl Wasm {
                     }
                     p = self.after(b, p);
                     if ins.op() == op::JMP {
-                        before = (p, root(b, ins.a));
+                        before = (p, (ins.a));
                     }
                     continue;
                 }
@@ -1629,7 +1610,7 @@ impl Wasm {
     fn orelse(&self, b: &Ir, p: usize, l: u32) -> bool {
         let q = self.after(b, p);
         q < self.len(b) && {
-            let k = root(b, b.insts[self.sq(q)].a) as usize;
+            let k = (b.insts[self.sq(q)].a) as usize;
             self.ifs[k] == l && self.pos[k] == q as u32
         }
     }

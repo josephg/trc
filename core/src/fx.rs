@@ -294,9 +294,6 @@ impl<'g> Fx<'g> {
             self.finish_consts();
         }
         self.b.late = self.opqs;
-        if !self.b.arrs.is_empty() {
-            crate::arrays::arrays(self.g, &mut self.b);
-        }
         self.verify(Step::Finished);
     }
 }

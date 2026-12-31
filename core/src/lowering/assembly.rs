@@ -97,8 +97,8 @@ pub(super) struct Assembly {
 pub struct Labels {
     /// The name of the first of the fns that stand for it, which has the code.
     first: String,
-    /// Where in that the names are.
-    at: std::collections::HashMap<String, u32>,
+    /// That code, and where in it the names are.
+    made: Assembled,
 }
 /// What names for the linker have in front.
 fn mark_of_names(g: &G) -> &'static str {
@@ -198,7 +198,7 @@ impl Unfolder<'_, '_> {
         if own == labels.first {
             return None;
         }
-        let distance = labels.at.get(&format!("{}{own}", mark_of_names(g)))?;
+        let distance = labels.made.entries.get(&format!("{}{own}", mark_of_names(g)))?;
         let mut first = Operand::new(at, None, Kind::Late(Some(0)), Class::Const);
         (first.input, first.is_used) = (Some(0), true);
         let assembly = Assembly {
@@ -228,7 +228,7 @@ impl Unfolder<'_, '_> {
             return None;
         }
         let whole = Assembly { stands_for: Some(first.clone()), ..assembly }.as_global(g, &[]);
-        Some(Labels { first, at: crate::asm::assemble(g.target, &whole.text).ok()?.entries })
+        Some(Labels { first, made: crate::asm::assemble(g.target, &whole.text).ok()? })
     }
 
     fn read_assembly(&mut self, at: u32, of: Range<u32>, whose: Whose) -> (Assembly, u32, Parts) {
@@ -837,6 +837,20 @@ impl Assembly {
     /// statics.
     pub(super) fn lowered(&self, g: &G, inputs: &[Ty], is_symbol: &[bool], outputs: &[Ty]) -> derust_lower::Assembly {
         if self.is_global {
+            // With several names all of it was assembled to find them.
+            let labels = g.asm_labels.lock().unwrap().get(&self.at).cloned();
+            let known = labels.as_ref().and_then(|labels| labels.get()?.as_ref());
+            if let Some(known) = known.filter(|known| self.stands_for.as_ref() == Some(&known.first)) {
+                // No operand is loaded, stored or kept, and none comes late.
+                let mut bytes: Vec<u8> = [0, 0, 0, 0, known.made.align].into_iter().flat_map(u32::to_le_bytes).collect();
+                bytes.extend(&known.made.code);
+                return derust_lower::Assembly {
+                    block: g.array_of(t::U128, Len::of(1)),
+                    inputs: vec![],
+                    outputs: vec![],
+                    code: g.obj(Obj { cst: false, ..Obj::constant(bytes, 4) }),
+                };
+            }
             let made = Assembly { is_global: false, ..self.as_global(g, inputs) };
             return made.lowered(g, inputs, is_symbol, outputs);
         }

@@ -738,11 +738,7 @@ impl G {
             return None;
         }
         // Two threads may do the same: either will do.
-        Some(self.stays(k))
-    }
-    /// Puts it in the arena.
-    fn stays(&self, k: crate::ir::Kept) -> &'static crate::ir::Kept {
-        crate::ir::Shelf::new(self.arena.room(std::mem::size_of_val(&k).div_ceil(8))).one(k)
+        Some(crate::ir::stays(self, k))
     }
     /// What `Inl::flat` finds for fn or closure `f`: `None`: the image does not know that for this program.
     pub fn old_flat(&self, f: CallableBits) -> Option<Option<&'static crate::ir::Kept>> {
@@ -762,7 +758,7 @@ impl G {
         if k.lib & DEPENDS != 0 && (mask & CHECKS != 0 || crate::project::other_checks() || self.mixes_overflow()) {
             return None;
         }
-        Some((n != 0).then(|| self.stays(k)))
+        Some((n != 0).then(|| crate::ir::stays(self, k)))
     }
     /// The line and column of token `q`, if the image knows them.
     #[inline]

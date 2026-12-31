@@ -610,13 +610,16 @@ impl Door for G {
         if let Some(own) = scope.names.iter().rev().find(|n| n.0 == space && n.1 == name) {
             return Some(own.2);
         }
-        let x = self.first(scope.module, sym, ns);
-        // Within blocks and up to the module, the innermost that has the name counts, and all its globs have to agree.
-        let around = |m: &ModId| self.modules[*m].block.then(|| self.modules[*m].parent);
-        let there = std::iter::successors(Some(scope.module), around).find(|m| self.lookup(*m, sym, ns).is_some());
-        if there.is_some_and(|m| self.gives_several(m, sym, ns)) {
-            return None;
-        }
+        // The same names stand in the bodies of a module again and again, and may come from far by `use a::*;`.
+        let named = self.answers().names.get((scope.module, ns as u32, sym), || {
+            let x = self.first(scope.module, sym, ns);
+            // Within blocks and up to the module, the innermost that has the name counts, and all its globs have to
+            // agree.
+            let around = |m: &ModId| self.modules[*m].block.then(|| self.modules[*m].parent);
+            let there = std::iter::successors(Some(scope.module), around).find(|m| self.lookup(*m, sym, ns).is_some());
+            (!there.is_some_and(|m| self.gives_several(m, sym, ns))).then_some(x)
+        });
+        let x = (*named)?;
         if x.is_none() && space == Space::Values && sym == s::SELFTY {
             return self.outer_constructor(from);
         }
@@ -1287,7 +1290,7 @@ impl Door for G {
             BodyRow::Fn(f) => Some(f),
             BodyRow::Constant(_) => None,
         };
-        !self.has_all_features_of(caller, callee)
+        *self.answers().lacks_features.get((caller, callee), || !self.has_all_features_of(caller, callee))
     }
     fn body(&self, id: bi::BodyId) -> &bi::Body {
         &self.entered(id).body

@@ -7,7 +7,7 @@
 //!    and labels, hints. The finished body of a small fn is made once, by whoever asks first. Nobody takes in one that
 //!    calls itself, also through others, so it is the same whoever makes it (`callee1`).
 use crate::{
-    finished::{Finished, Packed, Place},
+    finished::{Finished, Place},
     glob::*,
     ir::*,
     lines::{Into, Line, Spot},
@@ -274,8 +274,7 @@ struct State {
     /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>,
     open: Vec<u32>,
-    /// See `home`: a local of the body that is copied, and what it is here.
-    homes: Vec<(u32, u32)>,
+
     // See `split` and `values`.
     acc: Vec<Acc>,
     cops: Vec<Cop>,
@@ -542,7 +541,7 @@ pub struct Inl<'g> {
     own: Vec<Own>,
     /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the
     /// order, 2: none, else a body.
-    seen: [Vec<(CallableBits, Ty, Packed)>; SORTS],
+    seen: [Vec<(CallableBits, Ty, Finished)>; SORTS],
     /// Which of these: 1 and 4 for what `pre::other` says, 2 with `few`.
     sort: usize,
     /// The limit is `FEW`.
@@ -782,7 +781,7 @@ impl<'g> Inl<'g> {
         }
         let c = (f.bits().wrapping_mul(0x9E37_79B1) ^ t.bits().wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
         let e = self.seen[self.sort][c];
-        if e.2 == Packed::default() || (e.0, e.1) != (f, t) {
+        if matches!(e.2, Finished::NotYet) || (e.0, e.1) != (f, t) {
             // One that is being made, or was found to be in a circle with one that is.
             if let Some(n) = self
                 .path
@@ -805,11 +804,11 @@ impl<'g> Inl<'g> {
             let r = self.callee1(f, t);
             // While a circle is not all seen, each call into it counts.
             if !matches!(r, Finished::NotYet) && (!matches!(r, Finished::Ring) || self.ring.is_empty()) {
-                self.seen[self.sort][c] = (f, t, r.into());
+                self.seen[self.sort][c] = (f, t, r);
             }
             return self.there(r);
         }
-        let k = self.there(e.2.into())?;
+        let k = self.there(e.2)?;
         if f < self.g.base.fns.into()
             && self.own_fn(f)
             && self.alone != Some((f, t))
@@ -870,7 +869,6 @@ impl<'g> Inl<'g> {
         };
         if k.stop != 0
             || k.cabi
-            || !k.hops.is_empty()
             || k.insts.len() > 4 * self.limit(f) && self.len(k) > 4 * self.limit(f)
         {
             return Finished::Never;
@@ -934,8 +932,7 @@ impl<'g> Inl<'g> {
                     if w.open.iter().all(|x| g.no_size(g.subst(*x, g.tuple_of(t))))
                         && w.insts.len() <= 4 * self.limit(f)
                         && w.stop == 0
-                        && (!w.late || done)
-                        && w.hops.is_empty() =>
+                        && (!w.late || done) =>
                 {
                     k = w
                 }
@@ -1106,7 +1103,7 @@ impl<'g> Inl<'g> {
         let other = crate::pre::other();
         self.sort = other.ub as usize | (self.few as usize) << 1 | (other.overflow as usize) << 2;
         if self.seen[self.sort].is_empty() {
-            self.seen[self.sort] = vec![(FCLONE.into(), t::UNIT, Packed::default()); 4096];
+            self.seen[self.sort] = vec![(FCLONE.into(), t::UNIT, Finished::NotYet); 4096];
         }
     }
 
@@ -1677,22 +1674,6 @@ impl<'g> Inl<'g> {
         }
     }
 
-    /// An async body that goes on sets the home of a temporary that was made before it stopped. Then that is a
-    /// variable: `homes` has it from `h0` on.
-    #[cold]
-    fn home(&mut self, b: &Ir, w: &Walk, n: usize, h0: usize) {
-        let i = b.insts[n];
-        if !i.crosses() {
-            return;
-        }
-        let l = crate::cg::cross(b, n) as u32;
-        let Some(&(_, l)) = self.s.homes[h0..].iter().find(|h| h.0 == l) else {
-            return;
-        };
-        let v = self.m(b, w, mk(TMP, n as u32));
-        self.set(l, v);
-        self.s.map[w.m0 + n] = (mk(LOC, l), 0);
-    }
     /// Copies `b`. `own`: for a callee, where its result goes; its parameters are in `subs` by now. Gives the result of
     /// one with a single `RET`.
     fn expand(&mut self, b: &Ir, own: Option<Ret>, s0: usize, depth: u32) -> ((Ref, u32), (Ref, u32)) {
@@ -1719,10 +1700,6 @@ impl<'g> Inl<'g> {
             }
         };
         let lab = |l: u32| {
-            let mut l = l;
-            while b.labels[l as usize].alias != 0 {
-                l = b.labels[l as usize].alias;
-            }
             w.l0 + l
         };
         let o0 = self.s.open.len();
@@ -1737,7 +1714,6 @@ impl<'g> Inl<'g> {
             self.s.hold_into(b, rt)
         };
         let mut lend = u32::MAX; // the end of the innermost open one
-        let h0 = self.s.homes.len();
         let mut ac = 0; // the next one of `at`
                         // What is due: the next one of `due`, the node that holds in `b`, and the one that is told so
                         // far.
@@ -1754,12 +1730,6 @@ impl<'g> Inl<'g> {
         for (n, i) in b.insts.iter().enumerate() {
             if when.0 != NONE && !(i.op() == op::SET && i.only_if() == OnlyIf::True) {
                 when = self.arms(when, i.is_arm());
-            }
-            if self.s.homes.len() > h0 && !self.s.dead && i.op() != op::RET2 && n != 0 {
-                if n > 1 && b.insts[n - 1].op() == op::RET2 {
-                    self.home(b, &w, n - 2, h0);
-                }
-                self.home(b, &w, n - 1, h0);
             }
             if held && !self.s.dead && i.op() != op::RET2 && n != 0 {
                 if n > 1 && b.insts[n - 1].op() == op::RET2 {
@@ -1878,14 +1848,6 @@ impl<'g> Inl<'g> {
                 op::SET => {
                     let v = self.m(b, &w, i.b);
                     let x = self.sub(b, s0, i.a as usize);
-                    if b.stops && !x.mem && rk(i.b) == TMP && b.insts[ri(i.b)].op() == op::LOAD {
-                        if b.locals[i.a as usize].ty == Ty::NONE {
-                            self.s.locals[ri(x.r)].ty = rt(b.insts[ri(i.b)].ty);
-                        }
-                        if !self.s.homes[h0..].iter().any(|h| h.0 == i.a) {
-                            self.s.homes.push((i.a, ri(x.r) as u32));
-                        }
-                    }
                     if x.mem {
                         self.store((x.r, x.off), x.ty, v);
                     } else {
@@ -2036,7 +1998,7 @@ impl<'g> Inl<'g> {
                         continue;
                     }
                 }
-                op::NOP | op::INITP | op::MOVEP | op::VARP => continue,
+                op::NOP => continue,
                 op::DROP => {
                     if !g.needs_drop(ty) || i.is_of_callee() && g.consumed(ty) || self.idle(ty, 0) {
                         continue;
@@ -2292,7 +2254,6 @@ impl<'g> Inl<'g> {
         }
         self.s.map.truncate(w.m0);
         self.s.base = base;
-        self.s.homes.truncate(h0);
         if self.s.up != w.up {
             self.owe(w.up);
         }
@@ -6323,7 +6284,6 @@ impl<'g> Inl<'g> {
         s.stack.clear();
         s.args.clear();
         s.open.clear();
-        s.homes.clear();
         s.acc.clear();
         s.cops.clear();
         s.sets.clear();
@@ -6525,7 +6485,7 @@ impl<'g> Inl<'g> {
         let mut b = Body::default();
         (b.insts, b.extra, b.bigs) = (s.ins.clone(), s.extra.clone(), s.bigs.clone());
         (b.gcalls, b.paths, b.nodes, b.due) = (s.gcalls.clone(), s.paths.clone(), s.nodes.clone(), s.due.clone());
-        b.labels = s.refs.iter().map(|n| Lab { refs: *n, alias: 0 }).collect();
+        b.labels = s.refs.iter().map(|n| Lab { refs: *n }).collect();
         b.loops = vec![LoopRange { start: 0, end: 0, calls: 0 }];
         let local = |x: &Loc| Local {
             ty: x.ty,
@@ -6589,7 +6549,7 @@ impl<'g> Inl<'g> {
     pub fn wishes(&self, b: &Ir) -> Vec<(CallableBits, Ty)> {
         let g = self.g;
         let mut l = vec![];
-        if b.cabi || b.stop != 0 || !b.hops.is_empty() || self.skips(b) {
+        if b.cabi || b.stop != 0 || self.skips(b) {
             return l;
         }
         for i in b.insts {
@@ -6648,7 +6608,7 @@ impl<'g> Inl<'g> {
     }
     /// Makes code of `b`, the body of `f`, better, if there is anything to do: then `out` has the result.
     pub fn top(&mut self, f: CallableBits, b: &Ir) -> Option<Ir<'_>> {
-        if b.cabi || b.stop != 0 || !b.hops.is_empty() || self.skips(b) {
+        if b.cabi || b.stop != 0 || self.skips(b) {
             return None;
         }
         self.start(f);
@@ -7028,7 +6988,7 @@ impl<'g> Inl<'g> {
                 let l = $l as usize;
                 if refs[l] & NUM == 0 {
                     refs[l] = NUM | o.labels.len() as u32;
-                    o.labels.push(Lab { refs: 0, alias: 0 });
+                    o.labels.push(Lab { refs: 0 });
                 }
                 refs[l] & !NUM
             }};
@@ -7439,7 +7399,7 @@ impl<'g> Inl<'g> {
                     deep[p as usize] = 0;
                     p += 1;
                     t.body = o.labels.len() as u32;
-                    o.labels.push(Lab { refs: 0, alias: 0 });
+                    o.labels.push(Lab { refs: 0 });
                     out[p as usize] = Inst::new(op::LABEL, t::UNIT, t.body, 0);
                     deep[p as usize] = o.ncalls << 8 | stack.len() as u32;
                     p += 1;

@@ -97,10 +97,10 @@ where
         match self.on_variant(g, b, c) {
             Ok(x) => {
                 if x == t {
-                    self.jump(b, ins.b);
+                    self.jump(ins.b);
                 }
             }
-            Err(cc) => self.jump_if(b, ins.b, cc ^ !t as u32),
+            Err(cc) => self.jump_if(ins.b, cc ^ !t as u32),
         }
     }
     #[inline(never)]
