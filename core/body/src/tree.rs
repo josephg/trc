@@ -232,8 +232,11 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Ascribe { of, to } => {
                 let val = self.walk(of, Cx { want: Want::Is(to), ..cx });
                 self.go(id);
-                // It stays a place if its type is this one.
-                let val = if self.sol.ty.try_unify(val.ty, to) { val } else { self.fit(val, to, false) };
+                // Nothing is coerced, so a place stays one.
+                if !self.sol.ty.try_unify(val.ty, to) {
+                    self.error(Wrong::Mismatch, val.first);
+                    return self.error_val();
+                }
                 self.node_done(id, val)
             }
             Node::Question(of) => self.walk_question(id, of, cx),
