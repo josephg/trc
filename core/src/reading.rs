@@ -1,8 +1,8 @@
 //! The one way in which the body of a fn is read for its instructions, whoever wants them. What it leaves behind is
-//! there at the end or, if it has an error, not at all.
+//! there at the end or, if it has an error, not at all. It is checked once: other forms are made of that, `G::checked`.
 use super::*;
 
-/// As what the body of a fn is read. The same text has other instructions in each.
+/// For what the instructions of a fn's body are. All forms are of the same checked body.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BodyForm {
     /// As it is checked, once. What it finds behind opaque types is so for all.
@@ -77,7 +77,6 @@ impl Fx<'_> {
     }
     fn instructions_of(&mut self, f: FnId) {
         self.reset();
-        crate::lint::OfBody::again();
         let g = self.g;
         if g.lines {
             self.first_line(f);

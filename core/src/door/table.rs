@@ -81,6 +81,11 @@ impl<K: Hash + Eq, T> Found<K, T> {
     pub fn new() -> Self {
         Found { ids: SharedIds::new(), all: Arena::new(0) }
     }
+    pub fn there(&self, key: &K) -> Option<&T> {
+        let hash = BuildHasherDefault::<rustc_hash::FxHasher>::default().hash_one(key);
+        let found = self.ids.find(hash, |i| self.all.get(i).0 == *key)?;
+        Some(&self.all.get(found).1)
+    }
     pub fn get(&self, key: K, make: impl FnOnce() -> T) -> &T {
         let hash = BuildHasherDefault::<rustc_hash::FxHasher>::default().hash_one(&key);
         let found = self.ids.find(hash, |i| self.all.get(i).0 == key);
