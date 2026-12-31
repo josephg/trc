@@ -522,6 +522,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 } else {
                     parts.push(self.sol.ty.mk(TermKind::DynTrait(of, count), &args[1..]));
                     for (assoc, trait_args, ty) in assocs {
+                        // `dyn Of<Item = u8>` is the type `dyn Of` if the trait itself says so.
+                        if let Some(told) = self.sol.door.told_by_bounds(of, assoc) {
+                            let of_trait = self.sol.ty.make_list(&args);
+                            if self.sol.plain_inst(told, of_trait) == self.sol.ty.a.terms.erase(ty) {
+                                continue;
+                            }
+                        }
                         let mut kids = trait_args[1..].to_vec();
                         kids.push(ty);
                         parts.push(self.sol.ty.mk(TermKind::DynAssoc(assoc, count), &kids));
