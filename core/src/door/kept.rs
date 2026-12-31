@@ -9,7 +9,7 @@ use derust_body::{items::ConstParam, ty_parse::Demands};
 /// The words are written by one thread, when all that the crate declares is known.
 pub struct Out(Vec<u32>);
 /// What is still to be read.
-struct In<'a>(&'a [u32]);
+pub(super) struct In<'a>(&'a [u32]);
 impl In<'_> {
     fn word(&mut self) -> u32 {
         let (first, rest) = self.0.split_first().expect("it was written the same way");
@@ -153,6 +153,16 @@ pub mod part {
     pub const BOUNDS: usize = 4;
 }
 
+/// Where the record of an item begins.
+enum Place {
+    Trait(TraitId, u32),
+    Item(ATyId, u32),
+    Type(AdtId, u32),
+    Alias(AliasId, u32),
+    Impl(ImplId, u32),
+    Fn(FnId, u32),
+}
+
 impl Out {
     /// A record that begins now, with this part; 0 is no record.
     fn begin(&mut self, g: &G) -> u32 {
@@ -195,6 +205,7 @@ impl G {
             return;
         }
         let g = self;
+        let mut places = vec![];
         // Record 0 is none.
         let mut out = Out(if g.declarations.len() == 0 { vec![0] } else { vec![] });
         // Those that the compiler itself knows come before the first crate.
@@ -213,7 +224,7 @@ impl G {
             let (mut head, mut above) = (None, None);
             ask(&mut || head = Some(g.header_of_trait(tr)));
             ask(&mut || above = Some(g.traits_above(tr).to_vec()));
-            g.traits.at(tr).said = out.begin(g);
+            places.push(Place::Trait(tr, out.begin(g)));
             out.part(head);
             out.part(above.as_ref());
             let count = head.map_or(0, |head| head.kinds.len());
@@ -228,7 +239,7 @@ impl G {
             for it in g.traits[tr].t0.run(g.traits[tr].nt).filter(|it| g.atys[*it].name != s::IMPL) {
                 let mut said = None;
                 ask(&mut || said = Some(g.read_item(it)));
-                g.atys.at(it).said = out.begin(g);
+                places.push(Place::Item(it, out.begin(g)));
                 out.part(said.as_ref());
             }
         }
@@ -236,7 +247,7 @@ impl G {
             let (mut head, mut fields) = (None, None);
             ask(&mut || head = Some(g.head_of_type(a)));
             ask(&mut || fields = g.fields_of_type(a).map(|read| &read.1));
-            g.adts.at(a).said = out.begin(g);
+            places.push(Place::Type(a, out.begin(g)));
             out.part(head);
             out.part(fields);
             let count = head.map_or(0, |head| head.kinds.len());
@@ -249,7 +260,7 @@ impl G {
             ask(&mut || read = Some(g.read_alias(a)));
             let count = read.as_ref().map_or(0, |read| read.0.kinds.len());
             let of_it = defaults(Defaults::Alias(ids::AliasId(a.bits())), count);
-            g.aliases.at(a).said = out.begin(g);
+            places.push(Place::Alias(a, out.begin(g)));
             out.part(read.as_ref());
             out.part(None::<&u32>);
             out.part(Some(&of_it));
@@ -259,7 +270,7 @@ impl G {
             let id = WrittenId::at(i.bits());
             let mut head = None;
             ask(&mut || head = Some(g.header_of_impl(id)));
-            g.lib_impls.at(i).said = out.begin(g);
+            places.push(Place::Impl(i, out.begin(g)));
             out.part(head);
             let mut values = vec![];
             for item in g.items(&g.lib_impls[i]).iter().filter(|item| dk(item.1) == d::ATYPE) {
@@ -270,9 +281,20 @@ impl G {
         for f in g.own_fns().filter(|f| g.has_text(*f)) {
             let mut read = None;
             ask(&mut || read = Some(g.signature_of_fn(f)));
-            g.fns.at(f).said = out.begin(g);
+            places.push(Place::Fn(f, out.begin(g)));
             out.part(read);
         }
         g.declarations.extend(&out.0);
+        // Not before: who asks for one of them in between has to read the text.
+        for place in places {
+            match place {
+                Place::Trait(id, at) => g.traits.at(id).said = at,
+                Place::Item(id, at) => g.atys.at(id).said = at,
+                Place::Type(id, at) => g.adts.at(id).said = at,
+                Place::Alias(id, at) => g.aliases.at(id).said = at,
+                Place::Impl(id, at) => g.lib_impls.at(id).said = at,
+                Place::Fn(id, at) => g.fns.at(id).said = at,
+            }
+        }
     }
 }

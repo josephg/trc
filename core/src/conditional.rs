@@ -19,6 +19,8 @@ pub fn misplaced(g: &G) -> Vec<CompileError> {
     let mut found = vec![];
     // `from`: where the bounds of an item may begin.
     let mut look = |from: u32, why: &str| {
+        // The place of a list says beside that whether there is a `const` in it.
+        let from = from & !GC;
         for at in marks_behind(g, from) {
             let item = Labelled { tok: attr::head_of(g, from - 1), extent: Extent::Item, label: String::new() };
             let note = Remark { level: "note", text: why.into(), places: vec![item], ..Remark::default() };

@@ -1,4 +1,5 @@
 //! Rows that are made when they are first asked for, and stay. Readers take no lock.
+use super::numbers;
 use crate::waits::Once;
 use derust_traits::arena::Arena;
 use derust_traits::shared::{Entered, SharedIds};
@@ -69,6 +70,19 @@ impl<T> Row<T> {
     }
     pub fn get(&self, n: u32) -> &T {
         self.0.there(n).expect("`add` gave this number")
+    }
+}
+
+/// By a number of `numbers`, whose mark says of which kind it is: a table for each kind that is asked for.
+pub struct Marked<T>([OnceLock<Table<T>>; numbers::MARKS]);
+impl<T> Marked<T> {
+    pub fn new() -> Self {
+        Marked([const { OnceLock::new() }; numbers::MARKS])
+    }
+    #[inline]
+    pub fn get(&self, number: u32, make: impl FnOnce() -> T) -> &T {
+        let numbers::Marked { mark, row } = numbers::Marked::new(number);
+        self.0[mark as usize].get_or_init(Table::new).get(row, make)
     }
 }
 
