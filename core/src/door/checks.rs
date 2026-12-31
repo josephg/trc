@@ -19,8 +19,7 @@ impl Within {
 impl G {
     /// These bounds, with all that follows from them.
     pub(super) fn env_of(&self, said: Vec<Scheme>) -> ids::EnvId {
-        let Followed { all, env } = self.all_said_by(said);
-        env.unwrap_or_else(|| self.answers().envs.add(&self.terms, self.with_types_resolved(all.to_vec())))
+        self.all_said_by(said).env
     }
     /// All that follows from these bounds. The fns of an impl mostly have the same, and each is asked for its signature
     /// and for its body.
@@ -30,8 +29,7 @@ impl G {
             return there;
         }
         let all = self.elaborated(said.clone());
-        let has_types = all.iter().any(|clause| self.terms.has(clause.erased, Flags::ASSOC));
-        let env = (!has_types).then(|| t.envs.add(&self.terms, all.clone()));
+        let env = t.envs.add(&self.terms, self.with_types_resolved(all.clone()));
         t.followed.get(said, || Followed { all: all.into(), env })
     }
     fn within(&self, said: Vec<Scheme>) -> Within {

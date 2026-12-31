@@ -40,8 +40,8 @@ impl<'g> Judge<'g> {
         self.asker.next_body();
         self.kinds = kinds.to_vec();
         // With what follows from them, which costs no question then.
-        self.said = &self.g.all_said_by(said.clone()).all;
-        self.env = self.g.env_of(said);
+        let Followed { all, env } = self.g.all_said_by(said);
+        (self.said, self.env) = (all, *env);
     }
     /// Looks at one declaration; an error in reading it is one like the others. What can't be read yet says nothing
     /// against the declaration: whoever has to compile it tells of that.

@@ -99,8 +99,8 @@ const _: () = assert!(!derust_traits::trial::IS_ON);
 struct Followed {
     /// With what the traits in them demand.
     all: Box<[Scheme]>,
-    /// These as what is known, if no associated type is in them: what one of those is may be told later.
-    env: Option<ids::EnvId>,
+    /// These, with what the associated types in them are at this stage, as with the solver's own answers.
+    env: ids::EnvId,
 }
 
 /// All that the new parts have been told about a crate, and what the solver has found out from it.
