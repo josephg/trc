@@ -57,6 +57,9 @@ impl Judge<'_> {
         let own = asked.header.clauses.iter().copied();
         let mut own: Vec<Term> = own.map(|clause| relating.with_args(clause, args)).collect();
         relating.with_those_above(&mut own);
+        for ty in wanted.iter().chain(&given) {
+            relating.needs_of_items(*ty, &mut own)
+        }
         own.iter().for_each(|clause| relating.known_by_clause(*clause));
         for clause in is.header.clauses.iter().filter(|clause| !of_impl.clauses.contains(clause)) {
             let is_told = relating.follows(*clause, own.iter().chain(&of_impl.clauses), &wanted);
@@ -306,6 +309,31 @@ impl<'g> Relating<'g> {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+    /// Adds what the associated types in `ty` ask of their arguments: `Self::Item<'b>` with `type Item<'a> where Self: 'a`
+    /// says `Self: 'b`.
+    fn needs_of_items(&mut self, ty: Term, clauses: &mut Vec<Term>) {
+        let mut items = vec![];
+        self.terms.visit(ty, &mut |part| {
+            if let Kind::Assoc(id) = self.terms.kind(part) {
+                items.push((id, part))
+            }
+            true
+        });
+        for (id, item) in items {
+            let it = ATyId::at(id.0);
+            if self.g.atys[it].name == s::IMPL {
+                continue;
+            }
+            let args = self.terms.children(item).to_vec();
+            let read = self.g.read_item(it);
+            for need in &read.needs {
+                let need = self.with_args(*need, &args);
+                if !clauses.contains(&need) {
+                    clauses.push(need)
+                }
             }
         }
     }
