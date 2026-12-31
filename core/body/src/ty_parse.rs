@@ -664,9 +664,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             {
                 // `<dyn A as B<'a>>` where `trait B<'a>: 'a`: that is known only now.
                 let (end, all) = (std::mem::replace(&mut self.at, start), std::mem::replace(&mut self.is_written, met));
+                // `<T as B<'a>>::Error`: the end of the arguments is half of a sign.
+                let half = std::mem::take(&mut self.half);
                 ty = self.ty_near(Some(near))?;
                 args[0] = ty;
-                (self.at, self.is_written) = (end, all)
+                (self.at, self.is_written, self.half) = (end, all, half)
             }
             Some((of, args))
         } else {

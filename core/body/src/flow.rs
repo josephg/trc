@@ -1399,6 +1399,11 @@ impl<W: Door> Check<'_, '_, W> {
                     let op = self.use_val(val);
                     let first = self.s.f.waits.len() - list.count as usize;
                     self.wait(op, val.ty);
+                    // The change of the last one runs where that ends. If the pieces began just there, that place would go
+                    // to where the first of them runs, before the last one is made.
+                    if self.s.f.live && list.ends.last().is_some_and(|end| end.inst == self.position().inst) {
+                        self.write(Inst::of(Op::Nop, self.sol.ty.plain.unit));
+                    }
                     // BACK: an element changes the type of all before it.
                     for i in 0..list.count as usize {
                         let slot = first + i;

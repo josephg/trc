@@ -248,11 +248,25 @@ impl<'g> Checker<'g> {
     }
     /// So many elements of type `el` as `count` says, which is told if they have no size.
     fn elements(&mut self, task: Task<'g>, el: Ty, count: impl FnOnce(bool) -> u32) {
-        if !is_plain(self.g, el, task.value.ob) {
-            let count = count(self.g.layout(el).size == 0);
-            let elements = (0..count).map(|i| task.value.element(i, el));
-            self.todo.extend(elements.map(|value| Task { value, meta: Meta::None, ..task }));
+        let (g, value) = (self.g, task.value);
+        let ob = value.ob;
+        let count = count(g.layout(el).size == 0);
+        // Long tables are nearly always of numbers and characters: nobody has to look at their types one by one.
+        let mut limited = Vec::new();
+        if ob.unset.is_empty() && ob.relocs.is_empty() && limits(value.element(0, el), &mut limited) {
+            let fits = |of: &Place, i: u32| {
+                let of = of.part(i * g.layout(el).size, of.ty);
+                match of.ty {
+                    t::BOOL => of.word(0, 1) <= 1,
+                    _ => char::from_u32(of.word(0, 4) as u32).is_some(),
+                }
+            };
+            if (0..count).all(|i| limited.iter().all(|of| fits(of, i))) {
+                return;
+            }
         }
+        let elements = (0..count).map(|i| value.element(i, el));
+        self.todo.extend(elements.map(|value| Task { value, meta: Meta::None, ..task }));
     }
     /// An enum must have a variant.
     fn tag(&self, value: Place) {
@@ -306,12 +320,26 @@ fn object_layout(g: &G, t: Ty, vtable: u32) -> (u32, u64) {
     let off = (g.field_off(t, i) as u64).next_multiple_of(align as u64);
     (whole, (off + size).next_multiple_of(whole as u64))
 }
-/// Is there nothing to say against any value of type `t` in `ob`: it is a number, all bytes are set, and none belongs
-/// to an address?
-fn is_plain(g: &G, t: Ty, ob: &Obj) -> bool {
-    let is_number = |t: Ty| match t {
-        t::NEVER | t::BOOL | t::CHAR | t::STR => false,
-        _ => t.is_prim() || matches!(g.itself(t), Some(Tk::Array(el, _)) if is_plain(g, el, ob)),
-    };
-    ob.unset.is_empty() && ob.relocs.is_empty() && mods(t) == 0 && is_number(t)
+/// Adds the parts of `value` that not every number is allowed for: `bool` and `char`. `false` if there is more to look
+/// at than that, where all bytes are set and none belongs to an address.
+fn limits<'g>(value: Place<'g>, to: &mut Vec<Place<'g>>) -> bool {
+    let (g, ty) = (value.g, value.ty);
+    if mods(ty) != 0 || matches!(ty, t::NEVER | t::STR) {
+        return false;
+    }
+    if ty.is_prim() {
+        to.extend(matches!(ty, t::BOOL | t::CHAR).then_some(value));
+        return true;
+    }
+    match g.itself(ty) {
+        Some(Tk::Array(el, _)) => {
+            let before = to.len();
+            limits(value.part(0, el), to) && to.len() == before
+        }
+        Some(Tk::Tuple(..)) => value.fields().all(|field| limits(field, to)),
+        Some(Tk::Struct(a) | Tk::App(a, ..)) if !g.adts[a].is_enum() && !g.is_union(ty) => {
+            value.fields().all(|field| limits(field, to))
+        }
+        _ => false,
+    }
 }

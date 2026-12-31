@@ -504,7 +504,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         loop {
             let (more, less) = match self.peek() {
                 Kind::Lt => (1, 0),
-                Kind::Shl => (2, 0),
+                Kind::Shl => (2 - i32::from(self.half), 0),
                 Kind::Gt => (0, 1),
                 Kind::Shr => (0, 2 - i32::from(self.half)),
                 Kind::Comma | Kind::Plus | Kind::Eq | Kind::OpenBrace | Kind::Semi | Kind::Where if depth == 0 => {
