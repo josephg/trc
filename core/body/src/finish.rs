@@ -31,6 +31,15 @@ impl<W: Door> Check<'_, '_, W> {
         // First how many each has: that a value is `Copy` may tell the length of another.
         self.sol.settle();
         repeats.retain(|repeated| self.sol.ty.len_of(repeated.len).is_none_or(|count| count != 1));
+        // What must be known by now, as `Copy` may not tell of a length which would not have asked for it.
+        let is_open = |this: &mut Self, repeated: &Repeated| {
+            let len = this.sol.ty.shallow(repeated.len);
+            this.sol.ty.is_open(len)
+        };
+        let (open, repeats): (Vec<_>, Vec<_>) = repeats.into_iter().partition(|repeated| is_open(&mut self, repeated));
+        for Repeated { tok, .. } in open {
+            self.error_at(Wrong::TypeNotKnown, tok)
+        }
         for Repeated { ty, tok, len } in repeats {
             if self.sol.ty.len_of(len) == Some(0) && self.sol.drops(ty) != Tri::No {
                 self.error_at(Missing::RepeatedNone, tok);
