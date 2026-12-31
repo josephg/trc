@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
 pub use table::Found;
-use table::Table;
+use table::{Marked, Table};
 
 #[path = "door/body.rs"]
 mod body;
@@ -142,12 +142,15 @@ pub struct Answers {
     adts: Table<si::Adt>,
     variances: Table<Box<[Variance]>>,
     opaques: Table<si::Opaque>,
-    fns: Found<ids::FnId, si::FnItem>,
-    impls: Found<ids::ImplId, si::Impl>,
+    /// By `ids::FnId`.
+    fns: Marked<si::FnItem>,
+    /// By `ids::ImplId`, as `inherent_impls`.
+    impls: Marked<si::Impl>,
     values: Found<(ids::ImplId, ids::AssocId), Option<si::AssocValue>>,
     buckets: Found<(ids::TraitId, Option<Head>), Bucket>,
     // For bodies.
-    body_fns: Found<ids::FnId, bi::Func>,
+    /// By `ids::FnId`.
+    body_fns: Marked<bi::Func>,
     body_adts: Table<bi::Adt>,
     /// Of those whose fields are just being read, for a length in one of them that names the type itself.
     unfinished: (Table<si::Adt>, Table<bi::Adt>),
@@ -155,7 +158,7 @@ pub struct Answers {
     consts: Table<bi::Const>,
     aliases: Table<bi::Alias>,
     object_lifetimes: Found<(Defaults, u32), Option<ObjectLifetime>>,
-    inherent_impls: Found<ids::ImplId, bi::Inherent>,
+    inherent_impls: Marked<bi::Inherent>,
     inherent: Found<(Head, Symbol), Vec<Member>>,
     defaults: Found<(Defaults, u32), Option<Scheme>>,
     in_scope: Found<body::WithName, Vec<ids::TraitId>>,
@@ -280,17 +283,17 @@ impl Answers {
             adts: Table::new(),
             variances: Table::new(),
             opaques: Table::new(),
-            fns: Found::new(),
-            impls: Found::new(),
+            fns: Marked::new(),
+            impls: Marked::new(),
             values: Found::new(),
             buckets: Found::new(),
-            body_fns: Found::new(),
+            body_fns: Marked::new(),
             body_adts: Table::new(),
             unfinished: (Table::new(), Table::new()),
             body_traits: Table::new(),
             consts: Table::new(),
             aliases: Table::new(),
-            inherent_impls: Found::new(),
+            inherent_impls: Marked::new(),
             inherent: Found::new(),
             defaults: Found::new(),
             object_lifetimes: Found::new(),

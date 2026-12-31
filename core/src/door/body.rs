@@ -716,7 +716,7 @@ impl Door for G {
 
     fn func(&self, id: ids::FnId) -> &bi::Func {
         let t = self.answers();
-        t.body_fns.get(id, || {
+        t.body_fns.get(id.0, || {
             let f = match self.fn_row(id) {
                 FnRow::Fn(f) => f,
                 FnRow::Constructor(a, v) => return self.constructor_row(a, v),
@@ -1141,7 +1141,7 @@ impl Door for G {
     }
     fn inherent_impl(&self, id: ids::ImplId) -> &bi::Inherent {
         let t = self.answers();
-        t.inherent_impls.get(id, || {
+        t.inherent_impls.get(id.0, || {
             let (igt, module, self_ty, own) = match numbers::impl_row(id) {
                 ImplRow::OfFn(f) => {
                     let x = &self.fns[f];
