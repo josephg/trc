@@ -4,14 +4,14 @@
 
 use crate::code::{AskLater, CalleeId, ClosureId, ClosureKind};
 use crate::coerce::{Candidate, Step};
-use crate::door::{Door, Noted, Question};
+use crate::door::{BetweenThreads, Door, Noted, Question};
 use crate::infer::{Infer, Told};
 use crate::items::*;
 use crate::problem::{Problem, Wrong};
 use crate::token::Symbol;
 use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
 use derust_traits::env::Envs;
-use derust_traits::items::Scheme;
+use derust_traits::items::{CoroutineKind, Scheme};
 use derust_traits::known::{Source, Verdict};
 use derust_traits::open::{Open, QuestionId, Related, Try};
 use derust_traits::solve::{Choice, Declared, Outcome, Own, Pending};
@@ -705,6 +705,67 @@ impl<'w, W: Door> Solver<'w, W> {
         }
     }
 
+    /// What is wrong if this goal does not hold.
+    fn why_not(&mut self, goal: Ty) -> Wrong {
+        let of = match self.ty.a.terms.kind(goal) {
+            TermKind::Trait(of) => of,
+            TermKind::DynCompatible(_) => return Wrong::NotDynCompatible,
+            TermKind::ConstHasType => return Wrong::ConstantOfOtherType,
+            _ => return Wrong::TraitNotThere,
+        };
+        let lang = self.lang;
+        let once = [
+            (lang.fn_, lang.fn_once),
+            (lang.fn_mut, lang.fn_once),
+            (lang.fn_once, lang.fn_once),
+            (lang.async_fn, lang.async_fn_once),
+            (lang.async_fn_mut, lang.async_fn_once),
+        ];
+        let goal = self.ty.resolve(goal);
+        let Some((_, once)) = once.into_iter().find(|(fn_trait, _)| *fn_trait == of) else {
+            let within = || self.ty.a.coroutine_within(self.ty.a.terms.child(goal, 0));
+            return match self.door.between_threads(of).and_then(|asked| Some((asked, within()?))) {
+                Some((BetweenThreads::Sent, CoroutineKind::Async)) => Wrong::FutureNotSent,
+                Some((BetweenThreads::Shared, CoroutineKind::Async)) => Wrong::FutureNotShared,
+                Some((BetweenThreads::Sent, _)) => Wrong::CoroutineNotSent,
+                Some((BetweenThreads::Shared, _)) => Wrong::CoroutineNotShared,
+                None => Wrong::TraitNotThere,
+            };
+        };
+        let (me, input) = (self.ty.a.terms.child(goal, 0), self.ty.a.terms.child(goal, 1));
+        let is_closure = self.closure_id(me).is_some();
+        if is_closure && of != once {
+            let args = self.ty.make_list(&[me, input]);
+            if self.holds(once, args) != Tri::No {
+                return Wrong::ClosureKind;
+            }
+        }
+        // It can be called, though with something else.
+        let own = match self.ty.kind(me) {
+            TyKind::FnDef(id, _) if !self.func(id).is_unsafe => Some(self.func(id).params.len()),
+            TyKind::FnPtr(all) => Some(all.len as usize - 1),
+            _ => None,
+        };
+        let asked = match self.ty.kind(input) {
+            TyKind::Tuple(all) => Some(all.len as usize),
+            _ => None,
+        };
+        match (own, asked) {
+            (Some(own), Some(asked)) if own != asked => Wrong::ClosureParamCount,
+            (Some(_), Some(_)) => Wrong::ClosureParamTypes,
+            _ => Wrong::TraitNotThere,
+        }
+    }
+    /// The goal `A: Trait` of `<A as Trait>::Item == B`, if that does not hold.
+    fn trait_that_lacks(&mut self, goal: Ty) -> Option<Ty> {
+        let goal = self.ty.resolve(goal);
+        let item = matches!(self.ty.a.terms.kind(goal), TermKind::Equal).then(|| self.ty.a.terms.child(goal, 0))?;
+        if !matches!(self.ty.a.terms.kind(item), TermKind::Assoc(_)) {
+            return None;
+        }
+        let holds = self.ty.a.trait_goal_of(item);
+        (self.may(holds) == Tri::No).then_some(holds)
+    }
     /// Does it hold? Leaves no trace.
     pub fn holds(&mut self, of: TraitId, args: Tys) -> Tri {
         let goal = self.goal(of, args);
@@ -801,13 +862,25 @@ impl<'w, W: Door> Solver<'w, W> {
             .filter(|(question, _)| question.verdict != Verdict::Yes)
             .map(|(question, tok)| (question.verdict, question.goal, *tok))
             .collect();
+        // The tokens at which a trait does not hold.
+        let is_trait = |goal: Ty| matches!(self.ty.a.terms.kind(goal), TermKind::Trait(_));
+        let lacking = questions.iter().filter(|(verdict, goal, _)| *verdict == Verdict::No && is_trait(*goal));
+        let mut lacking: Vec<u32> = lacking.map(|(.., tok)| *tok).collect();
         for (verdict, goal, tok) in questions {
             let kind = self.ty.a.terms.kind(goal);
             let wrong = match verdict {
                 Verdict::Yes => continue,
+                // It has no such type because the trait does not hold, which is all that rustc says.
+                Verdict::No if let Some(holds) = self.trait_that_lacks(goal) => {
+                    if lacking.contains(&tok) {
+                        continue;
+                    }
+                    lacking.push(tok);
+                    self.why_not(holds)
+                }
                 Verdict::No if kind == TermKind::Subtype => Wrong::Mismatch,
                 Verdict::No if kind == TermKind::Equal => Wrong::AssocMismatch,
-                Verdict::No => Wrong::TraitNotThere,
+                Verdict::No => self.why_not(goal),
                 Verdict::TooDeep => Wrong::Endless,
                 Verdict::Maybe if !is_whole => continue,
                 Verdict::Maybe if kind == TermKind::Subtype => Wrong::TypeNotKnown,

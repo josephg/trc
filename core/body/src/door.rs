@@ -25,6 +25,12 @@ pub enum ObjectLifetime {
 /// - `None` and an empty list say that there is no such thing, and never that it is not known.
 /// - Each thing is named once: a trait that is in scope in two ways stands in `traits_with` once.
 /// - Numbers are given out by the implementation. A body only compares them.
+/// What a value of a type with this trait may be between threads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BetweenThreads {
+    Sent,
+    Shared,
+}
 pub trait Door: Items {
     /// Do types say which lifetimes a `for<..>` in them binds? If not, all are erased, and the reader binds none.
     fn binds_lifetimes(&self) -> bool {
@@ -105,6 +111,10 @@ pub trait Door: Items {
     /// The trait that declares it.
     fn trait_with(&self, id: AssocId) -> Option<TraitId> {
         self.assoc(id).map(|assoc| assoc.of)
+    }
+    /// Is it `Send` or `Sync`?
+    fn between_threads(&self, _: TraitId) -> Option<BetweenThreads> {
+        None
     }
     fn is_auto_trait(&self, id: TraitId) -> bool {
         Items::trait_(self, id).is_some_and(|its_trait| its_trait.is_auto)
@@ -556,6 +566,9 @@ impl<'w, W: Door> Noted<'w, W> {
 
     // What the solver knows of declarations, for which a row of the body says less.
 
+    pub fn between_threads(&self, id: TraitId) -> Option<BetweenThreads> {
+        self.door.between_threads(id)
+    }
     pub fn is_auto(&mut self, id: TraitId) -> bool {
         self.note(Question::Trait(id));
         self.door.is_auto_trait(id)

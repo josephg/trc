@@ -1084,6 +1084,15 @@ impl Door for G {
             .as_trait()
             .map(|tr| ids::TraitId(tr.bits()))
     }
+    fn between_threads(&self, id: ids::TraitId) -> Option<derust_body::door::BetweenThreads> {
+        use derust_body::door::BetweenThreads::{Sent, Shared};
+        let row = &self.traits[TraitId::at(id.0)];
+        match self.name(row.name) {
+            "Send" if row.auto => Some(Sent),
+            "Sync" if row.auto => Some(Shared),
+            _ => None,
+        }
+    }
     fn is_auto_trait(&self, id: ids::TraitId) -> bool {
         self.traits[TraitId::at(id.0)].auto && !self.traits[TraitId::at(id.0)].is(La::FNPTR)
     }

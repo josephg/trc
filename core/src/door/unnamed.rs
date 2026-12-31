@@ -33,7 +33,7 @@ impl G {
         }
         if module.is_none() && at != 0 {
             let at = if at >= crate::X0 { self.srcpos(at) } else { at };
-            if let Some(wrong) = self.of_other_item(at, sym) {
+            if let Some(wrong) = self.of_other_item(at, sym, space) {
                 return wrong;
             }
         }
@@ -91,13 +91,17 @@ impl G {
         (list + 1..end).any(|q| self.tok(q) == crate::lex::tok(k::IDENT, sym) && begins(&q))
     }
     /// It is a parameter or a variable of an item around that at `at`, which that one can't name.
-    fn of_other_item(&self, at: u32, sym: u32) -> Option<Wrong> {
+    fn of_other_item(&self, at: u32, sym: u32, space: Space) -> Option<Wrong> {
         let items = self.items_around(at);
         // What stands in an impl or trait has the parameters of that, too.
         let is_member = |item: &Item| item.kind == kw(s::IMPL) || item.kind == kw(s::TRAIT);
         let own = 1 + usize::from(items.get(1).is_some_and(is_member) && !items.first().is_some_and(is_member));
         if let Some(level) = items.iter().position(|item| self.has_param(*item, sym)) {
             return Some(if level < own { Wrong::GenericInConst } else { Wrong::OuterGeneric });
+        }
+        // No type is a variable.
+        if space == Space::Types {
+            return None;
         }
         let name = self.name(sym);
         if crate::helps::variable(self, at, name).is_some() {

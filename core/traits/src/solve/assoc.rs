@@ -278,7 +278,7 @@ impl<I: Items> Asker<'_, I> {
     }
 
     /// The goal that the trait of an associated type holds.
-    pub(super) fn trait_goal_of(&mut self, assoc_type: Term) -> Term {
+    pub fn trait_goal_of(&mut self, assoc_type: Term) -> Term {
         let Kind::Assoc(id) = self.terms.kind(assoc_type) else {
             unreachable!("an associated type")
         };

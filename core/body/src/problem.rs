@@ -148,6 +148,14 @@ wrongs! {
     PrivateField 451 "field is private",
     /// A question about traits that leads to itself.
     Endless 275 "overflow evaluating a requirement",
+    NotDynCompatible 38 "the trait is not dyn compatible",
+    ConstantOfOtherType 0 "the constant is not of the type of its parameter",
+    FutureNotSent 0 "future cannot be sent between threads safely",
+    FutureNotShared 0 "future cannot be shared between threads safely",
+    CoroutineNotSent 0 "coroutine cannot be sent between threads safely",
+    CoroutineNotShared 0 "coroutine cannot be shared between threads safely",
+    /// It is an `Fn` or `FnMut` that is asked for, and the closure is less.
+    ClosureKind 525 "expected a closure that implements another `Fn` trait",
     TraitNotThere 277 "a trait bound is not satisfied",
     TypeNotKnown 282 "type annotations needed",
     ImplNotKnown 283 "type annotations needed",
