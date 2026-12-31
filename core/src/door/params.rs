@@ -345,7 +345,7 @@ impl G {
         }
         (0..x.np.min(64))
             .filter(|i| crate::fx::relaxed(self, a, *i))
-            .map(|i| 1 << i)
+            .map(|i| 1 << (i - self.adt_lifes(a)))
             .sum()
     }
 }
