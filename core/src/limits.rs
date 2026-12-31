@@ -31,7 +31,7 @@ const ALL: [(Shared, &str, usize); 11] = [
     (Rows, "rows", crate::shared::ITEMS),
     (Crates, "crates", crate::shared::CRATES),
     (Impls, "impls", crate::shared::IMPLS),
-    (Types, "types", crate::types::LOCAL as usize - 1),
+    (Types, "types", crate::types::TYPES),
     (Text, "text", crate::load::MADE),
     (Tokens, "tokens", crate::load::TOKS),
     // The end of the text, which is as long as was asked for.

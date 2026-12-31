@@ -139,7 +139,7 @@ impl G {
     pub fn fact_of(&self, what: &Fact, t: Ty, i: usize) -> Result<Option<i64>, TooFar> {
         let adt = self.adt(t);
         let signature = || match self.itself(t) {
-            Some(Tk::FnPtr(of, _)) => Some(self.ptr_sig(of)),
+            Some(Tk::FnPtr(of)) => Some(self.ptr_sig(of)),
             _ => None,
         };
         // The marks of its signature, see calls.rs.
@@ -186,12 +186,12 @@ impl G {
         if mods(t) != 0 {
             return if self.deref(t).0 >= CPTR { 13 } else { 12 };
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Tuple(..) => 0,
             Tk::Array(..) => 1,
             Tk::Slice(_) => 2,
             Tk::Dyn(..) => 3,
-            Tk::FnPtr(_, _) => 14,
+            Tk::FnPtr(_) => 14,
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => {
                 let a = &self.adts[a];
                 if a.is_enum() {
@@ -218,7 +218,7 @@ impl G {
     #[cold]
     pub fn part_of(&self, what: &Part, t: Ty, i: usize, j: usize) -> Result<Option<Ty>, TooFar> {
         let signature = || match self.itself(t) {
-            Some(Tk::FnPtr(of, _)) => Some(self.ptr_sig(of)),
+            Some(Tk::FnPtr(of)) => Some(self.ptr_sig(of)),
             _ => None,
         };
         Ok(match what {
@@ -260,7 +260,7 @@ impl G {
                     .map_or_else(|| self.number_in(self.list(args)[2]).to_string(), |name| self.name(name).into())
             }
             Name::Abi => match self.itself(t) {
-                Some(Tk::FnPtr(of, _)) => crate::calls::ABIS[self.ptr_sig(of).2 as usize >> 3].into(),
+                Some(Tk::FnPtr(of)) => crate::calls::ABIS[self.ptr_sig(of).2 as usize >> 3].into(),
                 _ => String::new(),
             },
         })
@@ -399,7 +399,7 @@ impl G {
     /// Is there a fn pointer in `t`?
     fn about_fns(&self, t: Ty) -> bool {
         match self.kind(t) {
-            Tk::FnPtr(_, _) => true,
+            Tk::FnPtr(_) => true,
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Dyn(_, e, _) => self.about_fns(e),
             Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().any(|i| self.about_fns(*i)),
             _ => false,
@@ -463,7 +463,7 @@ impl G {
         let mut list = |a: List| self.list(a).iter().all(|i| self.each_once(*i, seen));
         match self.kind(t) {
             Tk::Param(i) => !std::mem::replace(&mut seen[i as usize], true),
-            Tk::Dyn(..) | Tk::Proj(..) | Tk::FnPtr(_, _) => false,
+            Tk::Dyn(..) | Tk::Proj(..) | Tk::FnPtr(_) => false,
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.each_once(e, seen),
             Tk::Tuple(a) | Tk::App(_, a) => list(a),
             _ => true,

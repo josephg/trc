@@ -175,7 +175,7 @@ impl G {
         } else if l.len() > 1 {
             l[1]
         } else {
-            match self.tys[l[0]] {
+            match self.look(l[0]) {
                 Tk::App(_, a) | Tk::Tuple(a) if a.len() != 0 => self.list(a)[0],
                 Tk::Array(e, _) | Tk::Slice(e) => e,
                 _ => return ANY,

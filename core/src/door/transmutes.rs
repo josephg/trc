@@ -43,7 +43,7 @@ impl G {
             return None;
         }
         let here = Here { kinds, env };
-        let mut types = types::Types::new(self, kinds);
+        let mut types = crate::door::erased::Eraser::new(self);
         for (inst, at) in code.fns.iter().flat_map(|f| f.insts.iter().zip(&f.at)).filter(|(inst, _)| inst.op == Op::Call) {
             let Some(args) = types_of(&code.callees[inst.b as usize]) else { continue };
             let [from, to] = *code.types(args) else { continue };
@@ -156,7 +156,7 @@ impl G {
         })
     }
     fn is_sized_in(&self, ty: Ty, here: &Here) -> bool {
-        let term = self.numbered(self.term(ty), here.kinds);
+        let term = ty.term();
         let Some(goal) = self.is_sized(term) else { return true };
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         asker.try_all(vec![Pending::new(goal.erased, here.env)]).verdict != Verdict::No

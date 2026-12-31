@@ -30,8 +30,8 @@ pub fn needs_self(g: &G, ty: Ty) -> Option<AdtId> {
             }
             args.iter().find_map(|arg| needs_self(g, *arg))
         }
-        Tk::Dyn(_, args, _) | Tk::FnPtr(args, _) => g.tuple_of(args).iter().find_map(|arg| needs_self(g, *arg)),
-        Tk::Tuple(..) => g.tuple_of(ty.base()).iter().find_map(|arg| needs_self(g, *arg)),
+        Tk::Dyn(_, args, _) | Tk::FnPtr(args) => g.tuple_of(args).iter().find_map(|arg| needs_self(g, *arg)),
+        Tk::Tuple(..) => g.tuple_of(self.base(ty)).iter().find_map(|arg| needs_self(g, *arg)),
         Tk::Array(inner, _) | Tk::Slice(inner) | Tk::Ptr(inner) => needs_self(g, inner),
         _ => None,
     }

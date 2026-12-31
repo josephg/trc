@@ -65,7 +65,7 @@ impl G {
     /// What a type is aligned to, as a logarithm, if that is the same for all that its parameters may be: those of
     /// `PhantomData` and of pointers don't matter. rustc asks for its layout, which it has in the same cases.
     fn known_align(&self, asker: &mut Asker<G>, ty: Term, kinds: &[ParamKind], env: ids::EnvId) -> Option<u8> {
-        match types::Types::new(self, kinds).of(ty, &mut |ty| ty) {
+        match crate::door::erased::Eraser::new(self).of(ty, &mut |ty| ty) {
             Ok(ty) if mods(ty) != 0 || !self.hasv(ty) && self.plain(ty) => return Some(self.layout(ty).lg),
             _ => {}
         }

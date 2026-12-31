@@ -480,7 +480,7 @@ impl Target for Asked<'_, '_> {
             };
             // In the instructions the opaque types that this body defines are what is behind them already.
             let of = (self.fx.hidt.iter())
-                .fold(of, |of, (it, hidden)| g.swap(of, g.intern(Tk::Proj(*it, g.intern_tuple(&[]))), *hidden));
+                .fold(of, |of, (it, hidden)| g.swap(of, g.proj_ty(*it, g.tuple_of(g.intern_tuple(&[]))), *hidden));
             to.push(Field { ty: out(g.told_in_time(of)), number: id.bits(), offset: offset(id.bits()) });
         }
         Ok(())
@@ -656,7 +656,7 @@ impl Target for Asked<'_, '_> {
     }
     fn foreign_pointer(&mut self, ty: li::Ty) -> Option<ForeignAbi> {
         let g = self.fx.g;
-        let Some(Tk::FnPtr(signature, _)) = g.itself(back(ty)) else {
+        let Some(Tk::FnPtr(signature)) = g.itself(back(ty)) else {
             return None;
         };
         let (params, _, marks) = g.ptr_sig(signature);
@@ -781,7 +781,7 @@ impl Target for Asked<'_, '_> {
         let is_object = g.is_dyn(t);
         if is_object || g.tail(t) != DYN_TAIL && !drops || matches!(g.itself(t), Some(Tk::Slice(_))) || t == t::STR {
             let ends = if is_object {
-                let drop = g.intern(Tk::FnPtr(g.intern_tuple(&[t::USIZE, t::UNIT]), t::UNMARKED));
+                let drop = g.intern(Tk::FnPtr(g.intern_tuple(&[t::USIZE, t::UNIT])));
                 Ends::Object { drop: out(drop) }
             } else {
                 let [each, before] = [intr::PER, intr::FIXED].map(|what| g.about(what.into(), t));
@@ -819,7 +819,7 @@ impl Target for Asked<'_, '_> {
         Ok(Unsized { ends: Ends::Field(last_field), align, drops, own, parts })
     }
     fn array(&mut self, of: li::Ty, count: u32) -> li::Ty {
-        out(self.fx.g.intern(Tk::Array(back(of), Len::of(count))))
+        out(self.fx.g.array_of(back(of), Len::of(count)))
     }
     fn tuple(&mut self, of: &[li::Ty]) -> li::Ty {
         let list: Vec<Ty> = of.iter().map(|ty| back(*ty)).collect();

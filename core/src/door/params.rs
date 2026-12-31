@@ -1,5 +1,5 @@
-//! The parameters of items and what is asked of them. Today's rows count no lifetimes among them, the new parts do, as
-//! rustc does: `numbered` leads from one to the other.
+//! The parameters of items and what is asked of them. Structs, traits and associated types count their lifetimes among
+//! them. Those of fns and impls are counted by the readers of headers, but not in bodies: `number_in_rows`.
 use super::*;
 use derust_traits::term::Flags;
 
@@ -57,43 +57,9 @@ impl G {
             kinds
         })
     }
-    /// A term that numbers the parameters of its item as today's rows do, with the numbers that they have among
-    /// `kinds`.
-    pub(super) fn numbered(&self, term: Term, kinds: &[ParamKind]) -> Term {
-        if !kinds.contains(&ParamKind::Lifetime) {
-            return term;
-        }
-        self.with_params(term, &|n| number_among(kinds, n))
-    }
-    /// The way back.
-    pub(super) fn numbered_as_rows(&self, term: Term, kinds: &[ParamKind]) -> Term {
-        if !kinds.contains(&ParamKind::Lifetime) {
-            return term;
-        }
-        self.with_params(term, &|n| number_in_rows(kinds, n))
-    }
-    fn with_params(&self, term: Term, number: &dyn Fn(u32) -> u32) -> Term {
-        Terms::new(&self.terms).map(term, &mut |terms, part, _| match terms.kind(part) {
-            Kind::Param(n) => Some(terms.make(Kind::Param(number(n)), &[])),
-            _ => None,
-        })
-    }
-    /// The arguments of an item with these parameters, of which `types` has all but the lifetimes: these are erased.
-    pub(super) fn among_lifetimes(&self, kinds: &[ParamKind], types: &[Term]) -> Vec<Term> {
-        let mut types = types.iter().copied();
-        let mut all = vec![];
-        for kind in kinds {
-            match kind {
-                ParamKind::Lifetime => all.push(self.terms.erased()),
-                _ => all.extend(types.next()),
-            }
-        }
-        all.extend(types);
-        all
-    }
     /// What a trait gets, `Self` first, by today's list of its arguments.
     pub(super) fn trait_args(&self, tr: TraitId, args: &Ty) -> Vec<Term> {
-        self.among_lifetimes(self.trait_kinds(tr), &self.terms_of(self.trargs(tr, args)))
+        self.trargs(tr, args).iter().map(|ty| ty.term()).collect()
     }
     /// The item for its own parameters, with erased lifetimes.
     pub(super) fn declared_args(&self, kinds: &[ParamKind]) -> Vec<Term> {
@@ -128,7 +94,7 @@ impl G {
             return self.used_as(self.deref(ty).1, i);
         }
         let any = |l: &[Ty]| l.iter().find_map(|t| self.used_as(*t, i));
-        match self.tys[ty] {
+        match self.look(ty) {
             Tk::Param(n) => (n == i).then_some(ParamKind::Type),
             Tk::Array(of, n) => match n.ty() {
                 Some(n) if n == Ty::param(i) => Some(ParamKind::Const),
@@ -138,23 +104,25 @@ impl G {
             Tk::App(a, l) => {
                 let l = self.list(l);
                 let own = l.iter().position(|t| *t == Ty::param(i));
-                own.map(|n| self.adt_kinds(a).get(n).map_or(ParamKind::Type, |x| x.1))
+                own.map(|n| self.kinds_of_type(a)[n])
                     .or_else(|| any(l))
             }
             Tk::Tuple(l) => any(self.list(l)),
-            Tk::FnPtr(l, _) | Tk::Dyn(_, l, _) => self.used_as(l, i),
+            Tk::FnPtr(_) | Tk::Dyn(_) => any(self.children(ty)),
             Tk::Proj(it, args) if !self.opaque(it) => {
-                let (of, _) = self.own_split(it, args);
-                self.used_by_trait(self.trait_of(it), &of, i)
+                let tr = self.trait_of(it);
+                self.used_in(self.trait_kinds(tr), &self.list(args)[..self.traits[tr].np as usize], i)
             }
             _ => None,
         }
     }
     /// The same for what a trait gets, `Self` included.
     fn used_by_trait(&self, tr: TraitId, args: &Ty, i: u32) -> Option<ParamKind> {
-        let args = self.trargs(tr, args);
+        self.used_in(self.trait_kinds(tr), self.trargs(tr, args), i)
+    }
+    fn used_in(&self, kinds: &[ParamKind], args: &[Ty], i: u32) -> Option<ParamKind> {
         let own = args.iter().position(|t| *t == Ty::param(i));
-        own.map(|n| self.trait_params(tr).get(n).map_or(ParamKind::Type, |x| x.1))
+        own.map(|n| kinds[n])
             .or_else(|| args.iter().find_map(|t| self.used_as(*t, i)))
     }
     /// `Self` and the parameters of a trait.
@@ -192,7 +160,7 @@ impl G {
                 Asked::Trait(tr) => {
                     let is_mark = (tr == COPY || tr == CLONE)
                         && b.args.is_param()
-                        && kinds.get(number_among(kinds, b.args.param_number()) as usize) == Some(&ParamKind::Const);
+                        && kinds.get(b.args.param_number() as usize) == Some(&ParamKind::Const);
                     if is_mark {
                         continue;
                     }
@@ -201,7 +169,7 @@ impl G {
                     if self.traits[tr].is_alias() {
                         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
                         for c in &si::Items::trait_(self, id).expect("each has a row").clauses {
-                            add(self.numbered(asker.instantiate(*c, &args), kinds));
+                            add(asker.instantiate(*c, &args));
                         }
                         continue;
                     }
@@ -209,12 +177,13 @@ impl G {
                 }
                 Asked::Item(it) => {
                     let (of, is) = self.pair(b.args);
-                    let of = w.make(Kind::Assoc(ids::AssocId(it.bits())), &self.proj_args(it, of));
-                    w.make(Kind::Equal, &[of, self.term(is)])
+                    // The associated type as it is written, then what it is.
+                    debug_assert!(matches!(w.kind(of.term()), Kind::Assoc(id) if id.0 == it.bits()));
+                    w.make(Kind::Equal, &[of.term(), is.term()])
                 }
                 Asked::Operator(_) => continue,
             };
-            add(self.numbered(goal, kinds));
+            add(goal);
         }
     }
     /// Something that is known. Today's rows do not say which lifetimes in it a `for<..>` binds, and which are those of

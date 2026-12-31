@@ -9,9 +9,7 @@ use crate::{
 use std::marker::PhantomData;
 
 pub use derust_rows::key::{Key, Maybe};
-/// Of the tables that have something for each type: a row, so neither local nor a pointer. Each of them has room for
-/// `LOCAL` rows, and `row` is cut to that: no `Ty` reads or writes outside of them. With one that is no row it is a
-/// wrong row, though, or an empty one, and only debug assertions tell.
+/// Of the tables that have something for each type.
 impl Key for Ty {
     type New = Ty;
     #[inline(always)]
@@ -19,7 +17,6 @@ impl Key for Ty {
         Ty::at(row as u32)
     }
     #[inline(always)]
-    #[cfg_attr(debug_assertions, track_caller)]
     fn row_of(new: Ty) -> usize {
         new.row()
     }
@@ -31,8 +28,7 @@ impl Key for Ty {
     #[inline(always)]
     #[cfg_attr(debug_assertions, track_caller)]
     fn row(self) -> usize {
-        debug_assert!(self.is_row(), "no row of a table by type: {self:?}");
-        self.local_number() as usize
+        self.term().number() as usize
     }
     #[inline(always)]
     fn word(self) -> usize {

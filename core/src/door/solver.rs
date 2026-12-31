@@ -197,7 +197,7 @@ impl si::Items for G {
         let written = if self.adts[a].is_written() { self.fields_of_type(a) } else { None };
         Some(self.row_of_type(a, &t.adts, &t.unfinished.0, |x| {
             let kinds = self.kinds_of_type(a);
-            let term = |ty: Ty| same(self.numbered(self.term(ty), &kinds));
+            let term = |ty: Ty| same(ty.term());
             let (mut fields, mut last) = (vec![], None);
             let mut clauses = vec![];
             if let Some((header, types)) = written {
@@ -215,7 +215,7 @@ impl si::Items for G {
             let may = last.is_some()
                 && mods(tail) == 0
                 && (tail == t::STR
-                    || matches!(self.tys[tail], Tk::Param(_) | Tk::Proj(..) | Tk::Slice(_) | Tk::Dyn(..)));
+                    || matches!(self.look(tail), Tk::Param(_) | Tk::Proj(..) | Tk::Slice(_) | Tk::Dyn(..)));
             let sized = may.then(|| term(tail));
             self.sized_params(&kinds, self.relaxed_type(a), &mut clauses);
             si::Adt {
@@ -229,7 +229,7 @@ impl si::Items for G {
                 params: kinds,
                 sized,
                 meta_sized: sized,
-                discriminant: x.is_enum().then(|| self.term(x.int_type().unwrap_or(t::ISIZE))),
+                discriminant: x.is_enum().then(|| (x.int_type().unwrap_or(t::ISIZE)).term()),
                 last,
                 fields,
                 clauses,
@@ -300,9 +300,9 @@ impl si::Items for G {
                 FnRow::Fn(row) if self.has_text(row) => {
                     let said = self.signature_of_fn(row);
                     let pointer = self.renumbered(said.pointer, &said.header.kinds, f_kinds);
-                    (Some(self.as_written(pointer)), terms::header_of(w, &self.fns[row]))
+                    (Some(self.as_written(pointer)), erased::header_of(&self.fns[row]))
                 }
-                FnRow::Fn(row) => (None, terms::header_of(w, &self.fns[row])),
+                FnRow::Fn(row) => (None, erased::header_of(&self.fns[row])),
                 FnRow::Constructor(..) => {
                     (None, FnHeader { abi: Abi::RUST, safe: true, variadic: false })
                 }
@@ -342,7 +342,7 @@ impl si::Items for G {
             si::Coroutine {
                 kind,
                 is_movable: matches!(x.kind.peek(), CloKind::Gen | CloKind::Coroutine),
-                hidden: self.list(x.inner.peek()).iter().map(|ty| same(self.term(*ty))).collect(),
+                hidden: self.list(x.inner.peek()).iter().map(|ty| same((*ty).term())).collect(),
             }
         }))
     }
@@ -405,7 +405,7 @@ impl si::Items for G {
         })
     }
     fn may_transmute(&self, args: &[Term]) -> bool {
-        let types = types::Types::new(self, &[]).all(args, &mut |ty| self.settled(ty));
+        let types = crate::door::erased::Eraser::new(self).all(args, &mut |ty| self.settled(ty));
         types.is_ok_and(|types| self.transmutes(self.intern_tuple(&types)))
     }
     fn recursion_limit(&self) -> u16 {
@@ -523,7 +523,7 @@ impl G {
     /// In the words of the trait, whose arguments it gets.
     fn default_of_assoc(&self, it: ATyId) -> Option<Scheme> {
         let default = self.atys[it].hid.get();
-        default.map(|ty| same(self.numbered(self.term(ty), self.assoc_kinds(it))))
+        default.map(|ty| same(ty.term()))
     }
 }
 
@@ -614,7 +614,7 @@ impl G {
             // Of a copy for what is behind an opaque type.
             let kinds = &si::Items::impl_(self, ids::ImplId(i.bits())).params;
             let own_lifetimes = self.own_life_count(it);
-            let value = self.numbered(self.term(own.ty()), kinds);
+            let value = own.ty().term();
             Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
         } else {
             let says_it = |w: TImplId| {

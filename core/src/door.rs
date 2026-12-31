@@ -74,15 +74,13 @@ pub mod std_calls;
 pub mod survey;
 #[path = "door/table.rs"]
 mod table;
-#[path = "door/terms.rs"]
-mod terms;
-pub use terms::{FOREIGN, VARIADIC};
+#[path = "door/erased.rs"]
+pub mod erased;
+pub use erased::{FOREIGN, VARIADIC};
 #[path = "door/tokens.rs"]
 pub mod tokens;
 #[path = "door/transmutes.rs"]
 mod transmutes;
-#[path = "door/types.rs"]
-pub mod types;
 #[path = "door/unnamed.rs"]
 mod unnamed;
 #[path = "door/variances.rs"]

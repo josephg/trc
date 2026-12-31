@@ -30,7 +30,7 @@
 //! Many numbers have something in their upper bits:
 //! - `Ty`: the lower 23 bits are the index, `LOCAL` marks one of the body that is being checked, and above are two
 //!   levels of pointers, see types.rs. It is a type of its own, which is asked by methods. `G::tys[t]` is only right
-//!   without these: `mods(t) == 0`, or `t.base()`;
+//!   without these: `mods(t) == 0`, or `g.base(t)`;
 //! - `Len`: the length of an array type, a number or the type that stands for it, see types.rs;
 //! - `Def`: the kind in the upper 4 bits (`d`, `dk`), the index below (`di`). It is a type of its own;
 //! - `CodeRef`, what a call or a pointer to a fn refers to: a fn or an instance, for example. It is a type of its own.
@@ -1610,7 +1610,7 @@ impl G {
         if mods(t) != 0 {
             return None;
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(&self.adts[a]),
             _ => None,
         }

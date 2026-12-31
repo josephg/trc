@@ -49,7 +49,7 @@ impl G {
     }
     fn long1(&self, t: Ty, life: &Life) -> String {
         let list = |l: &[Ty]| l.iter().map(|x| self.long(*x, life)).collect::<Vec<_>>().join(", ");
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Struct(a) | Tk::Enum(a) => self.adt_path(a, &[], life),
             Tk::App(a, l) => self.adt_path(a, self.list(l), life),
             Tk::Tuple(a) => {
@@ -58,7 +58,7 @@ impl G {
             Tk::Array(e, n) => format!("[{}; {}]", self.long(e, life), n.said(|n| self.long(n, life))),
             Tk::Slice(e) => format!("[{}]", self.long(e, life)),
             Tk::Ptr(i) => self.long(i, life),
-            Tk::FnPtr(l, mark) => {
+            Tk::FnPtr(l) => {
                 let own = Life::new(self.mark_of(mark), life);
                 let (p, r, m) = self.ptr_sig(l);
                 let p: Vec<String> = p

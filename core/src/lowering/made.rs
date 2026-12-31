@@ -161,7 +161,7 @@ impl Callee {
         let by = own.filter(|_| by == CallBy::FnOnce).unwrap_or(by);
         let args = g.intern_tuple(&[Ty::param(0), self.tuple(g)]);
         self.bounds.push(Bound { tr: by.trait_id().into(), args });
-        g.intern(Tk::Proj(OUTPUT, args))
+        g.proj_ty(OUTPUT, g.tuple_of(args))
     }
 }
 
@@ -488,7 +488,7 @@ impl G {
 
     /// The type that `f` is derived for.
     fn derives_for(&self, f: FnId) -> AdtId {
-        let (Tk::Struct(of) | Tk::Enum(of) | Tk::App(of, _)) = self.tys[self.fns[f].self_ty] else {
+        let (Tk::Struct(of) | Tk::Enum(of) | Tk::App(of, _)) = self.look(self.fns[f].self_ty) else {
             unreachable!("only a struct, enum or union derives")
         };
         of

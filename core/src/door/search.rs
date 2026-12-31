@@ -64,7 +64,7 @@ impl G {
                 return None;
             }
         }
-        let mut types = types::Types::new(self, &[]);
+        let mut types = crate::door::erased::Eraser::new(self);
         let own = own.iter().zip(&row.params).filter(|(_, kind)| **kind != ParamKind::Lifetime);
         let of = own.map(|(own, _)| {
             // A lifetime may stay open: of `B` in `F: FnMut(&mut S) -> Option<B>` nobody says which one it has.
@@ -84,14 +84,14 @@ impl G {
     /// What associated type `p` is. `None`: nothing gives it.
     pub fn given_type(&self, p: Ty) -> Option<Ty> {
         let mut asker = self.asker_of_code(p);
-        let term = self.term(p);
+        let term = p.term();
         let mut open = vec![];
         let is = asker.normalize(term, &Pending::new(term, Envs::EMPTY), &mut open);
         if !open.is_empty() && asker.try_all(open).verdict != Verdict::Yes {
             return None;
         }
         let is = asker.resolve(is);
-        let ty = types::Types::new(self, &[]).of(is, &mut |ty| ty).ok()?;
+        let ty = crate::door::erased::Eraser::new(self).of(is, &mut |ty| ty).ok()?;
         (ty != p).then_some(ty)
     }
     /// Does `args: tr` follow from the bounds `env` on the parameters in it? For messages.

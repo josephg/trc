@@ -125,7 +125,7 @@ impl G {
                 let is_null = |n: usize| call.arg(n).is_some_and(|arg| call.is_null(arg, known));
                 // Of what has no size nothing is read.
                 let is_nothing = call.types.first().is_some_and(|ty| {
-                    let ty = types::Types::new(self, &[]).of(*ty, &mut |ty| ty);
+                    let ty = crate::door::erased::Eraser::new(self).of(*ty, &mut |ty| ty);
                     ty.is_ok_and(|ty| self.plain(ty) && self.layout(ty).size == 0)
                 });
                 if !is_nothing && (0..count).any(is_null) {

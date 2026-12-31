@@ -8,7 +8,7 @@ impl G {
     /// the parameters of its fn without the lifetimes.
     pub fn tell_hidden(&self, found: &[(ids::OpaqueId, Term)], kinds: &[ParamKind]) {
         for (id, ty) in found {
-            self.answers().hidden.get(id.0, || same(self.numbered_as_rows(*ty, kinds)));
+            self.answers().hidden.get(id.0, || same(*ty));
         }
     }
     /// The same of a coroutine: what it keeps while it rests.
@@ -69,7 +69,7 @@ impl G {
         let x = &self.atys[it];
         // The closures in it have rows once its body is written; before that only the body itself knows their numbers.
         if let Some(ty) = x.hid.get().filter(|ty| !self.unread(*ty)) {
-            return Some(same(self.term(ty)));
+            return Some(same(ty.term()));
         }
         if let Some(told) = self.answers().hidden.there(id.0) {
             return Some(*told);
@@ -81,7 +81,7 @@ impl G {
                 hiding(|| crate::instances::ask_body(self, f))
             }
         }
-        x.hid.get().map(|ty| same(self.term(ty)))
+        x.hid.get().map(|ty| same(ty.term()))
     }
     /// An associated type of an opaque one, or a pointer to an opaque type that may lack a size: nobody can say in how
     /// many registers they go before it is known what they are. So the fn that says it is read at once.
@@ -113,7 +113,7 @@ impl G {
                 continue;
             }
             let about = asker.terms.children(goal).first().copied();
-            let ty = about.map(|of| types::Types::new(self, &[]).of(of, &mut |ty| ty));
+            let ty = about.map(|of| crate::door::erased::Eraser::new(self).of(of, &mut |ty| ty));
             let within = about.and_then(|of| asker.coroutine_within(of));
             wrong.push(match (asker.terms.kind(goal), ty) {
                 (Kind::Trait(of), _) if let (Some(kind), Some(what)) = (within, Door::between_threads(self, of)) => {

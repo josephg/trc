@@ -684,7 +684,7 @@ impl G {
         loop {
             let to = mods(t) != 0;
             let is_mut = to && self.deref(t).0 == MUTREF;
-            if !to && !matches!(self.itself(t), Some(Tk::FnDef(..) | Tk::FnPtr(_, _))) {
+            if !to && !matches!(self.itself(t), Some(Tk::FnDef(..) | Tk::FnPtr(_))) {
                 return r;
             }
             if let Some(s) = if to {

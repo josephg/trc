@@ -166,11 +166,11 @@ fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
     match g.kind(t) {
         Tk::Proj(_, e) => {
             if g.hasp(t) {
-                f(t.base());
+                f(g.base(t));
             }
             projs(g, e, f)
         }
-        Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => projs(g, e, f),
+        Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) => projs(g, e, f),
         Tk::Tuple(a) | Tk::App(_, a) => {
             for e in g.list(a) {
                 projs(g, *e, f);

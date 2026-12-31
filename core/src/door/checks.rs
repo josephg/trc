@@ -56,17 +56,17 @@ impl G {
     /// A fn pointer or object of today's types with these in the place of its parameters, by way of the terms, which know where
     /// each lifetime stands.
     pub fn pointer_for(&self, ty: Ty, args: &[Ty]) -> Ty {
-        let term = self.term(ty);
+        let term = ty.term();
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         let term = asker.instantiate(same(term), &self.terms_of(args));
         let settled = self.settled_by(term, Envs::EMPTY);
-        let made = types::Types::new(self, &[]).of(settled, &mut |ty| ty);
+        let made = crate::door::erased::Eraser::new(self).of(settled, &mut |ty| ty);
         made.unwrap_or_else(|_| unreachable!("a pointer made of a row is one"))
     }
     /// The same for one of today's types, in a body with these parameters.
     pub fn settled_in(&self, ty: Ty, kinds: &[ParamKind], env: ids::EnvId) -> Ty {
-        let settled = self.settled_by(self.numbered(self.term(ty), kinds), env);
-        types::Types::new(self, kinds).of(settled, &mut |ty| ty).unwrap_or(ty)
+        let settled = self.settled_by(ty.term(), env);
+        crate::door::erased::Eraser::new(self).of(settled, &mut |ty| ty).unwrap_or(ty)
     }
     /// An associated type in `ty`, as far as these bounds and the impls tell what it is.
     pub fn settled_within(&self, ty: Ty, within: &Within) -> Ty {
@@ -100,14 +100,14 @@ impl G {
     pub fn is_copy_in(&self, ty: Ty, kinds: &[ParamKind], env: ids::EnvId) -> bool {
         let w = &self.terms;
         let goal = w.make(Kind::Trait(ids::TraitId(COPY.bits())), &self.trait_args(COPY, &ty));
-        let goal = self.numbered(goal, kinds);
+        let goal = goal;
         Asker::new(self, Rules::Old, Mode::Check).try_all(vec![Pending::new(goal, env)]).verdict == Verdict::Yes
     }
     /// Is it sure that `args` has the trait not?
     pub fn is_refused(&self, within: &Within, tr: TraitId, args: Ty) -> bool {
         let w = &self.terms;
         let goal = w.make(Kind::Trait(ids::TraitId(tr.bits())), &self.trait_args(tr, &args));
-        let goal = self.numbered(goal, &within.kinds);
+        let goal = goal;
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         asker.try_all(vec![Pending::new(goal, within.env)]).verdict == Verdict::No
     }

@@ -210,8 +210,8 @@ impl G {
     /// Is `t`, or what it refers to, a fn or a pointer to one by the convention of C, which has the `Fn` traits all the
     /// same?
     pub fn is_c(&self, t: Ty) -> bool {
-        match self.tys[t] {
-            Tk::FnPtr(l, _) => self.ptr_sig(l).2 & 1 != 0,
+        match self.look(t) {
+            Tk::FnPtr(l) => self.ptr_sig(l).2 & 1 != 0,
             Tk::FnDef(f, _) => self.fns[f].cabi,
             _ => false,
         }
@@ -228,8 +228,8 @@ impl G {
                 _ => None,
             };
         }
-        match self.tys[t] {
-            Tk::FnPtr(l, _) => {
+        match self.look(t) {
+            Tk::FnPtr(l) => {
                 let (p, r, m) = self.ptr_sig(l);
                 if m & 6 != 0 || self.no_size(r) {
                     return None;
@@ -247,7 +247,7 @@ impl G {
             }
             Tk::Closure(c, _) if self.clos[c].kind.peek().is_block() => None,
             Tk::Closure(c, a) if let Some(whole) = self.clos[c].whole.get() => {
-                self.callable(self.intern(Tk::Closure(whole, a)))
+                self.callable(self.closure_ty(whole, self.tuple_of(a)))
             }
             Tk::Closure(c, a) => {
                 let c = &self.clos[c];
@@ -274,7 +274,7 @@ impl G {
         if mods(t) != 0 {
             return None;
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Closure(c, a) if self.clos[c].whole.get().is_some() && by != CallBy::FnOnce => {
                 let (c, a) = (&self.clos[c], self.tuple_of(a));
                 Some((c.kind.peek().call()?, self.subst(c.params.peek(), a), self.subst(c.ret.peek(), a)))
@@ -303,7 +303,7 @@ impl G {
     pub fn whole_closure(&self, t: Ty) -> Ty {
         match self.itself(t) {
             Some(Tk::Closure(c, a)) if mods(t) == 0 => match self.clos[c].whole.get() {
-                Some(whole) => self.intern(Tk::Closure(whole, a)),
+                Some(whole) => self.closure_ty(whole, self.tuple_of(a)),
                 None => t,
             },
             // A box is called by what is in it.
@@ -342,7 +342,7 @@ impl G {
     /// Is that so because it can only be called once?
     pub fn eaten(&self, t: Ty) -> bool {
         mods(t) == 0
-            && match self.tys[t] {
+            && match self.look(t) {
                 Tk::Closure(c, _) => self.clos[c].kind.peek() == CloKind::FnOnce,
                 Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == CallBy::FnOnce),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => true,
@@ -353,7 +353,7 @@ impl G {
     /// Or because its future takes it along?
     pub fn lends(&self, t: Ty) -> bool {
         mods(t) == 0
-            && match self.tys[t] {
+            && match self.look(t) {
                 Tk::Closure(c, _) => self.clos[c].lends.peek(),
                 Tk::App(..) => self.is_box(t) && self.lends(self.boxed(t)),
                 _ => false,
@@ -371,7 +371,7 @@ impl G {
         if mods(t) != 0 {
             return None;
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Closure(c, a) if self.clos[c].kind.peek().is_block() => Some((c, a)),
             _ => None,
         }

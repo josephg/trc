@@ -579,7 +579,7 @@ impl<'g> Fx<'g> {
     }
     /// Does the body make a `&mut`, or a `&` to something with a cell in it?
     fn lends_changeable(&mut self, code: &lc::Code, params: &[ParamKind]) -> bool {
-        let mut types = crate::door::types::Types::new(self.g, params);
+        let mut types = crate::door::erased::Eraser::new(self.g);
         let borrows = code.fns.iter().flat_map(|f| &f.insts).filter(|inst| inst.op == lc::Op::Borrow);
         let kinds = borrows.map(|inst| (lc::Borrow::of_byte(inst.flags), inst.ty));
         kinds.into_iter().any(|(kind, ty)| {
@@ -630,7 +630,7 @@ impl<'g> Fx<'g> {
             notes_lines: self.g.lines,
             is_interpreted: self.cread || body.owner == derust_body::items::Owner::Const,
         };
-        let types = crate::door::types::Types::new(self.g, params);
+        let types = crate::door::erased::Eraser::new(self.g);
         let mut asked = Asked {
             np: params.iter().filter(|kind| **kind != ParamKind::Lifetime).count() as u32,
             params: params.into(),
@@ -692,7 +692,7 @@ impl<'g> Fx<'g> {
             params: Box::default(),
             fx: self,
             assemblies: &[],
-            types: crate::door::types::Types::new(g, &[]),
+            types: crate::door::erased::Eraser::new(g),
             by_number: vec![],
             flags: vec![],
             captures: HashMap::new(),
@@ -750,7 +750,7 @@ struct Asked<'a, 'g> {
     params: Box<[ParamKind]>,
     /// The `asm!`s of the body.
     assemblies: &'a [assembly::Assembly],
-    types: crate::door::types::Types<'g>,
+    types: crate::door::erased::Eraser<'g>,
     /// The types of the closures; first `()`, for the body itself.
     by_number: Vec<Ty>,
     /// `Body::lib` of the body and its closures, by number.

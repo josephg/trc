@@ -213,7 +213,7 @@ impl<'g> Checker<'g> {
     fn compound(&mut self, task: Task<'g>) {
         let Task { value, is_loose, meta } = task;
         let (g, ty) = (self.g, value.ty);
-        match g.tys[ty] {
+        match g.look(ty) {
             Tk::Array(el, n) if !n.is_zero() => self.elements(task, el, |is_unit| if is_unit { 1 } else { n.known() }),
             Tk::Array(..) => {}
             Tk::Slice(el) => {

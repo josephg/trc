@@ -52,7 +52,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
             }
             i
         } else {
-            match g.tys[t] {
+            match g.look(t) {
                 Tk::App(a, l) if g.funda(a) && a < g.base.adts => g.list(l)[0],
                 _ => return t,
             }
@@ -60,7 +60,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
     };
     let is_local = |t: Ty| {
         mods(t) == 0
-            && match g.tys[t] {
+            && match g.look(t) {
                 Tk::Dyn(d, _, _) => g.shape(d).0.is_some_and(|tr| tr >= g.base.traits),
                 _ => adt(t).is_some_and(|a| a >= g.base.adts),
             }
@@ -100,7 +100,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
         if mods(t) != 0 {
             continue;
         }
-        let i = match g.tys[t] {
+        let i = match g.look(t) {
             Tk::Proj(it, _) if g.hasp(t) => {
                 let mut l = vec![];
                 g.params_in(t, &mut l);
@@ -725,7 +725,7 @@ fn coercion(g: &G, i: TImplId) {
     if disp && a.repr & (attr::C | attr::PACKED) != 0 {
         fail(im.tok, "structs implementing `DispatchFromDyn` may not have `#[repr(packed)]` or `#[repr(C)]`");
     }
-    let args = |t: Ty| match g.tys[t] {
+    let args = |t: Ty| match g.look(t) {
         Tk::App(_, s) => g.list(s),
         _ => &[],
     };
@@ -903,7 +903,7 @@ pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32
     let mut own = g.is_core() || g.feat(Feature::RustcAttrs) && allowed(g, im);
     let object = mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Dyn(..)));
     if own && !g.is_core() && mods(ty) == 0 {
-        if let Some((n, q)) = match g.tys[ty] {
+        if let Some((n, q)) = match g.look(ty) {
             Tk::Dyn(d, _, _) => g.shape(d).0.map(|tr| {
                 let t = &g.traits[tr];
                 (t.name, t.tok)

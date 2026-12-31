@@ -52,7 +52,7 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
             o if o.ends() => on = false,
             _ if !on => {}
             op::ACONST | op::ACADDR => out.push(Item::Const(ConstId::at(i.a), ty(Ty::of_bits(i.b)))),
-            op::FNADDR if i.a == 0 => match g.tys[ty(Ty::of_bits(i.b))] {
+            op::FNADDR if i.a == 0 => match g.look(ty(Ty::of_bits(i.b))) {
                 Tk::FnDef(f, a) => out.push(Item::Fn(f.into(), a)),
                 Tk::Closure(c, a) => out.push(Item::Fn(CallableBits::closure(c), a)),
                 _ => {}
@@ -232,7 +232,7 @@ impl Walk<'_> {
             Item::Table(t, o) => {
                 let (t, o) = g.unsized_end(t, o);
                 self.todo.push(Item::Drop(t));
-                match g.tys[t] {
+                match g.look(t) {
                     Tk::Closure(c, a) => return self.todo.push(Item::Fn(CallableBits::closure(c), a)),
                     Tk::FnDef(f, a) => return self.todo.push(Item::Fn(f.into(), a)),
                     _ => {}
@@ -293,7 +293,7 @@ impl Walk<'_> {
             Tk::Struct(a) | Tk::Enum(a) => a >= g.base.adts,
             Tk::App(a, s) => a >= g.base.adts || g.list(s).iter().any(|t| self.own(*t)),
             Tk::Tuple(s) => g.list(s).iter().any(|t| self.own(*t)),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.own(e),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e, _) => self.own(e),
             Tk::FnDef(f, a) => f >= g.base.fns || self.own(a),
             Tk::Closure(c, a) => c >= g.base.clos || self.own(a),
             _ => false,
@@ -310,7 +310,7 @@ impl Walk<'_> {
                 while mods(t) != 0 {
                     t = g.deref(t).1;
                 }
-                match g.tys[t] {
+                match g.look(t) {
                     Tk::Closure(c, a) => self.todo.push(Item::Fn(CallableBits::closure(c), a)),
                     Tk::FnDef(h, a) => self.todo.push(Item::Fn(h.into(), a)),
                     _ => {}
@@ -325,7 +325,7 @@ impl Walk<'_> {
         if g.flat(t) {
             return;
         }
-        let parts = match g.tys[t] {
+        let parts = match g.look(t) {
             Tk::Array(e, _) => vec![e],
             _ => g.clone_fields(t).iter().map(|field| field.2).collect(),
         };

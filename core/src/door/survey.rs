@@ -17,7 +17,7 @@ pub struct Called<'a> {
 }
 impl derust_borrows::words::Names for Called<'_> {
     fn ty(&self, ty: derust_body::types::Ty) -> String {
-        types::Types::new(self.g, self.params)
+        crate::door::erased::Eraser::new(self.g)
             .of(ty, &mut |ty| ty)
             .map_or("?".into(), |ty| self.g.tyname(ty))
     }

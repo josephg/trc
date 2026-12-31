@@ -13,9 +13,9 @@ impl G {
             d::MOD => BodyDef::Module(ModuleId(di(x) as u32)),
             d::TYPE => {
                 let ty = x.ty();
-                match (mods(ty), self.tys[ty.base()]) {
+                match (mods(ty), self.look(self.base(ty))) {
                     (0, Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, _)) => BodyDef::Adt(ids::AdtId(a.bits())),
-                    _ => BodyDef::Type(same(self.term(ty))),
+                    _ => BodyDef::Type(same(ty.term())),
                 }
             }
             d::CTOR => BodyDef::Adt(ids::AdtId(di(x) as u32)),
@@ -133,16 +133,16 @@ impl G {
                 (Some(ty), true) => {
                     let number = is.param_number();
                     kinds[number as usize] = ParamKind::Const;
-                    consts.push(bi::ConstParam { number, ty: self.term(*ty) });
+                    consts.push(bi::ConstParam { number, ty: (*ty).term() });
                     (Space::Values, BodyDef::ConstParam(number))
                 }
                 (None, true) => (Space::Types, BodyDef::Param(is.param_number())),
-                (_, false) => (Space::Types, BodyDef::Type(same(self.term(*is)))),
+                (_, false) => (Space::Types, BodyDef::Type(same((*is).term()))),
             };
             known.push((space, tokens::name(*sym), def));
         }
         if let Some(me) = self_type(self_ty) {
-            let (sym, me) = (tokens::name(s::SELFTY), self.term(me));
+            let (sym, me) = (tokens::name(s::SELFTY), me.term());
             known.push((Space::Types, sym, BodyDef::Type(same(me))));
             known.push((Space::Values, sym, BodyDef::SelfCtor(me)));
         }
@@ -198,7 +198,7 @@ impl G {
         self.sized_params(&kinds, unsized_, &mut said);
         let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)));
         let generics = bi::Generics { kinds: kinds.into(), ..Default::default() };
-        let params = params.iter().map(|ty| bi::Param { pattern: 0..0, ty: same(self.term(*ty)) });
+        let params = params.iter().map(|ty| bi::Param { pattern: 0..0, ty: same((*ty).term()) });
         self.add_body(bi::Owner::Fn, params.collect(), 0..0, ret, generics, env, scope)
     }
     fn add_constant(
@@ -229,7 +229,7 @@ impl G {
                 scope: bi::ScopeId(number),
                 toks,
                 params,
-                ret: same(self.term(ty)),
+                ret: same(ty.term()),
                 coroutine: None,
                 env,
                 outlives: vec![],
@@ -288,14 +288,14 @@ impl G {
         let future = &self.atys[ATyId::at(id.0)];
         let bounds = self.bounds.slice(future.b0, future.nb as usize);
         let output = bounds.last().expect("it says what the output is");
-        self.term(self.pair(output.args).1)
+        (self.pair(output.args).1).term()
     }
     fn enter(&self, f: FnId) -> Entered {
         let t = self.answers();
         let fun = self.with_signature(f);
         let row = Door::func(self, ids::FnId(f.bits()));
         let kinds = &row.generics.kinds;
-        let term = |ty: Ty| self.numbered(self.term(ty), kinds);
+        let term = |ty: Ty| ty.term();
         let mut names = if self.has_text(f) {
             self.names_in(f, kinds)
         } else {
@@ -334,7 +334,7 @@ impl G {
         self.sized_params(&row.generics.kinds, self.relaxed_params(f), &mut said);
         let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)));
         // What stands for the arguments behind the parameters of a C fn is a parameter, too.
-        let rest = fun.vari.then(|| same(self.term(self.adts[self.lang_adt(La::VALIST)].ty)));
+        let rest = fun.vari.then(|| same((self.adts[self.lang_adt(La::VALIST)].ty).term()));
         let types = row.params.iter().map(|ty| same(*ty)).chain(rest);
         // The patterns of a made body come with its text.
         let patterns = match &made {
@@ -369,7 +369,7 @@ impl G {
                     None
                 };
                 let given = given.map(|given| self.result_in_body(given, fun, &opaques));
-                (kind, same(given.unwrap_or_else(|| self.numbered(self.value_of_async(ret), kinds))))
+                (kind, same(given.unwrap_or_else(|| self.value_of_async(ret))))
             }),
             env,
             outlives: vec![],
@@ -747,7 +747,7 @@ impl Door for G {
             } else {
                 self.clauses(self.bounds.slice(x.b0, x.nb as usize), kinds, &mut needs)
             }
-            let term = |ty: Ty| self.numbered(self.term(ty), kinds);
+            let term = |ty: Ty| ty.term();
             let (params, ret) = if self.has_text(f) {
                 let mut types = self.types_of_fn(f, kinds);
                 let ret = types.pop().expect("the result comes last");
@@ -847,7 +847,7 @@ impl Door for G {
                         },
                         ty: match written {
                             Some(types) => self.as_written(types[before + n]),
-                            None => same(self.numbered(self.term(f.ty), &kinds)),
+                            None => same(f.ty.term()),
                         },
                         within: within(f.vis.module()).filter(|_| !is_enum),
                     })
@@ -969,7 +969,7 @@ impl Door for G {
             };
             let generics = self.generics_at(x.module, of_trait, [list, 0]);
             bi::Const {
-                ty: same(self.numbered(self.term(ty), &generics.kinds)),
+                ty: same(ty.term()),
                 generics,
                 is_static: x.kind.is_static(),
                 is_mut: x.kind == ConstKind::StaticMut,
@@ -996,10 +996,10 @@ impl Door for G {
             return None;
         }
         crate::ceval::need(self, c);
-        Some(self.term(self.val(x.ty.peek(), x.number()?)))
+        Some((self.val(x.ty.peek(), x.number()?)).term())
     }
     fn value(&self, id: ids::ConstId, args: &[Term]) -> Option<bi::Value> {
-        let args = types::Types::new(self, &[]).all(args, &mut |ty| ty).ok()?;
+        let args = crate::door::erased::Eraser::new(self).all(args, &mut |ty| ty).ok()?;
         if args.iter().any(|ty| self.hasp(*ty)) {
             return None;
         }
@@ -1019,7 +1019,7 @@ impl Door for G {
             // It may call what an impl has.
             crate::decls::impls_early(self);
         }
-        let ty = types::Types::new(self, &[]).of(ty, &mut |ty| ty);
+        let ty = crate::door::erased::Eraser::new(self).of(ty, &mut |ty| ty);
         let ty = ty.map_err(|_| derust_body::problem::Missing::ConstantOfType)?;
         let scope = self.scope(from);
         // Parameters are not to be used in it.
@@ -1048,7 +1048,7 @@ impl Door for G {
         let env = scope.env.unwrap_or_else(|| t.envs.add(&self.terms, vec![]));
         let generics = bi::Generics { kinds, ..Default::default() };
         let body = self.add_constant(0..0, ty, generics, env, scope);
-        Ok(self.term(crate::ceval::value_of_text(self, module, body, text, ty)))
+        Ok((crate::ceval::value_of_text(self, module, body, text, ty)).term())
     }
     fn object_lifetime(&self, of: Defaults, param: u32) -> Option<ObjectLifetime> {
         *self
@@ -1167,7 +1167,7 @@ impl Door for G {
                 None => self.needs_of(self.bounds.slice(b0, nb), &generics.kinds),
             };
             bi::Inherent {
-                self_ty: same(self.term(self_ty)),
+                self_ty: same(self_ty.term()),
                 outlives: vec![],
                 needs,
                 krate: numbers::crate_number(own),

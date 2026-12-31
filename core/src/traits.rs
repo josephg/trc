@@ -310,7 +310,7 @@ impl G {
     pub fn brname(&self, tr: Asks, args: Ty) -> String {
         if !tr.is_trait() {
             let (a, t) = self.pair(args);
-            return format!("{} == {}", self.tyname(self.intern(Tk::Proj(tr.expect_item(), a))), self.tyname(t));
+            return format!("{} == {}", self.tyname(self.proj_ty(tr.expect_item(), self.tuple_of(a))), self.tyname(t));
         }
         let l = if args.is_local() {
             &[]
@@ -365,7 +365,7 @@ impl G {
         if t == Ty::NONE || t.is_local() || !self.hasp(t) {
             return false;
         }
-        if t.base() == t::PARAM0 {
+        if self.base(t) == t::PARAM0 {
             return top && mods(t) == 0;
         }
         match self.kind(t) {
@@ -378,7 +378,7 @@ impl G {
             Tk::Tuple(a) => {
                 (0..a.len()).any(|i| self.holds_self(self.list(a)[i as usize], i + 1 != a.len() || top && mods(t) == 0))
             }
-            Tk::Dyn(_, args, _) | Tk::FnPtr(args, _) => {
+            Tk::Dyn(_, args, _) | Tk::FnPtr(args) => {
                 self.tuple_of(args).iter().any(|arg| self.holds_self(*arg, false))
             }
             _ => false,

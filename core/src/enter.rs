@@ -9,7 +9,6 @@ struct Base {
     fns: u32,
     consts: u32,
     adts: u32,
-    ty: u32,
     variants: u32,
     aliases: u32,
     traits: u32,
@@ -250,9 +249,6 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
         return vec![];
     }
     let mut b = Base::end(g);
-    // Other crates may be making types: those of this list lie together all the same.
-    let types: usize = list.iter().map(|x| x.1.adts.len()).sum();
-    b.ty = g.tys.claim(types).bits();
     let mut names = 0;
     let bases: Vec<Base> = list
         .iter()
@@ -573,12 +569,14 @@ impl Placed<'_> {
     fn types(&mut self) {
         let Placed { g, p, b, mods, .. } = *self;
         for (i, x) in p.adts.iter().enumerate() {
-            let (id, ty) = (AdtId::at(b.adts + i as u32), Ty::at(b.ty + i as u32));
+            let (id, ty) = {
+                let id = AdtId::at(b.adts + i as u32);
+                (id, g.intern_app(id, &[]))
+            };
             let m = self.module(x.module);
             let vis = mods.vis(g, VisRef::of_row(x.vis), m);
             g.adts
                 .set(id, Adt { module: m, ty, variants: x.variants.nth(b.variants), vis, ..*x });
-            g.new_adt(ty, id, x.is_enum(), vis);
             if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
@@ -591,12 +589,13 @@ impl Placed<'_> {
             if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
-            if !g.names.at(Owner::of_type(Ty::at(b.ty + x.adt.bits())), x.name).define(
+            let owner = Owner::of_type(g.intern_app(AdtId::at(b.adts + x.adt.bits()), &[]));
+            if !g.names.at(owner, x.name).define(
                 1,
                 VariantId::at(b.variants + i as u32).def(),
                 ModId::TOP,
             ) {
-                self.bad.push((Owner::of_type(Ty::at(b.ty + x.adt.bits())), x.name));
+                self.bad.push((owner, x.name));
             }
         }
         for (i, x) in p.aliases.iter().enumerate() {
@@ -732,7 +731,6 @@ impl Base {
             fns: g.fns.len() as u32,
             consts: g.consts.len() as u32,
             adts: g.adts.len() as u32,
-            ty: g.tys.len() as u32,
             variants: g.variants.len() as u32,
             aliases: g.aliases.len() as u32,
             traits: g.traits.len() as u32,
@@ -750,7 +748,6 @@ impl Base {
         self.fns += p.fns.len() as u32;
         self.consts += p.consts.len() as u32;
         self.adts += p.adts.len() as u32;
-        self.ty += p.adts.len() as u32;
         self.variants += p.variants.len() as u32;
         self.aliases += p.aliases.len() as u32;
         self.traits += p.traits.len() as u32;
@@ -796,13 +793,15 @@ impl Base {
     }
     fn name(&self, g: &G, mods: &Mods, x: &Name) -> Entered {
         let module = mods.module(x.module);
-        let ty = x.ty.nth(match dk(x.ty) {
+        let ty = match dk(x.ty) {
+            d::TYPE => g.intern_app(AdtId::at(self.adts + x.ty.number()), &[]).def(),
+            of => x.ty.nth(match of {
             d::MOD => mods.base,
-            d::TYPE => self.ty,
             d::ALIAS => self.aliases,
             d::TRAIT => self.traits,
             _ => 0,
-        });
+        }),
+        };
         let val = x.val.nth(match dk(x.val) {
             d::FN => self.fns,
             d::CONST => self.consts,

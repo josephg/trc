@@ -386,7 +386,7 @@ impl Fx<'_> {
         }
         let f = self.g.traits[self.lang_tr(KINDS[kind as usize])].f0;
         let args = self.g.intern_tuple(&[ty]);
-        Some(self.g.intern(Tk::FnDef(f, args)))
+        Some(self.g.fn_ty(f, self.g.tuple_of(args)))
     }
     /// The fn that makes a `fmt::Argument` of a width or a precision.
     pub(super) fn maker_of_count(&mut self) -> FnId {
@@ -396,7 +396,7 @@ impl Fx<'_> {
     /// An array of so many `fmt::Argument`.
     pub(super) fn array_of_arguments(&mut self, count: u32) -> Ty {
         let ty = self.g.adts[self.g.lang_adt(La::ARGUMENT)].ty;
-        self.g.intern(Tk::Array(ty, Len::of(count)))
+        self.g.array_of(ty, Len::of(count))
     }
     /// The fn `name` of core's type `ty`.
     fn core_def(&self, ty: Ty, name: &str) -> FnId {

@@ -332,7 +332,7 @@ impl Sort {
         if mods(ty) != 0 {
             return Sort::Pointer;
         }
-        match g.tys[ty] {
+        match g.look(ty) {
             Tk::Prim => match ty {
                 t::BOOL => Sort::Bool,
                 t::CHAR => Sort::Char,
@@ -389,7 +389,7 @@ impl Kind {
         while ty != Ty::NONE {
             ty = match g.kind(ty) {
                 Tk::Ptr(of) => of,
-                _ if mods(ty) != 0 => ty.base(),
+                _ if mods(ty) != 0 => g.base(ty),
                 _ => return (ty, Sort::of(g, ty)),
             }
         }

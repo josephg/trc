@@ -162,7 +162,7 @@ impl Reader<'_> {
         let g = self.g;
         let is_plain = !ty.is_prim() && !ty.is_local() && mods(ty) == 0;
         // What a struct of another type ends in is known with its fields.
-        if let (true, Tk::App(d, ..) | Tk::Struct(d)) = (is_plain, if is_plain { g.tys[ty] } else { Tk::Prim }) {
+        if let (true, Tk::App(d, ..) | Tk::Struct(d)) = (is_plain, if is_plain { g.look(ty) } else { Tk::Prim }) {
             if g.adts[d].state == FieldsAre::Unread && !g.adts[d].is_enum() {
                 need(g, d);
             }
@@ -196,7 +196,7 @@ fn tail(g: &G, a: &Adt, adt: AdtId, mut t: Ty) -> Ty {
         if mods(t) != 0 || t < t::STR || t.is_local() {
             return t::UNIT;
         }
-        let is_open = match g.tys[t] {
+        let is_open = match g.look(t) {
             _ if t == t::STR => true,
             Tk::Slice(_) | Tk::Dyn(..) => true,
             Tk::Struct(d) if g.adts[d].repr & crate::attr::FOREIGN != 0 => true,

@@ -45,9 +45,9 @@ impl<'g> Fx<'g> {
                 Cls::Scalar
             };
         }
-        match g.tys[t] {
+        match g.look(t) {
             Tk::Enum(_) if g.is_cenum(t) => Cls::Scalar,
-            Tk::FnPtr(_, _) => Cls::Scalar,
+            Tk::FnPtr(_) => Cls::Scalar,
             _ => Cls::Agg,
         }
     }
@@ -86,7 +86,7 @@ impl<'g> Fx<'g> {
         if t.is_prim() {
             return t;
         }
-        let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)) = g.tys[t] else {
+        let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)) = g.look(t) else {
             return t;
         };
         if g.adts[a].thin == Thin::No || g.own_inner(t) {
@@ -111,7 +111,7 @@ impl<'g> Fx<'g> {
             return self.g.nd(t) != Answer::No;
         }
         let any = |l: List| self.g.list(l).iter().any(|part| self.nd(*part));
-        match self.g.tys[t] {
+        match self.g.look(t) {
             Tk::Array(of, n) => !n.is_zero() && self.nd(of),
             Tk::Tuple(l) => any(l),
             Tk::App(a, l) => {

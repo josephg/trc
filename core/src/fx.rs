@@ -68,8 +68,8 @@ pub mod intrin;
 pub mod lifetimes;
 #[path = "opaque.rs"]
 pub mod opaque;
-#[path = "slots.rs"]
-pub mod slots;
+#[path = "lifecounts.rs"]
+mod lifecounts;
 #[path = "ubchk.rs"]
 mod ubchk;
 #[path = "unlike.rs"]

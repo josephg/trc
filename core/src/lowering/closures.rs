@@ -30,7 +30,7 @@ impl Asked<'_, '_> {
                 row.kind.set(kind_of_coroutine(closure))
             }
             let id = g.new_clo(row);
-            let ty = g.intern(Tk::Closure(id, params));
+            let ty = g.closure_ty(id, g.tuple_of(params));
             self.by_number.push(ty);
             rows.push(Some(id));
             self.types.closures.insert(closure.closure.ok_or(Refused::NoSuchValue)?, ty);
@@ -201,7 +201,7 @@ impl Asked<'_, '_> {
                 (lc::Proj::Deref, _) => back(self.inner(out(ty))?),
                 (lc::Proj::Index(_) | lc::Proj::At { .. }, Some(Tk::Array(of, _) | Tk::Slice(of))) => of,
                 (lc::Proj::Sub { from, to }, Some(Tk::Array(of, n))) => {
-                    g.intern(Tk::Array(of, Len::of(n.or_many() - from - to)))
+                    g.array_of(of, Len::of(n.or_many() - from - to))
                 }
                 (lc::Proj::Sub { .. }, _) => ty,
                 (lc::Proj::Field { variant, field }, _) => {

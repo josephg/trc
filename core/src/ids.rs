@@ -180,7 +180,7 @@ impl Route {
                 return self.lists.impls.here(of, sym).filter(|e| e.val.is_some()).map(Some).ok_or(())
             }
             1 => owner & !Owner::TRAIT,
-            _ => match self.tys[Ty::at(owner & !Owner::TYPE)] {
+            _ => match self.look(Ty::at(owner & !Owner::TYPE)) {
                 Tk::Struct(a) | Tk::Enum(a) => a.bits(),
                 // Items of `dyn Trait`, by the crate of the trait: few ask for these.
                 Tk::Dyn(..) => return self.sees.list.iter().find_map(|c| in_crate(*c)).map(Some).ok_or(()),

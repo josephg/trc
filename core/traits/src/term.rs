@@ -61,6 +61,15 @@ impl Term {
         };
         Term::first(number | pointer << Self::POINTER)
     }
+    /// As it lies in the words of an image or of instructions, with all that its number says.
+    #[inline(always)]
+    pub const fn word(self) -> u32 {
+        self.bits
+    }
+    #[inline(always)]
+    pub const fn of_word(word: u32) -> Term {
+        Term::first(word)
+    }
     // Those that every project has, in this order.
     /// `()`.
     pub const UNIT: Term = Term::first(0);
@@ -482,6 +491,8 @@ derust_rows::zeroed_by! {
     Term = Term::UNIT;
 }
 derust_rows::zeroed_by! { Kind: u32 = Kind::Erased }
+#[cfg(not(feature = "trial"))]
+derust_rows::plain_keys! { Term: u32; }
 derust_rows::zeroed! { Node { kind few count params first flags outer unused generation } }
 
 impl Node {

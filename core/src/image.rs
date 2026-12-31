@@ -577,7 +577,7 @@ fn forget_opaques(g: &G) {
             continue;
         };
         let own = i >= b.atys;
-        if own && g.told_by_const(i) || !own && hidden.base().bits() < b.tys {
+        if own && g.told_by_const(i) || !own && g.base(hidden).bits() < b.tys {
             continue;
         }
         g.atys[i].hid.set(None);
@@ -660,23 +660,23 @@ fn close(g: &G) {
         .unwrap()
         .retain(|(f, _), k| !with_closures.contains(f) && !k.insts.iter().any(forgotten));
     let hides = |t: Ty| {
-        if t == Ty::NONE || !t.base().is_row() {
+        if t == Ty::NONE || !g.base(t).is_row() {
             false
         } else {
-            g.nature(t.base()).has_any(Nature::HIDDEN)
+            g.is_hidden_type(t)
         }
     };
     for t in (b.tys..g.tys.len() as u32).map(Ty::at) {
         let list = |a: List| g.list(a).iter().any(|t| hides(*t));
         let adt = |a: AdtId| g.adts[a].vis != ModId::TOP;
-        let h = match g.tys[t] {
+        let h = match g.look(t) {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s) => adt(a) || list(s),
             Tk::Tuple(s) => list(s),
             Tk::Array(e, n) => hides(e) || n.ty().is_some_and(hides),
             Tk::Slice(e)
             | Tk::Ptr(e)
-            | Tk::FnPtr(e, _)
+            | Tk::FnPtr(e)
             | Tk::Proj(_, e)
             | Tk::FnDef(_, e)
             | Tk::Closure(_, e)
@@ -774,7 +774,7 @@ fn plain(g: &G) {
     const { assert!(std::mem::size_of::<Tk>() == 16) };
     let all = g.tys.memory(g.tys.len());
     for i in g.base.tys as usize..g.tys.len() {
-        let n = match g.tys[Ty::at(i as u32)] {
+        let n = match g.look(Ty::at(i as u32)) {
             Tk::Prim => 1,
             Tk::Struct(_) | Tk::Enum(_) | Tk::Slice(_) | Tk::Ptr(_) | Tk::Param(_) => 2,
             Tk::Tuple(..) | Tk::Array(..) | Tk::Proj(..) | Tk::FnDef(..) | Tk::Closure(..) | Tk::FnPtr(..) => 3,

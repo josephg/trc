@@ -395,7 +395,7 @@ impl G {
         let proves = if im.neg { Kind::NotTrait(of) } else { Kind::Trait(of) };
         let of_row = |kinds: &[ParamKind]| {
             let args = self.trait_args(im.tr, &im.args);
-            self.numbered(w.make(proves, &args), kinds)
+            w.make(proves, &args)
         };
         if let Some(id) = im.written.get() {
             let header = self.header_of_impl(id);

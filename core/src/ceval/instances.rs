@@ -96,7 +96,7 @@ fn evaluate(asked: Asked) -> KInstId {
 /// The value that `args` is for a const parameter.
 fn of_parameter(asked: Asked) -> KInstId {
     let Asked { g, c, args, .. } = asked;
-    let value = match g.tys[args] {
+    let value = match g.look(args) {
         Tk::Val(ty, ..) if c == CPAR && !is_number(g, ty) => return outer(g, || of_tree(asked, ty)),
         Tk::Val(_, low, _) if c == CPAR_LO => Ty::of_bits(low),
         Tk::Val(_, _, high) if c == CPAR_HI => Ty::of_bits(high),

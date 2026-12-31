@@ -732,7 +732,7 @@ impl Body {
         self.lib & NOCHK != 0 || g.opt.has(crate::opt::WRAP) && self.lib & CHECKED == 0
     }
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new
-    /// `ltres`, one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
+    /// `ltres`, one entry per distinct type. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
         use crate::glob::{mods, res, Len, Ty};
         let old = std::mem::take(&mut self.ltres);
@@ -750,7 +750,7 @@ impl Body {
             if !t.is_local() && !g.hasp(*t) {
                 return;
             }
-            let b = t.base();
+            let b = *t;
             let m = &mut memo[(b.bits() & 31) as usize];
             if m.0 != b {
                 *m = (
@@ -761,7 +761,8 @@ impl Body {
                     }) as u32,
                 );
             }
-            *t = Ty::local(m.1).with_pointer(mods(*t));
+            // What kind of pointer it is can be asked of the number as before.
+            *t = Ty::local_like(m.1, b);
         };
         for i in &mut self.insts {
             slot(&mut i.ty);

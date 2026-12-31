@@ -1638,12 +1638,12 @@ fn library_of(g: &G, f: FnId) -> Option<&G> {
 }
 /// The library in one of whose fns without parameters a closure is that `args` has in it.
 fn library_of_closures(g: &G, args: Ty) -> Option<&G> {
-    if !g.nature(args.base()).has_any(crate::types::Nature::CLOSURE) {
+    if !g.hasc(args) {
         return None;
     }
     let mut found = None;
     g.walk(args, &mut |t| {
-        if let Tk::Closure(c, _) = g.tys[t.base()] {
+        if let Tk::Closure(c, _) = g.look(g.base(t)) {
             found = g.clos[c].within.peek().as_fn().and_then(|f| library_of(g, f));
         }
         found.is_some()

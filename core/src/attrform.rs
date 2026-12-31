@@ -1336,7 +1336,7 @@ pub fn later(g: &G, lib: bool) {
                             && matches!(g.itself(c.ty.peek()), Some(Tk::App(a, s)) if s.len() == 1
                                 && g.is_lang(a, La::OPTION)
                                 && { let t = g.list(s)[0]; mods(t) == 0
-                                    && matches!(g.tys[t], Tk::FnPtr(_, _)) })
+                                    && matches!(g.look(t), Tk::FnPtr(_)) })
                     }
                 };
                 if !fit {

@@ -58,7 +58,7 @@ impl G {
         if is_ptr(ty) || ty.is_local() {
             return quoted();
         }
-        match self.tys[ty] {
+        match self.look(ty) {
             Tk::FnDef(f, _) => self.kind_of_item(f).into(),
             Tk::FnPtr(..) => "fn pointer".into(),
             Tk::Closure(c, _) => match self.clos[c].kind.peek() {
@@ -110,7 +110,7 @@ impl G {
         if is_ptr(want) || is_ptr(is) || Ty::any_local([want, is]) {
             return None;
         }
-        match (self.tys[want], self.tys[is]) {
+        match (self.look(want), self.look(is)) {
             (Tk::Array(a, n), Tk::Array(b, m)) if a == b => {
                 let size = |n: Len| n.said(|n| self.tyname(n));
                 Some(format!("{ARRAY_SIZES} {}, found one with a size of {}", size(n), size(m)))
@@ -119,7 +119,7 @@ impl G {
                 let name = |ty: Ty| format!("trait `{}`", self.dyn_name(ty).trim_start_matches("dyn "));
                 Some(expected_found(&name(want), &name(is)))
             }
-            (Tk::FnPtr(a, _), Tk::FnPtr(b, _)) => {
+            (Tk::FnPtr(a), Tk::FnPtr(b)) => {
                 let ((params, _, a), (others, _, b)) = (self.ptr_sig(a), self.ptr_sig(b));
                 let abi = |marks: u8| match crate::calls::abi_text(marks) {
                     text if text.is_empty() => "\"Rust\"".into(),

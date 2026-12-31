@@ -142,7 +142,7 @@ impl G {
         if mods(t) != 0 {
             return false;
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Array(e, _) => self.invariants(e),
             Tk::Tuple(..) => self.all_fields(t).iter().any(|f| self.invariants(f.2)),
             _ => self.adt(t).is_some(),
@@ -197,7 +197,7 @@ impl G {
         if size > 1 << 16 {
             return None;
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Array(e, n) => {
                 let z = self.layout(e).size as usize;
                 let mut l = blank(size);

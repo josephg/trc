@@ -37,7 +37,7 @@ impl G {
         let r = if !self.dr.peek() {
             Answer::No
         } else {
-            match self.tys[t] {
+            match self.look(t) {
                 Tk::Param(_) | Tk::Proj(..) => Answer::Maybe,
                 Tk::Dyn(..) => Answer::Yes,
                 Tk::Array(e, n) => {
@@ -69,7 +69,7 @@ impl G {
             return false;
         }
         seen.push(t);
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Proj(..) => true,
             Tk::Param(_) => false,
             Tk::Array(e, _) | Tk::Slice(e) => self.nd_items(e, seen),
@@ -95,7 +95,7 @@ impl G {
     pub fn has_glue(&self, t: Ty) -> bool {
         mods(t) == 0
             && !t.is_prim()
-            && match self.tys[t] {
+            && match self.look(t) {
                 Tk::Array(e, n) => !n.is_zero() && self.has_glue(e),
                 Tk::App(a, ..) if self.is_lang(a, La::MANUALLY) || self.is_lang(a, La::MAYBE_UNINIT) => false,
                 _ => {
@@ -110,7 +110,7 @@ impl G {
         if mods(t) != 0 || t.is_prim() {
             return false;
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Param(_) | Tk::Proj(..) => true,
             Tk::Array(e, n) => !n.is_zero() && self.cells(e),
             Tk::App(a, ..) if self.is_lang(a, La::UNSAFE_CELL) => true,
@@ -138,7 +138,7 @@ impl G {
         for i in 0..=n {
             if i == n || kid(i) {
                 if i > a {
-                    l.push((None, a, self.intern(Tk::Array(e, Len::of(i - a)))));
+                    l.push((None, a, self.array_of(e, Len::of(i - a))));
                 }
                 if i < n {
                     l.push((None, i, e));
@@ -150,7 +150,7 @@ impl G {
         l
     }
     pub fn parts(&self, t: Ty, which: impl Fn(Ty) -> bool) -> Vec<(Option<VariantId>, u32, Ty)> {
-        let (a, args): (AdtId, &[Ty]) = match self.tys[t] {
+        let (a, args): (AdtId, &[Ty]) = match self.look(t) {
             Tk::Tuple(a) => {
                 return self
                     .list(a)
@@ -202,7 +202,7 @@ impl G {
         if mods(t) != 0 || t.is_prim() {
             return true;
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Array(e, n) => n.is_zero() || self.flat(e),
             Tk::Struct(a) | Tk::Enum(a) if self.adts[a].derive & 3 == 3 => true, // as rustc's `derive` does it
             Tk::App(..) if self.by_hand(CLONE, t) => false,

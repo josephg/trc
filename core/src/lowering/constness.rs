@@ -102,9 +102,9 @@ impl Fx<'_> {
         place: &impl Fn(u32) -> u32,
     ) -> Vec<Wrong> {
         let mut found = vec![];
-        let mut types = crate::door::types::Types::new(self.g, params);
+        let mut types = crate::door::erased::Eraser::new(self.g);
         let may_type_drop = |ty| {
-            let ty = crate::door::types::Types::new(self.g, params).of(ty, &mut |ty| self.g.settled(ty));
+            let ty = crate::door::erased::Eraser::new(self.g).of(ty, &mut |ty| self.g.settled(ty));
             ty.map_or(true, |ty| !self.const_drop(ty, &|ty| self.g.is_copy_in(ty, params, env)))
         };
         for f in code.fns.iter().filter(|f| f.closure.is_none()) {

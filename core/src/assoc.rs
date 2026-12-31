@@ -39,7 +39,7 @@ impl G {
     }
     /// Associated type `it` of concrete trait reference `args`, if there is an impl.
     pub fn try_proj(&self, it: ATyId, args: Ty) -> Option<Ty> {
-        let p = self.intern(Tk::Proj(it, args));
+        let p = self.proj_ty(it, self.tuple_of(args));
         if let Some(r) = self.projected(p) {
             return Some(self.known(r));
         }
@@ -107,7 +107,7 @@ impl G {
     #[cold]
     pub fn reveal(&self, it: ATyId, a: Ty) -> Ty {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        let p = self.intern(Tk::Proj(it, a));
+        let p = self.proj_ty(it, self.tuple_of(a));
         if let Some(r) = self.projected(p) {
             return r;
         }
@@ -144,7 +144,7 @@ impl G {
             return false;
         }
         let list = |a: List| self.list(a).iter().any(|i| self.has_opaque(*i, depth + 1));
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Proj(it, _) => self.opaque(it) && it >= self.base.atys,
             Tk::Tuple(a) => list(a),
             Tk::Array(e, _) => self.has_opaque(e, depth + 1),
@@ -169,7 +169,7 @@ impl G {
             if t == Ty::NONE || t == t::UNIT || mods(t) != 0 || depth > 60 {
                 return;
             }
-            match g.tys[t] {
+            match g.look(t) {
                 Tk::Tuple(a) => {
                     for part in g.list(a) {
                         inside(g, *part, depth + 1, on, done);
@@ -203,7 +203,7 @@ impl G {
             }
             match g.kind(t) {
                 Tk::Tuple(a) | Tk::App(_, a) => list(a, on, done),
-                Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
+                Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
                     walk(g, e, on, done)
                 }
                 // A future may hold itself behind a pointer.
@@ -248,7 +248,7 @@ impl G {
         let mut done = vec![false; self.own_atys().len()];
         for it in self.own_atys() {
             if self.opaque(it) {
-                walk(self, self.intern(Tk::Proj(it, self.intern_tuple(&[]))), &mut On::default(), &mut done);
+                walk(self, self.proj_ty(it, self.tuple_of(self.intern_tuple(&[]))), &mut On::default(), &mut done);
             }
         }
     }
@@ -279,17 +279,17 @@ impl G {
         // The bounds of an `impl Trait` that a closure returns are not known here: it stays as it is until the thread
         // may know the type itself.
         if !shown() && self.hasc(args) {
-            return self.intern(Tk::Proj(it, args));
+            return self.proj_ty(it, self.tuple_of(args));
         }
         // Nor can anything be said of an associated type whose impl is yet to be read, see `try_proj`.
         if self.ready.peek() == 1 && self.hasj(args) {
-            return self.intern(Tk::Proj(it, args));
+            return self.proj_ty(it, self.tuple_of(args));
         }
         let (tr, of) = (self.trait_of(it), self.own_split(it, args).0);
         // The impl was not found because this type is needed to find it. The search for a better reason would come back
         // here, and again.
         if self.is_sought(tr, of) {
-            let itself = self.tyname(self.intern(Tk::Proj(it, args)));
+            let itself = self.tyname(self.proj_ty(it, self.tuple_of(args)));
             fail(0, format!("overflow evaluating the requirement `{itself} == _`"));
         }
         self.unmet(Written::NOWHERE, tr, of).raise()
@@ -348,7 +348,7 @@ impl G {
                 kind == CloKind::Unread || kind.is_block() && real.is_empty() || self.unread(a)
             }
             Tk::App(_, a) | Tk::Tuple(a) => list(a),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => {
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Proj(_, e) => {
                 self.unread(e)
             }
             _ => false,

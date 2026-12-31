@@ -323,7 +323,7 @@ impl<'g> Reader<'g> {
         lists: [u32; 2],
     ) -> Result<Vec<(u32, Ty, Option<Ty>)>, Unread> {
         let (names, generics) = self.params_in(module, of_trait, lists)?;
-        let mut types = types::Types::new(self.g, &generics.kinds);
+        let mut types = crate::door::erased::Eraser::new(self.g);
         let mut all: Vec<_> = of_trait.map(|_| (s::SELFTY, t::PARAM0, None)).into_iter().collect();
         for (_, name, is) in names {
             let (n, of) = match is {
@@ -334,7 +334,7 @@ impl<'g> Reader<'g> {
             let of = of.map(|of| types.of(of, &mut |ty| ty)).transpose();
             let of = of.map_err(|_| (Missing::ConstantOfType.into(), lists[1]))?;
             let name = tokens::old(name).expect("it stands in the text");
-            all.push((name, Ty::param(params::number_in_rows(&generics.kinds, n)), of));
+            all.push((name, Ty::param(n), of));
         }
         Ok(all)
     }
@@ -701,7 +701,7 @@ impl<'g> Reader<'g> {
         if list != 0 || where_ != 0 || unnamed != 0 {
             self.add_demands(&mut header, scope, list, where_)?;
         }
-        let how = terms::header_of(w, fun);
+        let how = erased::header_of(fun);
         // Of an `unsafe fn` in the text; that of one with features is safe for its own type.
         let abi = if g.rust_call(fun) { Abi::RUST_CALL } else { how.abi };
         let how = FnHeader { safe: !fun.unsaf, abi, ..how };
@@ -945,7 +945,7 @@ impl<'g> Reader<'g> {
             (header.names, header.kinds) = (names, generics.kinds.into());
         }
         if x.self_ty != Ty::NONE {
-            header.me = Some(g.term(x.self_ty));
+            header.me = Some(x.self_ty.term());
         }
         if let Some(im) = x.home.as_impl() {
             let im = &g.timpls[im];

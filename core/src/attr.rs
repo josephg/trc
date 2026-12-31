@@ -1957,7 +1957,7 @@ impl G {
         {
             return false;
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Array(e, n) => n.is_zero() && self.plain(e) || self.empty(e),
             Tk::Tuple(a) => self.list(a).iter().all(|i| self.empty(*i)),
             Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => {
@@ -1986,7 +1986,7 @@ impl G {
         if mods(t) != 0 {
             return false;
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Array(e, _) => self.inside(e, what),
             Tk::Tuple(a) => self.list(a).iter().any(|i| self.inside(*i, what)),
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {

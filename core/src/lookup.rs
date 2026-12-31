@@ -52,7 +52,7 @@ impl G {
                 Ty::param(1)
             };
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::App(a, ..) => self.adts[a].ty,
             Tk::Dyn(d, _, _) => self.dyn_owner(d),
             Tk::Slice(_) => t::NEVER,
@@ -121,7 +121,7 @@ impl G {
     }
     /// A struct or enum in the (global) type `t` that is not visible in all of the area `from`.
     pub fn hidden(&self, t: Ty, from: ModId) -> Option<&Adt> {
-        if t == Ty::NONE || t.is_local() || !self.nature(t.base()).has_any(Nature::HIDDEN) {
+        if t == Ty::NONE || t.is_local() || !self.is_hidden_type(t) {
             return None;
         }
         let list = |a: List| self.list(a).iter().find_map(|t| self.hidden(*t, from));
@@ -133,7 +133,7 @@ impl G {
             Tk::Array(e, _)
             | Tk::Slice(e)
             | Tk::Ptr(e)
-            | Tk::FnPtr(e, _)
+            | Tk::FnPtr(e)
             | Tk::Proj(_, e)
             | Tk::FnDef(_, e)
             | Tk::Closure(_, e)

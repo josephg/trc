@@ -75,7 +75,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
         f(off, HALF);
         return f(off + 8, HALF);
     }
-    match g.tys[t] {
+    match g.look(t) {
         Tk::Array(e, n) => {
             let z = g.layout(e).size;
             for i in 0..if z == 0 { n.or_many().min(1) } else { n.known() } {
@@ -467,7 +467,7 @@ fn no_soft(g: &G, at: u32, l: &[Ty], ret: Ty) {
                 && !t.is_prim()
                 && n < 60
                 && !g.hasp(t)
-                && match g.tys[t] {
+                && match g.look(t) {
                     Tk::Array(e, _) => soft(g, e, n + 1),
                     Tk::Struct(_) | Tk::App(..) => g.all_fields(t).iter().any(|x| soft(g, x.2, n + 1)),
                     _ => false,

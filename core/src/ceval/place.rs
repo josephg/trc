@@ -94,7 +94,7 @@ impl<'g> Place<'g> {
         if found.has(may_hold) {
             return;
         }
-        match g.tys[ty] {
+        match g.look(ty) {
             Tk::Array(el, n) => return self.seek_elements(el, n, may_hold, found),
             Tk::App(a, ..) if g.is_lang(a, La::MAYBE_UNINIT) => {
                 *found = found.and(may_hold);

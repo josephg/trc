@@ -189,7 +189,7 @@ impl<'g> Judge<'g> {
     /// A type as messages have it.
     #[cold]
     pub(super) fn name_of(&self, term: Term) -> String {
-        match types::Types::new(self.g, &self.kinds).of(term, &mut |ty| ty) {
+        match crate::door::erased::Eraser::new(self.g).of(term, &mut |ty| ty) {
             Ok(ty) => self.g.tyname(ty),
             Err(_) => self.asker.terms.show(term, &|item| si::Items::name(self.g, item)),
         }

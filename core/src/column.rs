@@ -1,8 +1,8 @@
-//! Tables with something for each type: `ByType`, as long as `G::tys`, and `Column`, one small value that several
+//! Tables with something for each type: `ByType`, with room for all of them, and `Column`, one small value that several
 //! threads may ask for and write.
 use crate::{
     memory::Lent,
-    types::{Ty, LOCAL},
+    types::{Ty, TYPES},
     util::VArr,
     zeroed::Zeroed,
 };
@@ -19,7 +19,7 @@ impl<A: Zeroed> Index<Ty> for Column<A> {
     type Output = A;
     #[inline]
     fn index(&self, t: Ty) -> &A {
-        &self.0[t.bits() as usize]
+        &self.0[t.term().number() as usize]
     }
 }
 
@@ -28,11 +28,11 @@ impl<A: Zeroed> Index<Ty> for Column<A> {
 pub struct ByType<T>(VArr<T, Ty>);
 impl<T: Zeroed> ByType<T> {
     pub fn new() -> Self {
-        ByType(VArr::new(LOCAL as usize))
+        ByType(VArr::new(TYPES))
     }
     /// See `VArr::lent`.
     pub fn lent() -> Self {
-        ByType(VArr::lent(LOCAL as usize))
+        ByType(VArr::lent(TYPES))
     }
     /// The same table, with all that is and will be in it.
     pub fn shared(&self) -> Self {
@@ -43,7 +43,6 @@ impl<T: Zeroed> ByType<T> {
     #[inline(always)]
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn row(&self, t: Ty) -> &T {
-        debug_assert!(t.is_row(), "no row of a table by type: {t:?}");
         self.0.row(t)
     }
 }

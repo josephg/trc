@@ -28,7 +28,7 @@ fn has_cell(g: &G, x: Def) -> bool {
     if dk(x) != d::TYPE || di(x) < t::NPRIM as usize {
         return false;
     }
-    let (Tk::Struct(a) | Tk::Enum(a)) = g.tys[x.ty()] else {
+    let (Tk::Struct(a) | Tk::Enum(a)) = g.look(x.ty()) else {
         return false;
     };
     g.cells(match g.adts[a].np {

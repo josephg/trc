@@ -373,8 +373,8 @@ where
             let m = self.fl.remove(1).0;
             self.drop1(b, m);
         }
-        match g.tys[t] {
-            Tk::FnPtr(l, _) if f == FPTR || !g.is_c(t) => {
+        match g.look(t) {
+            Tk::FnPtr(l) if f == FPTR || !g.is_c(t) => {
                 self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] });
                 self.fl.remove(0);
                 (CodeRef::NONE, (a, d + (f != FPTR) as u32), 0)

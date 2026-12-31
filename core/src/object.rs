@@ -1,10 +1,32 @@
-//! `dyn A + Send`: the type, what is known of it, and vtables. See docs/design/dyn.md. The type is `Tk::Dyn(shape,
-//! types, _)`. The shape says which trait, which of its associated types are given and which auto traits are there;
-//! `types` is a tuple of the trait's arguments behind `Self` and then the associated types.
+//! `dyn A + Send`: the type, what is known of it, and vtables. See docs/design/dyn.md. The type is a term that says which
+//! trait, which of its associated types are given and which auto traits are there: `Object`.
 use super::*;
+use derust_traits::{ids, term::Kind};
 use crate::plain::{bytes, list};
 /// With a shape: it is named in an alias, see `see_shape`.
 const IN_ALIAS: u32 = 1 << 31;
+
+/// The type of an object.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Object(Ty);
+impl Object {
+    /// `t` is one.
+    pub fn of(t: Ty) -> Object {
+        Object(t)
+    }
+    pub fn ty(self) -> Ty {
+        self.0
+    }
+}
+/// What it is made of.
+pub struct Parts<'g> {
+    pub tr: Option<TraitId>,
+    /// What the trait gets behind `Self`.
+    pub args: &'g [Ty],
+    /// The associated types that are given, and what they are.
+    pub items: Vec<(ATyId, Ty)>,
+    pub autos: Vec<TraitId>,
+}
 
 /// What a slot of a vtable behind the first three holds.
 #[derive(Clone, Copy, PartialEq)]
@@ -27,37 +49,28 @@ impl G {
     pub fn is_dyn(&self, t: Ty) -> bool {
         mods(t) == 0 && !t.is_local() && matches!(self.itself(t), Some(Tk::Dyn(..)))
     }
-    /// The trait, the associated types given, the auto traits; these two in the order of their numbers.
-    pub fn shape(&self, d: u32) -> (Option<TraitId>, &[ATyId], &[TraitId]) {
-        let d = d as usize;
-        let n = self.shapes[d + 1] as usize;
-        let tr = self.shapes[d];
-        let autos = self.shapes.slice(d + 3 + n, self.shapes[d + 2 + n] as usize);
-        ((tr != NONE).then(|| TraitId::at(tr)), list(bytes(self.shapes.slice(d + 2, n))), list(bytes(autos)))
-    }
-    pub fn mkshape(&self, tr: Option<TraitId>, items: &[ATyId], autos: &[TraitId]) -> u32 {
-        let mut l = vec![tr.map_or(NONE, TraitId::bits), items.len() as u32];
-        l.extend(items.iter().map(|i| i.bits()));
-        l.push(autos.len() as u32);
-        l.extend(autos.iter().map(|a| a.bits()));
-        self.shapes.has_room();
-        let mut m = self.shapemap.lock().unwrap();
-        // Those from an image are not in the map yet.
-        if m.is_empty() {
-            let mut d = 0;
-            while d < self.shapes.len() {
-                let (_, i, a) = self.shape(d as u32);
-                let n = 3 + i.len() + a.len();
-                m.insert(self.shapes.slice(d, n).to_vec(), d as u32);
-                d += n;
+    pub fn parts_of_object(&self, ob: Object) -> Parts<'_> {
+        let mut parts = Parts { tr: None, args: &[], items: vec![], autos: vec![] };
+        // The first is its lifetime.
+        for part in &self.children(ob.0)[1..] {
+            let children = self.children(*part);
+            match self.terms.kind(part.term()) {
+                Kind::DynTrait(id, _) => (parts.tr, parts.args) = (Some(TraitId::at(id.0)), children),
+                Kind::DynAssoc(id, _) => {
+                    parts.items.push((ATyId::at(id.0), *children.last().expect("the value comes last")))
+                }
+                Kind::DynAuto(id) => parts.autos.push(TraitId::at(id.0)),
+                kind => unreachable!("an object has no {kind:?}"),
             }
         }
-        if let Some(d) = m.get(&l) {
-            return *d;
-        }
-        let d = self.shapes.extend(&l);
-        m.insert(l, d);
-        d
+        parts
+    }
+    /// The main trait of an object.
+    pub fn trait_of_object(&self, ob: Object) -> Option<TraitId> {
+        self.children(ob.0)[1..].iter().find_map(|part| match self.terms.kind(part.term()) {
+            Kind::DynTrait(id, _) => Some(TraitId::at(id.0)),
+            _ => None,
+        })
     }
     /// The arguments of a trait if `me` is its `Self` and `l` are the others.
     pub fn on_self(&self, me: Ty, l: &[Ty]) -> Ty {
@@ -69,14 +82,8 @@ impl G {
     }
     /// The trait of `dyn` type `t`, about `me`.
     pub fn dyn_ref(&self, t: Ty, me: Ty) -> Option<Bound> {
-        let Some(Tk::Dyn(d, l, _)) = self.itself(t) else {
-            unreachable!()
-        };
-        let (Some(tr), items, _) = self.shape(d) else {
-            return None;
-        };
-        let l = self.tuple_of(l);
-        Some(Bound { tr: tr.into(), args: self.on_self(me, &l[..l.len() - items.len()]) })
+        let parts = self.parts_of_object(Object::of(t));
+        Some(Bound { tr: parts.tr?.into(), args: self.on_self(me, parts.args) })
     }
     /// All that holds for `dyn` type `t` because it is one: its trait with the supertraits, what its associated types
     /// are, its auto traits.
@@ -89,23 +96,21 @@ impl G {
             fail(0, "unsupported: a supertrait whose arguments depend on an associated type of the object");
         }
         let level = Nest::on(&DEPTH);
-        let Some(Tk::Dyn(d, l, _)) = self.itself(t) else {
-            unreachable!()
-        };
-        let (_, items, autos) = self.shape(d);
+        let parts = self.parts_of_object(Object::of(t));
         let mut out: Vec<Bound> = self.dyn_ref(t, t).into_iter().collect();
         self.supers(&mut out);
-        let l = self.tuple_of(l);
-        for (i, v) in items.iter().zip(&l[l.len() - items.len()..]) {
-            let tr = self.trait_of(*i);
-            let l: Vec<Bound> = out
-                .iter()
-                .filter(|b| b.tr == tr)
-                .map(|b| Bound { tr: Asks::item(*i), args: self.intern_tuple(&[b.args, *v]) })
+        for (it, is) in &parts.items {
+            let tr = self.trait_of(*it);
+            let of = out.iter().filter(|b| b.tr == tr);
+            let l: Vec<Bound> = of
+                .map(|b| {
+                    let itself = self.proj_ty(*it, self.trargs(tr, &b.args));
+                    Bound { tr: Asks::item(*it), args: self.intern_tuple(&[itself, *is]) }
+                })
                 .collect();
             out.extend(l);
         }
-        out.extend(autos.iter().map(|a| Bound { tr: (*a).into(), args: t }));
+        out.extend(parts.autos.iter().map(|a| Bound { tr: (*a).into(), args: t }));
         drop(level);
         let l: &'static Box<[Bound]> = Box::leak(Box::new(out.into_boxed_slice()));
         self.dynb.row(t).set(l);
@@ -140,11 +145,11 @@ impl G {
             }
         }
     }
-    /// What stands for all types of one trait, where inherent impls are looked up.
+    /// What stands for all types of one trait, where inherent impls are looked up: the trait alone.
     #[cold]
-    pub fn dyn_owner(&self, d: u32) -> Ty {
-        let d = self.mkshape(self.shape(d).0, &[], &[]);
-        self.intern(Tk::Dyn(d, t::UNIT, t::UNMARKED))
+    pub fn dyn_owner(&self, tr: Option<TraitId>) -> Ty {
+        let of = tr.map(|tr| self.make(Kind::DynTrait(ids::TraitId(tr.bits()), 0), &[]));
+        self.make(Kind::Dyn, &[&[t::ERASED][..], of.as_slice()].concat())
     }
     /// The signatures are known.
     pub fn check_odds(&self) {
@@ -158,7 +163,7 @@ impl G {
                     }
                     i
                 } else {
-                    match self.tys[x] {
+                    match self.look(x) {
                         Tk::App(d, s) if s.len() != 0 => {
                             if self.adts[d].repr & crate::attr::RECV == 0 {
                                 self.no_recv(tk, t);
@@ -430,7 +435,7 @@ impl G {
         if mods(t) != 0 {
             return self.deref(t).1 == t::PARAM0;
         }
-        match self.tys[t] {
+        match self.look(t) {
             Tk::App(_, s) if s.len() != 0 => {
                 let t = self.list(s)[0];
                 t == t::PARAM0 || self.dispatches(t)
@@ -444,7 +449,7 @@ impl G {
     /// Does `t` have `Self` in it, other than as `Self::Type` of `tr` or a supertrait, if that is allowed?
     fn names_self(&self, tr: TraitId, t: Ty, projs: bool) -> bool {
         if mods(t) != 0 {
-            return self.names_self(tr, t.base(), projs);
+            return self.names_self(tr, self.base(t), projs);
         }
         if t == t::PARAM0 {
             return true;
@@ -475,12 +480,12 @@ impl G {
     }
     /// Is `f` true for `t` or a type that it is made of?
     pub fn walk(&self, t: Ty, f: &mut impl FnMut(Ty) -> bool) -> bool {
-        let t = t.base();
+        let t = self.base(t);
         f(t) || self.parts_of(t).iter().any(|t| self.walk(*t, f))
     }
     /// The numbers of the parameters in `t`, each as often as it is there.
     pub fn params_in(&self, t: Ty, out: &mut Vec<u32>) {
-        let t = t.base();
+        let t = self.base(t);
         if t.is_param() {
             out.push(t.param_number());
             return;
@@ -496,11 +501,11 @@ impl G {
     }
     /// The types that `t` is made of.
     pub fn parts_of(&self, t: Ty) -> Vec<Ty> {
-        match self.tys[t] {
+        match self.look(t) {
             Tk::Array(e, _)
             | Tk::Slice(e)
             | Tk::Ptr(e)
-            | Tk::FnPtr(e, _)
+            | Tk::FnPtr(e)
             | Tk::FnDef(_, e)
             | Tk::Closure(_, e)
             | Tk::Proj(_, e)
@@ -543,7 +548,7 @@ impl G {
         if mods(t) != 0 {
             return false;
         }
-        match (self.tys[t], self.tys[u]) {
+        match (self.look(t), self.look(u)) {
             (Tk::Array(x, _), Tk::Slice(y)) => x == y,
             (Tk::App(d, a), Tk::App(x, b)) if d == x && !self.adts[d].is_enum() => {
                 // Only the last field may change, by parameters that it alone has.
@@ -818,7 +823,7 @@ impl G {
     #[cold]
     pub fn unsized_end(&self, mut t: Ty, mut u: Ty) -> (Ty, Ty) {
         while mods(t) | mods(u) == 0 {
-            let (Tk::App(d, ..), Tk::App(x, ..)) = (self.tys[t], self.tys[u]) else {
+            let (Tk::App(d, ..), Tk::App(x, ..)) = (self.look(t), self.look(u)) else {
                 break;
             };
             if d != x {

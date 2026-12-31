@@ -293,7 +293,7 @@ impl Follow<'_> {
                 }
                 let ty = self.code.locals[of.local.index()].ty;
                 let is_array = !ty.is_local() && g.terms.kind(ty) == Kind::Array;
-                let ty = is_array.then(|| types::Types::new(g, &[]).of(ty, &mut |ty| ty).ok()).flatten()?;
+                let ty = is_array.then(|| crate::door::erased::Eraser::new(g).of(ty, &mut |ty| ty).ok()).flatten()?;
                 let Tk::Array(_, len) = g.kind(ty) else { return None };
                 if len.ty().is_none() && at >= g.count(len).into() {
                     return panics();

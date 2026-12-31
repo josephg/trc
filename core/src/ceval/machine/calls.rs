@@ -140,7 +140,7 @@ impl Machine<'_> {
         let mut called = None;
         if of == FCALL {
             let (ty, value) = self.called_value(g.tuple_of(args)[0], self.get(f, site.args[0]));
-            match g.tys[ty] {
+            match g.look(ty) {
                 Tk::Closure(c, a) if mods(ty) == 0 => {
                     (of, args, called) = (CallableBits::closure(c), a, Some(value));
                 }

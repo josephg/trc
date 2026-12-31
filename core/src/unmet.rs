@@ -82,14 +82,14 @@ impl G {
     }
     /// "required because it appears within the type `whole`", which holds a `part`.
     fn holds_a(&self, whole: Ty, part: Ty) -> Remark {
-        let is_closure = matches!(self.tys[whole.base()], Tk::Closure(..)) && mods(whole) == 0;
+        let is_closure = matches!(self.look(self.base(whole)), Tk::Closure(..)) && mods(whole) == 0;
         let text = if is_closure {
             "required because it's used within this closure".into()
         } else {
             format!("required because it appears within the type `{}`", self.tyname(whole))
         };
         let mut places = vec![];
-        if let Tk::Closure(closure, _) = self.tys[whole.base()] {
+        if let Tk::Closure(closure, _) = self.look(self.base(whole)) {
             let tok = Some(self.clos[closure].tok).filter(|tok| *tok < crate::X0);
             places.extend(tok.map(|tok| Labelled { tok, extent: Extent::Closure, label: String::new() }));
         }
@@ -114,7 +114,7 @@ impl G {
     }
     /// The fields of the struct or enum `whole` of this program that are of the type `part`.
     fn fields_of(&self, whole: Ty, part: Ty, adt: &Adt) -> Vec<Labelled> {
-        let args = match self.tys[whole.base()] {
+        let args = match self.look(self.base(whole)) {
             Tk::App(_, args) => self.list(args),
             _ => &[],
         };
@@ -179,7 +179,7 @@ impl G {
                     }
                     let parts = self.held(tr, me, env).into_iter();
                     let part = parts.into_iter().find(|part| !self.follows(tr.into(), *part, env));
-                    let is_derived = tr <= CLONE && matches!(self.tys[me.base()], Tk::App(..));
+                    let is_derived = tr <= CLONE && matches!(self.look(self.base(me)), Tk::App(..));
                     steps.extend(part.map(|_| {
                         if is_derived {
                             Step::Impl(Goal { tr, args })
@@ -282,7 +282,7 @@ impl G {
             return vec![];
         }
         let list = |from: List| self.list(from).to_vec();
-        match self.tys[ty] {
+        match self.look(ty) {
             Tk::Tuple(from) => list(from),
             Tk::Array(part, _) | Tk::Slice(part) if tr > CLONE => vec![part],
             // It has a field of it as far as this is asked.
@@ -409,7 +409,7 @@ fn has_within(g: &G, ty: Ty, part: Ty) -> bool {
     if mods(ty) != 0 {
         return has_within(g, g.deref(ty).1, part);
     }
-    match g.tys[ty] {
+    match g.look(ty) {
         Tk::App(_, args) | Tk::Tuple(args) => g.list(args).iter().any(|ty| has_within(g, *ty, part)),
         Tk::Slice(of) | Tk::Array(of, _) => has_within(g, of, part),
         _ => false,
@@ -444,7 +444,7 @@ fn next_part(g: &G, value: u32, whole: Ty, part: Ty) -> Option<Inner> {
         found.next().filter(|_| found.next().is_none())
     };
     let elements = |open: u32| spans::list(g, open + 1, open + g.tok(open).payload());
-    match g.tys[whole] {
+    match g.look(whole) {
         Tk::Tuple(types) if g.tok(value).kind() == k::LP => {
             let types = g.list(types);
             let index = only(types)?;

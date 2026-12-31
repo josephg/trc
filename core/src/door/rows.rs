@@ -162,7 +162,7 @@ impl<'g> Rows<'g> {
     }
     fn param_of(&self, term: Term, kinds: &[ParamKind]) -> Option<u32> {
         match self.g.terms.kind(term) {
-            Kind::Param(n) => Some(params::number_in_rows(kinds, n)),
+            Kind::Param(n) => Some(n),
             _ => None,
         }
     }
@@ -472,7 +472,7 @@ impl<'g> Rows<'g> {
             };
             g.atys.at(it).defines = Some(body).into();
             let args: Vec<Ty> = (0..fun.np as u32).map(Ty::param).collect();
-            let itself = g.intern(Tk::Proj(body, g.intern_tuple(&args)));
+            let itself = g.proj_ty(body, g.tuple_of(g.intern_tuple(&args)));
             let of_trait = self.ty(term, kinds, tok);
             let bounds: Vec<Bound> =
                 bounds.iter().map(|bound| Bound { args: g.swap(bound.args, of_trait, itself), ..*bound }).collect();

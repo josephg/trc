@@ -268,7 +268,7 @@ impl Judge<'_> {
         }
     }
     fn label(&self, wanted: Term, is: Term) -> String {
-        let mut to_ty = types::Types::new(self.g, &self.kinds);
+        let mut to_ty = crate::door::erased::Eraser::new(self.g);
         let mut of = |term| to_ty.of(term, &mut |ty| ty);
         match (of(wanted), of(is)) {
             (Ok(wanted), Ok(is)) => self.g.mismatch_label(wanted, is),

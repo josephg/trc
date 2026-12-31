@@ -35,7 +35,7 @@ pub fn unions(g: &G) {
         if mods(t) != 0 {
             return true;
         }
-        match g.tys[t] {
+        match g.look(t) {
             Tk::Tuple(a) => g.list(a).iter().all(|i| fits(g, within, *i)),
             Tk::Array(e, _) => fits(g, within, e),
             Tk::App(a, ..) if g.is_lang(a, La::MANUALLY) => true,
@@ -188,7 +188,7 @@ pub fn occur(g: &G) {
     }
     // What is behind something invariant, a projection or an object counts as used, whatever becomes of it there.
     fn of(g: &G, seen: &[u64], t: Ty, inv: bool) -> u64 {
-        if t.base().is_prim() || !g.hasv(t) {
+        if g.base(t).is_prim() || !g.hasv(t) {
             return 0;
         }
         let inv = inv || {
@@ -205,7 +205,7 @@ pub fn occur(g: &G) {
                 .filter(|i| seen[d.behind(g.base.adts) as usize] >> i & 1 != 0)
                 .fold(0, |m, i| m | of(g, seen, g.list(a)[i as usize], false)),
             Tk::App(_, a) | Tk::Tuple(a) => all(a, inv),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) => of(g, seen, e, inv),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) => of(g, seen, e, inv),
             Tk::Proj(_, e) | Tk::Dyn(_, e, _) => of(g, seen, e, true),
             _ => 0,
         }
@@ -276,7 +276,7 @@ pub fn finite(g: &G) {
                 return 0;
             }
             let g = self.g;
-            match g.tys[t] {
+            match g.look(t) {
                 Tk::Param(i) => 1 << i,
                 Tk::Array(e, _) => self.ty(e),
                 Tk::Tuple(a) => g.list(a).iter().fold(0, |m, t| m | self.ty(*t)),
@@ -309,7 +309,7 @@ pub fn finite(g: &G) {
             if mods(t) != 0 || t.is_prim() {
                 return false;
             }
-            match self.g.tys[t] {
+            match self.g.look(t) {
                 Tk::App(d, a) => self.state.get(d.row()) == 1 || any(a),
                 Tk::Tuple(a) => any(a),
                 Tk::Array(e, _) | Tk::Proj(_, e) => self.around(e),

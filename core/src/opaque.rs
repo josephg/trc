@@ -31,7 +31,7 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
             for it in t.t0.run(t.nt) {
                 let d = g.defined(it);
                 if d != it && g.atys[d].of.peek().get() == Giver::Fn(t.f0.nth(k)) {
-                    g.iitems.set(slot(it), ImplItem::of_ty(g.intern(Tk::Proj(d, l))));
+                    g.iitems.set(slot(it), ImplItem::of_ty(g.proj_ty(d, g.tuple_of(l))));
                 }
             }
             continue;
@@ -53,7 +53,7 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
                 continue;
             }
             let list = |s: List| g.list(s);
-            match (g.tys[p], g.itself(v).unwrap_or(Tk::Prim)) {
+            match (g.look(p), g.itself(v).unwrap_or(Tk::Prim)) {
                 (Tk::Proj(it, _), _) if g.atys[it].name == s::IMPL && !g.opaque(it) => {
                     g.iitems.set(slot(it), ImplItem::of_ty(v));
                     let y = g.atys[it].clone();
@@ -70,7 +70,7 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
                                 [me] => told(me),
                                 of => g.intern_tuple(&of.iter().map(told).collect::<Vec<_>>()),
                             };
-                            let v = g.settled_within(g.intern(Tk::Proj(b.tr.expect_item(), a)), &within);
+                            let v = g.settled_within(g.proj_ty(b.tr.expect_item(), g.tuple_of(a)), &within);
                             todo.push((l2[1], v));
                         }
                     }
@@ -83,7 +83,7 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
                 }
                 (Tk::Array(a, _), Tk::Array(b, _))
                 | (Tk::Slice(a), Tk::Slice(b))
-                | (Tk::FnPtr(a, _), Tk::FnPtr(b, _)) => todo.push((a, b)),
+                | (Tk::FnPtr(a), Tk::FnPtr(b)) => todo.push((a, b)),
                 (Tk::Dyn(d, a, _), Tk::Dyn(e, b, _)) if d == e => todo.push((a, b)),
                 _ => {}
             }
@@ -366,7 +366,7 @@ impl G {
                 vec![a]
             }
             Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().map(|i| *i).collect(),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
                 vec![e]
             }
             _ => return,
@@ -391,7 +391,7 @@ impl G {
         match self.kind(t) {
             Tk::Proj(it, args) => !self.opaque(it) || self.is_known_late(args),
             Tk::Tuple(all) | Tk::App(_, all) => any(all),
-            Tk::Array(of, _) | Tk::Slice(of) | Tk::FnPtr(of, _) | Tk::FnDef(_, of) | Tk::Dyn(_, of, _) => {
+            Tk::Array(of, _) | Tk::Slice(of) | Tk::FnPtr(of) | Tk::FnDef(_, of) | Tk::Dyn(_, of, _) => {
                 self.is_known_late(of)
             }
             _ => false,
@@ -433,7 +433,7 @@ impl G {
             Tk::Array(e, _)
             | Tk::Slice(e)
             | Tk::Ptr(e)
-            | Tk::FnPtr(e, _)
+            | Tk::FnPtr(e)
             | Tk::FnDef(_, e)
             | Tk::Dyn(_, e, _)
             | Tk::Proj(_, e) => self.clo_in(e, from),

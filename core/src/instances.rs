@@ -603,7 +603,7 @@ fn wide_closure<'g>(g: &'g G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'g
     };
     // Fields that share their room, too.
     let whole = |c: CloId| {
-        let t = g.intern(Tk::Closure(c, args));
+        let t = g.closure_ty(c, g.tuple_of(args));
         let l = g.layout(t);
         let places: Vec<_> = (0..g.clos[c].caps.peek().len()).map(|i| g.field_off(t, i)).collect();
         (l.size, l.lg, places)

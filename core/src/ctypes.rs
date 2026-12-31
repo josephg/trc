@@ -173,15 +173,15 @@ fn place(g: &G, f: &Func, n: usize) -> u32 {
 }
 /// What is wrong in the first pointer to a C fn in `t`.
 fn pointers(g: &G, t: Ty) -> Option<String> {
-    let b = t.base();
+    let b = g.base(t);
     if b.is_local() {
         return None;
     }
     let any = |a: List| g.list(a).iter().find_map(|x| pointers(g, *x));
-    match g.tys[b] {
+    match g.look(b) {
         Tk::Ptr(e) | Tk::Slice(e) | Tk::Array(e, _) => pointers(g, e),
         Tk::Tuple(a) | Tk::App(_, a) => any(a),
-        Tk::FnPtr(l, _) if g.ptr_sig(l).2 & 1 != 0 => {
+        Tk::FnPtr(l) if g.ptr_sig(l).2 & 1 != 0 => {
             let mut c = Types { g, own: true, seen: vec![] };
             let r = c.of(b);
             c.name(r, b)
@@ -220,7 +220,7 @@ impl Types<'_> {
         }
         self.seen.push(t);
         let bad = || Type(g.tyname(t));
-        match g.tys[t] {
+        match g.look(t) {
             Tk::Prim => {
                 if t == t::CHAR || t == t::STR || t == t::UNIT {
                     bad()
@@ -231,7 +231,7 @@ impl Types<'_> {
             Tk::Tuple(..) | Tk::Slice(_) | Tk::Dyn(..) | Tk::Closure(..) => bad(),
             Tk::Array(e, _) => self.of(e),
             Tk::Proj(it, _) if g.opaque(it) => bad(),
-            Tk::FnPtr(l, _) => {
+            Tk::FnPtr(l) => {
                 let (p, r, m) = g.ptr_sig(l);
                 if m & 1 == 0 {
                     return bad();
@@ -353,8 +353,8 @@ impl Types<'_> {
         if is_ptr(x) {
             return g.deref(x).0 < 3;
         }
-        match g.tys[x] {
-            Tk::FnPtr(_, _) | Tk::Param(_) => true,
+        match g.look(x) {
+            Tk::FnPtr(_) | Tk::Param(_) => true,
             Tk::Proj(it, _) => !g.opaque(it),
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => {
                 let args = if let Some(Tk::App(_, s)) = g.itself(x) {

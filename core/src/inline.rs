@@ -2480,7 +2480,7 @@ impl<'g> Inl<'g> {
                         t = g.deref(t).1;
                         d += 1;
                     }
-                    match g.tys[t] {
+                    match g.look(t) {
                         // its future takes it along
                         Tk::Closure(..) if d == 0 && g.lends(t) => None,
                         Tk::Closure(c, a) => {
@@ -2495,7 +2495,7 @@ impl<'g> Inl<'g> {
                             self.target(f.into(), a)
                         }
                         // A type with an impl of its own, see `Cg::call_val`.
-                        Tk::FnPtr(_, _) | Tk::Dyn(..) => None,
+                        Tk::FnPtr(_) | Tk::Dyn(..) => None,
                         _ if g.tuple_of(all).len() == 3
                             && !g.is_dyn(t)
                             && !g.lends(t)
@@ -2687,7 +2687,7 @@ impl<'g> Inl<'g> {
             return None;
         }
         if c >= 16 {
-            self.copy(op::COPY, Mode::WHOLE, g.intern(Tk::Array(t::U8, Len::of(c as u32))), d, s);
+            self.copy(op::COPY, Mode::WHOLE, g.array_of(t::U8, Len::of(c as u32)), d, s);
         } else {
             let ty = match c {
                 1 => t::U8,
@@ -6608,7 +6608,7 @@ impl<'g> Inl<'g> {
                         while mods(t) != 0 {
                             t = g.deref(t).1;
                         }
-                        match g.tys[t] {
+                        match g.look(t) {
                             Tk::Closure(c, a) if !g.lends(t) => Some((CallableBits::closure(c), a)),
                             Tk::FnDef(f, a) => self.target(f.into(), a),
                             _ => None,

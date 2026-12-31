@@ -155,7 +155,7 @@ impl G {
     fn is_endless(&self, t: Ty) -> bool {
         const MOST: u64 = 1 << 24;
         fn length(g: &G, t: Ty, known: &mut HashMap<Ty, u64, Bh>) -> u64 {
-            let t = t.base();
+            let t = g.base(t);
             if t.is_prim() || t.is_local() {
                 return 1;
             }
@@ -188,16 +188,16 @@ impl G {
             *by.entry(x.f).or_default() += 1;
         }
         fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
-            let t = t.base();
+            let t = g.base(t);
             if t.is_prim() || t.is_local() {
                 return 0;
             }
             if let Some(n) = memo.get(&t) {
                 return *n;
             }
-            let below = match g.tys[t] {
+            let below = match g.look(t) {
                 Tk::Tuple(a) | Tk::App(_, a) => g.list(a).iter().map(|i| levels(g, *i, on, memo)).max().unwrap_or(0),
-                Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Closure(_, e) | Tk::FnDef(_, e) | Tk::FnPtr(e, _) => {
+                Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Closure(_, e) | Tk::FnDef(_, e) | Tk::FnPtr(e) => {
                     levels(g, e, on, memo)
                 }
                 _ => 0,
@@ -212,7 +212,7 @@ impl G {
             let l: Vec<Ty> = all().filter(|x| x.f == f).map(|x| x.args).collect();
             let on: HashSet<Ty> = l
                 .iter()
-                .flat_map(|a| self.tuple_of(*a).iter().map(|t| t.base()))
+                .flat_map(|a| self.tuple_of(*a).iter().map(|t| self.base(*t)))
                 .filter(|t| !t.is_prim())
                 .collect();
             let mut memo = HashMap::new();
@@ -254,7 +254,7 @@ impl G {
     }
     /// The code of a fn item or closure type without captures.
     pub fn code_of(&self, t: Ty, depth: u32) -> CodeRef {
-        match self.tys[t] {
+        match self.look(t) {
             Tk::FnDef(f, _) if self.fns[f].np == 0 => self.plain_fn(f.into()),
             Tk::FnDef(f, a) if self.fns[f].of_trait().is_some() => self.resolve(f.into(), a, depth),
             Tk::FnDef(f, a) => self.instance_code(f.into(), a, depth),

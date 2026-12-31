@@ -266,17 +266,17 @@ impl<'g> Drops<'g> {
         if t == Ty::NONE {
             return false;
         }
-        let t = if mods(t) != 0 { t.base() } else { t };
+        let t = if mods(t) != 0 { self.g.base(t) } else { t };
         if t.is_prim() {
             return false;
         }
         let any = |s: List| self.g.list(s).iter().any(|t| self.within(*t));
-        match self.g.tys[t] {
+        match self.g.look(t) {
             Tk::Struct(a) | Tk::Enum(a) => self.own[a.row()],
             Tk::App(a, s) => self.own[a.row()] || any(s),
             Tk::Tuple(s) => any(s),
             Tk::Proj(i, e) => self.items[i.row()] || self.within(e),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.within(e),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e, _) => self.within(e),
             _ => false,
         }
     }
@@ -287,7 +287,7 @@ impl<'g> Drops<'g> {
             return false;
         }
         let any = |s: List| self.g.list(s).iter().any(|t| self.carries(*t));
-        match self.g.tys[t] {
+        match self.g.look(t) {
             Tk::App(a, s) => self.carry[a.row()] && any(s),
             Tk::Tuple(s) => any(s),
             Tk::Array(e, _) | Tk::Slice(e) => self.carries(e),
@@ -302,7 +302,7 @@ impl<'g> Drops<'g> {
             return false;
         }
         let any = |s: List| self.g.list(s).iter().any(|t| self.keeps(*t));
-        match self.g.tys[t] {
+        match self.g.look(t) {
             Tk::Struct(a) | Tk::Enum(a) => self.own[a.row()],
             Tk::App(a, s) => self.own[a.row()] || self.carry[a.row()] && any(s),
             Tk::Tuple(s) => any(s),

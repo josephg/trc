@@ -233,7 +233,7 @@ impl G {
         let &[t, intrinsic] = self.tuple_of(t) else {
             unreachable!()
         };
-        let Tk::FnDef(f, _) = self.tys[intrinsic] else {
+        let Tk::FnDef(f, _) = self.look(intrinsic) else {
             unreachable!()
         };
         let (name, at) = self.called_intrinsic(self.name(self.fns[f].name));
@@ -259,7 +259,7 @@ impl G {
             fail(0, "an image is for any processor");
         }
         if !has("avx") && !has("cmpxchg16b") {
-            let Tk::FnDef(f, _) = self.tys[intrinsic] else {
+            let Tk::FnDef(f, _) = self.look(intrinsic) else {
                 unreachable!()
             };
             let (name, at) = self.called_intrinsic(self.name(self.fns[f].name));
@@ -481,17 +481,17 @@ impl G {
         }
         // And of all that was made of them.
         for t in (self.base.tys..self.tys.len() as u32).map(Ty::at) {
-            let list = |a: List| self.list(a).iter().fold(Nature::NONE, |x, t| x.and(self.nature(t.base())));
-            let x = match self.tys[t] {
+            let list = |a: List| self.list(a).iter().fold(Nature::NONE, |x, t| x.and(self.nature(self.base(t))));
+            let x = match self.look(t) {
                 Tk::Array(e, _)
                 | Tk::Slice(e)
                 | Tk::Ptr(e)
-                | Tk::FnPtr(e, _)
+                | Tk::FnPtr(e)
                 | Tk::Dyn(_, e, _)
                 | Tk::FnDef(_, e)
-                | Tk::Proj(_, e) => self.nature(e.base()),
+                | Tk::Proj(_, e) => self.nature(self.base(e)),
                 Tk::Tuple(a) => list(a),
-                Tk::App(d, a) => list(a).and(self.nature(self.adts[d].ty.base())),
+                Tk::App(d, a) => list(a).and(self.nature(self.adts[d].self.base(ty))),
                 _ => Nature::NONE,
             };
             if x.has_any(Nature::CLOSURE) {
@@ -522,7 +522,7 @@ impl G {
             if mods(t) != 0 || t < t::STR {
                 return false;
             }
-            t = match self.tys[t] {
+            t = match self.look(t) {
                 Tk::Proj(it, _) if self.opaque(it) => return self.may_lack_opaque(it),
                 Tk::Tuple(a) if a.len() != 0 => *self.list(a).last().unwrap(),
                 Tk::App(a, ..) | Tk::Struct(a)
@@ -557,7 +557,7 @@ impl G {
             if n > 200 {
                 return SIZED;
             }
-            match self.tys[u] {
+            match self.look(u) {
                 _ if u == t::STR => break LEN_TAIL,
                 Tk::Slice(_) => break LEN_TAIL,
                 Tk::Dyn(..) => break DYN_TAIL,
@@ -638,8 +638,8 @@ impl G {
             if mods(t) != 0 || t < t::STR {
                 return t::UNIT;
             }
-            match self.tys[t] {
-                Tk::Slice(_) => return self.intern(Tk::Slice(t::UNIT)),
+            match self.look(t) {
+                Tk::Slice(_) => return self.slice_of(t::UNIT),
                 Tk::Dyn(..) | Tk::Param(_) | Tk::Proj(..) => return t,
                 _ if t == t::STR => return t,
                 Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state != FieldsAre::Read => {
@@ -659,7 +659,7 @@ impl G {
     #[inline]
     fn unveiled(&self, mut t: Ty) -> Ty {
         while mods(t) == 0 && !t.is_prim() && !t.is_local() && self.hasj(t) {
-            match self.tys[t] {
+            match self.look(t) {
                 Tk::Proj(it, args) if self.opaque(it) => t = self.reveal(it, args),
                 _ => break,
             }
@@ -668,7 +668,7 @@ impl G {
     }
     /// What the last field of the struct `t` ends in, if that may have no size, or `()`.
     pub fn tail_type(&self, t: Ty) -> Ty {
-        match self.tys[t] {
+        match self.look(t) {
             Tk::App(a, s) => {
                 let x = self.adts[a].tail;
                 if x == t::UNIT {
@@ -709,7 +709,7 @@ impl G {
     pub fn is_fat(&self, t: Ty) -> bool {
         // Exactly one pointer level over something without a size.
         mods(t) != 0 && mods(t) >> 3 == 0 && {
-            let b = t.base();
+            let b = self.base(t);
             b >= t::STR && !b.is_local() && self.tail(b).wrapping_sub(LEN_TAIL) < 2
         }
     }
@@ -772,7 +772,7 @@ impl G {
         if mods(t) != 0 || t.is_prim() {
             return None;
         }
-        let (i, l) = match self.tys[t] {
+        let (i, l) = match self.look(t) {
             Tk::Struct(i) | Tk::Enum(i) => (i, &[][..]),
             Tk::App(i, s) => (i, self.list(s)),
             _ => return None,
@@ -837,8 +837,8 @@ impl G {
         if mods(t) != 0 {
             return self.deref(t).0 <= MUTREF;
         }
-        match self.tys[t] {
-            Tk::FnPtr(_, _) => true,
+        match self.look(t) {
+            Tk::FnPtr(_) => true,
             Tk::Struct(a) | Tk::App(a, ..) => {
                 self.is_lang(a, La::NON_NULL)
                     || self.is_lang(a, La::NON_ZERO) && self.layout(t).size != 16
@@ -873,7 +873,7 @@ impl G {
                 return Lx { niche: self.nonnull(0), ..PLAIN };
             }
             // Also of a raw pointer the vtable is always there.
-            return if self.is_fat(t) && self.tail(t.base()) == DYN_TAIL {
+            return if self.is_fat(t) && self.tail(self.base(t)) == DYN_TAIL {
                 Lx { niche: self.nonnull(self.pw), ..PLAIN }
             } else {
                 PLAIN
@@ -888,7 +888,7 @@ impl G {
         if t.is_prim() {
             return PLAIN;
         }
-        if let Some(Tk::FnPtr(_, _)) = self.itself(t) {
+        if let Some(Tk::FnPtr(_)) = self.itself(t) {
             return Lx { niche: self.nonnull(0), ..PLAIN };
         }
         self.layout(t);
@@ -977,7 +977,7 @@ impl G {
     fn compute_layout(&self, ty: Ty) -> Layout {
         let mut of = vec![];
         let mut x = PLAIN;
-        let l = match self.tys[ty] {
+        let l = match self.look(ty) {
             Tk::Tuple(a) => {
                 let p: Vec<Part> = self.list(a).iter().map(|t| self.part(*t)).collect();
                 let l = layout::fields(&p, 0, Shape::Tail, &mut of);
@@ -1191,7 +1191,7 @@ impl G {
     }
     /// Byte offset of a tuple element, or of a field (global index) of an applied generic type.
     pub fn field_off(&self, t: Ty, i: u32) -> u64 {
-        match self.tys[t] {
+        match self.look(t) {
             Tk::App(a, ..) => {
                 self.layout(t);
                 self.offs[(self.first_offset(t) + i - self.adts[a].f0.bits()) as usize] as u64

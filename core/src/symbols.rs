@@ -483,7 +483,7 @@ impl<'a> Writer<'a> {
     }
     fn ty2(&mut self, t: Ty, env: &Env) {
         let g = self.g;
-        match g.tys[t] {
+        match g.look(t) {
             Tk::Param(i) if (i as usize) < env.args.len() => self.ty(env.args[i as usize], env.up.unwrap_or(&NOTHING)),
             Tk::Struct(a) | Tk::Enum(a) => {
                 let a = &g.adts[a];
@@ -527,7 +527,7 @@ impl<'a> Writer<'a> {
                 self.put("]");
             }
             Tk::Ptr(i) => self.ty(i, env),
-            Tk::FnPtr(l, _) => {
+            Tk::FnPtr(l) => {
                 let (p, r, _) = g.ptr_sig(l);
                 self.put("fn(");
                 self.args(p, env);
