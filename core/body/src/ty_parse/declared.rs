@@ -762,6 +762,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                 None => break,
             }
         }
+        let mut found = None;
         for goal in goals {
             let ts = &self.sol.ty.a.terms;
             let TermKind::Trait(of) = ts.kind(ts.inside_for(goal)) else {
@@ -774,14 +775,25 @@ impl<W: Door> TyParser<'_, '_, W> {
             let Some((assoc, pattern)) = self.sol.door.assoc_named(of, name) else {
                 continue;
             };
+            match found {
+                // `impl<I: Iterator> IntoIterator for I`: there `I::Item` is that of the bound.
+                Some((first, _)) if first != assoc && Some(goal) != own => {
+                    let at = self.tape.toks.at(self.at);
+                    self.sol.error(Wrong::AssocOfSeveral, at);
+                    break;
+                }
+                Some(_) => continue,
+                None => {}
+            }
             let args = self.sol.ty.make_list(&args);
             if self.sol.door.trait_of(assoc) == Some(of) {
-                return Some((assoc, args));
+                found = Some((assoc, args));
+                continue;
             }
             let goal = self.sol.plain_inst(pattern, args);
-            return Some((assoc, self.sol.ty.kids(goal)));
+            found = Some((assoc, self.sol.ty.kids(goal)))
         }
-        None
+        found
     }
     /// The goal with a `for<..>` of the lifetimes that it names, counted in their order in it.
     fn in_for(&mut self, goal: Ty) -> Ty {
