@@ -616,8 +616,14 @@ impl<'g> Reader<'g> {
             impls.push((at, w.make(Kind::Param(header.kinds.len() as u32), &[])));
             header.kinds.push(ParamKind::Type);
         }
-        // An opaque type has the parameters of its fn. Which lifetimes it captures stands apart: see `with_captures`.
-        let own = g.declared_args(&header.kinds);
+        // An opaque type has the parameters of its fn, but a lifetime there means nothing: those that it captures stand
+        // behind them, see `with_captures`.
+        let for_ever = w.make(Kind::Static, &[]);
+        let own = (0..).zip(&header.kinds).map(|(n, kind)| match kind {
+            ParamKind::Lifetime => for_ever,
+            _ => w.make(Kind::Param(n), &[]),
+        });
+        let own: Vec<Term> = own.collect();
         let names_type_of_self;
         let has_self = {
             let kinds = self.reader.tape().toks.kinds(params_at + 1..params_end);

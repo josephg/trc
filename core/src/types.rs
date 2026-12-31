@@ -545,7 +545,15 @@ impl G {
         let mut few = Few::new();
         let l = few.fill(l.iter().map(|t| self.subst(*t, args)));
         let (Kind::Assoc(ids::AssocId(id)) | Kind::Opaque(ids::OpaqueId(id))) = self.terms.kind(t.term()) else {
-            return self.make(self.terms.kind(t.term()), l);
+            let kind = self.terms.kind(t.term());
+            let is = self.make(kind, l);
+            // The items that name a lifetime of this very binder can be told now.
+            let is_told = !kind.binds()
+                || self.ready.peek() < 2
+                || !self.hasj(is)
+                || self.hasp(is)
+                || self.terms.is_open(is.term());
+            return if is_told { is } else { self.told_in_binder(is) };
         };
         let (it, is) = (ATyId::at(id), self.make(self.terms.kind(t.term()), l));
         if self.opaque(it) {

@@ -49,7 +49,7 @@ impl G {
         };
         self.answers().headers.traits.get(tr.bits(), read)
     }
-    pub(super) fn header_of_impl(&self, id: WrittenId) -> &Header {
+    pub fn header_of_impl(&self, id: WrittenId) -> &Header {
         let read = || read_to_keep(Reader::new(self).of_impl(self.impl_at(id)));
         self.answers().headers.impls.get(id.bits(), read)
     }
@@ -315,7 +315,7 @@ impl G {
         };
         let any = vec![w.erased(); count as usize];
         let to_own = |term: Term| Terms::new(w).open(term, &any);
-        let itself = to_own(found?);
+        let itself = self.as_written(to_own(found?)).erased;
         // Those that it captures have places behind its types.
         let with_captures = |term: Term| {
             Terms::new(w).map(term, &mut |terms, part, depth| {

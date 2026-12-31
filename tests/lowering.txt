@@ -24,21 +24,17 @@ try block = 1
 type (an alias with parameters) = 8
 unsize = 1
 unsized = 2
-COMPILE-FAIL tests/run_bugs/method_for_any_lifetime.rs
-COMPILE-FAIL tests/run_bugs/tail_projection.rs
 COMPILE-FAIL tests/run_generics/opaque_aliases.rs
 COMPILE-FAIL tests/run_generics/opaque_consts.rs
 COMPILE-FAIL tests/run_generics/opaque_scope.rs
 COMPILE-FAIL tests/run_generics/small_nightly.rs
 COMPILE-FAIL tests/run_libc/20_long_arrays.rs
-COMPILE-FAIL tests/run_linux/win64.rs
 COMPILE-FAIL tests/run_surface/22_impl_values.rs
 COMPILE-FAIL tests/run_surface/37_try_blocks.rs
 COMPILE-FAIL tests/run_surface/56_const_closures.rs
 COMPILE-FAIL tests/run_surface/60_raw_self.rs
 COMPILE-FAIL tests/run_surface/64_trait_alias.rs
 COMPILE-FAIL tests/run_surface/73_const_call_marked.rs
-COMPILE-FAIL tests/run_surface/93_let_guard_alternatives.rs
 COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
 COMPILE-FAIL tests/run_surface/const_life.rs
 COMPILE-FAIL tests/run_surface/union_macro2.rs

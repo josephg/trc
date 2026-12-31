@@ -142,7 +142,17 @@ impl G {
                 if !s.tr.is_trait() && object() && self.names_self(b.tr.expect_trait(), self.pair(s.args).1, false) {
                     continue;
                 }
-                let b = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr.expect_trait(), &b.args)) };
+                let with = self.trargs(b.tr.expect_trait(), &b.args);
+                let args = match s.tr.as_trait() {
+                    Some(_) => self.subst(s.args, with),
+                    // The associated type stays one, for these arguments: what it is stands beside it.
+                    None => {
+                        let (itself, is) = self.pair(s.args);
+                        let of: Vec<Ty> = self.children(itself).iter().map(|ty| self.subst(*ty, with)).collect();
+                        self.intern_tuple(&[self.proj_ty(s.tr.expect_item(), &of), self.subst(is, with)])
+                    }
+                };
+                let b = Bound { tr: s.tr, args };
                 if !out.contains(&b) {
                     out.push(b);
                 }
@@ -339,7 +349,7 @@ impl G {
             if self.names_self(tr.expect_trait(), y.ret, true) {
                 return Some(format!("method `{name}` references the `Self` type in its return type"));
             }
-            if y.np != y.nig {
+            if y.np - y.nl != y.nig - y.nil {
                 return Some(format!("method `{name}` has generic type parameters"));
             }
             if ps[0] != t::PARAM0 && !self.dispatches(ps[0]) {
@@ -540,7 +550,7 @@ impl G {
     /// Has fn `f` of a trait a slot?
     pub fn has_slot(&self, f: FnId) -> bool {
         let x = &self.fns[f];
-        x.has_self && x.np == x.nig && !self.wants_sized(x) && !crate::collect::is_final(self, x)
+        x.has_self && x.np - x.nl == x.nig - x.nil && !self.wants_sized(x) && !crate::collect::is_final(self, x)
     }
     /// Has fn `f` of trait `tr` a bound that is wrong for these arguments, so that nobody can call it?
     fn no_slot(&self, f: FnId, tr: Asks, args: Ty) -> bool {

@@ -37,7 +37,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
     }
     // Is that parameter a constant?
     let consts = |i: u32| {
-        let (mut n, mut r) = (0, false);
+        let (mut n, mut r) = (lifetimes_among(&g.header_of_impl(im.written.get().expect("it has a text")).kinds), false);
         g.generics(im.gt, |_, q| {
             r |= n == i && g.tok(q - 1) == lex::kw(lex::s::CONST);
             n += 1;
@@ -94,7 +94,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
             projected.dedup();
             for i in projected {
                 g.lint
-                    .note(g, param_at(g, im.gt, i), lint::l::uncovered_param_in_projection, covered(i, t));
+                    .note(g, param_at(g, im, i), lint::l::uncovered_param_in_projection, covered(i, t));
             }
             return;
         }
@@ -134,7 +134,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
                 g.tyname(Ty::param(i))
             ),
         };
-        fail(param_at(g, im.gt, i), msg);
+        fail(param_at(g, im, i), msg);
     }
     let of = match g.kind(l[0]) {
         Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) if mods(l[0]) == 0 => "types defined outside of the crate",
@@ -205,7 +205,7 @@ pub fn trait_impl(g: &G, rows: &mut Rows, im: &Impl) {
     }
     let Asked { mut bounds, relaxed } = head.asked;
     if let Some(i) = g.unsettled(args, &head.kinds, &bounds) {
-        gather(g, || unconstrained(g, im.gt, i - nl));
+        gather(g, || unconstrained(g, im, i));
     }
     let t = g.traits[tr];
     gather(g, || qualifiers(g, im, tr, &t));
@@ -956,7 +956,7 @@ pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32
         fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
     }
     if let Some(i) = g.unsettled(ty, &head.kinds, &l) {
-        gather(g, || unconstrained(g, im.gt, i - nl));
+        gather(g, || unconstrained(g, im, i));
     }
     let owner = g.owner(ty);
     if np == nl && g.hasj(ty) {
@@ -993,18 +993,19 @@ pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32
     }
 }
 
-/// The token of parameter `i` in the list at `gt`.
+/// The token of parameter `i` of an impl.
 #[cold]
-fn param_at(g: &G, gt: u32, i: u32) -> u32 {
+fn param_at(g: &G, im: &Impl, i: u32) -> u32 {
     let mut l = vec![];
-    g.generics(gt, |_, q| l.push(q));
-    l[i as usize]
+    g.generics(im.gt, |_, q| l.push(q));
+    let lifetimes = lifetimes_among(&g.header_of_impl(im.written.get().expect("it has a text")).kinds);
+    l[(i - lifetimes) as usize]
 }
 
-/// Nothing says what parameter `i` of the impl with the list at `gt` is.
+/// Nothing says what parameter `i` of the impl is.
 #[cold]
-fn unconstrained(g: &G, gt: u32, i: u32) -> ! {
-    let q = param_at(g, gt, i);
+fn unconstrained(g: &G, im: &Impl, i: u32) -> ! {
+    let q = param_at(g, im, i);
     let name = g.tok(q).payload();
     let kind = if g.tok(q - 1) == lex::kw(lex::s::CONST) {
         "const"

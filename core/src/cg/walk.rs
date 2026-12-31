@@ -686,6 +686,6 @@ where
         if t.is_local() {
             return g.layout(b.ltres[t.local_number() as usize]).kind;
         }
-        g.lay.row(t).get().kind
+        g.layout(t).kind
     }
 }

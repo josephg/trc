@@ -314,17 +314,11 @@ impl G {
     }
     /// The generic arguments of a struct, enum or union; `None` for a lifetime.
     fn arguments(&self, t: Ty) -> Vec<Option<Ty>> {
-        let Some(a) = self.adt(t) else { return vec![] };
         let own: &[Ty] = match self.itself(t) {
             Some(Tk::App(_, args)) => self.list(args),
             _ => &[],
         };
-        // Those of the list are its tokens behind `<` or a comma.
-        let list = a.lt & !GC;
-        let end = if list == 0 { list } else { self.skip_angles(list) };
-        let is_declared = |p: &u32| self.tok(*p).kind() == k::LIFE && matches!(self.tok(p - 1), k::LT | k::COMMA);
-        let lifetimes = (list..end).filter(is_declared).count();
-        (0..lifetimes).map(|_| None).chain(own.iter().map(|ty| Some(*ty))).collect()
+        own.iter().map(|ty| Some(*ty).filter(|ty| *ty != t::ERASED)).collect()
     }
     /// The traits that `dyn` type `t` names, each as a `dyn` type of its own; last those that are auto traits.
     #[cold]
