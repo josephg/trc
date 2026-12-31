@@ -39,7 +39,7 @@ fn each_list(g: &G, a: &Adt, mut list: impl FnMut(Option<VariantId>, u32, Form))
 struct Reader<'g> {
     g: &'g G,
     rows: Rows<'g>,
-    header: Header,
+    header: &'g Header,
     adt: AdtId,
     a: Adt,
     /// Those of all variants so far, which are to lie side by side in `G::fields`. Others may be read in between.
@@ -144,7 +144,7 @@ impl Reader<'_> {
         } else {
             (self.found.len() - first) as u32
         };
-        let ty = self.rows.type_at(&self.header, a.module, p);
+        let ty = self.rows.type_at(self.header, a.module, p);
         let behind = g.end_of_type(p);
         let is_last = !a.is_enum() && a.repr & crate::attr::UNION == 0 && behind + 1 >= end;
         self.sized(ty, p, is_last);

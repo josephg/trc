@@ -127,7 +127,12 @@ impl<'g> Fx<'g> {
                 Some(c) => c.kind.is_block() || c.caps.iter().any(|c| self.nd(*c)),
                 None => self.g.needs_drop(t),
             },
-            _ => false,
+            Tk::Slice(of) => self.nd(of),
+            // An opaque type may hold the closure that it was made for, or drop whatever it likes. Its instance tells.
+            Tk::Proj(..) | Tk::Param(_) | Tk::Dyn(..) => true,
+            // A pattern type and the like have no closure in them.
+            Tk::Prim | Tk::Struct(_) | Tk::Enum(_) => false,
+            Tk::Ptr(_) | Tk::FnPtr(..) | Tk::FnDef(..) | Tk::Val(..) => false,
         }
     }
     /// Has `t` nothing to drop, or only what a constant may drop? `is_copy`: of a

@@ -212,6 +212,9 @@ impl Judge<'_> {
                 return;
             }
             for (i, ty) in read.parts.iter().copied().enumerate() {
+                if judge.asker.asks_nothing(ty, are_sized) {
+                    continue;
+                }
                 // An `impl Trait` in a trait is looked at where an impl gives it.
                 if judge.has_unnamed(ty) {
                     continue;

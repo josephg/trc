@@ -268,7 +268,8 @@ impl Slots<'_> {
                     (t::UNIT, x.ret.peek(), t::UNIT)
                 };
                 let ways = [resume, yields, returns].map(|ty| g.term(g.subst(ty, args)));
-                let mut l = self.parts(args);
+                // As with those of a `FnDef`: the marks of what is around count no places in them.
+                let mut l = g.terms_of(args);
                 l.push(w.unit());
                 l.extend(ways);
                 l.push(w.make(Kind::Tuple, &captured));
@@ -288,7 +289,7 @@ impl Slots<'_> {
                 let captured: Vec<Term> = g.list(x.real.peek()).iter().map(|ty| of_closure(*ty)).collect();
                 let signature = [x.params.peek(), x.ret.peek()].map(of_closure);
                 let header = FnHeader { abi: w.text("rust-call"), safe: true, variadic: false };
-                let mut l = self.parts(args);
+                let mut l = g.terms_of(args);
                 l.extend([
                     w.primitive(kind_of(by)),
                     w.make(Kind::FnPointer(header, 0), &signature),
