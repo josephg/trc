@@ -112,6 +112,10 @@ pub trait Door: Items {
     fn trait_with(&self, id: AssocId) -> Option<TraitId> {
         self.assoc(id).map(|assoc| assoc.of)
     }
+    /// Does the crate have a feature by which `impl Trait` may stand in more places than the results of fns?
+    fn names_opaque_types(&self) -> bool {
+        true
+    }
     /// Is it `Send` or `Sync`?
     fn between_threads(&self, _: TraitId) -> Option<BetweenThreads> {
         None
@@ -566,6 +570,9 @@ impl<'w, W: Door> Noted<'w, W> {
 
     // What the solver knows of declarations, for which a row of the body says less.
 
+    pub fn names_opaque_types(&self) -> bool {
+        self.door.names_opaque_types()
+    }
     pub fn between_threads(&self, id: TraitId) -> Option<BetweenThreads> {
         self.door.between_threads(id)
     }

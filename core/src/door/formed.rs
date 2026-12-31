@@ -493,7 +493,8 @@ impl G {
         self.broken.peek() && {
             let at = self.timpls[id].tok;
             let begins = (1..at).rev().find(|q| self.tok(*q) == kw(s::IMPL)).unwrap_or(at);
-            self.is_wrong_within(begins..self.skip_ty(at))
+            let is_end = |q: &u32| matches!(self.tok(*q).kind(), k::LC | k::SEMI | k::EOF);
+            self.is_wrong_within(begins..(at..).find(is_end).unwrap_or(at))
         }
     }
 }

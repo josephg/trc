@@ -1084,6 +1084,9 @@ impl Door for G {
             .as_trait()
             .map(|tr| ids::TraitId(tr.bits()))
     }
+    fn names_opaque_types(&self) -> bool {
+        ["type_alias_impl_trait", "impl_trait_in_assoc_type"].iter().any(|name| self.feature(name))
+    }
     fn between_threads(&self, id: ids::TraitId) -> Option<derust_body::door::BetweenThreads> {
         use derust_body::door::BetweenThreads::{Sent, Shared};
         let row = &self.traits[TraitId::at(id.0)];

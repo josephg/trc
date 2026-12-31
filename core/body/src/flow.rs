@@ -1014,6 +1014,8 @@ impl<W: Door> Check<'_, '_, W> {
                             if found.params.is_none() {
                                 (found.count, found.params) = (count, self.tuple_parts(args))
                             }
+                            // `Fn() -> &'r ()`: only the result has the lifetime, which is an error elsewhere.
+                            found.count = found.count.max(count);
                             if is_value {
                                 found.returns = Some(value)
                             } else {
