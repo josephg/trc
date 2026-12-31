@@ -79,6 +79,11 @@ pub(super) fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> Resu
     // An image of the library has its time in it all the same: else each program would read all of it.
     let plain = o.repro && !inside();
     if !o.rmeta.is_empty() {
+        // Where a file takes the place of another one, ext4 begins to write it to the disk at once: that took up to a
+        // second while others wrote, more than all of the compilation.
+        if !image::special(&o.rmeta) {
+            let _ = std::fs::remove_file(&o.rmeta);
+        }
         let r = if o.lib {
             image::write(&o.rmeta, lib, plain)
         } else {

@@ -4,6 +4,7 @@ use super::declared::{read_or_fail, Header, Reader, Signature};
 use super::*;
 use crate::keys::WrittenId;
 use crate::lex::{tok, Token as _};
+use rustc_hash::FxHashSet;
 
 /// The declarations that have been read.
 pub struct Said {
@@ -56,16 +57,26 @@ impl G {
             heads::while_reading_fields(a, || table.get(a.bits(), read))
         })
     }
+    /// That of the trait or impl that a fn is in.
+    pub(super) fn header_around(&self, f: FnId) -> Option<&Header> {
+        let fun = &self.fns[f];
+        match (fun.of_trait(), fun.imp.get()) {
+            (Some(tr), _) => Some(self.header_of_trait(tr)),
+            (None, Some(id)) => Some(self.header_of_impl(id)),
+            (None, None) => None,
+        }
+    }
     /// One that has a text.
     pub(super) fn signature_of_fn(&self, f: FnId) -> &Signature {
+        let said = &self.answers().said.fns;
+        said.there(f.bits()).unwrap_or_else(|| self.signature_by(f, &mut Reader::new(self)))
+    }
+    /// The same for who has a reader.
+    pub(super) fn signature_by<'g>(&'g self, f: FnId, reader: &mut Reader<'g>) -> &'g Signature {
         self.answers().said.fns.get(f.bits(), || {
             let fun = &self.fns[f];
             let none = Header::default();
-            let around = match (fun.of_trait(), fun.imp.get()) {
-                (Some(tr), _) => self.header_of_trait(tr),
-                (None, Some(id)) => self.header_of_impl(id),
-                (None, None) => &none,
-            };
+            let around = self.header_around(f).unwrap_or(&none);
             // Within a `default impl` its trait holds, though the impl does not say so to anybody else.
             let mut inside = Header::default();
             let is_default = fun.imp.get().is_some_and(|id| self.impl_at(id).part);
@@ -77,7 +88,7 @@ impl G {
                 }
                 None => around,
             };
-            read_or_fail(Reader::new(self).of_fn(f, around))
+            read_or_fail(reader.of_fn(f, around))
         })
     }
     pub(super) fn has_text(&self, f: FnId) -> bool {
@@ -567,6 +578,7 @@ impl G {
     /// With all that the traits in them demand of `Self`, also of its associated types.
     pub(super) fn elaborated(&self, l: Vec<Scheme>) -> Vec<Scheme> {
         let w = &self.answers().terms;
+        let mut seen: FxHashSet<Scheme> = l.iter().copied().collect();
         let (mut all, mut next) = (l, 0);
         while let Some(goal) = all.get(next).map(|c| c.written) {
             next += 1;
@@ -578,7 +590,7 @@ impl G {
             let row = si::Items::trait_(self, id).expect("each has a row");
             for above in &row.supers {
                 let above = self.as_written(self.within_for(above.written, w.children(inside), count));
-                if !all.contains(&above) {
+                if seen.insert(above) {
                     all.push(above);
                 }
             }

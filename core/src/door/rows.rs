@@ -365,17 +365,14 @@ impl<'g> Rows<'g> {
             return;
         }
         let of_trait = fun.of_trait();
-        let around = match (of_trait, fun.imp.get()) {
-            (Some(tr), _) => self.header_of_trait(tr),
-            (None, Some(im)) => self.header_of_impl(g.impl_at(im)),
-            (None, None) => Rc::default(),
-        };
         // Those of a signature that is read again are there already.
         if fun.opaques.is_none() {
             self.make_opaques(f)
         }
         let opaques: Vec<ATyId> = std::iter::successors(fun.opaques.get(), |it| g.atys[*it].before()).collect();
-        let read = read_or_fail(self.reader.of_fn(f, &around));
+        let read = g.signature_by(f, &mut self.reader);
+        let none = Header::default();
+        let around = g.header_around(f).unwrap_or(&none);
         let (header, kinds) = (&read.header, &read.header.kinds);
         let types = self.tuple(&mut Types::new(g, kinds), g.answers().terms.children(read.pointer), fun.sig);
         let (ret, params) = types.split_last().expect("the result comes last");
@@ -383,10 +380,10 @@ impl<'g> Rows<'g> {
         (fun.nig, fun.np, fun.anon) = (count(&around.kinds), count(kinds), read.unnamed != 0);
         (fun.params, fun.ret, fun.has_self) = (g.add_list(params), *ret, read.has_self);
         fun.vari = matches!(g.answers().terms.kind(read.pointer), Kind::FnPointer(how, _) if how.variadic);
-        let own = self.bounds(&header.clauses[around.clauses.len()..], kinds, fun.sig);
+        let own = self.bounds(&header.clauses[read.outer..], kinds, fun.sig);
         let asks_size = |clause: &Term| self.param_with(*clause, &[La::TSIZED], kinds) == Some(0);
         fun.sized = of_trait.is_some()
-            && (header.clauses[around.clauses.len()..].iter().any(asks_size) || g.asks_size(t::PARAM0, &own));
+            && (header.clauses[read.outer..].iter().any(asks_size) || g.asks_size(t::PARAM0, &own));
         if !own.is_empty() {
             let mut all = g.bounds.slice(fun.b0, fun.nb as usize).to_vec();
             all.extend(own);
@@ -399,7 +396,7 @@ impl<'g> Rows<'g> {
                 g.odds.lock().unwrap().push((fun.sig + 1, *me, fun.self_ty));
             }
         }
-        self.enter_opaques(f, &read, of_trait, &opaques);
+        self.enter_opaques(f, read, of_trait, &opaques);
         g.note_life(LifeIn::Fn, f.row());
     }
     /// Makes the rows of the opaque types of a fn: one for each `impl` in its result, and one for the future of an

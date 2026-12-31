@@ -621,8 +621,8 @@ impl Global {
         self.nodes.settle(more);
     }
     /// Takes away all that was noted in terms because of answers and declarations. Goes together with new tables of
-    /// `Known`.
-    pub fn forget_notes(&mut self) {
+    /// `Known`, at a time when nobody asks.
+    pub fn forget_notes(&self) {
         for (_, node) in self.nodes.iter() {
             node.marks.store(0, Relaxed);
             node.note.store(0, Relaxed);

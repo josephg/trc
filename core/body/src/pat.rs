@@ -1186,13 +1186,12 @@ impl<W: Door> Check<'_, '_, W> {
         };
         self.project(pl, Proj::Field { variant, field })
     }
-    fn part(&mut self, n: PatId, sub: PatId, i: usize, subs: &[PatId], pl: Pl) -> Pl {
+    fn part(&mut self, n: PatId, sub: PatId, i: usize, (count, rest): (usize, Option<usize>), pl: Pl) -> Pl {
         match self.s.pats[n].pat {
             Pat::Ctor { variant, .. } => self.field_part(pl, variant, sub),
             Pat::Tuple { .. } => self.field_part(pl, 0, sub),
             _ => {
-                let rest = subs.iter().position(|s| self.is_rest(*s));
-                let behind = (subs.len() - i) as u32;
+                let behind = (count - i) as u32;
                 self.project(
                     pl,
                     match rest {
@@ -1456,13 +1455,14 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn test_parts(&mut self, n: PatId, subs: PatList, pl: Pl, fail: LabelId, row: &[(PatId, u32)]) {
         let all = self.subs(subs);
+        let rest = all.iter().position(|sub| self.is_rest(*sub));
         for (i, &sub) in all.iter().enumerate() {
             if self.is_plain(sub)
                 || self.s.pats[sub].field == PatField::None && !matches!(self.s.pats[n].pat, Pat::Slice { .. })
             {
                 continue;
             }
-            let pl = self.part(n, sub, i, &all, pl);
+            let pl = self.part(n, sub, i, (all.len(), rest), pl);
             self.test(sub, pl, fail, &mut None, row);
         }
     }
@@ -1565,6 +1565,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } => {
                 let all = self.subs(subs);
+                let rest = all.iter().position(|sub| self.is_rest(*sub));
                 for (i, &sub) in all.iter().enumerate() {
                     if matches!(self.s.pats[sub].pat, Pat::Rest)
                         || self.s.pats[sub].field == PatField::None && !matches!(pat, Pat::Slice { .. })
@@ -1574,7 +1575,7 @@ impl<W: Door> Check<'_, '_, W> {
                     if !self.binds(sub) {
                         continue;
                     }
-                    let pl = self.part(n, sub, i, &all, pl);
+                    let pl = self.part(n, sub, i, (all.len(), rest), pl);
                     self.bind_in(sub, pl, when, or, row, locals);
                 }
             }

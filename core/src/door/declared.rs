@@ -29,6 +29,8 @@ pub struct Header {
 }
 pub struct Signature {
     pub header: Header,
+    /// How many clauses of the header are those of what the fn is in.
+    pub outer: usize,
     /// A pointer to it. It binds the lifetimes that each call chooses anew.
     pub pointer: Term,
     /// The names of those lifetimes, `None` where one is left out, and then of those that it does not name.
@@ -694,6 +696,7 @@ impl<'g> Reader<'g> {
         };
         let mut signature = Signature {
             header,
+            outer: around.clauses.len(),
             pointer,
             late: names,
             captures,
