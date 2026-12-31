@@ -5,7 +5,7 @@ use crate::{
     attr, attrform, cabi,
     ceval, collect,
     derives::{copies, copy_fields, derived_bounds, derives},
-    door::rows::{without_constants, Rows},
+    door::rows::{puts_constant_off, without_constants, Rows},
     entry, fx,
     glob::{self, *},
     impls::{coercions, for_proj, impl_types, inherent_impl, link_impl, plain_heads, trait_impl},
@@ -23,6 +23,10 @@ use std::{cell::RefCell, sync::atomic::Ordering::*};
 pub fn early_sig(g: &G, f: FnId) {
     if f < g.base.fns.max(NBF) {
         return;
+    }
+    // Others may be reading this row.
+    if puts_constant_off() {
+        fail(g.fns[f].sig, "this signature is not read yet");
     }
     thread_local! {
         /// Those that this thread is reading, each for the one before.
@@ -45,10 +49,25 @@ pub fn early_sig(g: &G, f: FnId) {
 
 /// Reads the signatures of all fns, and the aliases, also those that nobody uses. What needs a constant evaluated comes
 /// last, as that may ask for signatures.
-fn fn_signatures(g: &G) {
+fn fn_signatures(g: &G, threads: usize) {
     let mut rows = Rows::new(g);
     let mut late = vec![];
-    for f in g.own_fns().filter(|f| *f < g.dfn0.peek()) {
+    let fns: Vec<FnId> = g.own_fns().filter(|f| *f < g.dfn0.peek()).collect();
+    for f in &fns {
+        gather(g, || rows.opaques_of_result(*f));
+    }
+    g.opaques_made.put(true);
+    // Most of the work is the text, which several threads share.
+    if threads > 1 {
+        let shares: Vec<&[FnId]> = fns.chunks(32).collect();
+        let known = g.wrong.lock().unwrap().len();
+        crate::par::map(threads, shares.len(), |_| Rows::new(g), |rows, i| {
+            shares[i].iter().for_each(|f| rows.read_signature(*f))
+        });
+        // What they have noted comes in the order of the text, whoever was first.
+        g.wrong.lock().unwrap()[known..].sort_by_key(|wrong| wrong.tok);
+    }
+    for f in fns {
         gather(g, || {
             if without_constants(|| rows.signature(f)).is_none() {
                 late.push(f)
@@ -399,7 +418,7 @@ fn big_signatures(g: &G, lib: bool) {
 fn what_else_is_wrong(g: &G) {
     if g.ready.peek() < 3 {
         g.ready.put(3);
-        fn_signatures(g);
+        fn_signatures(g, 1);
     }
     g.sigs.put(true);
     gather(g, || check_impls(g, 1));
@@ -486,7 +505,7 @@ pub fn signatures(g: &G, lib: bool, threads: usize) {
     }
 
     collect::within_check(g);
-    fn_signatures(g);
+    fn_signatures(g, threads);
     if g.broken.peek() {
         return what_else_is_wrong(g);
     }

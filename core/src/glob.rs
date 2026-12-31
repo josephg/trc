@@ -1374,6 +1374,8 @@ pub struct G {
     pub ready: Told<u8>,
     /// Have the signatures of all fns been read? Before that a constant reads those that it needs, see `early_sig`.
     pub sigs: Told<bool>,
+    /// Have the results of all fns been looked through for opaque types, so that these have their rows?
+    pub opaques_made: Told<bool>,
     /// Has some impl a type for `impl Trait` in a fn of its trait? The answers from before that was known don't count.
     pub has_unnamed: Told<bool>,
     /// The optimiser may look behind opaque types of libraries while bodies are still checked: no code of theirs gets

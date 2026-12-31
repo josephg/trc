@@ -314,7 +314,7 @@ pub fn gather(g: &crate::glob::G, f: impl FnOnce()) {
         // What leads back to itself would be followed without end by whoever comes behind. And nothing is wrong yet
         // where only a constant is still to come.
         let has_no_end = || ["E0391", "E0072", "E0275"].iter().any(|code| error.has_code(code));
-        if error.is_internal() || crate::door::rows::was_put_off() || has_no_end() {
+        if error.is_internal() || crate::door::rows::has_put_off() || has_no_end() {
             error.raise();
         }
         g.note_wrong(error);

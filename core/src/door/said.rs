@@ -1,6 +1,6 @@
 //! What declarations demand and promise, for the rows of the solver and of bodies: read once from the text, with its
 //! lifetimes and each `for<..>`.
-use super::declared::{read_or_fail, Header, Reader, Signature};
+use super::declared::{read_or_fail, Header, Reader, Signature, Unread};
 use super::*;
 use crate::keys::WrittenId;
 use crate::lex::{tok, Token as _};
@@ -27,21 +27,30 @@ impl Said {
     }
 }
 
+/// What stays for whoever asks later must be whole.
+fn read_to_keep<T>(read: Result<T, Unread>) -> T {
+    let read = read_or_fail(read);
+    if super::rows::has_put_off() {
+        fail(0, "a constant in this declaration is not evaluated yet");
+    }
+    read
+}
+
 impl G {
     pub(super) fn header_of_trait(&self, tr: TraitId) -> &Header {
         let read = || {
-            let read = || read_or_fail(Reader::new(self).of_trait(tr));
+            let read = || read_to_keep(Reader::new(self).of_trait(tr));
             heads::while_reading(self, heads::Part::HeaderOfTrait(tr), (self.traits[tr].name, self.traits[tr].tok), read)
         };
         self.answers().said.traits.get(tr.bits(), read)
     }
     pub(super) fn header_of_impl(&self, id: WrittenId) -> &Header {
-        let read = || read_or_fail(Reader::new(self).of_impl(self.impl_at(id)));
+        let read = || read_to_keep(Reader::new(self).of_impl(self.impl_at(id)));
         self.answers().said.impls.get(id.bits(), read)
     }
     /// Without the fields, whose types may ask for just that.
     pub(super) fn head_of_type(&self, a: AdtId) -> &Header {
-        let read = || read_or_fail(Reader::new(self).head_of_type(a));
+        let read = || read_to_keep(Reader::new(self).head_of_type(a));
         self.answers().said.heads_of_types.get(a.bits(), read)
     }
     pub(super) fn header_of_type(&self, a: AdtId) -> &(Header, Vec<Term>) {
@@ -56,7 +65,7 @@ impl G {
             if self.with_fields(a).state != FieldsAre::Read {
                 return None;
             }
-            let read = || read_or_fail(Reader::new(self).of_type(a));
+            let read = || read_to_keep(Reader::new(self).of_type(a));
             heads::while_reading_fields(a, || table.get(a.bits(), read))
         })
     }
@@ -92,7 +101,7 @@ impl G {
                     }
                     None => around,
                 };
-                read_or_fail(reader.of_fn(f, around))
+                read_to_keep(reader.of_fn(f, around))
             })
         })
     }
@@ -454,7 +463,7 @@ impl G {
     }
     /// The rows of the opaque types of `f` are there, by its text alone.
     fn opaques_there(&self, f: FnId) {
-        if !self.sigs.peek() && f >= self.base.fns.max(NBF) && self.fns[f].opaques.is_none() {
+        if !self.opaques_made.peek() && f >= self.base.fns.max(NBF) && self.fns[f].opaques.is_none() {
             super::rows::Rows::new(self).make_opaques(f)
         }
     }
