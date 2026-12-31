@@ -5,8 +5,9 @@ use super::*;
 /// behind it says what, see `Fx::trap`.
 pub const PRELUDE: &str = r#"
 macro_rules! panic { ($($t:tt)*) => { ~0 ($($t)*) } }
+macro_rules! __std_panic { ($($t:tt)*) => { ~5 ($($t)*) } }
 macro_rules! unreachable { ($($t:tt)*) => { ~1 ($($t)*) } }
-macro_rules! assert { ($c:expr $(,)?) => { if !$c { ~4 ($c) } }; ($c:expr, $($t:tt)+) => { if !$c { ~0 ($($t)+) } } }
+macro_rules! assert { ($c:expr $(,)?) => { if !$c { ~4 ($c) } }; ($c:expr, $($t:tt)+) => { if !$c { ~6 ($($t)+) } } }
 macro_rules! format_args { ($($t:tt)*) => { ~[$($t)*] } }
 macro_rules! format_args_nl { ($($t:tt)*) => { ~[~ $($t)*] } }
 macro_rules! __asm { ($($t:tt)*) => { builtin # asm($($t)*) } }
@@ -73,7 +74,7 @@ impl<'g> X<'g> {
                 let value = self.variable(call, &name).map(string);
                 return self.option(call, value);
             }
-            Native::No | Native::Item | Native::Derive | Native::Attribute | Native::Bang => unreachable!(),
+            Native::No | Native::Item | Native::StdPanic | Native::Derive | Native::Attribute | Native::Bang => unreachable!(),
         };
         self.made(call, |x| x.own1(token))
     }
