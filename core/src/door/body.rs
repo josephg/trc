@@ -1178,12 +1178,7 @@ impl Door for G {
             if kinds.get(param as usize) == Some(&ParamKind::Lifetime) {
                 return None;
             }
-            let said = match item {
-                Defaults::Adt(a) => self.adts[AdtId::at(a.0)].said,
-                Defaults::Trait(tr) => self.traits[TraitId::at(tr.0)].said,
-                Defaults::Alias(a) => self.aliases[AliasId::at(a.0)].said,
-            };
-            let kept: Option<Vec<(u32, Term)>> = self.kept(said, kept::part::DEFAULTS);
+            let kept: Option<Vec<(u32, Term)>> = self.kept(self.record_of(item), kept::part::DEFAULTS);
             let default = match kept {
                 Some(all) => all.into_iter().find(|default| default.0 == param).map(|default| default.1),
                 None => declared::read_or_fail(declared::Reader::new(self).default_of(item, param)),

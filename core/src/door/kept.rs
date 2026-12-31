@@ -4,7 +4,7 @@
 //! Each item has a record at `said` of its row: parts, each behind its length, in the order of `Part`.
 use super::declared::{Header, OfItem, Signature};
 use super::*;
-use derust_body::ty_parse::Demands;
+use derust_body::{items::ConstParam, ty_parse::Demands};
 
 /// The words are written by one thread, when all that the crate declares is known.
 pub struct Out(Vec<u32>);
@@ -122,6 +122,7 @@ kept! {
     Signature { header outer pointer parts late captures gives of_opaques has_self names_type_of_self unnamed }
     OfItem { header needs bounds relaxed value of_opaques }
 }
+kept! { ConstParam { number ty } }
 impl Kept for Demands {
     fn put(&self, out: &mut Vec<u32>) {
         self.clauses.put(out);
@@ -146,6 +147,10 @@ pub mod part {
     pub const ABOVE: usize = 1;
     /// What parameters of a type, a trait or an alias are if they are left out, each by its number.
     pub const DEFAULTS: usize = 2;
+    /// Of these the types of the constants among the parameters.
+    pub const CONSTS: usize = 3;
+    /// Of a trait: the bound by which each of those above it stands there, see `G::bound_above`.
+    pub const BOUNDS: usize = 4;
 }
 
 impl Out {
@@ -163,6 +168,14 @@ impl Out {
     }
 }
 impl G {
+    /// Where the record is of something whose parameters may have defaults.
+    pub(super) fn record_of(&self, of: Defaults) -> u32 {
+        match of {
+            Defaults::Adt(a) => self.adts[AdtId::at(a.0)].said,
+            Defaults::Trait(tr) => self.traits[TraitId::at(tr.0)].said,
+            Defaults::Alias(a) => self.aliases[AliasId::at(a.0)].said,
+        }
+    }
     /// Part `n` of the record at `at`, if an image has it.
     pub(super) fn kept<T: Kept>(&self, at: u32, n: usize) -> Option<T> {
         if at == 0 {
@@ -191,6 +204,10 @@ impl G {
             let default = |n: u32| Some((n, crate::fail::unless_wrong(|| Door::default_of(g, of, n)).flatten()?.written));
             (0..count as u32).filter_map(default).collect()
         };
+        let consts = |of: Defaults, head: Option<&Header>| {
+            let has_some = head.is_some_and(|head| head.kinds.contains(&ParamKind::Const));
+            has_some.then(|| crate::fail::unless_wrong(|| g.listed_generics(of).consts.to_vec())).flatten()
+        };
         let ask = |read: &mut dyn FnMut()| _ = guard(|| read());
         for tr in traits {
             let (mut head, mut above) = (None, None);
@@ -200,7 +217,14 @@ impl G {
             out.part(head);
             out.part(above.as_ref());
             let count = head.map_or(0, |head| head.kinds.len());
-            out.part(Some(&defaults(Defaults::Trait(ids::TraitId(tr.bits())), count)));
+            let of = Defaults::Trait(ids::TraitId(tr.bits()));
+            out.part(Some(&defaults(of, count)));
+            out.part(consts(of, head).as_ref());
+            let mut bounds: Vec<Option<Vec<Term>>> = vec![None; above.map_or(0, |above| above.len())];
+            for (n, bound) in bounds.iter_mut().enumerate() {
+                ask(&mut || *bound = Some(g.bound_above(tr, n).to_vec()));
+            }
+            out.part(Some(&bounds));
             for it in g.traits[tr].t0.run(g.traits[tr].nt).filter(|it| g.atys[*it].name != s::IMPL) {
                 let mut said = None;
                 ask(&mut || said = Some(g.read_item(it)));
@@ -216,7 +240,9 @@ impl G {
             out.part(head);
             out.part(fields);
             let count = head.map_or(0, |head| head.kinds.len());
-            out.part(Some(&defaults(Defaults::Adt(ids::AdtId(a.bits())), count)));
+            let of = Defaults::Adt(ids::AdtId(a.bits()));
+            out.part(Some(&defaults(of, count)));
+            out.part(consts(of, head).as_ref());
         }
         for a in g.own_aliases() {
             let mut read = None;
@@ -227,6 +253,7 @@ impl G {
             out.part(read.as_ref());
             out.part(None::<&u32>);
             out.part(Some(&of_it));
+            out.part(consts(Defaults::Alias(ids::AliasId(a.bits())), read.as_ref().map(|read| &read.0)).as_ref());
         }
         for i in (g.base.impls.row()..g.lib_impls.len()).map(ImplId::new) {
             let id = WrittenId::at(i.bits());

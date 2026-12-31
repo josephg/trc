@@ -107,6 +107,10 @@ impl G {
     /// types: goals for the parameters of `tr`.
     pub(super) fn bound_above(&self, tr: TraitId, n: usize) -> &[Term] {
         self.answers().heads.bounds_above.get((tr, n), || {
+            let kept: Option<Vec<Option<Vec<Term>>>> = self.kept(self.traits[tr].said, super::kept::part::BOUNDS);
+            if let Some(bound) = kept.and_then(|mut all| all.get_mut(n)?.take()) {
+                return bound;
+            }
             let Some(_entered) = enter(Part::Above(tr, n)) else {
                 let x = &self.traits[tr];
                 CompileError::new(
@@ -168,8 +172,12 @@ impl G {
                 Defaults::Alias(a) => self.alias_kinds(AliasId::at(a.0)),
             };
             let consts = if kinds.contains(&ParamKind::Const) {
-                let _entered = enter(Part::Consts(of)).unwrap_or_else(|| self.const_param_is_itself(of));
-                read_or_fail(Reader::new(self).consts_of(of)).into()
+                let kept: Option<Vec<bi::ConstParam>> = self.kept(self.record_of(of), super::kept::part::CONSTS);
+                let read = || {
+                    let _entered = enter(Part::Consts(of)).unwrap_or_else(|| self.const_param_is_itself(of));
+                    read_or_fail(Reader::new(self).consts_of(of))
+                };
+                kept.unwrap_or_else(read).into()
             } else {
                 Box::default()
             };
