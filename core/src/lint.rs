@@ -1183,7 +1183,10 @@ pub fn finish(g: &G) -> Vec<(CompileError, bool)> {
         let mut cause = if at == 0 { Cause::Option } else { Cause::Attribute(at) };
         let plain = lvl == 0;
         if plain {
-            lvl = NAMES[l as usize].1;
+            lvl = match l {
+                l::static_mut_refs if g.edition_of(tk) < "2024" => WARN,
+                _ => NAMES[l as usize].1,
+            };
             cause = Cause::Usual;
         }
         if lvl == WARN && l != l::forbidden_lint_groups {

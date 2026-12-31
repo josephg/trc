@@ -1,5 +1,6 @@
 //! What a body does that is allowed, but that rustc tells of: found where the construct is read, and looked at when all
 //! types are known.
+use crate::code::{Operand, Proj, View};
 use crate::check::Check;
 use crate::code::{Callee, LocalId, Op};
 use crate::door::Door;
@@ -41,6 +42,12 @@ pub enum Lint {
     },
     /// `let _ = value;`, which ends a value of this type.
     LetNothing(Ty),
+    /// A reference to a `static mut`.
+    StaticLent {
+        mutable: bool,
+    },
+    /// A method that asks not to be called so gets a reference to what a raw pointer leads to.
+    LentUnasked,
     /// The same of what an operator gives, by its name in the message.
     DroppedResult(&'static str),
 }
@@ -140,6 +147,62 @@ impl Lints {
 }
 
 impl<W: Door> Check<'_, '_, W> {
+    /// What `val`, a place, begins with, and the steps from there.
+    fn root_of(&self, val: &Val) -> Option<(Operand, Vec<Proj>)> {
+        match val.is {
+            Is::Behind(op, _) => Some((op, vec![Proj::Deref])),
+            Is::Place(pl) => {
+                let steps = &self.s.out.projs[pl.from as usize..][..pl.len as usize];
+                Some((self.s.holds[pl.local.index()], steps.to_vec()))
+            }
+            Is::Op(_) => None,
+        }
+    }
+    /// `&val` at `at`, or what is lent like that by a method or a `ref`: is it a `static mut`, or a field of one? rustc:
+    /// `static_mut_refs`.
+    pub fn look_at_lent(&mut self, val: &Val, mutable: bool, at: u32) {
+        if !val.place {
+            return;
+        }
+        let Some((View::Const(of), steps)) = self.root_of(val).map(|(op, steps)| (op.view(), steps)) else {
+            return;
+        };
+        let is_field = |step: &Proj| matches!(step, Proj::Field { .. });
+        if steps.first() == Some(&Proj::Deref)
+            && steps[1..].iter().all(is_field)
+            && self.static_at(of) == Some(true)
+        {
+            self.note_lint(Lint::StaticLent { mutable }, at)
+        }
+    }
+    /// The same for the receiver of `method`: does a `*` of a raw pointer lead there? rustc:
+    /// `dangerous_implicit_autorefs`.
+    pub fn look_at_receiver(&mut self, val: &Val, mutable: bool, method: FnId, at: u32) {
+        self.look_at_lent(val, mutable, at);
+        let is_raw = match val.is {
+            Is::Behind(_, from) => matches!(self.sol.ty.kind(from), TyKind::Ptr { .. }),
+            Is::Place(pl) => {
+                let mut ty = self.s.out.locals[pl.local.index()].ty;
+                let mut is_raw = false;
+                for i in pl.from..pl.from + pl.len {
+                    let step = self.s.out.projs[i as usize];
+                    if step == Proj::Deref {
+                        is_raw = matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. })
+                    }
+                    ty = self.proj_ty(ty, step)
+                }
+                is_raw
+            }
+            Is::Op(_) => false,
+        };
+        if is_raw && self.sol.door.wants_no_autoref(method) {
+            self.note_lint(Lint::LentUnasked, at)
+        }
+    }
+    fn note_lint(&mut self, lint: Lint, at: u32) {
+        let at = self.s.tape.place(at);
+        self.s.lints.found.push((lint, at))
+    }
     /// What begins at `tok` is not reached if something before it never ends. That is told once. rustc:
     /// `warn_if_unreachable`.
     pub fn warn_unreached(&mut self, tok: u32, what: &'static str) {

@@ -523,6 +523,7 @@ impl<W: Door> Check<'_, '_, W> {
         let outer = self.s.f.diverges;
         let val = self.walk(of, Cx { want, extend: cx.extend, hold });
         self.is_unread_never(&val, outer);
+        self.look_at_lent(&val, mutable, self.first(id));
         self.go(id);
         self.addr_of(val, mutable, double, hold, self.first(id))
     }

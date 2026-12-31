@@ -605,6 +605,9 @@ impl<W: Door> Check<'_, '_, W> {
             None if hold.is_none() && !is_unread => self.init_of_any(val),
             None => val,
         };
+        if let Pat::Bind { by_ref: Some(mutable), .. } = self.s.pats[pat].pat {
+            self.look_at_lent(&val, mutable, self.value_at)
+        }
         self.tell_value(&val, written);
         if matches!(self.s.pats[pat].pat, Pat::Wild) && !val.place && self.sol.drops(val.ty) != Tri::No {
             self.s.lints.found.push((Lint::LetNothing(val.ty), self.s.pats[pat].tok))

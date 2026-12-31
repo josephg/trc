@@ -1530,6 +1530,11 @@ impl<W: Door> Check<'_, '_, W> {
             }
             self.sol.s.fresh.clear();
         }
+        if let Some(mutable) = found.auto
+            && recv.place
+        {
+            self.look_at_receiver(&recv, mutable, found.id, first)
+        }
         let recv = self.adjust(
             Val { ty, ..recv },
             Adj {

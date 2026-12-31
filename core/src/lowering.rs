@@ -449,6 +449,14 @@ impl<'g> Fx<'g> {
             if let Some(wrong) = wrong {
                 wrong.raise();
             }
+            if g.growing.peek() {
+                let head = self.cur.map_or(0, |f| g.fns[f].sig);
+                let code = &core.checked.code;
+                let wrong = crate::growing::endless_drops(g, code, head, &mut |ty| self.with_items(ty));
+                if let Some(wrong) = wrong {
+                    wrong.raise()
+                }
+            }
             let here = crate::door::std_calls::Place { env: row.env, place: &|n| core.reader.place(n) };
             g.look_at_std_calls(&core.checked.code, &here);
             // rustc finds these while it makes code, so `cargo check` is silent about them.
@@ -545,6 +553,14 @@ impl<'g> Fx<'g> {
             }
             Lint::Unreached(_) => {}
             Lint::UnreachedPattern => found(g, at, l::unreachable_patterns, "unreachable pattern"),
+            Lint::StaticLent { mutable } => {
+                let kind = if mutable { "mutable" } else { "shared" };
+                found(g, at, l::static_mut_refs, format!("creating a {kind} reference to mutable static"))
+            }
+            Lint::LentUnasked => {
+                let msg = "implicit autoref creates a reference to the dereference of a raw pointer";
+                found(g, at, l::dangerous_implicit_autorefs, msg)
+            }
             Lint::NeedlessUnsafe => found(g, at, l::unused_unsafe, "unnecessary `unsafe` block"),
             Lint::OnlyPath { drops } => {
                 let msg = if drops {
