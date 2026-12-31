@@ -525,7 +525,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                         // `dyn Of<Item = u8>` is the type `dyn Of` if the trait itself says so.
                         if let Some(told) = self.sol.door.told_by_bounds(of, assoc) {
                             let of_trait = self.sol.ty.make_list(&args);
-                            if self.sol.plain_inst(told, of_trait) == self.sol.ty.a.terms.erase(ty) {
+                            let told = self.sol.plain_inst(told, of_trait);
+                            // What `F::Item` is may not be asked while a declaration is read: it is taken for the same,
+                            // so that the type is one wherever it is written.
+                            if told == self.sol.ty.a.terms.erase(ty) || self.sol.ty.a.terms.has(told, derust_traits::term::Flags::ASSOC) {
                                 continue;
                             }
                         }
