@@ -202,8 +202,6 @@ struct Info {
     kdefs: &'static [(u32, u32)],
     // `G::oimpls` of this crate, with 0
     oimpls: &'static [(u32, u32)],
-    // `G::binders` of this crate, two for each; the library has none
-    binders: &'static [(u32, u32)],
     // `Old::leads`
     leads: &'static [(u32, u32)],
     // `Old::decls` and `named`
@@ -350,7 +348,7 @@ impl Info {
             o.raw(l);
         }
         o.raw(self.renamed);
-        for l in [self.ctors, self.decls, self.named, self.leads, self.kdefs, self.oimpls, self.binders] {
+        for l in [self.ctors, self.decls, self.named, self.leads, self.kdefs, self.oimpls] {
             o.raw(l);
         }
         o.0
@@ -399,7 +397,6 @@ impl Info {
             leads: i.raw()?,
             kdefs: i.raw()?,
             oimpls: i.raw()?,
-            binders: i.raw()?,
             lang,
         })
     }
@@ -464,7 +461,7 @@ fn each_table(g: &G, nsym: usize, all: bool) -> Vec<Stretch> {
         g.terms.memory(all)[1],
         t!(g.natures, nt),
         t!(g.lay, nt),
-        t!(g.found, nt),
+        t!(g.first_offs, nt),
         t!(g.offs, g.offs.len()),
         t!(g.lxi, nt),
         t!(g.lxs, g.lxs.len()),
@@ -562,7 +559,6 @@ fn pages(l: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
 /// the closures in there have other numbers then.
 fn forget_opaques(g: &G) {
     let b = &*g.base;
-    let mut below = false;
     for i in ATyId::at(0).run(g.atys.len() as u32) {
         let Some(hidden) = g.atys[i].hid.get().filter(|_| g.opaque(i)) else {
             continue;
@@ -572,16 +568,6 @@ fn forget_opaques(g: &G) {
             continue;
         }
         g.atys[i].hid.set(None);
-        below |= !own;
-    }
-    // Where `reveal` keeps what it found.
-    for t in (if below { 0 } else { b.tys }..g.terms.end()).map(Ty::at) {
-        // There are goals and lifetimes among the terms.
-        if let derust_traits::term::Kind::Opaque(it) = g.terms.kind(t.term()) {
-            if g.atys[ATyId::at(it.0)].hid.get().is_none() {
-                g.found.row(t).put(0);
-            }
-        }
     }
 }
 /// The impls of this crate for an opaque type.
@@ -689,17 +675,8 @@ pub fn leave(g: &G, id: u64) {
     }
     g.lib_impls.extend(g.impls.all());
     let own = |q: u32| g.mine(q);
-    let (opaque, binders) = (opaque_impls(g), own_binders(g));
+    let opaque = opaque_impls(g);
     g.oimpls.lock().unwrap().extend(opaque.iter().map(|x| TImplId::at(x.0)));
-    {
-        let mut l = g.binders.lock().unwrap();
-        l.retain(|x| !own(x.1));
-        l.extend(
-            binders
-                .chunks(2)
-                .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: Ty::of_bits(x[0].1) }, x[1].0)),
-        );
-    }
     let log: &'static [(u32, u32)] = g.mac.log.iter().filter(|x| own(x.0)).copied().collect::<Vec<_>>().leak();
     g.mac.logs.get_mut().push(log.split_at(log.partition_point(|x| x.0 < X0)));
     let (mut files, mut cuts, mut paths): (Vec<(&'static File, [u64; 4])>, Vec<[u64; 5]>, String) = Default::default();
@@ -855,37 +832,6 @@ fn news<'a>(
         },
     );
     (new, diff.into_iter().flatten().collect())
-}
-/// The bounds with `for<..>` in the heads of items of this crate, each as two pairs. Those in bodies are left out: they
-/// may not be read yet.
-fn own_binders(g: &G) -> Vec<(u32, u32)> {
-    let mut found: Vec<(u32, u32, u32)> = g
-        .binders
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|x| g.mine(x.1))
-        .map(|x| (x.0.tr.bits(), x.0.args.bits(), x.1))
-        .collect();
-    if crate::inside() || found.is_empty() {
-        return vec![];
-    }
-    let written: std::collections::HashSet<(u32, u32), Bh> = {
-        let from = if g.win.no == 0 {
-            BoundId::default()
-        } else {
-            g.base.bounds
-        };
-        g.bounds
-            .slice(from, g.bounds.len() - from.row())
-            .iter()
-            .map(|b| (b.tr.bits(), b.args.bits()))
-            .collect()
-    };
-    found.retain(|x| written.contains(&(x.0, x.1)));
-    found.sort_unstable();
-    found.dedup_by_key(|x| (x.0, x.1));
-    found.into_iter().flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect()
 }
 /// The image of the crate just read, which stands on `base`. `exact`: its bytes depend on nothing but what it is made
 /// from. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
@@ -1044,7 +990,6 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 .collect::<Vec<_>>()
                 .leak(),
             oimpls: opaque_impls(g).leak(),
-            binders: own_binders(g).leak(),
             decls: if whole {
                 g.old.found.lock().unwrap()[0].clone().leak()
             } else {
@@ -2017,13 +1962,6 @@ impl Image {
             if !i.oimpls.is_empty() {
                 g.oimpls.lock().unwrap().extend(i.oimpls.iter().map(|x| TImplId::at(x.0)));
                 g.aliased.store(true, Relaxed);
-            }
-            if !i.binders.is_empty() {
-                g.binders.lock().unwrap().extend(
-                    i.binders
-                        .chunks(2)
-                        .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: Ty::of_bits(x[0].1) }, x[1].0)),
-                );
             }
             if !i.kdefs.is_empty() {
                 g.kdefs

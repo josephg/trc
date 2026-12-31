@@ -227,18 +227,9 @@ impl G {
     pub fn select(&self, tr: TraitId, args: Ty, _depth: u32) -> Option<Chosen> {
         let s = self.sel(tr, args);
         let Proof::Impl(im) = s.im.get() else { return None };
-        Some(Chosen { im, iargs: self.known(s.iargs), args })
+        Some(Chosen { im, iargs: s.iargs, args })
     }
-    #[inline]
     fn sel(&self, tr: TraitId, args: Ty) -> Sel {
-        let h = mix((tr.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15);
-        let eq = |i: u32| {
-            let x = &self.sels[i as usize];
-            (x.tr, x.args) == (tr, args)
-        };
-        if let Some(i) = self.selmap.find(h, eq) {
-            return self.sels[i as usize];
-        }
         /// What this thread asks for, each for the one before; also after an error.
         struct Asked;
         impl Drop for Asked {
@@ -247,14 +238,8 @@ impl G {
             }
         }
         GOALS.with_borrow_mut(|goals| goals.push((tr, args)));
-        let asked = Asked;
-        let s = self.proof_of(tr, args);
-        drop(asked);
-        // A no is not the last word before all impls are read, nor before it is known what is behind opaque types.
-        if s.im.is_some() || self.ready.peek() > 1 && (shown() || !self.hasj(args) && !self.hasc(args)) {
-            self.selmap.add(h, eq, || self.sels.push(s));
-        }
-        s
+        let _asked = Asked;
+        self.proof_of(tr, args)
     }
     /// What the impl selected by `s` has or inherits for item `k` of the trait, perhaps `NONE`, and the
     /// arguments of the impl that it is in.

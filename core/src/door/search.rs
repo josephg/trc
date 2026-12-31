@@ -1,5 +1,5 @@
 //! What code asks of traits, once types are known: which impl a type has a trait by, and what an associated type is. The
-//! answers are those of core/traits; `sels` and `found` keep them.
+//! answers are those of core/traits, which keeps them.
 use super::*;
 use crate::keys::ProofBits;
 use derust_traits::known::{Source, Verdict};

@@ -28,17 +28,6 @@ impl G {
         l.extend((0..x.np).map(|i| i.checked_sub(lifetimes).map_or(t::ERASED, |i| Ty::param(np + i))));
         ImplItem::of_ty(self.subst(default, &l))
     }
-    /// What `try_proj` or `reveal` has found `p` to be, a `Tk::Proj`.
-    #[inline]
-    fn projected(&self, p: Ty) -> Option<Ty> {
-        debug_assert!(self.is_proj(p));
-        Maybe::of_bits(self.found.row(p).get()).get()
-    }
-    #[inline]
-    fn keep_projected(&self, p: Ty, is: Ty) {
-        debug_assert!(self.is_proj(p));
-        self.found.row(p).set(Maybe::from(Some(is)).bits());
-    }
     /// The trait's arguments among those of the associated type `it`, as a bound has them.
     pub fn trait_args_in(&self, it: ATyId, args: List) -> Ty {
         let of = &self.list(args)[..self.traits[self.trait_of(it)].np as usize];
@@ -49,9 +38,6 @@ impl G {
         let Some(Tk::Proj(it, args)) = self.itself(p) else {
             unreachable!("no associated type: {}", self.tyname(p))
         };
-        if let Some(r) = self.projected(p) {
-            return Some(self.known(r));
-        }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let (tr, of) = (self.trait_of(it), self.trait_args_in(it, args));
         if DEPTH.get() > self.deep() {
@@ -65,17 +51,12 @@ impl G {
             } else {
                 gives
             };
-            self.keep_projected(p, is);
-            return Some(self.known(is));
+            return Some(is);
         }
         let level = Nest::on(&DEPTH);
-        let is = self.given_type(p)?;
+        let is = self.given_type(p);
         drop(level);
-        // It is not noted if a part of it stays as it is.
-        if self.ready.peek() > 1 || !self.hasj(is) {
-            self.keep_projected(p, is);
-        }
-        Some(self.known(is))
+        is
     }
     #[inline]
     /// The opaque type that the body of a trait's fn defines, for the associated type `it` that an `impl` in its result
@@ -119,9 +100,6 @@ impl G {
         let Some(Tk::Proj(it, a)) = self.itself(p) else {
             unreachable!("no opaque type: {}", self.tyname(p))
         };
-        if let Some(r) = self.projected(p) {
-            return r;
-        }
         let x = &self.atys[it];
         if DEPTH.get() > 100 {
             fail(x.tok, "cannot resolve opaque type");
@@ -142,13 +120,11 @@ impl G {
             fail(x.tok, "cannot resolve opaque type")
         };
         let level = Nest::on(&DEPTH);
-        // It is kept for all, so with nothing opaque in it.
         let r = crate::glob::showing(true, || {
             let args: Vec<Ty> = self.list(a).iter().map(|t| self.known(*t)).collect();
             self.subst(hidden, &args)
         });
         drop(level);
-        self.keep_projected(p, r);
         r
     }
     /// Is a value of an opaque type of this crate in one of type `t`?

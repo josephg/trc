@@ -795,9 +795,6 @@ fn check_impls(g: &G, threads: usize) {
     if !inside() && !g.old.making {
         g.wrong_declarations(threads).into_iter().for_each(|wrong| g.note_wrong(wrong));
     }
-    if g.feat(Feature::ConstTraitImpl) {
-        fx::cond::places(g);
-    }
     if g.feat(Feature::StagedApi) && !inside() {
         attrform::staged(g);
     }

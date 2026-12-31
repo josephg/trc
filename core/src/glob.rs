@@ -1255,9 +1255,9 @@ pub struct G {
     /// Per type: what is in it.
     pub natures: ByType<Told<Nature>>,
     pub lay: ByType<Told<Layout>>, // computed on demand by any worker
-    /// Per type, by what it is: of an `App`, a tuple or a closure with a layout where the offsets of its fields begin
-    /// in `offs`, see `G::first_offset`; of a `Proj` what it was found to be, see `G::projected`.
-    pub found: ByType<Told<u32>>,
+    /// Per type: of an `App`, a tuple or a closure with a layout where the offsets of its fields begin
+    /// in `offs`, see `G::first_offset`.
+    pub first_offs: ByType<Told<u32>>,
     pub offs: VArr<u32>,
     /// See `Clo::at`.
     pub states: VArr<u32>,
@@ -1293,8 +1293,6 @@ pub struct G {
     pub first_clos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
     pub done: SetOnce<crate::shared::One<[crate::inline::Done; crate::inline::SORTS]>>,
     pub arena: VArr<u64>,
-    pub sels: VArr<Sel>,
-    pub selmap: Ids,
     /// See `ctor_fn`.
     pub ctors: Mutex<HashMap<Def, FnId>>,
     /// Endless recursion was found: no more instances.
@@ -1430,9 +1428,6 @@ pub struct G {
     pub reading: crate::shared::One<Mutex<HashMap<FnId, Option<u32>>>>,
     /// Bodies to be read once more when all others are read, see `opaque::AGAIN`.
     pub put_off: Mutex<Vec<FnId>>,
-    /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.
-    /// See `leaked`.
-    pub leaks: std::sync::Mutex<Vec<(u32, Asks, Ty, Vec<Bound>)>>,
 
     // ---- Noted while the items are read, for checks that come later.
     /// Tokens of lifetimes named in bodies.
@@ -1443,22 +1438,6 @@ pub struct G {
     pub vispaths: std::sync::Mutex<Vec<(u32, ModId, ModId)>>,
     /// Where the `default` items of this crate are: of fns `sig`, of consts `tok`, of types the token behind the name.
     pub dflts: Mutex<Vec<u32>>,
-    /// Bounds on the parameters of associated types in impls: impl, item; and which of these may have no size.
-    pub wheres: Mutex<Vec<(TImplId, ATyId, Vec<Bound>, u64)>>,
-    /// Bounds written with `for<'a>`.
-    pub binders: Mutex<Vec<(Bound, u32)>>,
-    /// see cond.rs
-    pub cmarks: Mutex<Vec<(u32, bool, Bound)>>,
-    /// Bounds on types without parameters, see `Fx::closed_bounds`.
-    pub flats: Mutex<Vec<(u32, Bound)>>,
-    /// Associated types outside of bodies with arguments without parameters: item, arguments, where.
-    pub gats: Mutex<Vec<(ATyId, Ty, u32)>>,
-    /// Bounds (first, how many) of the inherent impls without a fn, and where their type is: those of others are looked
-    /// at with a fn of theirs.
-    pub no_fns: Mutex<Vec<(BoundId, u32, Ty, u32)>>,
-    /// The `dyn` types that aliases of this crate name, as (alias, shape): whether their traits allow that is asked
-    /// where the alias is used.
-    pub aldyns: Mutex<Vec<(AliasId, u32)>>,
     /// Types written after `self:` that are not `Self` or a reference to it: token, type, `Self`.
     pub odds: Mutex<Vec<(u32, Ty, Ty)>>,
     /// Items of impls for a type with an associated type in it, which is not known yet.
@@ -1479,15 +1458,10 @@ pub struct G {
     pub forced: Mutex<Vec<u32>>,
     /// Where the bodies of naked fns begin.
     pub nakeds: Mutex<Vec<u32>>,
-    /// What long lists of bounds came to, see `Fx::gather`, and is there any?
-    pub gathered: std::sync::RwLock<HashMap<Vec<u32>, Gathered>>,
-    pub gathers: AtomicBool,
     /// `#[rustc_dump_layout(..)]`: the attribute, the item.
     pub dumps: Mutex<Vec<(u32, u32)>>,
     /// The statics that assembly defines, in sections of its own: their names, and the objects.
     pub asm_statics: crate::shared::One<Mutex<std::collections::BTreeMap<String, u32>>>,
-    /// Of each `global_asm!` with more than one name, by its token: see `Fx::asm_entry`.
-    pub entries: Mutex<HashMap<u32, crate::fx::Entries>>,
     /// see lint.rs
     pub lint: Phase<crate::lint::Lints>,
     /// See `mention::strict` and `mention::note`.
@@ -1630,7 +1604,6 @@ crate::zeroed! {
     TItem { def tr name n }
     Cand { def next }
     Bound { tr args }
-    Sel { tr args im iargs }
     InstRow { f args depth }
     Import { module up sym tok name vis flags }
     Step { up sym tok }
