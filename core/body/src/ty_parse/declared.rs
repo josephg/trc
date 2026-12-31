@@ -749,6 +749,10 @@ impl<W: Door> TyParser<'_, '_, W> {
     }
     /// `ty::name` by the bounds that are known by now, in which lifetimes are as they are written.
     pub(super) fn assoc_assumed(&mut self, ty: Ty, name: Symbol) -> Option<(AssocId, Tys)> {
+        if let Some(found) = self.assoc_of_impl(ty, name).filter(|_| self.is_self_of_impl(ty, name)) {
+            return Some(found);
+        }
+        let may_be_several = matches!(self.kind(ty), TyKind::Param(_));
         let own = self.sol.own_trait.map(|(_, goal)| goal);
         let mut goals: Vec<Ty> = self.assumed.iter().copied().chain(own).collect();
         // That of the type, and those of the types that it is of: `type A: Tr<B: X>` says something of `T::A::B`.
@@ -781,7 +785,7 @@ impl<W: Door> TyParser<'_, '_, W> {
             };
             match found {
                 // `impl<I: Iterator> IntoIterator for I`: there `I::Item` is that of the bound.
-                Some((first, _)) if first != assoc && Some(goal) != own => {
+                Some((first, _)) if first != assoc && may_be_several && Some(goal) != own => {
                     let at = self.tape.toks.at(self.at);
                     self.sol.error(Wrong::AssocOfSeveral, at);
                     break;
