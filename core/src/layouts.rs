@@ -681,10 +681,9 @@ impl G {
     }
     #[inline]
     pub fn is_fat(&self, t: Ty) -> bool {
-        // Exactly one pointer level over something without a size.
-        mods(t) != 0 && mods(t) >> 3 == 0 && {
-            let b = self.base(t);
-            !b.is_sized_prim() && !b.is_local() && self.tail(b).wrapping_sub(LEN_TAIL) < 2
+        mods(t) != 0 && !t.is_local() && {
+            let b = self.deref(t).1;
+            !b.is_sized_prim() && mods(b) == 0 && self.tail(b).wrapping_sub(LEN_TAIL) < 2
         }
     }
     #[inline]

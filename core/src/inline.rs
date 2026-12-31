@@ -115,8 +115,7 @@ impl std::hash::Hasher for Mix {
 }
 
 fn is_ref(t: Ty) -> bool {
-    let m = mods(t);
-    t != Ty::NONE && matches!(if m >> 3 != 0 { m >> 3 } else { m }, 1..=2)
+    matches!(mods(t), REF | MUTREF)
 }
 /// Are values of these types the same bits in a register? Not those smaller than a word, which are extended by their
 /// sign.

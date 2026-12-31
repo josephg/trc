@@ -576,8 +576,9 @@ fn forget_opaques(g: &G) {
     }
     // Where `reveal` keeps what it found.
     for t in (if below { 0 } else { b.tys }..g.terms.end()).map(Ty::at) {
-        if let Some(Tk::Proj(it, _)) = g.itself(t) {
-            if g.opaque(it) && g.atys[it].hid.get().is_none() {
+        // There are goals and lifetimes among the terms.
+        if let derust_traits::term::Kind::Opaque(it) = g.terms.kind(t.term()) {
+            if g.atys[ATyId::at(it.0)].hid.get().is_none() {
                 g.found.row(t).put(0);
             }
         }
