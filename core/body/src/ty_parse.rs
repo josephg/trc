@@ -1482,6 +1482,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.assoc_named_of(ty, name)
     }
     fn assoc_named_of(&mut self, ty: Ty, name: Symbol) -> Option<(AssocId, Tys)> {
+        if let Some(found) = self.assoc_of_impl(ty, name).filter(|_| self.is_self_of_impl(ty, name)) {
+            return Some(found);
+        }
+        let may_be_several = matches!(self.kind(ty), TyKind::Param(_));
         let mut found = None;
         for (of, goal) in self.sol.bounds_on(ty) {
             let Some((_, assoc)) = self.sol.door.trait_(of).assocs.iter().find(|a| a.0 == name).copied() else {
@@ -1489,7 +1493,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             };
             match found {
                 None => found = Some((assoc, self.sol.ty.kids(goal))),
-                Some((first, _)) if first != assoc => {
+                Some((first, _)) if first != assoc && may_be_several => {
                     let at = self.tape.toks.at(self.at - 1);
                     self.sol.error(Wrong::AssocOfSeveral, at);
                     break;
@@ -1497,14 +1501,30 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 _ => {}
             }
         }
-        if found.is_some() {
-            return found;
-        }
+        found.or_else(|| self.assoc_of_impl(ty, name))
+    }
+    /// Is this `Self::Name` in an impl of a trait? Then the trait of the impl says what it is, whatever bounds say of the
+    /// same type, which may have several of that name. rustc: `lower_type_relative_path`.
+    pub(super) fn is_self_of_impl(&self, ty: Ty, name: Symbol) -> bool {
+        let is_self = |back: usize| {
+            self.at.checked_sub(back).is_some_and(|at| {
+                let at = at as u32;
+                self.tape.kind(at) == Kind::SelfType
+                    && self.tape.kind(at + 1) == Kind::PathSep
+                    && self.tape.toks.sym(at as usize + 2) == name
+            })
+        };
+        // The cursor is at the `::` or behind the name.
+        !matches!(self.kind(ty), TyKind::Param(_)) || is_self(1) || is_self(3)
+    }
+    /// The associated type of this name that the impl around has, or a trait above that of the impl, if `ty` is what it
+    /// is for.
+    pub(super) fn assoc_of_impl(&mut self, ty: Ty, name: Symbol) -> Option<(AssocId, Tys)> {
         let trait_ref = self.sol.own_trait?;
-        let (assoc, pattern) = self.sol.door.assoc_named(trait_ref.0, name)?;
         if self.sol.ty.a.terms.child(trait_ref.1, 0) != ty {
             return None;
         }
+        let (assoc, pattern) = self.sol.door.assoc_named(trait_ref.0, name)?;
         let args = self.sol.ty.kids(trait_ref.1);
         let goal = self.sol.plain_inst(pattern, args);
         Some((assoc, self.sol.ty.kids(goal)))

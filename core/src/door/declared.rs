@@ -83,18 +83,23 @@ pub struct Reader<'g> {
     reader: Declarations<'g, G>,
     /// What expands the macros in them, unless the last one had some: their tokens stay where they are.
     expander: Option<crate::mac::X<'g>>,
+    /// The impl and the module of the last fn that had no parameters of its own, the stage, and its scope.
+    last_scope: Option<(Maybe<WrittenId>, ModId, usize, bi::ScopeId)>,
+    /// Only the memory of the last text.
+    text: derust_body::token::Text,
 }
 impl<'g> Reader<'g> {
     pub fn new(g: &'g G) -> Self {
-        Reader { g, reader: Declarations::new(g), expander: None }
+        Reader { g, reader: Declarations::new(g), expander: None, last_scope: None, text: Default::default() }
     }
     /// The next text, of an item in this module.
     fn begin(&mut self, module: ModId, mut of: std::ops::Range<u32>) -> Result<&Tape, Unread> {
         // What ends in a list whose last token is one with a `=` ends behind that.
         of.end += self.g.ends_list_before_sign(of.end) as u32;
-        let text = crate::fx::lowering::text_of_declaration(self.g, &mut self.expander, module, of);
-        let mut text = text.map_err(|(missing, at)| (missing.into(), at))?;
-        Ok(self.reader.begin(&mut text))
+        self.text.clear();
+        let is_there = crate::fx::lowering::text_of_declaration(self.g, &mut self.expander, module, of, &mut self.text);
+        is_there.map_err(|(missing, at)| (missing.into(), at))?;
+        Ok(self.reader.begin(&mut self.text))
     }
     fn lifetime(&self, n: u32) -> Term {
         self.g.terms.make(Kind::Named(n), &[])
@@ -701,7 +706,15 @@ impl<'g> Reader<'g> {
                 .names
                 .push((Space::Lifetimes, *name, BodyDef::Lifetime(self.lifetime(n))))
         }
-        let scope = self.scope(&header, fun.module, impls);
+        // Without parameters of its own it has the scope of what it is in.
+        let is_plain = list == 0 && impls.is_empty();
+        let scope = match self.last_scope.filter(|last| is_plain && (last.0, last.1, last.2) == (fun.imp, fun.module, g.stage())) {
+            Some((_, _, _, scope)) if fun.imp.get().is_some() => scope,
+            _ => self.scope(&header, fun.module, impls),
+        };
+        if is_plain {
+            self.last_scope = Some((fun.imp, fun.module, g.stage(), scope))
+        }
         header.names.truncate(names);
         if list != 0 || where_ != 0 || unnamed != 0 {
             self.add_demands(&mut header, scope, list, where_)?;
@@ -756,16 +769,7 @@ impl<'g> Reader<'g> {
             signature.pointer = w.make(w.kind(pointer), &parts);
         }
         let mut terms = Terms::new(w);
-        let count = match w.kind(signature.pointer) {
-            Kind::FnPointer(_, count) => count,
-            _ => 0,
-        };
-        let any = vec![w.erased(); count.into()];
-        let erased = |part: &Term| {
-            let part = terms.open(*part, &any);
-            terms.erase(part)
-        };
-        signature.parts = w.children(signature.pointer).iter().map(erased).collect();
+        signature.parts = w.children(signature.pointer).iter().map(|part| terms.open_erased(*part)).collect();
         Ok((signature, late))
     }
     /// The arguments of the `impl Trait` at `at` in the `result` of a trait's fn. It captures all, but where there is a
