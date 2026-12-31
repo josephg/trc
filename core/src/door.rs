@@ -40,6 +40,8 @@ pub mod facts;
 mod fits;
 #[path = "door/formed.rs"]
 mod formed;
+#[path = "door/habits.rs"]
+mod habits;
 #[path = "door/heads.rs"]
 mod heads;
 #[path = "door/judge.rs"]

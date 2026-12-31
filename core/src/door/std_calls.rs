@@ -130,10 +130,7 @@ impl G {
             Known::Pointers(count) => {
                 let is_null = |n: usize| call.arg(n).is_some_and(|arg| call.is_null(arg, known));
                 // Of what has no size nothing is read.
-                let is_nothing = call.types.first().is_some_and(|ty| {
-                    let ty = crate::door::erased::Eraser::new(self).of(ty.term(), &mut |ty| ty);
-                    ty.is_ok_and(|ty| self.plain(ty) && self.layout(ty).size == 0)
-                });
+                let is_nothing = call.types.first().is_some_and(|ty| self.takes_no_room(ty.term()));
                 if !is_nothing && (0..count).any(is_null) {
                     let msg = "calling this function with a null pointer is undefined behavior, even if the result of \
                                the function is unused";
@@ -198,6 +195,15 @@ impl G {
         };
         let a = &self.adts[AdtId::at(id.0)];
         a.is_enum().then(|| self.name(self.variants[a.variants.nth(*variant)].name))
+    }
+    /// Is it known that values of this type have no bytes?
+    pub fn takes_no_room(&self, ty: Term) -> bool {
+        let ty = crate::door::erased::Eraser::new(self).of(ty, &mut |ty| ty);
+        ty.is_ok_and(|ty| self.plain(ty) && self.layout(ty).size == 0)
+    }
+    /// `null` or `null_mut`
+    pub fn gives_null(&self, by: ids::FnId) -> bool {
+        matches!(self.fn_row(by), FnRow::Fn(f) if f < self.base.fns && self.known_fn(f) == Some(Known::Null))
     }
     fn known_fn(&self, f: FnId) -> Option<Known> {
         *self.answers().std_fns.get(f.bits(), || {

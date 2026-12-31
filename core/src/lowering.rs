@@ -441,8 +441,17 @@ impl<'g> Fx<'g> {
             if let Some(wrong) = wrong {
                 wrong.raise();
             }
+            if g.growing.peek() {
+                let head = self.cur.map_or(0, |f| g.fns[f].sig);
+                let code = &core.checked.code;
+                let wrong = crate::growing::endless_drops(g, code, head, &mut |ty| self.with_items(ty));
+                if let Some(wrong) = wrong {
+                    wrong.raise()
+                }
+            }
             let here = crate::door::std_calls::Place { env: row.env, place: &|n| core.reader.place(n) };
             g.look_at_std_calls(&core.checked.code, &here);
+            g.look_at_habits(&core.checked.code, self.cur, &here);
             // rustc finds these while it makes code, so `cargo check` is silent about them.
             if !g.codeless {
                 g.look_at_known_panics(&core.checked.code, here.place);
@@ -537,6 +546,47 @@ impl<'g> Fx<'g> {
             }
             Lint::Unreached(_) => {}
             Lint::UnreachedPattern => found(g, at, l::unreachable_patterns, "unreachable pattern"),
+            Lint::StaticLent { mutable } => {
+                let kind = if mutable { "mutable" } else { "shared" };
+                found(g, at, l::static_mut_refs, format!("creating a {kind} reference to mutable static"))
+            }
+            Lint::ThroughNull { ty, by } => {
+                if by.is_none_or(|by| g.gives_null(by)) && !g.takes_no_room(ty) {
+                    found(g, at, l::deref_nullptr, "dereferencing a null pointer")
+                }
+            }
+            Lint::PointerIntoTemporary { ty, by } => {
+                if let Some(ty) = g.pointer_into(ty, by) {
+                    let msg = format!(
+                        "this creates a dangling pointer because temporary `{ty}` is dropped at end of statement"
+                    );
+                    found(g, at, l::dangling_pointers_from_temporaries, msg)
+                }
+            }
+            Lint::OnlyReference { ty, by } => {
+                if let Some(msg) = g.gives_reference(ty, by) {
+                    found(g, at, l::suspicious_double_ref_op, msg)
+                }
+            }
+            Lint::RangesMeet => {
+                let msg = "multiple patterns overlap on their endpoints";
+                found(g, at, l::overlapping_range_endpoints, msg)
+            }
+            Lint::RangesApart { ty, is_last } => {
+                let name = crate::door::erased::Eraser::new(g).of(ty, &mut |ty| ty).ok();
+                let msg = match name.filter(|ty| is_last && !matches!(*ty, t::USIZE | t::ISIZE)) {
+                    Some(ty) => format!("exclusive range missing `{}::MAX`", g.tyname(ty)),
+                    None if is_last => return,
+                    None => "multiple ranges are one apart".into(),
+                };
+                found(g, at, l::non_contiguous_range_endpoints, msg)
+            }
+            Lint::LentUnasked => {
+                let msg = "implicit autoref creates a reference to the dereference of a raw pointer";
+                found(g, at, l::dangerous_implicit_autorefs, msg)
+            }
+            Lint::Irrefutable("") => found(g, at, l::irrefutable_let_patterns, "unreachable `else` clause"),
+            Lint::Irrefutable(what) => found(g, at, l::irrefutable_let_patterns, format!("irrefutable {what}")),
             Lint::NeedlessUnsafe => found(g, at, l::unused_unsafe, "unnecessary `unsafe` block"),
             Lint::OnlyPath { drops } => {
                 let msg = if drops {

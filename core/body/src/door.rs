@@ -195,6 +195,10 @@ pub trait Door: Items {
     fn asked_of_object(&self, _: TraitId) -> &[AssocId] {
         &[]
     }
+    /// `#[rustc_no_implicit_autorefs]`: a reference to what a raw pointer leads to is to be written in a call of it.
+    fn wants_no_autoref(&self, _: FnId) -> bool {
+        false
+    }
     /// Is `==` derived for this type?
     fn is_structural(&self, _: AdtId) -> bool {
         true
@@ -648,6 +652,9 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn asked_of_object(&self, of: TraitId) -> &'w [AssocId] {
         self.door.asked_of_object(of)
+    }
+    pub fn wants_no_autoref(&self, id: FnId) -> bool {
+        self.door.wants_no_autoref(id)
     }
     pub fn is_structural(&self, id: AdtId) -> bool {
         self.door.is_structural(id)

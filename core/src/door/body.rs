@@ -1262,6 +1262,10 @@ impl Door for G {
     fn may_call_drop(&self, body: bi::BodyId) -> bool {
         self.in_lib(self.scope(Door::body(self, body).scope).module)
     }
+    fn wants_no_autoref(&self, id: ids::FnId) -> bool {
+        let numbers::FnRow::Fn(f) = self.fn_row(id) else { return false };
+        f < self.base.fns && crate::stability::fn_attr(self, f, "rustc_no_implicit_autorefs").is_some()
+    }
     fn is_structural(&self, id: ids::AdtId) -> bool {
         let a = AdtId::at(id.0);
         // Those of the library are, but for what can't stand in a constant.
