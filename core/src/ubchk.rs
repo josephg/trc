@@ -72,7 +72,7 @@ impl Fx<'_> {
             } else {
                 0
             }
-        } else if fun.np != 0 || !g.opt.has(crate::opt::WRAP) || self.inline(fun.sig) {
+        } else if fun.is_generic() || !g.opt.has(crate::opt::WRAP) || self.inline(fun.sig) {
             0
         } else {
             CHECKED
@@ -90,7 +90,7 @@ impl Fx<'_> {
             } else {
                 0
             }
-        } else if fun.np != 0 || self.inline(fun.sig) {
+        } else if fun.is_generic() || self.inline(fun.sig) {
             0
         } else {
             CHECKED

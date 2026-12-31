@@ -11,7 +11,6 @@ use std::num::NonZeroU32;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RowId(NonZeroU32);
 impl RowId {
-    const LIFETIME: RowId = RowId(NonZeroU32::MAX);
     fn new(index: usize) -> RowId {
         RowId(NonZeroU32::MIN.saturating_add(index as u32))
     }
@@ -69,6 +68,8 @@ pub enum Form {
     FnPointer,
     Closure,
     Param,
+    /// No type: a lifetime among arguments.
+    Lifetime,
 }
 /// Why a type has no size: by what it ends in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -257,37 +258,23 @@ impl Rows {
     pub fn row(&self, id: RowId) -> &Row {
         &self.rows[id.index()].row
     }
-    /// The row of a term that is a type.
+    /// The row of a term that is a type, or stands among types.
     #[inline]
     pub fn of(&mut self, target: &mut impl Target, term: Term) -> Result<RowId, Refused> {
         if term.is_local() {
             return no(Refused::NotAType);
         }
         match self.by_term[self.now].get(term.number()) {
-            Some(row) if row != RowId::LIFETIME => Ok(row),
-            _ => self.find(target, term)?.ok_or(Refused::NotAType),
-        }
-    }
-    /// `None`: it is a lifetime.
-    #[inline]
-    pub fn of_argument(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Refused> {
-        if term.is_local() {
-            return no(Refused::NotAType);
-        }
-        match self.by_term[self.now].get(term.number()) {
-            Some(row) => Ok(Some(row).filter(|row| *row != RowId::LIFETIME)),
+            Some(row) => Ok(row),
             None => self.find(target, term),
         }
     }
     #[cold]
-    fn find(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Refused> {
+    fn find(&mut self, target: &mut impl Target, term: Term) -> Result<RowId, Refused> {
         let ty = target.ty(term, &self.params)?;
-        let row = match ty {
-            Some(ty) => self.of_ty(target, ty)?,
-            None => RowId::LIFETIME,
-        };
+        let row = self.of_ty(target, ty)?;
         self.by_term[self.now].set(term.number(), row);
-        Ok(ty.map(|_| row))
+        Ok(row)
     }
     pub fn of_ty(&mut self, target: &mut impl Target, ty: Ty) -> Result<RowId, Refused> {
         if let Some(row) = self.by_ty.get(&ty) {

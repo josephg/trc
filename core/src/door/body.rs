@@ -126,9 +126,13 @@ impl G {
         let t = self.answers();
         let Constant { toks, ty, module, self_ty, names, bounds, own } = of;
         let last = names.iter().filter(|x| x.1.is_param()).map(|x| x.1.param_number() + 1).max();
-        let mut kinds = vec![ParamKind::Type; last.unwrap_or(0) as usize];
+        // Those without a name are lifetimes, which no constant knows.
+        let mut kinds = vec![ParamKind::Lifetime; last.unwrap_or(0) as usize];
         let (mut consts, mut known) = (vec![], vec![]);
         for (sym, is, of) in names {
+            if is.is_param() {
+                kinds[is.param_number() as usize] = ParamKind::Type
+            }
             let (space, def) = match (of, is.is_param()) {
                 (Some(ty), true) => {
                     let number = is.param_number();
@@ -270,10 +274,8 @@ impl G {
         Terms::new(&self.terms).map(ret, &mut |terms, part, _| {
             let Kind::Assoc(id) = terms.kind(part) else { return None };
             let of_body = self.atys[ATyId::at(id.0)].defines.get().filter(|it| own.contains(it))?;
-            // It gets the types of the fn, and no lifetimes.
-            let is_type = |part: &Term| !terms.kind(*part).is_lifetime();
-            let types: Vec<Term> = terms.children(part).iter().copied().filter(is_type).collect();
-            Some(terms.make(Kind::Opaque(ids::OpaqueId(of_body.bits())), &types))
+            let args = terms.children(part).to_vec();
+            Some(terms.make(Kind::Opaque(ids::OpaqueId(of_body.bits())), &args))
         })
     }
     /// The type of the value of an `async` fn, or of the items of a `gen` fn, by its result as the body
@@ -294,13 +296,12 @@ impl G {
         let t = self.answers();
         let fun = self.with_signature(f);
         let row = Door::func(self, ids::FnId(f.bits()));
-        let kinds = &row.generics.kinds;
         let term = |ty: Ty| ty.term();
-        let mut names = if self.has_text(f) {
-            self.names_in(f, kinds)
-        } else {
-            let lists = declared::Reader::new(self).params_in(fun.module, fun.of_trait(), [fun.igt, fun.gt]);
-            declared::read_or_fail(lists).0
+        let derived = fun.home.as_impl().filter(|_| fun.derived()).map(|i| self.type_derived(i));
+        let mut names = match derived {
+            _ if self.has_text(f) => Self::names_in(&self.signature_of_fn(f).header),
+            Some(a) => Self::names_in(self.head_of_type(a)),
+            None => vec![],
         };
         names.extend(self.lifetimes_in(f));
         let made = self.made_body(f);
@@ -323,7 +324,7 @@ impl G {
             } else {
                 None
             };
-            let written = said.and_then(|said| Some(self.types_renumbered(said.me?, said.kinds, kinds)));
+            let written = said.and_then(|said| said.me);
             let is = written.map(|written| self.as_written(written)).filter(|is| is.erased == me);
             names.push((Space::Types, sym, BodyDef::Type(is.unwrap_or(same(me)))));
             names.push((Space::Values, sym, BodyDef::SelfCtor(me)));
@@ -364,7 +365,7 @@ impl G {
                     _ => CoroutineKind::Async,
                 };
                 let given = if self.has_text(f) {
-                    self.given_by_fn(f, kinds)
+                    self.given_by_fn(f)
                 } else {
                     None
                 };
@@ -396,22 +397,20 @@ impl G {
             said: Once::new(),
         }
     }
-    fn said_in_body(&self, f: FnId, own: &[ParamKind]) -> Option<SaidOfBody> {
+    fn said_in_body(&self, f: FnId) -> Option<SaidOfBody> {
         let t = self.answers();
         let said = self.all_said(f)?;
-        let as_own = |term: Term| self.types_renumbered(term, said.kinds, own);
-        let clauses: Vec<Term> = said.clauses.iter().map(|clause| as_own(*clause)).collect();
-        let mut known = self.schemes(&clauses);
-        self.sized_params(own, self.relaxed_params(f), &mut known);
+        let mut known = self.schemes(said.clauses);
+        self.sized_params(said.kinds, self.relaxed_params(f), &mut known);
         let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(known)));
         Some(SaidOfBody {
             kinds: said.kinds.to_vec(),
-            clauses,
-            me: said.me.map(as_own),
-            of: said.of.map(as_own),
-            pointer: as_own(said.pointer),
+            clauses: said.clauses.to_vec(),
+            me: said.me,
+            of: said.of,
+            pointer: said.pointer,
             late: said.late.to_vec(),
-            gives: said.gives.map(as_own),
+            gives: said.gives,
             env,
         })
     }
@@ -725,16 +724,21 @@ impl Door for G {
             let x = self.with_signature(f);
             let of_trait = x.of_trait();
             let mut generics = match x.home.as_impl().filter(|_| x.derived()) {
-                Some(i) => bi::Generics { kinds: self.impl_kinds(i), ..Default::default() },
-                None if x.derived() => bi::Generics::default(),
-                None => self.generics_at(x.module, of_trait, [x.igt, x.gt]),
+                Some(i) => bi::Generics { kinds: self.kinds_of_type(self.type_derived(i)), ..Default::default() },
+                None if self.has_text(f) => {
+                    self.generics_by(&self.signature_of_fn(f).header, x.module, of_trait, &[if of_trait.is_some() { 0 } else { x.igt }, x.gt])
+                }
+                None => bi::Generics::default(),
             };
             // Those that stand for `impl Trait` come behind the others.
-            let named = generics.kinds.iter().filter(|kind| **kind != ParamKind::Lifetime).count();
-            generics.unnamed = (x.np as usize).saturating_sub(named);
-            let unnamed = std::iter::repeat_n(ParamKind::Type, generics.unnamed);
-            generics.kinds = generics.kinds.iter().copied().chain(unnamed).collect();
-            generics.outer = of_trait.map_or(x.nig as usize, |tr| self.trait_kinds(tr).len());
+            if self.has_text(f) {
+                generics.unnamed = self.signature_of_fn(f).unnamed as usize
+            } else {
+                let missing = (x.np as usize).saturating_sub(generics.kinds.len());
+                generics.unnamed = missing;
+                generics.kinds = generics.kinds.iter().copied().chain(vec![ParamKind::Type; missing]).collect();
+            }
+            generics.outer = x.nig as usize;
             let kinds = &generics.kinds;
             let mut needs = vec![];
             if let Some(tr) = of_trait {
@@ -742,13 +746,13 @@ impl Door for G {
                 needs.push(self.as_written(me));
             }
             if self.has_text(f) {
-                needs.extend(self.demands_of_fn(f, kinds))
+                needs.extend(self.demands_of_fn(f))
             } else {
                 self.clauses(self.bounds.slice(x.b0, x.nb as usize), kinds, &mut needs)
             }
             let term = |ty: Ty| ty.term();
             let (params, ret) = if self.has_text(f) {
-                let mut types = self.types_of_fn(f, kinds);
+                let mut types = self.signature_of_fn(f).parts.clone();
                 let ret = types.pop().expect("the result comes last");
                 (types, ret)
             } else {
@@ -818,16 +822,12 @@ impl Door for G {
         };
         self.row_of_type(a, &t.body_adts, &t.unfinished.1, |x| {
             let own = a >= self.base.adts;
-            let mut generics = self.generics_at(x.module, None, [x.gt, 0]);
-            let lifetimes = self.adt_lifes(a);
-            generics.kinds = self.kinds_of_type(a);
-            let kinds = generics.kinds.clone();
+            let generics = self.listed_generics(Defaults::Adt(id)).clone();
             let needs = if x.is_written() {
                 self.schemes(&self.head_of_type(a).clauses)
             } else {
                 vec![]
             };
-            generics.consts.iter_mut().for_each(|param| param.number += lifetimes);
             let shape = |form: Form| match form {
                 Form::Named | Form::Enum => bi::Shape::Named,
                 Form::Tuple => bi::Shape::Tuple,
@@ -907,7 +907,7 @@ impl Door for G {
         t.body_traits.get(id.0, || {
             let tr = TraitId::at(id.0);
             let x = self.trait_ready(tr);
-            let generics = self.generics_at(x.module, Some(tr), [x.gt, 0]);
+            let generics = self.listed_generics(Defaults::Trait(id)).clone();
             let own = self.terms.make(Kind::Trait(id), &self.declared_args(&generics.kinds));
             let (mut supers, mut supers_for) = (vec![], vec![]);
             for goal in Asker::new(self, Rules::Old, Mode::Check).supertraits(own) {
@@ -958,15 +958,17 @@ impl Door for G {
         let ty = crate::ceval::type_of(self, c);
         t.consts.get(id.0, || {
             let x = &self.consts[c];
-            let (container, of_trait, list) = match x.home.get() {
-                Home::Trait(tr) => (bi::Container::Trait(ids::TraitId(tr.bits())), Some(tr), self.traits[tr].gt),
-                Home::Impl(i) => (bi::Container::Impl(ids::ImplId(i.bits())), None, x.igt),
-                Home::Own if self_type(x.self_ty).is_some() => {
-                    (bi::Container::Impl(numbers::impl_of_const(c)), None, x.igt)
-                }
-                Home::Own => (bi::Container::None, None, 0),
+            let container = match x.home.get() {
+                Home::Trait(tr) => bi::Container::Trait(ids::TraitId(tr.bits())),
+                Home::Impl(i) => bi::Container::Impl(ids::ImplId(i.bits())),
+                Home::Own if self_type(x.self_ty).is_some() => bi::Container::Impl(numbers::impl_of_const(c)),
+                Home::Own => bi::Container::None,
             };
-            let generics = self.generics_at(x.module, of_trait, [list, 0]);
+            let generics = match (x.home.as_trait(), x.imp.get()) {
+                (Some(tr), _) => self.listed_generics(Defaults::Trait(ids::TraitId(tr.bits()))).clone(),
+                (None, Some(id)) => self.generics_by(self.header_of_impl(id), x.module, None, &[x.igt]),
+                (None, None) => bi::Generics::default(),
+            };
             bi::Const {
                 ty: same(ty.term()),
                 generics,
@@ -991,7 +993,7 @@ impl Door for G {
     fn constant_term(&self, id: ids::ConstId) -> Option<Term> {
         let c = ConstId::at(id.0);
         let x = &self.consts[c];
-        if x.np != 0 || x.kind.is_static() || !x.ty.peek().is_prim() || rows::puts_constant_off() {
+        if x.is_generic() || x.kind.is_static() || !x.ty.peek().is_prim() || rows::puts_constant_off() {
             return None;
         }
         crate::ceval::need(self, c);
@@ -1137,34 +1139,27 @@ impl Door for G {
     fn inherent_impl(&self, id: ids::ImplId) -> &bi::Inherent {
         let t = self.answers();
         t.inherent_impls.get(id, || {
-            let (igt, module, self_ty, b0, nb, own) = match numbers::impl_row(id) {
+            let (igt, module, self_ty, own) = match numbers::impl_row(id) {
                 ImplRow::OfFn(f) => {
                     let x = &self.fns[f];
-                    (x.igt, x.module, x.self_ty, x.b0, x.nib as usize, f >= self.base.fns)
+                    (x.igt, x.module, x.self_ty, f >= self.base.fns)
                 }
                 ImplRow::OfConst(c) => {
                     let x = &self.consts[c];
-                    (x.igt, x.module, x.self_ty, x.b0, x.nb as usize, c >= self.base.consts)
+                    (x.igt, x.module, x.self_ty, c >= self.base.consts)
                 }
                 ImplRow::OfTrait(_) | ImplRow::Derived(..) => {
                     unreachable!("an impl of a trait is asked of the solver's rows")
                 }
             };
-            let generics = self.generics_at(module, None, [igt, 0]);
             let written = match numbers::impl_row(id) {
                 ImplRow::OfFn(f) => self.fns[f].imp.get(),
                 ImplRow::OfConst(c) => self.consts[c].imp.get(),
                 _ => None,
             };
-            let needs = match written {
-                Some(written) => {
-                    let header = self.header_of_impl(written);
-                    let goals = header.clauses.iter();
-                    let goals = goals.map(|goal| self.renumbered(*goal, &header.kinds, &generics.kinds));
-                    self.schemes(&goals.collect::<Vec<_>>())
-                }
-                None => self.needs_of(self.bounds.slice(b0, nb), &generics.kinds),
-            };
+            let header = self.header_of_impl(written.expect("only a text has such an impl"));
+            let generics = self.generics_by(header, module, None, &[igt]);
+            let needs = self.schemes(&header.clauses);
             bi::Inherent {
                 self_ty: same(self_ty.term()),
                 outlives: vec![],
@@ -1198,7 +1193,7 @@ impl Door for G {
                 let entered = self.entered(id);
                 let said = entered
                     .said
-                    .get_or_make(|| self.said_in_body(f, &entered.body.generics.kinds))
+                    .get_or_make(|| self.said_in_body(f))
                     .as_ref()?;
                 let SaidOfBody { kinds, clauses, me, of, pointer, late, gives, env } = said;
                 let (me, of, pointer, gives, env) = (*me, *of, *pointer, *gives, Some(*env));

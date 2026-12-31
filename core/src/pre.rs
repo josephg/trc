@@ -424,7 +424,7 @@ impl G {
     /// A constant in the body of a fn. The same one again has the same number, so that it has the same instances and
     /// values.
     pub fn new_const(&self, c: Konst) -> ConstId {
-        if READ.get().0 == 0 || c.np == 0 {
+        if READ.get().0 == 0 || !c.is_generic() {
             return self.consts.add(c);
         }
         let k = next(CON);
@@ -481,7 +481,7 @@ impl G {
     /// Is the code of `f` made by the crate that needs it, as that of generic and `#[inline]` fns?
     fn is_for_users(&self, f: CallableBits) -> bool {
         match self.fn_behind(f) {
-            Some(x) => x.np != 0 || x.inl & crate::inline::HINT_ != 0,
+            Some(x) => x.is_generic() || x.inl & crate::inline::HINT_ != 0,
             None => f < FRT.into(),
         }
     }
@@ -570,7 +570,7 @@ impl G {
                     x.args != t::UNIT && !self.tuple_of(x.args).is_empty()
                 } else {
                     let f = &self.fns[x.f.expect_fn()];
-                    f.np != 0 || f.inl & crate::inline::HINT_ != 0
+                    f.is_generic() || f.inl & crate::inline::HINT_ != 0
                 }
         };
         asks.resize(n, false);
@@ -896,7 +896,7 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
     let mut paths: HashMap<ModId, String> = HashMap::default();
     for f in (first as usize..g.fns.len()).map(|f| FnId::at(f as u32)) {
         let x = &g.fns[f];
-        if x.np == 0
+        if !x.is_generic()
             && x.has_body()
             && x.of_trait().is_none()
             && hot
@@ -921,7 +921,7 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
         .map(|f| FnId::at(f as u32))
         .filter(|f| {
             let x = &g.fns[*f];
-            if x.np != 0 || !x.has_body() || !matches!(g.name(x.name), "resolve" | "name" | "fmt") {
+            if x.is_generic() || !x.has_body() || !matches!(g.name(x.name), "resolve" | "name" | "fmt") {
                 return false;
             }
             match &*g.module_path(x.module) {
@@ -958,7 +958,7 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
     }
     for f in (first as usize..g.fns.len()).map(|f| FnId::at(f as u32)) {
         let x = &g.fns[f];
-        if x.np == 0 && x.has_body() && x.of_trait().is_none() {
+        if !x.is_generic() && x.has_body() && x.of_trait().is_none() {
             g.instance(f.into(), t::UNIT, 0);
         }
     }
@@ -975,7 +975,7 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
         .map(|f| FnId::at(f as u32))
         .filter(|f| {
             let x = &g.fns[*f];
-            x.has_body() && (x.np != 0 || x.opaques.is_some())
+            x.has_body() && (x.is_generic() || x.opaques.is_some())
         })
         .collect();
     let each = |l: &[FnId], f: &(dyn Fn(FnId, &mut crate::fx::Fx<'g>) + Sync)| {
@@ -1131,7 +1131,7 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
         fns.extend((0..nf).map(|i| one(kept(i), i)));
         clos.extend((0..nc).map(|i| one(kept(nf + i), nf + i)));
         consts.extend((from[3] as usize..g.consts.len()).map(|c| ConstId::at(c as u32)).map(|c| {
-            if g.consts[c].state.get() == ValueIs::Known && g.consts[c].np != 0 {
+            if g.consts[c].state.get() == ValueIs::Known && g.consts[c].is_generic() {
                 one(g.kbodies.row(c).get(), usize::MAX)
             } else {
                 0

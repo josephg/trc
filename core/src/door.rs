@@ -57,7 +57,7 @@ mod opaque;
 #[path = "door/packed.rs"]
 mod packed;
 #[path = "door/params.rs"]
-mod params;
+pub mod params;
 #[path = "door/private.rs"]
 mod private;
 #[path = "door/rows.rs"]

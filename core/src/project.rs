@@ -1631,7 +1631,7 @@ pub fn level_of(g: &G, ins: &Instance) -> Option<crate::opt::Opt> {
 }
 /// The library of the project that makes the code of `f`, if that has no parameters.
 fn library_of(g: &G, f: FnId) -> Option<&G> {
-    if g.fns[f].np != 0 {
+    if g.fns[f].is_generic() {
         return None;
     }
     g.other_owner(f).filter(|owner| owner.win.no != 0)

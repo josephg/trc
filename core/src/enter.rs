@@ -413,12 +413,12 @@ impl Placed<'_> {
     }
     /// What an item of trait `tr` of the piece has from that: the trait, the type `Self`, the list of parameters and
     /// their number. Items of a trait have its parameters, `Self` first.
-    fn of_trait(&self, tr: Maybe<TraitId>) -> (HomeBits, Ty, u32, u32) {
+    fn of_trait(&self, tr: Maybe<TraitId>) -> (HomeBits, Ty, u32, [u32; 2]) {
         match tr.get() {
-            None => (HomeBits::OWN, Ty::NONE, 0, 0),
+            None => (HomeBits::OWN, Ty::NONE, 0, [0, 0]),
             Some(tr) => {
                 let t = &self.p.traits[tr.row()];
-                (Home::Trait(self.b.trait_at(tr.bits())).into(), t::PARAM0, t.gt, t.np)
+                (Home::Trait(self.b.trait_at(tr.bits())).into(), t::PARAM0, t.gt, [t.np, t.nl])
             }
         }
     }
@@ -483,6 +483,8 @@ impl Placed<'_> {
                     nig: 0,
                     nib: 0,
                     np: 0,
+                    nil: 0,
+                    nl: 0,
                     vis: Vis::EVERYWHERE,
                 },
             );
@@ -520,7 +522,7 @@ impl Placed<'_> {
     fn consts(&self) {
         let Placed { g, p, b, .. } = *self;
         for (i, x) in p.consts.iter().enumerate() {
-            let (home, self_ty, igt, np) = self.of_trait(x.of_trait);
+            let (home, self_ty, igt, [np, nl]) = self.of_trait(x.of_trait);
             let static_kind = |is_mut| {
                 if is_mut {
                     ConstKind::StaticMut
@@ -557,6 +559,7 @@ impl Placed<'_> {
                     igt,
                     home,
                     np,
+                    nl,
                     b0: BoundId::default(),
                     nb: 0,
                     vis: Told::new(ModId::TOP),

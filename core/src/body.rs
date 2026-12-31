@@ -3,7 +3,8 @@ use super::*;
 
 impl<'g> Fx<'g> {
     /// Enters the scope of a const, with the cursor after its name.
-    pub fn enter_const(&mut self, c: &Konst) {
+    pub fn enter_const(&mut self, id: ConstId) {
+        let c = &self.g.consts[id];
         self.reset();
         self.inbody = true;
         // As for fns of an image: the same code whatever the program has.
@@ -11,13 +12,13 @@ impl<'g> Fx<'g> {
             self.drops_on();
         }
         (self.p, self.module, self.self_ty, self.inner) = (c.tok, c.module, c.self_ty, true);
-        if c.np == 0 && c.home.is_own() {
+        if !c.is_generic() && c.home.is_own() {
             return;
         }
         let of_trait = c.home.as_trait();
         self.gener = true;
-        if c.np != 0 {
-            self.enter_params(c.module, of_trait, [c.igt, 0]);
+        if c.is_generic() {
+            self.enter_params(id);
         }
         self.scope_item(c.home);
         if let Some(tr) = of_trait {

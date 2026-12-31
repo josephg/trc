@@ -183,10 +183,10 @@ impl<'g> Fx<'g> {
         }
         found
     }
-    /// The parameters in these lists are in scope: of an impl or trait, and the item's own.
-    pub(crate) fn enter_params(&mut self, module: ModId, of_trait: Option<TraitId>, lists: [u32; 2]) {
+    /// The parameters around this constant are in scope: of an impl or trait.
+    pub(crate) fn enter_params(&mut self, c: ConstId) {
         use crate::door::declared::{read_or_fail, Reader};
-        let params = read_or_fail(Reader::new(self.g).rows_of_params(module, of_trait, lists));
+        let params = read_or_fail(Reader::new(self.g).rows_of_params(c));
         self.psc = params.into_iter().map(|(name, ty, of)| (name, ty, of.unwrap_or(cgen::NO_CONST))).collect();
     }
     pub(super) fn lang_tr(&self, l: La) -> TraitId {
@@ -200,11 +200,6 @@ impl G {
         if f < NBF {
             return u64::MAX;
         }
-        let known = match fun.of_trait() {
-            Some(tr) => (!fun.sized && !self.self_sized(tr)) as u64,
-            None if fun.home.is_impl() => self.timpls[fun.home.expect_impl()].rlx,
-            None => 0,
-        };
         if fun.derived() {
             // Of a tuple struct or variant as a fn: what its last field ends in has to be a value.
             let of_constructor = |a: AdtId| {
@@ -213,9 +208,8 @@ impl G {
                 (0..fun.np.min(64) as u32).filter(may_lack).fold(0, |all, i| all | 1 << i)
             };
             let a = Some(fun.self_ty).filter(|ty| fun.home.is_own() && *ty != Ty::NONE);
-            return a.and_then(|ty| crate::impls::adt_no(self, ty)).map_or(known, of_constructor);
+            return a.and_then(|ty| crate::impls::adt_no(self, ty)).map_or_else(|| self.relaxed_params(f), of_constructor);
         }
-        let (relaxed, sized) = self.relaxed_read(fun);
-        (known | relaxed) & !sized
+        self.relaxed_params(f)
     }
 }

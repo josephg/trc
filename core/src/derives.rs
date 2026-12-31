@@ -117,6 +117,8 @@ pub fn derives(g: &G) {
                     nig: a.np as u16,
                     nib: 0,
                     np: (a.np + hash as u32) as u16,
+                    nil: a.nl as u16,
+                    nl: a.nl as u16,
                     has_self: !ps.is_empty(),
                     sized: false,
                     cabi: false,
@@ -189,7 +191,7 @@ fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
 pub fn asks(g: &G) {
     for i in g.own_adts() {
         let a = g.adts[i];
-        if a.np == 0 || a.derive & 3 == 0 {
+        if !a.is_generic() || a.derive & 3 == 0 {
             continue;
         }
         {

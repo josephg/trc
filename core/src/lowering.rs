@@ -575,7 +575,7 @@ impl<'g> Fx<'g> {
         };
         fun.opaques.is_none()
             && !code.fns.iter().any(|f| f.is_constant || f.coroutine.is_some())
-            && (fun.np != 0 || !may_fail_later())
+            && (fun.is_generic() || !may_fail_later())
     }
     /// Does the body make a `&mut`, or a `&` to something with a cell in it?
     fn lends_changeable(&mut self, code: &lc::Code, params: &[ParamKind]) -> bool {
@@ -632,7 +632,6 @@ impl<'g> Fx<'g> {
         };
         let types = crate::door::erased::Eraser::new(self.g);
         let mut asked = Asked {
-            np: params.iter().filter(|kind| **kind != ParamKind::Lifetime).count() as u32,
             params: params.into(),
             fx: self,
             assemblies,
@@ -688,7 +687,6 @@ impl<'g> Fx<'g> {
         let mut core = self.core();
         let unwinds = self.unw;
         let mut asked = Asked {
-            np: 0,
             params: Box::default(),
             fx: self,
             assemblies: &[],
@@ -744,9 +742,7 @@ fn said(at: u32, words: &str, code: Option<u16>) -> CompileError {
 /// The compiler as `core/lower` sees it while it writes one body.
 struct Asked<'a, 'g> {
     fx: &'a mut Fx<'g>,
-    /// How many parameters its item has.
-    np: u32,
-    /// They and its lifetimes, as the reader numbers them.
+    /// Those of its item.
     params: Box<[ParamKind]>,
     /// The `asm!`s of the body.
     assemblies: &'a [assembly::Assembly],

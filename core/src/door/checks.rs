@@ -76,20 +76,11 @@ impl G {
         self.within(said)
     }
     pub fn within_impl(&self, i: TImplId) -> Within {
-        let (kinds, _, mut said) = self.said_by_impl(i);
-        // Whoever asks has the types of the impl's row. That of a derived one counts lifetimes as its type does.
-        if self.timpls[i].written.get().is_some() {
-            for scheme in &mut said {
-                let Scheme { erased, written } = scheme;
-                [erased, written].into_iter().for_each(|term| *term = self.as_in_row(*term, &kinds));
-            }
-        }
-        self.within(said)
+        self.within(self.said_by_impl(i).2)
     }
     pub fn within_fn(&self, f: FnId) -> Within {
-        let kinds = Door::func(self, ids::FnId(f.bits())).generics.kinds.clone();
-        let mut said = self.demands_of_fn(f, &kinds);
-        self.sized_params(&kinds, self.relaxed_params(f), &mut said);
+        let mut said = self.demands_of_fn(f);
+        self.sized_params(&self.signature_of_fn(f).header.kinds, self.relaxed_params(f), &mut said);
         self.within(said)
     }
     /// Is it sure that `ty` is `Copy`?

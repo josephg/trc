@@ -420,7 +420,7 @@ fn roots(g: &G) -> Vec<CodeRef> {
     }
     let parts = g.unwind_fns.iter().chain([&g.report]).map(|x| x.load(Relaxed));
     roots.extend(parts.filter(|x| *x != NONE).map(CodeRef::of_instance));
-    let own = |f: &FnId| *f >= g.base.fns && g.fns[*f].np == 0;
+    let own = |f: &FnId| *f >= g.base.fns && !g.fns[*f].is_generic();
     let exports = g.exports.lock().unwrap();
     roots.extend(exports.iter().filter_map(|x| x.0.as_fn()).filter(own).map(CodeRef::of_fn));
     roots

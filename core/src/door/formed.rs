@@ -6,7 +6,7 @@ use super::*;
 use crate::lex::Token as _;
 use derust_body::problem::{Problem, Wrong};
 
-impl Judge<'_> {
+impl<'g> Judge<'g> {
     /// The bounds of an item, for what they are made of.
     fn clauses_formed(&mut self, own: &[Term], at: u32) {
         let g = self.g;
@@ -397,8 +397,8 @@ impl Judge<'_> {
             let is_unused = |(n, kind): &(u32, &ParamKind)| **kind == ParamKind::Type && !used.contains(n);
             if let Some((n, _)) = (0..).zip(&header.kinds).find(is_unused) {
                 let list = (x.gt | x.lt) & !GC;
-                let name = g.listed_params(false, &[x.gt]).get(params::number_in_rows(&header.kinds, n) as usize).map(|p| p.0);
-                let name = name.map_or(String::new(), |name| g.name(name).to_string());
+                let named = header.names.iter().find(|name| matches!(name.2, BodyDef::Param(of) if of == n));
+                let name = named.map_or("", |name| Door::text(g, name.1));
                 judge.tell(CompileError::new(list + 1, format!("type parameter `{name}` is never used")).with_code(91));
             }
         });
@@ -412,9 +412,8 @@ impl Judge<'_> {
         }
     }
     /// The types of the constant parameters in this list, as the marks of its place say that there are some.
-    fn const_params_formed(&mut self, module: ModId, of_trait: Option<TraitId>, lists: [u32; 2]) {
+    fn const_params_formed(&mut self, module: ModId, own: u32, header: impl FnOnce() -> &'g declared::Header) {
         let g = self.g;
-        let own = if lists[1] != 0 { lists[1] } else { lists[0] };
         if own & GC == 0 {
             return;
         }
@@ -422,7 +421,7 @@ impl Judge<'_> {
         self.look(at, |judge| {
             let w = &g.terms;
             let has_types = ["adt_const_params", "unsized_const_params", "min_adt_const_params"].iter().any(|f| g.feature(f));
-            for param in &g.generics_at(module, of_trait, lists).consts {
+            for param in declared::read_or_fail(Reader::new(g).consts_among(header(), module, &[own])) {
                 let ty = param.ty;
                 let mut has_params = false;
                 judge.asker.terms.visit(ty, &mut |part| {
@@ -510,7 +509,7 @@ impl G {
         }
     }
 }
-impl Judge<'_> {
+impl<'g> Judge<'g> {
     fn look_at(&mut self, what: Look, n: usize) {
         let g = self.g;
         match what {
@@ -538,24 +537,25 @@ impl Judge<'_> {
             Look::ConstsOfType => {
                 let a = AdtId::new(n);
                 let x = &g.adts[a];
-                self.const_params_formed(x.module, None, [x.gt, 0]);
+                self.const_params_formed(x.module, x.gt, || g.head_of_type(a));
                 if x.gt & GC != 0 {
                     self.const_defaults_formed(Defaults::Adt(ids::AdtId(a.bits())), &g.kinds_of_type(a), x.gt & !GC);
                 }
             }
             Look::ConstsOfImpl => {
                 let im = &g.impls.all()[n];
-                self.const_params_formed(im.module, None, [im.gt, 0])
+                self.const_params_formed(im.module, im.gt, || g.header_of_impl(g.base.impls.nth(n as u32)))
             }
             Look::ConstsOfTrait => {
-                let x = &g.traits[TraitId::new(n)];
-                self.const_params_formed(x.module, None, [x.gt, 0])
+                let tr = TraitId::new(n);
+                let x = &g.traits[tr];
+                self.const_params_formed(x.module, x.gt, || g.header_of_trait(tr))
             }
             Look::ConstsOfFn => {
                 let f = FnId::new(n);
                 let x = &g.fns[f];
                 if x.gt & GC != 0 && g.has_text(f) {
-                    self.const_params_formed(x.module, x.of_trait(), [x.igt, x.gt])
+                    self.const_params_formed(x.module, x.gt, || &g.signature_of_fn(f).header)
                 }
             }
         }

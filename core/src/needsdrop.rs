@@ -223,7 +223,7 @@ impl G {
     pub fn own_drop(&self, a: &Adt, t: Ty, depth: u32) -> CodeRef {
         let f =
             FnId::of(self.iitems[self.timpls[a.drop.get().expect("its own `drop` is asked for")].items as usize].def());
-        if self.fns[f].np == 0 {
+        if !self.fns[f].is_generic() {
             return self.plain_fn(f);
         }
         let Some(s) = self.select(DROP, t, 0) else {

@@ -23,9 +23,12 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
     let slot = |it: ATyId| (im.items + t.nf + t.nc + it.behind(t.t0)) as usize;
     for k in 0..t.nf {
         let tf = g.fns[t.f0.nth(k)];
-        let own = tf.np - tf.nig;
+        let own = (tf.nig as u32..tf.np as u32).map(|n| match tf.is_lifetime(n) {
+            true => t::ERASED,
+            false => Ty::param(im.np + n - tf.nig as u32),
+        });
         let mut l = g.trargs(im.tr, &im.args).to_vec();
-        l.extend((0..own as u32).map(|i| Ty::param(im.np + i)));
+        l.extend(own);
         let x = g.iitems[(im.items + k) as usize];
         if x.is_none() {
             let l = g.intern_tuple(&l);
@@ -303,7 +306,7 @@ pub fn link(g: &G) {
     let mut dummy = Maybe::NONE;
     for f in fns {
         let x = g.fns[f];
-        if x.np != 0
+        if x.is_generic()
             || x.opaques.is_some()
             || !g.list(x.params).iter().chain([&x.ret]).any(|t| {
                 *t != Ty::NONE && !t.is_local() && g.hasj(*t) && {

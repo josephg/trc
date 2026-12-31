@@ -146,39 +146,9 @@ impl G {
         }
         all
     }
-    /// A term of a declaration that numbers its parameters as `from`, for whoever has those of `to`: a fn that is not
-    /// in a trait counts no lifetimes there, and those that have no number are erased.
-    pub(super) fn renumbered(&self, term: Term, from: &[ParamKind], to: &[ParamKind]) -> Term {
-        if from == to {
-            return term;
-        }
-        Terms::new(&self.terms).map(term, &mut |terms, part, _| match terms.kind(part) {
-            Kind::Param(n) => {
-                let n = params::number_among(to, params::number_in_rows(from, n));
-                Some(terms.make(Kind::Param(n), &[]))
-            }
-            Kind::Named(n) if to.get(n as usize) != Some(&ParamKind::Lifetime) => Some(self.terms.erased()),
-            _ => None,
-        })
-    }
-    /// The same, but only types and constants are renumbered: lifetimes keep the numbers that they have in the text.
-    pub(super) fn types_renumbered(&self, term: Term, from: &[ParamKind], to: &[ParamKind]) -> Term {
-        if from == to {
-            return term;
-        }
-        Terms::new(&self.terms).map(term, &mut |terms, part, _| match terms.kind(part) {
-            Kind::Param(n) => {
-                let n = params::number_among(to, params::number_in_rows(from, n));
-                Some(terms.make(Kind::Param(n), &[]))
-            }
-            _ => None,
-        })
-    }
-    /// The parameters of fn `f`, which has a text, and its result behind them, for its parameters as `kinds` has them.
-    /// The lifetimes that a call chooses are erased.
-    pub(super) fn types_of_fn(&self, f: FnId, kinds: &[ParamKind]) -> Vec<Term> {
-        let read = self.signature_of_fn(f);
-        read.parts.iter().map(|part| self.renumbered(*part, &read.header.kinds, kinds)).collect()
+    /// A type of a declaration for a body, which knows no lifetimes.
+    pub(super) fn without_lifetimes(&self, term: Term) -> Term {
+        self.as_written(term).erased
     }
     /// The same for a borrow checker: with all lifetimes, and for all parameters of the text.
     pub(super) fn all_said(&self, f: FnId) -> Option<bi::Said<'_>> {
@@ -224,17 +194,10 @@ impl G {
             _ => 0,
         }
     }
-    /// The names of the types and constants among the parameters of fn `f`, which has a text, for its parameters as
-    /// `kinds` has them.
-    pub(super) fn names_in(&self, f: FnId, kinds: &[ParamKind]) -> Vec<(Space, Symbol, BodyDef)> {
-        let header = &self.signature_of_fn(f).header;
-        let number = |n: u32| params::number_among(kinds, params::number_in_rows(&header.kinds, n));
-        let numbered = |(space, name, is): &(Space, Symbol, BodyDef)| match is {
-            BodyDef::Param(n) => Some((*space, *name, BodyDef::Param(number(*n)))),
-            BodyDef::ConstParam(n) => Some((*space, *name, BodyDef::ConstParam(number(*n)))),
-            _ => None,
-        };
-        header.names.iter().filter_map(numbered).collect()
+    /// The names of the types and constants among the parameters of a header.
+    pub(super) fn names_in(header: &Header) -> Vec<(Space, Symbol, BodyDef)> {
+        let is_param = |is: &BodyDef| matches!(is, BodyDef::Param(_) | BodyDef::ConstParam(_));
+        header.names.iter().filter(|name| is_param(&name.2)).copied().collect()
     }
     /// The names of the lifetimes of fn `f` for its body: those that a call chooses are numbered behind all parameters.
     pub(super) fn lifetimes_in(&self, f: FnId) -> Vec<(Space, Symbol, BodyDef)> {
@@ -250,28 +213,22 @@ impl G {
         named.chain(late).collect()
     }
     /// What the future of `async fn` `f` gives.
-    pub(super) fn given_by_fn(&self, f: FnId, kinds: &[ParamKind]) -> Option<Term> {
+    pub(super) fn given_by_fn(&self, f: FnId) -> Option<Term> {
         let read = self.signature_of_fn(f);
-        read.gives.map(|gives| self.type_in_fn(read, gives, kinds))
+        read.gives.map(|gives| self.type_in_fn(read, gives))
     }
-    fn type_in_fn(&self, read: &Signature, part: Term, kinds: &[ParamKind]) -> Term {
+    fn type_in_fn(&self, read: &Signature, part: Term) -> Term {
         let w = &self.terms;
         let count = match w.kind(read.pointer) {
             Kind::FnPointer(_, count) => count,
             _ => 0,
         };
         let part = Terms::new(w).open(part, &vec![w.erased(); count as usize]);
-        self.as_written(self.renumbered(part, &read.header.kinds, kinds)).erased
+        self.without_lifetimes(part)
     }
-    /// What fn `f`, which has a text, demands, for its parameters as `kinds` has them.
-    pub(super) fn demands_of_fn(&self, f: FnId, kinds: &[ParamKind]) -> Vec<Scheme> {
-        let header = &self.signature_of_fn(f).header;
-        let goals: Vec<Term> = header
-            .clauses
-            .iter()
-            .map(|goal| self.renumbered(*goal, &header.kinds, kinds))
-            .collect();
-        self.schemes(&goals)
+    /// What fn `f`, which has a text, demands.
+    pub(super) fn demands_of_fn(&self, f: FnId) -> Vec<Scheme> {
+        self.schemes(&self.signature_of_fn(f).header.clauses)
     }
     /// What an impl demands that `#[derive]` makes of trait `tr` for type `a`: what the type does, and the trait for
     /// each type among its parameters and for the associated types of these in its fields.
@@ -313,13 +270,12 @@ impl G {
     }
 
     /// What the result of fn `f`, which has a text, says of `me`: an opaque type, or in a trait the item without a name
-    /// that stands for one, whose parameters are of these `kinds`. With what is said of types within it, and whether it
+    /// that stands for one. With what is said of types within it, and whether it
     /// has a size.
     pub(super) fn said_of_unnamed(
         &self,
         f: FnId,
         me: &dyn Fn(Kind) -> bool,
-        kinds: &[ParamKind],
     ) -> Option<(Term, Vec<Scheme>)> {
         let w = &self.terms;
         let read = self.signature_of_fn(f);
@@ -351,10 +307,7 @@ impl G {
             _ => 0,
         };
         let any = vec![w.erased(); count as usize];
-        let to_own = |term: Term| {
-            let term = Terms::new(w).open(term, &any);
-            self.renumbered(term, &read.header.kinds, kinds)
-        };
+        let to_own = |term: Term| Terms::new(w).open(term, &any);
         let itself = to_own(found?);
         // Those that it captures have places behind its types.
         let with_captures = |term: Term| {
@@ -369,17 +322,16 @@ impl G {
                 };
                 let place = read.captures.iter().position(|of| is_it(terms, *of));
                 Some(match (terms.kind(part), place) {
-                    (_, Some(place)) => w.make(Kind::Named((kinds.len() + place) as u32), &[]),
+                    (_, Some(place)) => w.make(Kind::Named((read.header.kinds.len() + place) as u32), &[]),
                     (Kind::Static | Kind::Bound(..), None) => part,
                     (_, None) => w.erased(),
                 })
             })
         };
-        let to_own_with = |term: Term| self.types_renumbered(with_captures(term), &read.header.kinds, kinds);
         let goals: Vec<Term> = if read.captures.is_empty() {
             goals.into_iter().map(to_own).collect()
         } else {
-            goals.into_iter().map(to_own_with).collect()
+            goals.into_iter().map(with_captures).collect()
         };
         let mut all = self.schemes(&goals);
         if !is_relaxed {
@@ -393,16 +345,12 @@ impl G {
         let im = &self.timpls[i];
         let of = ids::TraitId(im.tr.bits());
         let proves = if im.neg { Kind::NotTrait(of) } else { Kind::Trait(of) };
-        let of_row = |kinds: &[ParamKind]| {
-            let args = self.trait_args(im.tr, &im.args);
-            self.counted(w.make(proves, &args), kinds)
-        };
         if let Some(id) = im.written.get() {
             let header = self.header_of_impl(id);
             let (_, goal) = header.of.expect("it is an impl of a trait");
             // The copy for what is behind an opaque type is not for the type in the text.
             let head = if im.shown {
-                same(of_row(&header.kinds))
+                same(w.make(proves, &self.trait_args(im.tr, &im.args)))
             } else {
                 self.as_written(w.make(proves, w.children(goal)))
             };
@@ -421,8 +369,7 @@ impl G {
             return (header.kinds.clone().into(), head, clauses);
         }
         // Made by `#[derive]`.
-        let me = self.trargs(im.tr, &im.args)[0];
-        let a = crate::impls::adt_no(self, me).expect("what derives is a struct, enum or union");
+        let a = self.type_derived(i);
         let kinds = self.kinds_of_type(a);
         let mut clauses = self.demands_of_derive(a, im.tr);
         self.sized_params(&kinds, im.rlx_said(), &mut clauses);
@@ -469,10 +416,7 @@ impl G {
                 continue;
             };
             // The parameters of the impl, then those of the fn, which are the item's own.
-            let around = self.trait_kinds(im.tr).len();
-            let kinds = &self.header_of_impl(id).kinds;
-            let to: Vec<ParamKind> = kinds.iter().chain(&self.assoc_kinds(it)[around..]).copied().collect();
-            return Some(self.as_written(self.type_in_fn(self.signature_of_fn(own), value, &to)));
+            return Some(self.as_written(self.type_in_fn(self.signature_of_fn(own), value)));
         }
         None
     }
@@ -498,11 +442,8 @@ impl G {
     pub(super) fn default_of_unnamed(&self, it: ATyId) -> Option<Scheme> {
         let own = self.atys[it].defines.get()?;
         let w = &self.terms;
-        let types = (0..)
-            .zip(self.assoc_kinds(it))
-            .filter(|(_, kind)| **kind != ParamKind::Lifetime);
-        let types: Vec<Term> = types.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
-        Some(same(w.make(Kind::Opaque(ids::OpaqueId(own.bits())), &types)))
+        let args = self.declared_args(self.assoc_kinds(it));
+        Some(same(w.make(Kind::Opaque(ids::OpaqueId(own.bits())), &args)))
     }
     /// Behind the name of associated type `name` in impl `id`.
     pub(super) fn item_in_impl(&self, id: WrittenId, name: u32) -> Option<u32> {

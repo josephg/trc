@@ -114,7 +114,7 @@ impl<'g> FnNumbers<'g> {
             if i < ours {
                 let coded = b.fns().filter(|f| {
                     let x = &g.fns[*f];
-                    x.has_body() && x.np == 0 && places[*f].batch().is_some()
+                    x.has_body() && !x.is_generic() && places[*f].batch().is_some()
                 });
                 for (n, f) in coded.enumerate() {
                     of_fn[f.row()] = first + n as u32;

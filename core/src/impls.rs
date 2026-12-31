@@ -1,4 +1,5 @@
 //! The headers of impls: `trait_impl` and `inherent_impl` read one, `link_impl` lets others find it.
+use crate::door::params::lifetimes_among;
 use crate::lex::Token;
 use crate::{
     attr, collect,
@@ -194,16 +195,17 @@ fn is_projection(g: &G, im: &Impl, n: usize) -> bool {
 /// with those of the trait. The result is in `G::timpls`; `link_impl` lets others find it.
 pub fn trait_impl(g: &G, rows: &mut Rows, im: &Impl) {
     let head = rows.impl_head(im);
-    let (Some((tr, args)), ty, np) = (head.of, head.me, head.np) else {
+    let (Some((tr, args)), ty, np) = (head.of, head.me, head.kinds.len() as u32) else {
         unreachable!("it is one of a trait")
     };
+    let nl = lifetimes_among(&head.kinds);
     gather(g, || only_by_compiler(g, im, tr));
     if !g.hasj(args) {
         gather(g, || orphan(g, tr, args, im));
     }
     let Asked { mut bounds, relaxed } = head.asked;
-    if let Some(i) = g.unsettled(args, np, &bounds) {
-        gather(g, || unconstrained(g, im.gt, i));
+    if let Some(i) = g.unsettled(args, &head.kinds, &bounds) {
+        gather(g, || unconstrained(g, im.gt, i - nl));
     }
     let t = g.traits[tr];
     gather(g, || qualifiers(g, im, tr, &t));
@@ -216,7 +218,7 @@ pub fn trait_impl(g: &G, rows: &mut Rows, im: &Impl) {
     }
 
     let (b0, nb) = (g.bounds.extend(&bounds), bounds.len() as u32);
-    let own = Header { im, tr, ty, np, b0, nb };
+    let own = Header { im, tr, ty, np, nl, b0, nb };
     let mut items = match_items(g, &own, &t);
     if im.neg {
         items.fill(Def::NONE);
@@ -274,6 +276,7 @@ struct Header<'a> {
     tr: TraitId,
     ty: Ty,
     np: u32,
+    nl: u32,
     b0: BoundId,
     nb: u32,
 }
@@ -368,7 +371,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
     items
 }
 fn match_item(g: &G, own: &Header, t: &Trait, (name, x): (u32, Def), items: &mut [Def]) {
-    let &Header { im, tr, ty, np, b0, nb } = own;
+    let &Header { im, tr, ty, np, nl, b0, nb } = own;
     {
         let e = g.names.get(Owner::of_trait(tr), name);
         let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
@@ -417,7 +420,8 @@ fn match_item(g: &G, own: &Header, t: &Trait, (name, x): (u32, Def), items: &mut
             }
             d::CONST => {
                 let c = g.consts.at(ConstId::of(x));
-                (c.self_ty, c.igt, c.b0, c.nb, c.home, c.np) = (ty, im.gt, b0, nb, Home::Impl(im.id).into(), np);
+                (c.self_ty, c.igt, c.b0, c.nb, c.home) = (ty, im.gt, b0, nb, Home::Impl(im.id).into());
+                (c.np, c.nl) = (np, nl);
             }
             _ => {}
         }
@@ -900,7 +904,8 @@ fn allowed(g: &G, im: &Impl) -> bool {
 /// item.
 pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
     let head = rows.impl_head(im);
-    let (ty, np, l) = (head.me, head.np, head.asked.bounds);
+    let (ty, l) = (head.me, head.asked.bounds);
+    let (np, nl) = (head.kinds.len() as u32, lifetimes_among(&head.kinds));
     let mut own = g.is_core() || g.feat(Feature::RustcAttrs) && allowed(g, im);
     let object = mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Dyn(..)));
     if own && !g.is_core() && mods(ty) == 0 {
@@ -950,11 +955,11 @@ pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32
     if !own && g.adt(ty).is_some_and(|a| g.older_type(a.ty)) {
         fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
     }
-    if let Some(i) = g.unsettled(ty, np, &l) {
-        gather(g, || unconstrained(g, im.gt, i));
+    if let Some(i) = g.unsettled(ty, &head.kinds, &l) {
+        gather(g, || unconstrained(g, im.gt, i - nl));
     }
     let owner = g.owner(ty);
-    if np == 0 && g.hasj(ty) {
+    if np == nl && g.hasj(ty) {
         g.selfj.lock().unwrap().extend(g.items(im).iter().map(|x| x.1));
     }
     for &(n, x, vis) in g.items(im) {
@@ -966,7 +971,8 @@ pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32
             (f.b0, f.nb, f.nib) = (b0, nb, nb);
         } else if dk(x) == d::CONST {
             let c = g.consts.at(ConstId::of(x));
-            (c.self_ty, c.igt, c.np, c.b0, c.nb) = (ty, im.gt, np, b0, nb as u32);
+            (c.self_ty, c.igt, c.b0, c.nb) = (ty, im.gt, b0, nb as u32);
+            (c.np, c.nl) = (np, nl);
             c.vis.set(vis);
             g.mark(n, 1);
         } else {

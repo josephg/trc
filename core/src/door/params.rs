@@ -1,5 +1,7 @@
-//! The parameters of items and what is asked of them. Structs, traits and associated types count their lifetimes among
-//! them. Those of fns and impls are counted by the readers of headers, but not in bodies: `number_in_rows`.
+//! The parameters of items and what is asked of them. Lifetimes are counted among them everywhere, as in rustc: those of
+//! the impl or trait, then the item's own, and in each of the two lists the lifetimes first. A lifetime that each call of
+//! a fn chooses anew has no number.
+use super::declared::Header;
 use super::*;
 use derust_traits::term::Flags;
 
@@ -18,23 +20,19 @@ impl G {
         }
         l
     }
-    /// The same for bodies, with the types of those that are constants. `lists`: of the impl or trait, and its own.
-    /// `outer`: the parameters of the trait, if they are those of one, which has its lifetimes among them.
-    pub(super) fn generics_at(&self, module: ModId, of_trait: Option<TraitId>, lists: [u32; 2]) -> bi::Generics {
-        let kinds: Box<[ParamKind]> = match of_trait {
-            Some(tr) => {
-                let own = Self::only_kinds(&self.listed_params(false, &lists[1..]));
-                self.trait_kinds(tr).iter().chain(&own).copied().collect()
+    /// The parameters of an item with this header, and the types of those that are constants. `lists`: where the item's
+    /// own ones stand, and those of its impl. `of_trait`: it is in that trait.
+    pub(super) fn generics_by(&self, header: &Header, module: ModId, of_trait: Option<TraitId>, lists: &[u32]) -> bi::Generics {
+        let mut consts = vec![];
+        if header.kinds.contains(&ParamKind::Const) {
+            if let Some(tr) = of_trait {
+                consts.extend_from_slice(&self.listed_generics(Defaults::Trait(ids::TraitId(tr.bits()))).consts)
             }
-            None => Self::only_kinds(&self.listed_params(false, &lists)),
-        };
-        if !kinds.contains(&ParamKind::Const) {
-            return bi::Generics { kinds, ..Default::default() };
+            consts.extend(declared::read_or_fail(declared::Reader::new(self).consts_among(header, module, lists)))
         }
-        let mut reader = declared::Reader::new(self);
-        declared::read_or_fail(reader.params_in(module, of_trait, lists)).1
+        bi::Generics { kinds: header.kinds.clone().into(), outer: 0, unnamed: 0, consts: consts.into() }
     }
-    /// All parameters of a trait as the new parts number them: `Self`, its lifetimes, then the others.
+    /// All parameters of a trait in their order: `Self`, its lifetimes, then the others.
     pub(super) fn trait_kinds(&self, tr: TraitId) -> &[ParamKind] {
         self.answers().trait_kinds.get(tr.bits(), || {
             let lifetimes = self.lifes_of(self.traits[tr].lt).map(|_| ParamKind::Lifetime);
@@ -43,45 +41,19 @@ impl G {
             me.chain(lifetimes).chain(others.skip(1)).collect()
         })
     }
-    /// Those of an associated type: the trait's, then its own, of which the lifetimes come first.
+    /// Those of an associated type: the trait's, then its own, of which the lifetimes come first. One that stands for an
+    /// `impl Trait` in the result of a trait's fn has the parameters of that fn.
     pub(super) fn assoc_kinds(&self, it: ATyId) -> &[ParamKind] {
         self.answers().assoc_kinds.get(it.bits(), || {
-            let x = &self.atys[it];
-            let mut kinds = self.trait_kinds(self.trait_of(it)).to_vec();
+            let (x, tr) = (&self.atys[it], self.trait_of(it));
+            if x.name == s::IMPL {
+                let f = self.fn_around(&self.traits[tr], x).filter(|f| self.has_text(*f));
+                return f.map_or(vec![], |f| self.signature_of_fn(f).header.kinds.clone());
+            }
+            let mut kinds = self.trait_kinds(tr).to_vec();
             kinds.extend((0..self.own_life_count(it)).map(|_| ParamKind::Lifetime));
-            let own = self.listed_params(false, &[x.gt]);
-            // An `impl Trait` in the result of a trait's fn has the parameters of that fn, and no list of its own.
-            let unnamed = ((x.np - self.own_life_count(it)) as usize).saturating_sub(own.len());
-            kinds.extend(own.iter().map(|param| param.1));
-            kinds.extend(std::iter::repeat_n(ParamKind::Type, unnamed));
+            kinds.extend(self.listed_params(false, &[x.gt]).iter().map(|param| param.1));
             kinds
-        })
-    }
-    /// A term of an impl as its row has it, where lifetimes are not counted, with the numbers of its header.
-    pub(super) fn counted(&self, term: Term, kinds: &[ParamKind]) -> Term {
-        self.with_params(term, kinds, &|n| number_among(kinds, n))
-    }
-    /// The way back.
-    pub(super) fn as_in_row(&self, term: Term, kinds: &[ParamKind]) -> Term {
-        self.with_params(term, kinds, &|n| number_in_rows(kinds, n))
-    }
-    fn with_params(&self, term: Term, kinds: &[ParamKind], number: &dyn Fn(u32) -> u32) -> Term {
-        if !kinds.contains(&ParamKind::Lifetime) {
-            return term;
-        }
-        Terms::new(&self.terms).map(term, &mut |terms, part, _| match terms.kind(part) {
-            Kind::Param(n) => Some(terms.make(Kind::Param(number(n)), &[])),
-            _ => None,
-        })
-    }
-    /// The parameters from `first` on get a number that is higher by `count`.
-    pub(super) fn moved_params(&self, term: Term, first: u32, count: u32) -> Term {
-        if count == 0 {
-            return term;
-        }
-        Terms::new(&self.terms).map(term, &mut |terms, part, _| match terms.kind(part) {
-            Kind::Param(n) if n >= first => Some(terms.make(Kind::Param(n + count), &[])),
-            _ => None,
         })
     }
     /// What a trait gets, `Self` first, by today's list of its arguments.
@@ -102,85 +74,26 @@ impl G {
             .type_params
             .get(a.bits(), || self.listed_params(false, &[self.adts[a].gt]))
     }
-    /// All parameters of a type as the new parts number them: its lifetimes, then those in today's rows.
+    /// All parameters of a type.
     pub(super) fn kinds_of_type(&self, a: AdtId) -> Box<[ParamKind]> {
         let lifetimes = std::iter::repeat_n(ParamKind::Lifetime, self.adt_lifes(a) as usize);
         lifetimes.chain(self.adt_kinds(a).iter().map(|param| param.1)).collect()
+    }
+    /// The type that an impl made by `#[derive]` is for.
+    pub(super) fn type_derived(&self, i: TImplId) -> AdtId {
+        let im = &self.timpls[i];
+        let me = self.trargs(im.tr, &im.args)[0];
+        crate::impls::adt_no(self, me).expect("what derives is a struct, enum or union")
     }
     /// `Self` as the declaration of a type says it.
     pub(super) fn declared_type(&self, a: AdtId) -> Term {
         let args = self.declared_args(&self.kinds_of_type(a));
         self.terms.make(Kind::Adt(ids::AdtId(a.bits())), &args)
     }
-    pub(super) fn only_kinds(l: &[(u32, ParamKind)]) -> Box<[ParamKind]> {
-        l.iter().map(|x| x.1).collect()
-    }
-    /// As what the header of an impl uses parameter `i`.
-    pub(super) fn used_as(&self, ty: Ty, i: u32) -> Option<ParamKind> {
-        if mods(ty) != 0 {
-            return self.used_as(self.deref(ty).1, i);
-        }
-        let any = |l: &[Ty]| l.iter().find_map(|t| self.used_as(*t, i));
-        match self.look(ty) {
-            Tk::Param(n) => (n == i).then_some(ParamKind::Type),
-            Tk::Array(of, n) => match n.ty() {
-                Some(n) if n == Ty::param(i) => Some(ParamKind::Const),
-                _ => self.used_as(of, i),
-            },
-            Tk::Slice(of) | Tk::Ptr(of) => self.used_as(of, i),
-            Tk::App(a, l) => {
-                let l = self.list(l);
-                let own = l.iter().position(|t| *t == Ty::param(i));
-                own.map(|n| self.kinds_of_type(a)[n])
-                    .or_else(|| any(l))
-            }
-            Tk::Tuple(l) => any(self.list(l)),
-            Tk::FnPtr(_) | Tk::Dyn(_) => any(self.children(ty)),
-            Tk::Proj(it, args) if !self.opaque(it) => {
-                let tr = self.trait_of(it);
-                self.used_in(self.trait_kinds(tr), &self.list(args)[..self.traits[tr].np as usize], i)
-            }
-            _ => None,
-        }
-    }
-    /// The same for what a trait gets, `Self` included.
-    fn used_by_trait(&self, tr: TraitId, args: &Ty, i: u32) -> Option<ParamKind> {
-        self.used_in(self.trait_kinds(tr), self.trargs(tr, args), i)
-    }
-    fn used_in(&self, kinds: &[ParamKind], args: &[Ty], i: u32) -> Option<ParamKind> {
-        let own = args.iter().position(|t| *t == Ty::param(i));
-        own.map(|n| kinds[n])
-            .or_else(|| args.iter().find_map(|t| self.used_as(*t, i)))
-    }
     /// `Self` and the parameters of a trait.
     pub(super) fn trait_params(&self, tr: TraitId) -> &[(u32, ParamKind)] {
         let read = || self.listed_params(true, &[self.traits[tr].gt]);
         self.answers().trait_params.get(tr.bits(), read)
-    }
-    pub(super) fn impl_kinds(&self, i: TImplId) -> Box<[ParamKind]> {
-        let im = &self.timpls[i];
-        let bounds = self.bounds.slice(im.b0, im.nb as usize);
-        let marked = |n: u32| {
-            bounds
-                .windows(2)
-                .any(|b| b[0].tr == COPY && b[1].tr == CLONE && b[0].args == Ty::param(n) && b[1].args == b[0].args)
-        };
-        // That of a `derive` has the parameters of the type, lifetimes among them.
-        let of_type = match self.itself(self.trargs(im.tr, &im.args)[0]) {
-            Some(Tk::App(_, args)) if im.written.get().is_none() => self.list(args),
-            _ => &[],
-        };
-        (0..im.np)
-            .map(|n| {
-                if of_type.get(n as usize) == Some(&t::ERASED) {
-                    return ParamKind::Lifetime;
-                }
-                if !marked(n) {
-                    return ParamKind::Type;
-                }
-                self.used_by_trait(im.tr, &im.args, n).unwrap_or(ParamKind::Const)
-            })
-            .collect()
     }
     /// Bounds of an item with the parameters `kinds`, without the two marks of a constant parameter.
     pub(super) fn clauses(&self, l: &[Bound], kinds: &[ParamKind], out: &mut Vec<Scheme>) {
@@ -301,8 +214,7 @@ impl G {
     }
     pub(super) fn sized_numbers(&self, kinds: &[ParamKind], relaxed: u64) -> Vec<u32> {
         let has = |n: &u32| {
-            let bit = number_in_rows(kinds, *n);
-            kinds[*n as usize] == ParamKind::Type && (bit >= 64 || relaxed >> bit & 1 == 0)
+            kinds[*n as usize] == ParamKind::Type && (*n >= 64 || relaxed >> n & 1 == 0)
         };
         (0..kinds.len() as u32).filter(has).collect()
     }
@@ -313,7 +225,7 @@ impl G {
         self.traits[tr]
     }
     /// Which of its parameters may have no size.
-    pub(super) fn relaxed_params(&self, f: FnId) -> u64 {
+    pub fn relaxed_params(&self, f: FnId) -> u64 {
         let fun = &self.fns[f];
         if f < NBF {
             return u64::MAX;
@@ -323,20 +235,35 @@ impl G {
             _ if fun.home.is_impl() => self.timpls[fun.home.expect_impl()].rlx,
             _ => 0,
         };
-        // Constructors have numbers of their own here.
-        if fun.derived() {
+        if !self.has_text(f) {
             return said;
         }
-        // The text says it, which is read once all is there.
-        let read = || {
-            let (relaxed, sized) = self.relaxed_read(fun);
-            (said | relaxed) & !sized
+        *self.answers().relaxed.get(f.bits(), || {
+            let (own, around) = (&self.signature_of_fn(f).header, self.header_around(f));
+            // Its clauses have those of what is around it, too.
+            let (relaxed, sized) = self.relaxed_by(own);
+            let around = around.map_or(0, |around| self.relaxed_by(around).0);
+            (said | relaxed | around) & !sized
+        })
+    }
+    /// What a header says of the first 64 parameters: which may lack a size, and which have one all the same.
+    pub(super) fn relaxed_by(&self, header: &Header) -> (u64, u64) {
+        let w = &self.terms;
+        let bit = |term: Term| match w.kind(term) {
+            Kind::Param(n) => 1u64.checked_shl(n).unwrap_or(0),
+            _ => 0,
         };
-        if self.sigs.peek() && (fun.igt | fun.gt) & !GC != 0 {
-            *self.answers().relaxed.get(f.bits(), read)
-        } else {
-            read()
+        let (mut relaxed, mut sized) = (header.relaxed.iter().fold(0, |all, term| all | bit(*term)), 0);
+        for clause in &header.clauses {
+            let Kind::Trait(id) = w.kind(*clause) else { continue };
+            let about = bit(w.children(*clause)[0]);
+            match self.traits[TraitId::at(id.0)].lang.get() {
+                Some(La::PSIZED | La::MSIZED) => relaxed |= about,
+                Some(La::TSIZED) => sized |= about,
+                _ => {}
+            }
         }
+        (relaxed, sized)
     }
     pub(super) fn relaxed_type(&self, a: AdtId) -> u64 {
         let x = &self.adts[a];
@@ -345,21 +272,19 @@ impl G {
         }
         (0..x.np.min(64))
             .filter(|i| crate::fx::relaxed(self, a, *i))
-            .map(|i| 1 << (i - self.adt_lifes(a)))
+            .map(|i| 1 << i)
             .sum()
     }
 }
 
-/// Which of these parameters is the one that today's rows give the number `n`: they count no lifetimes.
-pub fn number_among(kinds: &[ParamKind], n: u32) -> u32 {
-    let others = (0..).zip(kinds).filter(|(_, kind)| **kind != ParamKind::Lifetime);
-    let behind_all = || n + lifetimes_among(kinds);
-    others.map(|(at, _)| at).nth(n as usize).unwrap_or_else(behind_all)
-}
-/// The way back.
-pub fn number_in_rows(kinds: &[ParamKind], n: u32) -> u32 {
-    n - lifetimes_among(&kinds[..kinds.len().min(n as usize)])
-}
-fn lifetimes_among(kinds: &[ParamKind]) -> u32 {
+pub fn lifetimes_among(kinds: &[ParamKind]) -> u32 {
     kinds.iter().filter(|kind| **kind == ParamKind::Lifetime).count() as u32
+}
+/// Parameters of these kinds as the arguments of their item within itself: lifetimes are erased.
+pub fn own_params(kinds: &[ParamKind]) -> Vec<Ty> {
+    let own = |(n, kind): (u32, &ParamKind)| match kind {
+        ParamKind::Lifetime => t::ERASED,
+        _ => Ty::param(n),
+    };
+    (0..).zip(kinds).map(own).collect()
 }

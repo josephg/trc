@@ -64,7 +64,7 @@ impl Merger<'_> {
         let mut able = vec![false; self.o.batches.len()];
         for (i, batch) in self.o.batch_of.all() {
             let x = g.inst(i as usize);
-            able[batch.row()] = batch.row() >= ours && x.f.as_fn().is_none_or(|f| f < NBF || g.fns[f].np != 0);
+            able[batch.row()] = batch.row() >= ours && x.f.as_fn().is_none_or(|f| f < NBF || g.fns[f].is_generic());
         }
         let numbers = BatchId::at(0).run(able.len() as u32);
         numbers.filter(|k| able[k.row()]).collect()

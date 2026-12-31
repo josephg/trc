@@ -65,8 +65,10 @@ impl G {
             }
         }
         let mut types = crate::door::erased::Eraser::new(self);
-        let own = own.iter().zip(&row.params).filter(|(_, kind)| **kind != ParamKind::Lifetime);
-        let of = own.map(|(own, _)| {
+        let of = own.iter().zip(&row.params).map(|(own, kind)| {
+            if *kind == ParamKind::Lifetime {
+                return t::ERASED;
+            }
             // A lifetime may stay open: of `B` in `F: FnMut(&mut S) -> Option<B>` nobody says which one it has.
             let own = asker.resolve(*own);
             let own = asker.without_trial(own);

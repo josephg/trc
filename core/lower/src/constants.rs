@@ -149,10 +149,13 @@ impl<T: Target> Pass<'_, T> {
         let (ty, Const::Tree { variant, parts }) = &self.code.consts[at.index()] else {
             return Ok(None);
         };
-        if !parts.is_empty() || !matches!(self.t.ty(*ty, &[])?, Some(ty) if self.t.is_enum(ty)) {
+        if !parts.is_empty() || !{
+            let ty = self.t.ty(*ty, &[])?;
+            self.t.is_enum(ty)
+        } {
             return Ok(None);
         }
-        let ty = self.t.ty(*ty, &[])?.ok_or(Refused::NotAType)?;
+        let ty = self.t.ty(*ty, &[])?;
         let n = self.t.discriminant(ty, *variant)?;
         let wide = self.s.rows.of_ty(self.t, self.k.wide)?;
         Ok(Some(Value { way: self.wide_number(n), row: Some(wide) }))
@@ -165,9 +168,8 @@ impl<T: Target> Pass<'_, T> {
     fn item(&mut self, id: ConstId, args: Tys, ty: Ty) -> Res<Constants> {
         self.s.arg_types.clear();
         for term in self.types_of(args) {
-            if let Some(row) = self.s.rows.of_argument(self.t, *term)? {
-                self.s.arg_types.push(self.s.rows.row(row).ty);
-            }
+            let row = self.s.rows.of(self.t, *term)?;
+            self.s.arg_types.push(self.s.rows.row(row).ty);
         }
         let in_closure = self.id != ClosureId(0) && !self.fun.is_constant;
         self.t.constant(id, &self.s.arg_types, ty, in_closure)

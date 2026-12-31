@@ -193,7 +193,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         let mut fx = Fx::new(g);
         for f in all {
             match own_body(g, f, &mut fx) {
-                Ok(()) if g.fns[f].np != 0 => {}
+                Ok(()) if g.fns[f].is_generic() => {}
                 Ok(()) if self.idle.get(f.row() - g.base.fns.row()) == Some(&true) => {
                     self.places.set(f, FnPlace::UNMADE)
                 }
@@ -217,7 +217,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             let _done = Done(&self.short_done);
             for f in b.fns() {
                 let x = &g.fns[f];
-                if !x.has_body() || x.np == 0 && !g.is_short(f) || x.opaques.is_some() {
+                if !x.has_body() || !x.is_generic() && !g.is_short(f) || x.opaques.is_some() {
                     continue;
                 }
                 self.keep(w, f, |_| ());
@@ -268,7 +268,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// The body of fn `f`, which is in batch `batch`.
     fn body(&self, w: &mut Worker<'a, C>, f: FnId, batch: BatchId) {
         let (g, errs) = (self.g, self.errs);
-        let (generic, opaque) = (g.fns[f].np != 0, g.fns[f].opaques.is_some());
+        let (generic, opaque) = (g.fns[f].is_generic(), g.fns[f].opaques.is_some());
         let place = |place| self.places.set(f, place);
         if self.only_check && g.win.no != 0 {
             return self.for_all(w, f, opaque);
@@ -563,7 +563,7 @@ fn read_definers(g: &G, places: &VArr<FnPlace, FnId>, errs: &Errors) -> Vec<FnId
     let mut fx = Fx::new(g);
     for &f in &definers {
         match own_body(g, f, &mut fx) {
-            Ok(()) if g.fns[f].np == 0 => places.set(f, instance_of(g, f)),
+            Ok(()) if !g.fns[f].is_generic() => places.set(f, instance_of(g, f)),
             Ok(()) => {}
             Err(e) if e.msg == fx::opaque::AGAIN => {
                 fx.anew();
@@ -578,7 +578,7 @@ fn read_definers(g: &G, places: &VArr<FnPlace, FnId>, errs: &Errors) -> Vec<FnId
             reveal_impls(g);
         });
     }
-    for t in g.later.lock().unwrap().iter().filter(|t| g.adt(**t).is_some_and(|a| a.np == 0)) {
+    for t in g.later.lock().unwrap().iter().filter(|t| g.adt(**t).is_some_and(|a| !a.is_generic())) {
         errs.check(g, || {
             g.layout(*t);
         });

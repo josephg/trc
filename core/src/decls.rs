@@ -113,22 +113,6 @@ fn opaque_in_aliases(g: &G) {
         }
     }
 }
-/// How many parameters the items without a name have that stand for `impl Trait` in the results of a trait's fns: those
-/// of the fn.
-fn unnamed_items(g: &G) {
-    for tr in g.own_traits() {
-        let x = &g.traits[tr];
-        for it in x.t0.run(x.nt).filter(|it| g.atys[*it].name == lex::s::IMPL) {
-            let Some(f) = g.fn_around(x, &g.atys[it]) else { continue };
-            let sig = g.fns[f].sig;
-            let named = if g.fns[f].gt == 0 { 0 } else { g.generics(g.fns[f].gt, |_, _| {}).0 };
-            let params = (g.fns[f].gt & !GC).max(1)..sig + g.tok(sig).payload();
-            let params = if g.fns[f].gt == 0 { sig..params.end } else { params };
-            let unnamed = params.filter(|q| g.tok(*q) == lex::kw(lex::s::IMPL)).count() as u32;
-            g.atys.at(it).np = named + unnamed;
-        }
-    }
-}
 fn alias(g: &G, rows: &mut Rows, a: AliasId) {
     let x = &g.aliases[a];
     if x.state.peek() == AliasIs::Unread {
@@ -391,7 +375,7 @@ fn big_signatures(g: &G, lib: bool) {
     let last = g.crates.last().map_or(0, |c| c.tok);
     for i in g.own_fns() {
         let f = &g.fns[i];
-        if !f.has_body() || f.np != 0 || !f.home.is_own() || f.self_ty != Ty::NONE || f.derived() || f.sig < last {
+        if !f.has_body() || f.is_generic() || !f.home.is_own() || f.self_ty != Ty::NONE || f.derived() || f.sig < last {
             continue;
         }
         let named = || {
@@ -457,7 +441,6 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
 /// many share the check of what is declared.
 pub fn signatures(g: &G, lib: bool, threads: usize) {
     opaque_in_aliases(g);
-    unnamed_items(g);
     let own_traits = g.traits.len() > NBT.row();
     let impls = g.impls.all();
     if own_traits {
@@ -755,31 +738,27 @@ fn fields(g: &G, first_derived: TImplId) {
 fn layouts(g: &G) {
     let adts = g.own_adts();
     // One with an opaque type in it that a fn defines is laid out when that is known.
-    let waits = |i: AdtId, a: &Adt| {
+    let waits = |i: AdtId| {
         if !g.aliased.load(Relaxed) {
             return false;
         }
-        let own = if a.np == 0 {
-            a.ty
-        } else {
-            g.own_type(i)
-        };
+        let own = g.own_type(i);
         let waits = g.has_opaque(own, 0);
         if waits {
-            g.later.lock().unwrap().push(a.ty);
+            g.later.lock().unwrap().push(own);
         }
         waits
     };
     // The bounds of such a type without parameters never hold.
-    let vain = |a: &Adt| a.wh != 0 && a.np == 0 && g.fields.slice(a.f0, a.nf as usize).iter().any(|f| g.hasj(f.ty));
+    let vain = |a: &Adt| a.wh != 0 && !a.is_generic() && g.fields.slice(a.f0, a.nf as usize).iter().any(|f| g.hasj(f.ty));
     for i in adts.clone() {
         let a = &g.adts[i];
         let lay = || {
-            if waits(i, a) || vain(a) {
+            if waits(i) || vain(a) {
                 return;
             }
-            if a.np == 0 {
-                laid(g, a.ty);
+            if !a.is_generic() {
+                laid(g, g.own_type(i));
             } else if a.is_enum() {
                 g.discs(i);
             }

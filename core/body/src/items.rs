@@ -42,7 +42,7 @@ pub enum Def {
 }
 
 /// Parameters are numbered through: those of the impl or trait first (in a trait, 0 is `Self`), then the item's own.
-#[derive(Default, Debug)]
+#[derive(Default, Clone, Debug)]
 pub struct Generics {
     /// Lifetimes have numbers, too.
     pub kinds: Box<[ParamKind]>,

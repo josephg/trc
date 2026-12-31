@@ -352,6 +352,8 @@ pub struct Adt {
     pub gt: u32, // token of `<`, or 0
     pub lt: u32, // the same, if there are lifetimes in the list
     pub np: u32,
+    /// How many of these are lifetimes: the first ones.
+    pub nl: u32,
     pub f0: FieldId,
     pub nf: u32, // all fields of all variants
     pub wh: u32, // token of `where`, or 0
@@ -364,6 +366,10 @@ pub struct Adt {
     pub asks: List,
 }
 impl Adt {
+    /// Has it types or constants as parameters?
+    pub fn is_generic(&self) -> bool {
+        self.np != self.nl
+    }
     /// Not one of those that only the compiler knows, which have no text.
     pub fn is_written(&self) -> bool {
         self.tok != 0
@@ -395,6 +401,7 @@ impl Adt {
             gt: 0,
             lt: 0,
             np: 0,
+            nl: 0,
             f0: FieldId::default(),
             nf: 0,
             wh: 0,
@@ -462,7 +469,11 @@ pub struct Func {
     pub nb: u16, // bounds: the impl's, then its own
     pub nig: u16,
     pub nib: u16, // of an inherent impl: how many of the bounds are its own
-    pub np: u16,  // parameters: of the impl, in total
+    /// Parameters: of the impl, in total. In each of the two lists the lifetimes come first, behind the `Self` of a
+    /// trait. Those that a call chooses are not among them.
+    pub np: u16,
+    pub nil: u16, // lifetimes: of the impl, in total
+    pub nl: u16,
     pub has_self: bool,
     pub sized: bool, // `where Self: Sized`
     pub cabi: bool,  // `extern "C"`
@@ -514,6 +525,24 @@ pub const ODD: u8 = 4;
 /// In `G::patsym`: a name of our core that leads to types that need drop.
 pub const DROPS: u8 = 128;
 impl Func {
+    /// Has it types or constants as parameters, so that there is code only for certain ones?
+    pub fn is_generic(&self) -> bool {
+        self.np != self.nl
+    }
+    /// Is parameter `n` a lifetime?
+    pub fn is_lifetime(&self, n: u32) -> bool {
+        let (n, outer) = (n as u16, self.nig);
+        if n < outer {
+            let first = self.home.as_trait().is_some() as u16;
+            (first..first + self.nil).contains(&n)
+        } else {
+            n - outer < self.nl - self.nil
+        }
+    }
+    /// Its parameters as arguments of itself.
+    pub fn own_params(&self) -> Vec<Ty> {
+        (0..self.np as u32).map(|n| if self.is_lifetime(n) { t::ERASED } else { Ty::param(n) }).collect()
+    }
     /// Is it in no impl for a type, but free or in a trait?
     pub fn has_no_type(&self) -> bool {
         self.self_ty == Ty::NONE
@@ -566,6 +595,7 @@ pub struct Trait {
     pub lt: u32,
     pub tok: u32, // after the parameters
     pub np: u32,
+    pub nl: u32, // how many of them are lifetimes
     pub f0: FnId,
     pub nf: u32,
     pub c0: ConstId,
@@ -863,6 +893,7 @@ pub struct Konst {
     pub igt: u32,
     pub home: HomeBits,
     pub np: u32,
+    pub nl: u32, // how many of them are lifetimes
     pub b0: BoundId,
     pub nb: u32,          // as in `Func`; with parameters, only instances have a value
     pub vis: Told<ModId>, // likewise
@@ -875,6 +906,10 @@ pub struct Konst {
     pub tls: bool,
 }
 impl Konst {
+    /// Has it types or constants as parameters? Then it has a value only for certain ones.
+    pub fn is_generic(&self) -> bool {
+        self.np != self.nl
+    }
     /// Is it a promoted constant?
     pub fn is_promoted(&self) -> bool {
         self.name == crate::lex::s::REF
@@ -1614,16 +1649,16 @@ crate::zeroed! {
     Module { block veiled bare name tok parent globs open }
     Glob { target vis next }
     Field { name ty off vis tok }
-    Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh
+    Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np nl f0 nf wh
         b0 nb drop vis asks }
     Variant { name adt disc fields nfields tok kind state dflt open }
-    Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np has_self sized cabi win vari
+    Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np nil nl has_self sized cabi win vari
         unsaf asyn inner konst track anon opaques intr inl imp gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst written }
     Clo { tok st caps inner at ty real kind params ret kept konst up asy within sibling whole lends }
-    Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls imp }
+    Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np nl b0 nb vis import tls imp }
     Alias { module tok ty state gt lt np bad dy }
-    Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
+    Trait { lang name module gt lt tok np nl f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
     AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
     TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown written }
     KInst { c args scalar over holds val obj }

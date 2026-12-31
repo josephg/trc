@@ -1034,7 +1034,7 @@ impl<'g> Inl<'g> {
     fn own_fn(&self, f: CallableBits) -> bool {
         f.as_fn().is_some_and(|f| {
             let x = &self.g.fns[f];
-            x.np == 0 && x.inl & HINT_ == 0
+            !x.is_generic() && x.inl & HINT_ == 0
         })
     }
     /// Is what asks for a body itself written in the library?
@@ -2891,7 +2891,7 @@ impl<'g> Inl<'g> {
         }
         let a = g.adt(t)?;
         let f = FnId::of(g.iitems[g.timpls[a.drop.get()?].items as usize].def());
-        if g.fns[f].np == 0 {
+        if !g.fns[f].is_generic() {
             return Some((f, t::UNIT));
         }
         Some((f, g.select(DROP, t, 0)?.iargs))

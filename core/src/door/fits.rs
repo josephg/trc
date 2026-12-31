@@ -158,14 +158,14 @@ impl Judge<'_> {
         false
     }
     /// Have the constant parameters of an item, whose lists are at these places, the types that the trait says?
-    fn consts_fit(&mut self, what: (&str, u32), at: u32, own: (&Impl, u32), asked: (TraitId, u32)) -> bool {
+    fn consts_fit(
+        &mut self,
+        what: (&str, u32),
+        at: u32,
+        (own, first): (&bi::Generics, usize),
+        (asked, of_trait, tr): (&bi::Generics, usize, TraitId),
+    ) -> bool {
         let g = self.g;
-        let (im, list) = own;
-        let (tr, asked) = asked;
-        let own = g.generics_at(im.module, None, [im.gt, list]);
-        let first = own.kinds.len() - g.listed_params(false, &[list]).len();
-        let asked = g.generics_at(g.traits[tr].module, Some(tr), [g.traits[tr].gt, asked]);
-        let of_trait = g.trait_kinds(tr).len();
         let own = own.consts.iter().filter(|param| param.number as usize >= first);
         let asked = asked.consts.iter().filter(|param| param.number as usize >= of_trait);
         for (own, asked) in own.zip(asked) {
@@ -201,9 +201,13 @@ impl Judge<'_> {
         if !self.counts_fit(what, name_end, counts, asked) || !self.lifetimes_fit(what, name_end, counts, asked) {
             return;
         }
-        let at_list = if g.tok(name_end) == k::LT { name_end | GC } else { 0 };
-        let of_type = (im.tr, g.atys[it].gt);
-        if counts.consts != 0 && !self.consts_fit(what, name_end, (g.impl_at(written), at_list), of_type) {
+        let consts_fit = |judge: &mut Self| {
+            let list = if g.tok(name_end) == k::LT { name_end | GC } else { 0 };
+            let of_own = g.generics_by(&read.header, g.impl_at(written).module, None, &[list]);
+            let of_asked = g.generics_of_item(it, 0);
+            judge.consts_fit(what, name_end, (&of_own, own.kinds.len()), (&of_asked, own.args.len(), im.tr))
+        };
+        if counts.consts != 0 && !consts_fit(self) {
             return;
         }
         let args = self.args_of_item(own, &row.params, &read.header.kinds);
@@ -307,8 +311,11 @@ impl Judge<'_> {
             return;
         }
         let (im, tr) = (g.timpls[own.id].written.get().expect("this impl has a text"), g.timpls[own.id].tr);
-        if counts.consts != 0 && !self.consts_fit(what, generics, (g.impl_at(im), fun.gt), (tr, of_trait.gt)) {
-            return;
+        if counts.consts != 0 {
+            let [of_own, of_asked] = [f, asked].map(|f| &Door::func(g, ids::FnId(f.bits())).generics);
+            if !self.consts_fit(what, generics, (of_own, own.kinds.len()), (of_asked, own.args.len(), tr)) {
+                return;
+            }
         }
         let args = self.args_of_item(own, &wanted.header.kinds, &is.header.kinds);
         let told = self.wrong.len();

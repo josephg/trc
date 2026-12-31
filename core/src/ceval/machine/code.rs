@@ -147,11 +147,11 @@ impl Machine<'_> {
         }
         // One where pointers to parameters may be fat, see `Fx::wide`.
         let mut kept = body_of(g, f, None);
-        if fun.np != 0 && (g.tuple_of(args).iter().any(|t| g.no_size(*t)) || crate::instances::is_open(g, kept, args)) {
+        if fun.is_generic() && (g.tuple_of(args).iter().any(|t| g.no_size(*t)) || crate::instances::is_open(g, kept, args)) {
             kept = body_of(g, f, Some(args));
         }
         let _shown = Shown::set(true);
-        let code = if fun.np != 0 {
+        let code = if fun.is_generic() {
             Code::instance(g, *kept, args)
         } else if kept.late {
             Code::instance(g, *kept, g.intern_tuple(&[]))

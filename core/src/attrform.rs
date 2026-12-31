@@ -1350,7 +1350,7 @@ pub fn later(g: &G, lib: bool) {
 }
 fn handler(g: &G, p: u32, end: u32, f: FnId) {
     let x = &g.fns[f];
-    if x.np != 0 {
+    if x.is_generic() {
         fail(x.sig - 1, "`#[panic_handler]` function should have no type parameters");
     }
     if x.track {

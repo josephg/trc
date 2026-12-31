@@ -83,7 +83,7 @@ pub fn symbols(
                 let own = |f: FnId| {
                     let x = &g.fns[f];
                     let (batch, at) = fnpos[f].batch()?;
-                    (x.has_body() && x.np == 0 && batch.row() == k).then(|| (base + at - b.start, f))
+                    (x.has_body() && !x.is_generic() && batch.row() == k).then(|| (base + at - b.start, f))
                 };
                 fns.clear();
                 fns.extend(b.fns().filter_map(own));
@@ -282,7 +282,7 @@ impl<'a> Writer<'a> {
             Callable::Closure(c) => return self.closure(c, self.g.tuple_of(args), &NOTHING),
         };
         // What rustc has under other names.
-        if f >= NBF && self.g.fns[f].np == 0 {
+        if f >= NBF && !self.g.fns[f].is_generic() {
             match self.g.name(self.g.fns[f].name) {
                 "panic_handler" => return self.put("__rustc::rust_begin_unwind"),
                 "__unwind_start" => return self.put("core::panicking::panic_fmt"),

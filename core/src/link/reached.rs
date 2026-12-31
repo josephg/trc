@@ -166,7 +166,7 @@ fn visit<C: Gen>(
                     let end = number
                         .nth(1)
                         .run(b.end_fn.behind(number) - 1)
-                        .filter(|&f| g.fns[f].has_body() && g.fns[f].np == 0)
+                        .filter(|&f| g.fns[f].has_body() && !g.fns[f].is_generic())
                         .find_map(|f| fnpos[f].batch())
                         .map_or(u32::MAX, |x| x.1);
                     (b, at, end)

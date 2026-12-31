@@ -112,7 +112,7 @@ fn tests(g: &G) {
         } else if f.params.len() != 0 {
             fail(head(), "functions used as tests can not have any arguments");
         }
-        if f.np != 0 {
+        if f.is_generic() {
             fail(head(), "functions used as tests can not have any non-lifetime generic parameters");
         }
         let arrow = f.sig + g.tok(f.sig).payload() + 1;

@@ -13,7 +13,7 @@ impl<'g> Fx<'g> {
         if g.target.arch != crate::target::Arch::X64
             || !(near(&ret) || l.iter().any(near))
             || self.cur.is_none()
-            || g.fns[self.cur.unwrap()].np != 0
+            || g.fns[self.cur.unwrap()].is_generic()
             || g.in_lib(self.module)
         {
             return;

@@ -573,7 +573,7 @@ impl G {
         let name = self.name(fun.name);
         let (params, text): (&[&str], String) = match name {
             "clone" => {
-                let is_plain = a.derive >> COPY.bits() & 1 != 0 && a.np == 0;
+                let is_plain = a.derive >> COPY.bits() & 1 != 0 && !a.is_generic();
                 let clone = |n: usize, _: &str| format!("{CORE}::clone::Clone::clone({})", part(format!("a{n}")));
                 let arms = shapes.iter().map(|x| format!("{} => {},", x.pattern("a"), x.with(clone)));
                 let text = if is_plain || a.repr & UNION != 0 {

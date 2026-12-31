@@ -87,7 +87,7 @@ impl Machine<'_> {
             self.bad(format!("destructor of `{}` cannot be evaluated at compile-time", g.tyname(ty)));
         }
         let f = FnId::of(g.iitems[im.items as usize].def());
-        let args = if g.fns[f].np == 0 {
+        let args = if !g.fns[f].is_generic() {
             Ty::NONE
         } else {
             let Some(found) = g.select(DROP, ty, 0) else {

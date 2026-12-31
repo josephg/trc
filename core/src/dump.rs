@@ -160,5 +160,5 @@ fn type_of(g: &G, mut q: u32) -> Option<(Ty, bool)> {
         return Some((a.ty.peek(), a.np != 0));
     }
     let a = g.own_adts().map(|i| &g.adts[i]).find(|a| a.tok == behind)?;
-    Some((a.ty, a.np != 0))
+    Some((a.ty, a.is_generic()))
 }

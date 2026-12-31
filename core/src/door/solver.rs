@@ -116,7 +116,7 @@ impl si::Items for G {
             let mut clauses = vec![];
             let mut all = if x.name == s::IMPL {
                 let is_it = |kind: Kind| kind == Kind::Assoc(id);
-                let of_fn = |f: FnId| self.has_text(f).then(|| self.said_of_unnamed(f, &is_it, &kinds)).flatten();
+                let of_fn = |f: FnId| self.has_text(f).then(|| self.said_of_unnamed(f, &is_it)).flatten();
                 let found = tr.f0.run(tr.nf).find_map(of_fn);
                 found.map_or(vec![], |(_, said)| said)
             } else {
@@ -244,9 +244,6 @@ impl si::Items for G {
             let is_it = |kind: Kind| kind == Kind::Opaque(id);
             let of_fn = match x.of.peek().get() {
                 Giver::Fn(f) if self.has_text(f) => {
-                    // It counts no lifetimes among its parameters.
-                    let kinds = self.signature_of_fn(f).header.kinds.iter().copied();
-                    let kinds: Vec<ParamKind> = kinds.filter(|kind| *kind != ParamKind::Lifetime).collect();
                     let fun = &self.fns[f];
                     match fun.of_trait() {
                         // What the body of a trait's fn defines: the text says it of the item that stands for it.
@@ -256,12 +253,12 @@ impl si::Items for G {
                             let is_item = |kind: Kind| item.is_some_and(|n| kind == Kind::Assoc(ids::AssocId(n.bits())));
                             let own = self.own_opaques(fun);
                             let in_body = |term: Term| self.result_in_body(term, fun, &own);
-                            self.said_of_unnamed(f, &is_item, &kinds).map(|(me, said)| {
+                            self.said_of_unnamed(f, &is_item).map(|(me, said)| {
                                 let said = said.into_iter().map(|clause| same(in_body(clause.erased)));
                                 (in_body(me), said.collect())
                             })
                         }
-                        None => self.said_of_unnamed(f, &is_it, &kinds),
+                        None => self.said_of_unnamed(f, &is_it),
                     }
                 }
                 _ => None,
@@ -289,12 +286,10 @@ impl si::Items for G {
         Some(self.answers().fns.get(id, || {
             let f = Door::func(self, id);
             let w = &self.terms;
-            let f_kinds = &f.generics.kinds;
             let (signature, header) = match self.fn_row(id) {
                 FnRow::Fn(row) if self.has_text(row) => {
                     let said = self.signature_of_fn(row);
-                    let pointer = self.renumbered(said.pointer, &said.header.kinds, f_kinds);
-                    (Some(self.as_written(pointer)), erased::header_of(&self.fns[row]))
+                    (Some(self.as_written(said.pointer)), erased::header_of(&self.fns[row]))
                 }
                 FnRow::Fn(row) => (None, erased::header_of(&self.fns[row])),
                 FnRow::Constructor(..) => {
@@ -603,10 +598,7 @@ impl G {
             told
         } else if own.is_some() {
             // Of a copy for what is behind an opaque type.
-            let kinds = &si::Items::impl_(self, ids::ImplId(i.bits())).params;
-            let own_lifetimes = self.own_life_count(it);
-            let value = self.counted(own.ty().term(), kinds);
-            Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
+            Some(same(own.ty().term()))
         } else {
             let says_it = |w: TImplId| {
                 let w = &self.timpls[w];

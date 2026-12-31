@@ -19,7 +19,7 @@ pub fn need(g: &G, c: ConstId) {
 fn make(g: &G, c: ConstId) {
     outer(g, || {
         // One with parameters has IR, which all programs share.
-        if let (true, Some(owner)) = (g.consts[c].np != 0, g.other_owner(c)) {
+        if let (true, Some(owner)) = (g.consts[c].is_generic(), g.other_owner(c)) {
             // Whether code and IR of an image are right is for each crate to say. One that has taken a body from there
             // has to get the constants within it from there, too: they are in no text that could be read alone.
             if !take_old(g, c) {
@@ -28,7 +28,7 @@ fn make(g: &G, c: ConstId) {
             return;
         }
         crate::image::within(g, g.consts[c].module, || {
-            if g.consts[c].np == 0 {
+            if !g.consts[c].is_generic() {
                 eval(g, c);
             } else {
                 build(g, c);
@@ -63,7 +63,7 @@ pub fn all(g: &G) {
         }
         // Each that is wrong is told, and then what is wrong in the bodies.
         gather(g, || unless_of_std(g, || {
-            if g.consts[c].np != 0 {
+            if g.consts[c].is_generic() {
                 build(g, c);
             } else if g.consts[c].self_ty == Ty::NONE {
                 eval(g, c);
@@ -161,7 +161,7 @@ fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
 /// Enters the scope of a const and reads its type; the cursor is behind that.
 fn head(g: &G, fx: &mut Fx, c: ConstId) {
     let k = &g.consts[c];
-    fx.enter_const(k);
+    fx.enter_const(c);
     if g.tok(fx.p) != k::COLON {
         fail(fx.p, "expected `:`");
     }
@@ -329,7 +329,7 @@ pub fn closure(g: &G, c: ConstId, x: CloId) {
         if g.clo_kept(x).is_some() {
             return;
         }
-        if g.consts[c].np != 0 {
+        if g.consts[c].is_generic() {
             return make(g, c);
         }
         crate::image::within(g, g.consts[c].module, || {

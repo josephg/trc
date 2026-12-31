@@ -402,7 +402,7 @@ fn owner<C>(g: &G, code: &Code<C>, k: usize, b: &Batch, at: u32) -> Option<CodeR
     }
     let begins = |f: FnId| {
         let (batch, from) = code.places[f].batch()?;
-        (g.fns[f].has_body() && g.fns[f].np == 0 && batch.row() == k && from <= at).then_some((from, f))
+        (g.fns[f].has_body() && !g.fns[f].is_generic() && batch.row() == k && from <= at).then_some((from, f))
     };
     b.fns().filter_map(begins).max_by_key(|x| x.0).map(|x| CodeRef::of_fn(x.1))
 }
