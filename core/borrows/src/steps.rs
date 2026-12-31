@@ -102,7 +102,7 @@ pub fn each(endless: Endless, code: &Code, f: &FnCode, mut step: impl FnMut(Step
             };
             step(s, spot)
         });
-        if inst.op == Op::Call && endless.has(code, f, i, inst.ty) {
+        if inst.op == Op::Call && endless.has(code, f, i, inst.ty.term()) {
             step(Step::Stop, Spot::Token(tok))
         }
         ran += 1

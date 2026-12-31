@@ -1,7 +1,7 @@
 //! Branches, loops, closures and `let`: the pieces of code and what holds at each. The grammar is in `walk.rs`.
 
 use crate::check::*;
-use crate::code::Const;
+use crate::code::open::{Const, Inst};
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;

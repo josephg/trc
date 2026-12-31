@@ -32,7 +32,7 @@ impl CallAs {
 
 impl<T: Target> Pass<'_, T> {
     pub fn call(&mut self, x: Inst) -> Res<()> {
-        let ret = self.row_of(x.ty)?;
+        let ret = self.row_of(x.ty.term())?;
         let list = &self.code.lists[x.a as usize..][..x.n as usize];
         let first = self.s.args.len();
         debug_assert_eq!(first, 0);
@@ -99,7 +99,7 @@ impl<T: Target> Pass<'_, T> {
     fn call_method(&mut self, of: FnId, args: Tys, value: Value, list: &[Operand], ret: RowId) -> Res<()> {
         self.argument(value, false)?;
         let tuple = self.types_of(args).last().ok_or(Refused::CallWithoutArguments)?;
-        let tuple = self.row_of(*tuple)?;
+        let tuple = self.row_of(tuple.term())?;
         let row = *self.s.rows.row(tuple);
         if row.class != Class::Unit {
             let at = self.w.new_memory(row.ty);
@@ -137,7 +137,7 @@ impl<T: Target> Pass<'_, T> {
     }
     fn type_arguments(&mut self, args: Tys) -> Res<()> {
         for term in self.types_of(args) {
-            let row = self.s.rows.of(self.t, *term)?;
+            let row = self.s.rows.of(self.t, term.term())?;
             self.w.b.gargs.push(self.s.rows.row(row).ty);
         }
         Ok(())
@@ -311,7 +311,7 @@ impl<T: Target> Pass<'_, T> {
         };
         let (mut way, mut through) = (value.way, None);
         let me = match by.and_then(|(_, args)| self.types_of(args).first()) {
-            Some(term) => Some(self.row_of(*term)?),
+            Some(term) => Some(self.row_of(term.term())?),
             None => None,
         };
         let mut has_it = None;
@@ -412,7 +412,7 @@ impl<T: Target> Pass<'_, T> {
                 if !is_known {
                     let (_, args) = by.ok_or(Refused::NotCallable)?;
                     let tuple = self.types_of(args).last();
-                    let tuple = self.row_of(*tuple.ok_or(Refused::CallWithoutArguments)?)?;
+                    let tuple = self.row_of((*tuple.ok_or(Refused::CallWithoutArguments)?).term())?;
                     let tuple = self.s.rows.row(tuple).ty;
                     self.w.b.gargs.extend([tuple, self.k.call_by[kind as usize]]);
                 } else if kind == CallBy::Once {
@@ -478,7 +478,7 @@ impl<T: Target> Pass<'_, T> {
             parts.push(value);
             types.push(self.s.rows.row(shown).ty);
         }
-        let ret = self.row_of(x.ty)?;
+        let ret = self.row_of(x.ty.term())?;
         let (at, offset) = self.room(ret)?;
         let word = self.k.usize_;
         let (text, args) = self.t.format(derust_body::token::Symbol(x.b), &types)?;

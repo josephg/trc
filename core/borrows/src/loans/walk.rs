@@ -231,7 +231,7 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
             if self.r.asker.terms.has(row.ret.erased, Flags::OPAQUE)
                 && let Some(hidden) = self.f.signature.last()
             {
-                let hidden = self.r.renew(*hidden);
+                let hidden = self.r.renew(hidden.term());
                 for region in self.r.regions_in(hidden) {
                     self.r.stays_alive(region)
                 }
@@ -372,7 +372,7 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
         let made = made
             .into_iter()
             .find(|inst| inst.op == Op::Closure && inst.a == of.index() as u32);
-        let ty = made.map_or(self.erased, |inst| self.r.renew(inst.ty));
+        let ty = made.map_or(self.erased, |inst| self.r.renew(inst.ty.term()));
         self.shared.closures[of.index()] = Some(ty);
         ty
     }
@@ -665,25 +665,25 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
     fn type_(&mut self, tell: Tell) {
         match tell {
             Tell::Typed(local, ty) => {
-                let ty = self.written_type(ty);
+                let ty = self.written_type(ty.term());
                 let own = self.shared.locals[local.index()];
                 self.r.relate(own, ty, Variance::Invariant, None, Why::Written)
             }
             Tell::Valued(op, ty) => {
-                let ty = self.written_type(ty);
+                let ty = self.written_type(ty.term());
                 self.valued.entry(op.bits()).or_default().push(ty)
             }
             Tell::ValuedAt(place, ty) => {
-                let ty = self.written_type(ty);
+                let ty = self.written_type(ty.term());
                 self.valued_places.push((place, ty))
             }
             Tell::Mention(place) => {
                 self.point(Spot::Token(0));
                 self.is_used(place.local)
             }
-            Tell::Named(PathTo::Callee(id), part, ty) => self.named.entry(id).or_default().push((part, ty)),
+            Tell::Named(PathTo::Callee(id), part, ty) => self.named.entry(id).or_default().push((part, ty.term())),
             Tell::Named(PathTo::Value(op), part, ty) => {
-                self.named_values.entry(op.bits()).or_default().push((part, ty))
+                self.named_values.entry(op.bits()).or_default().push((part, ty.term()))
             }
             _ => {}
         }
