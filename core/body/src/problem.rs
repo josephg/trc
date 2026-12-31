@@ -71,9 +71,35 @@ pub enum Missing {
     ConstantByValue,
     /// `&U { a: 1 }` of a union, a constant.
     UnionInConstant,
-    /// `A(x, _) | A(_, x) if let ..`: of a value that fits both, the guard may refuse only one.
     /// `match x { C => .., .. }`, where only the parts of the constant's value could tell whether all is covered.
     ConstantInMatch,
+}
+
+impl Missing {
+    /// The feature that a program must have for this, and rustc's error for one that has it not: the code and the words.
+    /// Then it is no gap of ours but wrong.
+    pub fn needs_feature(self) -> Option<(&'static str, u16, &'static str)> {
+        use Missing::*;
+        Some(match self {
+            Become => ("explicit_tail_calls", 658, "`become` expression is experimental"),
+            ClosureBinder => ("closure_lifetime_binder", 658, "`for<...>` binders for closures are experimental"),
+            ForAwait => ("async_for_loop", 658, "`for await` loops are experimental"),
+            PostfixMatch => ("postfix_match", 658, "postfix match is experimental"),
+            MoveExpression => ("move_expr", 658, "`move(expr)` syntax is experimental"),
+            Yeet => ("yeet_expr", 658, "`do yeet` expression is experimental"),
+            NeverPattern => ("never_patterns", 658, "`!` patterns are experimental"),
+            MutRefPattern => ("mut_ref", 658, "mutable by-reference bindings are experimental"),
+            GuardPattern => ("guard_patterns", 658, "guard patterns are experimental"),
+            UnsafeBinder => ("unsafe_binders", 658, "unsafe binder types are experimental"),
+            ConstClosure => ("const_closures", 658, "const closures are experimental"),
+            ImplInBody => {
+                ("impl_trait_in_bindings", 562, "`impl Trait` is not allowed in the type of variable bindings")
+            }
+            // One that is no coroutine is wrong with any feature.
+            StaticClosure => ("coroutines", 697, "closures cannot be static"),
+            _ => return None,
+        })
+    }
 }
 
 macro_rules! wrongs {
@@ -148,6 +174,14 @@ wrongs! {
     PrivateField 451 "field is private",
     /// A question about traits that leads to itself.
     Endless 275 "overflow evaluating a requirement",
+    NotDynCompatible 38 "the trait is not dyn compatible",
+    ConstantOfOtherType 0 "the constant is not of the type of its parameter",
+    FutureNotSent 0 "future cannot be sent between threads safely",
+    FutureNotShared 0 "future cannot be shared between threads safely",
+    CoroutineNotSent 0 "coroutine cannot be sent between threads safely",
+    CoroutineNotShared 0 "coroutine cannot be shared between threads safely",
+    /// It is an `Fn` or `FnMut` that is asked for, and the closure is less.
+    ClosureKind 525 "expected a closure that implements another `Fn` trait",
     TraitNotThere 277 "a trait bound is not satisfied",
     TypeNotKnown 282 "type annotations needed",
     ImplNotKnown 283 "type annotations needed",
@@ -214,6 +248,7 @@ wrongs! {
     ChangeableInPattern 0 "constant cannot be used as pattern",
     PatternTooComplex 0 "reached pattern complexity limit",
     ConstantForType 747 "constant provided when a type was expected",
+    ImplNotAllowed 562 "`impl Trait` is not allowed outside of function and inherent method argument and return types",
     PlaceholderInItem 121 "the placeholder `_` is not allowed within types on item signatures",
     /// Several globs give it.
     AmbiguousName 659 "this name is ambiguous",

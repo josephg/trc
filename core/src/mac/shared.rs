@@ -69,6 +69,9 @@ pub struct Shared {
     pub made: Phase<Vec<(u32, u32, u32)>>,
     /// Calls whose macro was found behind another one that was still to be expanded.
     pub passed: std::sync::Mutex<Vec<Passed>>,
+    /// The literals that `include_str!` and `include_bytes!` made, by where the file lies in the source, how long it is, and as which
+    /// kind. A file may be megabytes long, and such a call is expanded whenever somebody reads what is around it.
+    pub included: std::sync::Mutex<std::collections::HashMap<(usize, usize, bool), u32>>,
     /// Can this crate be led to macros that are programs of their own, `pm::reached_from`? Then: the names of their
     /// attributes, and of the helpers of their derives; those derives of the library that one of them has the name of,
     /// as bits.
@@ -122,6 +125,7 @@ impl Shared {
             scopes: VArr::new(n),
             log: Phase::new(vec![]),
             passed: Default::default(),
+            included: Default::default(),
             logs: Phase::new(vec![]),
             items: SetOnce::new(vec![]),
             guess: SetOnce::new(vec![]),

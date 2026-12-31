@@ -61,7 +61,8 @@ pub fn all(g: &G) {
         if g.consts[c].state.get() == ValueIs::Evaluating {
             continue;
         }
-        unless_of_std(g, || {
+        // Each that is wrong is told, and then what is wrong in the bodies.
+        gather(g, || unless_of_std(g, || {
             if g.consts[c].np != 0 {
                 build(g, c);
             } else if g.consts[c].self_ty == Ty::NONE {
@@ -69,9 +70,9 @@ pub fn all(g: &G) {
             } else {
                 eval_of_impl(g, c);
             }
-        });
+        }));
     }
-    settle(g);
+    gather(g, || settle(g));
 }
 /// Evaluates const `c` of an impl. If it fails when it runs, only what uses it fails too.
 fn eval_of_impl(g: &G, c: ConstId) {

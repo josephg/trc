@@ -357,6 +357,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         if self.in_declaration || g.item_at(item) || g.is_for_lints(q) || g.is_cfg(q) {
             return behind;
         }
+        if g.tok(q + 1).kind() != k::BANG && self.is_told_in_body(q, item, is_start) {
+            return behind;
+        }
         self.sign(
             if g.is_coroutine_mark(q) {
                 Kind::CoroutineMark
@@ -366,6 +369,42 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             q,
         );
         behind
+    }
+    /// An attribute of the language that has no business within a body, before the token at `behind`: rustc refuses it
+    /// or, for some, only warns. `false`: it may mean something there.
+    fn is_told_in_body(&self, q: u32, behind: u32, is_start: bool) -> bool {
+        let g = self.g;
+        let name = g.name(g.tok(q + 2).payload());
+        let first = g.tok(behind);
+        let is_closure = first == k::OR || first == k::OROR || first == kw(s::MOVE) || first == kw(s::STATIC);
+        let of = match () {
+            _ if is_closure => "closures",
+            _ if is_start && self.belongs_to_statement(behind) => "statements",
+            _ => "expressions",
+        };
+        let refuse = || -> bool { CompileError::new(q + 2, format!("the `{name}` attribute cannot be used on {of}")).raise() };
+        // rustc: `ALLOWED_TARGETS` of each, in `rustc_attr_parsing`.
+        match name {
+            "deprecated" | "link" | "link_name" | "link_section" | "macro_export" | "must_use" => true,
+            "cold" | "no_mangle" => !is_closure || name == "no_mangle" && refuse(),
+            "target_feature" if of == "statements" => true,
+            "track_caller" if is_closure => {
+                if g.feature("closure_track_caller") {
+                    return false;
+                }
+                CompileError::new(q, "`#[track_caller]` on closures is currently unstable").with_code(658).raise()
+            }
+            "coverage" | "inline" | "optimize" | "sanitize" if is_closure => false,
+            "target_feature" if is_closure && g.feature("target_feature_11") => false,
+            "allow_internal_unsafe" | "allow_internal_unstable" | "collapse_debuginfo" | "coverage" | "inline"
+            | "link_ordinal" | "linkage" | "naked" | "no_link" | "non_exhaustive" | "optimize" | "sanitize"
+            | "target_feature" | "thread_local" | "track_caller" => refuse(),
+            _ => false,
+        }
+    }
+    /// `let`, or an expression that a `;` ends.
+    fn belongs_to_statement(&self, first: u32) -> bool {
+        self.g.tok(first) == kw(s::LET)
     }
     /// The attributes from `q` on stand before the token at `behind`: that must be something which may have some.
     fn belongs(&self, q: u32, behind: u32) {
@@ -529,7 +568,12 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             self.panic(q, &String::from_utf8_lossy(&text));
             return Ok(());
         }
-        let has_std = !g.feat(Feature::NoStd) && g.real_std("rt", "begin_panic", 1).is_some();
+        // `std::panic!(..)` is that of std also in a crate that is `no_std` and names std itself.
+        let names_std = || {
+            let open = g.srcpos(arg.start).saturating_sub(1);
+            (open.saturating_sub(6)..open).any(|q| g.tok(q) == crate::lex::tok(k::IDENT, s::STD))
+        };
+        let has_std = (!g.feat(Feature::NoStd) || names_std()) && g.real_std("rt", "begin_panic", 1).is_some();
         if is_entered {
             self.path_in_core(q, &["panicking", "unreachable_display"]);
         } else if has_std && !self.whose.is_const {

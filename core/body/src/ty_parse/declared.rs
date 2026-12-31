@@ -504,7 +504,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         loop {
             let (more, less) = match self.peek() {
                 Kind::Lt => (1, 0),
-                Kind::Shl => (2, 0),
+                Kind::Shl => (2 - i32::from(self.half), 0),
                 Kind::Gt => (0, 1),
                 Kind::Shr => (0, 2 - i32::from(self.half)),
                 Kind::Comma | Kind::Plus | Kind::Eq | Kind::OpenBrace | Kind::Semi | Kind::Where if depth == 0 => {
@@ -703,7 +703,13 @@ impl<W: Door> TyParser<'_, '_, W> {
     /// says.
     pub(super) fn impl_trait(&mut self) -> Res<Ty> {
         let at = self.tape.toks[self.at].at;
-        let is = self.sol.door.impl_trait(self.scope, at).ok_or(Missing::ImplTrait)?;
+        let Some(is) = self.sol.door.impl_trait(self.scope, at) else {
+            return Err(if self.sol.door.names_opaque_types() {
+                Missing::ImplTrait.into()
+            } else {
+                Wrong::ImplNotAllowed.into()
+            });
+        };
         self.at += 1;
         self.impls.push((is, self.at));
         loop {

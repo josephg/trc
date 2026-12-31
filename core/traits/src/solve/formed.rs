@@ -62,7 +62,13 @@ impl<I: Items> Asker<'_, I> {
         let mut goals: Vec<Term> = demanded.iter().map(|&clause| self.instantiate(clause, &children)).collect();
         match kind {
             Kind::TypeVar(_) | Kind::ConstVar(_) => goals.push(self.terms.make(Kind::WellFormed, &[term])),
-            Kind::Array | Kind::Slice | Kind::Pattern(_) => goals.push(self.sized_goal(children[0])),
+            Kind::Array | Kind::Slice | Kind::Pattern(_) => {
+                goals.push(self.sized_goal(children[0]));
+                if kind == Kind::Array && matches!(self.terms.kind(children[1]), Kind::Param(_)) {
+                    let usize_ = self.terms.global.primitive(Primitive::Usize);
+                    goals.push(self.terms.make(Kind::ConstHasType, &[children[1], usize_]))
+                }
+            }
             Kind::Tuple => {
                 if let Some((_, first)) = children.split_last() {
                     goals.extend(first.iter().map(|&t| self.sized_goal(t)));
