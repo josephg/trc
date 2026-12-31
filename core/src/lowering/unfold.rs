@@ -85,6 +85,8 @@ fn stand_for_themselves(tokens: impl Iterator<Item = u32>) -> bool {
                 }
                 s::PUB | s::ENUM | s::FN | s::IMPL | s::MOD | s::STRUCT | s::TRAIT | s::TYPE | s::USE => false,
                 s::EXTERN | s::STATIC | s::CONST | s::MACRO | s::ASYNC => false,
+                // `match await {`: who looks for the arms says what is wrong.
+                s::AWAIT => before == k::DOT,
                 _ => true,
             },
             k::IDENT => !matches!(token.payload(), s::AUTO | s::UNION | s::GEN | s::BUILTIN),
