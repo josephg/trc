@@ -266,7 +266,7 @@ pub fn cut_out(g: &G, first: u32, end: u32) -> Option<u32> {
 }
 #[cold]
 fn misplaced(p: u32) -> ! {
-    panic!("inner attribute at {p}")
+    fail(p, "an inner attribute is not permitted in this context")
 }
 /// Fails at the one of the attributes at `p` that nobody knows, if there is one (`of_variant`: before a variant): a
 /// macro and a helper may have the same name, and no macro is called here.
