@@ -15,7 +15,7 @@ pub fn occur(g: &G) -> bool {
 /// Adds the types of this crate that `a` holds, also behind others. `grows`: is any argument of these made of a
 /// parameter, and not one itself?
 fn gather(g: &G, a: AdtId, held: &mut HashSet<AdtId>, grows: &mut bool) {
-    let whole = g.intern_app(a, &params(g.adts[a].np));
+    let whole = g.own_type(a);
     for (_, _, field) in g.parts(whole, |_| true) {
         each(g, field, &mut |t| {
             let Some(Tk::App(b, args)) = g.itself(t) else { return };
@@ -38,7 +38,7 @@ fn each(g: &G, t: Ty, f: &mut impl FnMut(Ty)) {
         return;
     }
     f(t);
-    for t in g.opened(t).parts {
-        each(g, t, f);
+    for t in g.children(t) {
+        each(g, *t, f);
     }
 }

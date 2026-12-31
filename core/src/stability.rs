@@ -9,7 +9,10 @@ pub fn older(g: &G, x: Def) -> bool {
     match dk(x) {
         d::FN => i < b.fns.bits(),
         d::MOD => ModId::of(x) < g.staged.peek(),
-        d::TYPE => i >= t::NPRIM && i < b.tys,
+        d::TYPE => match g.itself(x.ty()) {
+            Some(Tk::Struct(a) | Tk::Enum(a)) => a < b.adts,
+            _ => false,
+        },
         d::CONST => i < b.consts.bits(),
         d::TRAIT => i < b.traits.bits(),
         d::ALIAS => i < b.aliases.bits(),

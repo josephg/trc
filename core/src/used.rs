@@ -562,7 +562,7 @@ impl Scan<'_> {
             r = g.in_prel(m, sym, ns);
         }
         // `u8` and the like need no import at all.
-        if r.is_none() && ns == 0 && dk(it) == d::TYPE && di(it) < t::NPRIM as usize && g.tyname(it.ty()) == g.name(sym)
+        if r.is_none() && ns == 0 && dk(it) == d::TYPE && it.ty().is_prim() && g.tyname(it.ty()) == g.name(sym)
         {
             r = it;
         }

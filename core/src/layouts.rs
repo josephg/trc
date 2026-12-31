@@ -159,7 +159,7 @@ pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
     let all: Vec<(CloId, Ty)> = circle
         .iter()
         .filter_map(|t| match g.kind(*t) {
-            Tk::Closure(c, a) => Some((c, a)),
+            Tk::Closure(c, a) => Some((c, g.as_tuple(a))),
             _ => None,
         })
         .collect();
@@ -477,36 +477,17 @@ impl G {
     #[cold]
     pub fn unlaid(&self, l: &[Ty]) {
         for &t in l {
-            self.set_nature(t, self.nature(t).and(Nature::CLOSURE));
-        }
-        // And of all that was made of them.
-        for t in (self.base.tys..self.tys.len() as u32).map(Ty::at) {
-            let list = |a: List| self.list(a).iter().fold(Nature::NONE, |x, t| x.and(self.nature(self.base(t))));
-            let x = match self.look(t) {
-                Tk::Array(e, _)
-                | Tk::Slice(e)
-                | Tk::Ptr(e)
-                | Tk::FnPtr(e)
-                | Tk::Dyn(_, e, _)
-                | Tk::FnDef(_, e)
-                | Tk::Proj(_, e) => self.nature(self.base(e)),
-                Tk::Tuple(a) => list(a),
-                Tk::App(d, a) => list(a).and(self.nature(self.adts[d].self.base(ty))),
-                _ => Nature::NONE,
-            };
-            if x.has_any(Nature::CLOSURE) {
-                self.set_nature(t, self.nature(t).and(Nature::CLOSURE));
-            }
+            self.set_nature(t, self.nature(t).and(Nature::UNLAID));
         }
     }
     /// Has a value of this (global) type no size of its own?
     #[inline]
     pub fn no_size(&self, t: Ty) -> bool {
-        t >= t::STR && mods(t) == 0 && self.tail(t).wrapping_sub(LEN_TAIL) < 2
+        !t.is_sized_prim() && mods(t) == 0 && self.tail(t).wrapping_sub(LEN_TAIL) < 2
     }
     /// The same, also of types of `extern` blocks, whose pointers are like those to others.
     pub fn lacking(&self, t: Ty) -> bool {
-        t >= t::STR
+        !t.is_sized_prim()
             && mods(t) == 0
             && if !self.sigs.peek() && self.hasj(t) {
                 self.may_lack_size(t)
@@ -519,7 +500,7 @@ impl G {
     #[cold]
     fn may_lack_size(&self, mut t: Ty) -> bool {
         for _ in 0..200 {
-            if mods(t) != 0 || t < t::STR {
+            if mods(t) != 0 || t.is_sized_prim() {
                 return false;
             }
             t = match self.look(t) {
@@ -579,7 +560,7 @@ impl G {
                 Tk::Tuple(a)
                     if n != 0 && {
                         let x = *self.list(a).last().unwrap();
-                        mods(x) == 0 && x >= t::STR && self.tail(x) == SIZED && self.tail_unknown(x)
+                        mods(x) == 0 && !x.is_sized_prim() && self.tail(x) == SIZED && self.tail_unknown(x)
                     } =>
                 {
                     return SIZED
@@ -598,7 +579,7 @@ impl G {
     /// What values of opaque type `it` end in, see `AType::end`. None if the body that tells it waits for this one:
     /// that is noted.
     #[cold]
-    fn behind_opaque(&self, it: ATyId, args: Ty) -> Option<Ty> {
+    fn behind_opaque(&self, it: ATyId, args: List) -> Option<Ty> {
         if let Some(own) = OWN_OPAQUE.with_borrow(|own| own.iter().find(|x| x.0 == it).map(|x| x.1)) {
             return Some(own);
         }
@@ -635,7 +616,7 @@ impl G {
     /// opaque type, `str`, some slice, a trait object, or `()` if they have a size.
     pub fn size_end(&self, mut t: Ty) -> Ty {
         for _ in 0..200 {
-            if mods(t) != 0 || t < t::STR {
+            if mods(t) != 0 || t.is_sized_prim() {
                 return t::UNIT;
             }
             match self.look(t) {
@@ -660,7 +641,7 @@ impl G {
     fn unveiled(&self, mut t: Ty) -> Ty {
         while mods(t) == 0 && !t.is_prim() && !t.is_local() && self.hasj(t) {
             match self.look(t) {
-                Tk::Proj(it, args) if self.opaque(it) => t = self.reveal(it, args),
+                Tk::Proj(it, _) if self.opaque(it) => t = self.reveal(t),
                 _ => break,
             }
         }
@@ -684,7 +665,7 @@ impl G {
             }
             Tk::Tuple(a) if a.len() != 0 => {
                 let x = *self.list(a).last().unwrap();
-                if mods(x) == 0 && x >= t::STR && self.tail(x) >= LEN_TAIL {
+                if mods(x) == 0 && !x.is_sized_prim() && self.tail(x) >= LEN_TAIL {
                     x
                 } else {
                     t::UNIT
@@ -703,14 +684,14 @@ impl G {
     }
     /// Types passed in no register at all (must agree with the body pass).
     pub fn is_unit(&self, t: Ty) -> bool {
-        t <= t::NEVER
+        matches!(t, t::UNIT | t::NEVER)
     }
     #[inline]
     pub fn is_fat(&self, t: Ty) -> bool {
         // Exactly one pointer level over something without a size.
         mods(t) != 0 && mods(t) >> 3 == 0 && {
             let b = self.base(t);
-            b >= t::STR && !b.is_local() && self.tail(b).wrapping_sub(LEN_TAIL) < 2
+            !b.is_sized_prim() && !b.is_local() && self.tail(b).wrapping_sub(LEN_TAIL) < 2
         }
     }
     #[inline]
@@ -1095,7 +1076,7 @@ impl G {
             Tk::Dyn(..) => Layout { size: 0, lg: 0, kind: 0 },
             // A field with the opaque type of an alias: the fn that defines it was checked before all others, or is one
             // of another crate.
-            Tk::Proj(it, a)
+            Tk::Proj(it, _)
                 if self.opaque(it)
                     && (it < self.base.atys || {
                         if self.aliased.load(Relaxed) || crate::ceval::busy() {
@@ -1104,7 +1085,7 @@ impl G {
                         self.atys[it].hid.get().is_some()
                     }) =>
             {
-                let r = self.reveal(it, a);
+                let r = self.reveal(ty);
                 let l = self.layout(r);
                 x = self.lx(r);
                 l

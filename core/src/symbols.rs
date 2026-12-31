@@ -336,7 +336,7 @@ impl<'a> Writer<'a> {
         }
     }
     fn args(&mut self, l: &[Ty], env: &Env) {
-        for (i, t) in l.iter().enumerate() {
+        for (i, t) in l.iter().filter(|t| **t != t::ERASED).enumerate() {
             if i != 0 {
                 self.put(", ");
             }
@@ -539,19 +539,19 @@ impl<'a> Writer<'a> {
             }
             Tk::FnDef(f, l) => self.func(f, g.tuple_of(l), env),
             Tk::Closure(c, l) => self.closure(c, g.tuple_of(l), env),
-            Tk::Dyn(d, l, _) => {
+            Tk::Dyn(ob) => {
                 self.put("dyn ");
-                let (tr, items, autos) = g.shape(d);
+                let crate::object::Parts { tr, args: a, items, autos } = g.parts_of_object(ob);
+                let a: Vec<Ty> = a.iter().copied().filter(|t| *t != t::ERASED).collect();
                 if let Some(tr) = tr {
                     let x = &g.traits[tr];
                     self.item(x.module, x.name);
-                    let l = g.tuple_of(l);
-                    let (a, v) = l.split_at(l.len() - items.len());
-                    if !l.is_empty() {
+                    let has_any = !a.is_empty() || !items.is_empty();
+                    if has_any {
                         self.put("<");
                     }
-                    self.args(a, env);
-                    for (i, (n, t)) in items.iter().zip(v).enumerate() {
+                    self.args(&a, env);
+                    for (i, (n, t)) in items.iter().enumerate() {
                         if i + a.len() != 0 {
                             self.put(", ");
                         }
@@ -559,7 +559,7 @@ impl<'a> Writer<'a> {
                         self.put(" = ");
                         self.ty(*t, env);
                     }
-                    if !l.is_empty() {
+                    if has_any {
                         self.put(">");
                     }
                 }

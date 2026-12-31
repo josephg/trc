@@ -53,8 +53,8 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
             _ if !on => {}
             op::ACONST | op::ACADDR => out.push(Item::Const(ConstId::at(i.a), ty(Ty::of_bits(i.b)))),
             op::FNADDR if i.a == 0 => match g.look(ty(Ty::of_bits(i.b))) {
-                Tk::FnDef(f, a) => out.push(Item::Fn(f.into(), a)),
-                Tk::Closure(c, a) => out.push(Item::Fn(CallableBits::closure(c), a)),
+                Tk::FnDef(f, a) => out.push(Item::Fn(f.into(), g.as_tuple(a))),
+                Tk::Closure(c, a) => out.push(Item::Fn(CallableBits::closure(c), g.as_tuple(a))),
                 _ => {}
             },
             op::FNADDR if i.a == 1 => {
@@ -233,8 +233,8 @@ impl Walk<'_> {
                 let (t, o) = g.unsized_end(t, o);
                 self.todo.push(Item::Drop(t));
                 match g.look(t) {
-                    Tk::Closure(c, a) => return self.todo.push(Item::Fn(CallableBits::closure(c), a)),
-                    Tk::FnDef(f, a) => return self.todo.push(Item::Fn(f.into(), a)),
+                    Tk::Closure(c, a) => return self.todo.push(Item::Fn(CallableBits::closure(c), g.as_tuple(a))),
+                    Tk::FnDef(f, a) => return self.todo.push(Item::Fn(f.into(), g.as_tuple(a))),
                     _ => {}
                 }
                 if let Some(b) = if g.is_dyn(o) { g.dyn_ref(o, o) } else { None } {
@@ -289,15 +289,14 @@ impl Walk<'_> {
     /// Is something of the program in this type, so that a fn of a library with it may name constants of the program?
     fn own(&self, t: Ty) -> bool {
         let g = self.g;
-        match g.kind(t) {
-            Tk::Struct(a) | Tk::Enum(a) => a >= g.base.adts,
-            Tk::App(a, s) => a >= g.base.adts || g.list(s).iter().any(|t| self.own(*t)),
-            Tk::Tuple(s) => g.list(s).iter().any(|t| self.own(*t)),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e, _) => self.own(e),
-            Tk::FnDef(f, a) => f >= g.base.fns || self.own(a),
-            Tk::Closure(c, a) => c >= g.base.clos || self.own(a),
+        let is_own = match g.look(t) {
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, _) => a >= g.base.adts,
+            Tk::FnDef(f, _) => f >= g.base.fns,
+            Tk::Closure(c, _) => c >= g.base.clos,
+            Tk::Proj(..) => return false,
             _ => false,
-        }
+        };
+        is_own || g.children(t).iter().any(|t| self.own(*t))
     }
     /// What a fn does that the compiler makes, given what `Instance::args` of it is: often a type, not a list of them.
     fn made(&mut self, f: FnId, a: Ty) {
@@ -311,8 +310,8 @@ impl Walk<'_> {
                     t = g.deref(t).1;
                 }
                 match g.look(t) {
-                    Tk::Closure(c, a) => self.todo.push(Item::Fn(CallableBits::closure(c), a)),
-                    Tk::FnDef(h, a) => self.todo.push(Item::Fn(h.into(), a)),
+                    Tk::Closure(c, a) => self.todo.push(Item::Fn(CallableBits::closure(c), g.as_tuple(a))),
+                    Tk::FnDef(h, a) => self.todo.push(Item::Fn(h.into(), g.as_tuple(a))),
                     _ => {}
                 }
             }

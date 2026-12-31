@@ -80,7 +80,7 @@ pub(super) fn statistics<C: Gen>(
         clock.text(),
         lines as f64 / total / 1e3,
         size.tokens,
-        g.tys.len(),
+        g.terms.end() as usize,
         sum(|s| s.insts),
         sum(|s| s.bytes),
         sum(|s| s.spills),

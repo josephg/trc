@@ -2336,7 +2336,7 @@ impl<'g> Inl<'g> {
             return mk(IMM, (is == Is::Always) as u32);
         };
         let inn = matches!(is, Is::In(..));
-        let t = t::U8.nth((k & 3) as u32);
+        let t = t::unsigned((k & 3) as u32);
         let both = k & BOTHW != 0;
         let k = 8 | k & 3;
         let mut x = self.load(a, o, t);
@@ -2361,7 +2361,7 @@ impl<'g> Inl<'g> {
     /// `ISVAR` and the like of a local, as loads, stores and tests; `None`: not for this one.
     fn variant(&mut self, b: &Ir, w: &Walk, i: &Inst, ty: Ty) -> Option<Ref> {
         let g = self.g;
-        let ut = |k: u8| t::U8.nth((k & 3) as u32);
+        let ut = |k: u8| t::unsigned((k & 3) as u32);
         if rk(i.a) != ADDR
             && !(rk(i.a) == TMP && rk(self.s.map[w.m0 + ri(i.a)].0) == ADDR)
             && !(rk(i.a) == LOC && i.a != NOREF)
@@ -2401,7 +2401,8 @@ impl<'g> Inl<'g> {
                 if e.big != NONE {
                     return None;
                 }
-                let t = if e.kind & 4 != 0 { t::I8 } else { t::U8 }.nth((e.kind & 3) as u32);
+                let size = (e.kind & 3) as u32;
+                let t = if e.kind & 4 != 0 { t::signed(size) } else { t::unsigned(size) };
                 let x = self.load(a, e.off, t);
                 self.u(x);
                 Some(self.put(op::CAST, Mode::NONE, t::I64, x, t.bits()))
@@ -2485,14 +2486,14 @@ impl<'g> Inl<'g> {
                         Tk::Closure(..) if d == 0 && g.lends(t) => None,
                         Tk::Closure(c, a) => {
                             skip = Some(if g.clos[c].caps.peek().len() != 0 { d } else { NONE });
-                            Some((CallableBits::closure(c), a))
+                            Some((CallableBits::closure(c), g.as_tuple(a)))
                         }
                         Tk::FnDef(f, a) => {
                             if let (Some(at), true, &[_, _, by]) = (&mut told, g.fns[f].track, g.tuple_of(all)) {
                                 at.tok = g.place_of_method(me, CallBy::of_tag(by).unwrap());
                             }
                             skip = Some(NONE);
-                            self.target(f.into(), a)
+                            self.target(f.into(), g.as_tuple(a))
                         }
                         // A type with an impl of its own, see `Cg::call_val`.
                         Tk::FnPtr(_) | Tk::Dyn(..) => None,
@@ -2648,7 +2649,7 @@ impl<'g> Inl<'g> {
         }
         let (t, o) = g.pair(Ty::of_bits(i.b));
         match g.kind(t) {
-            Tk::Closure(c, a) if mods(t) == 0 && o == d && !g.lends(t) => Some((c, a)),
+            Tk::Closure(c, a) if mods(t) == 0 && o == d && !g.lends(t) => Some((c, g.as_tuple(a))),
             _ => None,
         }
     }
@@ -3217,7 +3218,7 @@ impl<'g> Inl<'g> {
             }
             for x in &mut out[n..] {
                 if is_ref(x.2) || x.2 == t::BOOL || x.2 == t::CHAR {
-                    x.2 = t::U8.nth(x.1.trailing_zeros());
+                    x.2 = t::unsigned(x.1.trailing_zeros());
                 }
             }
             return out[n..].iter().map(|x| x.1).sum::<u32>() == l.size;
@@ -3241,7 +3242,7 @@ impl<'g> Inl<'g> {
             return false;
         }
         if e.kind != 0 && e.one == NONE {
-            out.push((off + e.off, 1 << (e.kind & 3), t::U8.nth((e.kind & 3) as u32)));
+            out.push((off + e.off, 1 << (e.kind & 3), t::unsigned((e.kind & 3) as u32)));
             if e.kind & BOTHW != 0 {
                 out.push((off + e.off + 8, 8, t::U64));
             }
@@ -6609,8 +6610,8 @@ impl<'g> Inl<'g> {
                             t = g.deref(t).1;
                         }
                         match g.look(t) {
-                            Tk::Closure(c, a) if !g.lends(t) => Some((CallableBits::closure(c), a)),
-                            Tk::FnDef(f, a) => self.target(f.into(), a),
+                            Tk::Closure(c, a) if !g.lends(t) => Some((CallableBits::closure(c), g.as_tuple(a))),
+                            Tk::FnDef(f, a) => self.target(f.into(), g.as_tuple(a)),
                             _ => None,
                         }
                     } else if f < NBF.into() {

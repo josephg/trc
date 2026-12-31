@@ -251,8 +251,8 @@ impl Asked<'_, '_> {
 impl Target for Asked<'_, '_> {
     type Shape = InToday;
     fn known(&self) -> Known {
-        let ints = [0, 1, 2, 3].map(|n| out(t::U8.nth(n)));
-        let signed = [0, 1, 2, 3].map(|n| out(t::I8.nth(n)));
+        let ints = [0, 1, 2, 3].map(|n| out(t::unsigned(n)));
+        let signed = [0, 1, 2, 3].map(|n| out(t::signed(n)));
         Known {
             unit: out(t::UNIT),
             never: out(t::NEVER),
@@ -570,7 +570,7 @@ impl Target for Asked<'_, '_> {
         outputs: &[li::Ty],
     ) -> Asks<derust_lower::Assembly> {
         let g = self.fx.g;
-        let Some(Tk::Val(_, n, _)) = g.itself(back(number)) else {
+        let Some(Tk::Val(_, n)) = g.itself(back(number)) else {
             return Err(Refused::NoSuchValue);
         };
         let assembly = self.assemblies.get(n as usize).ok_or(Refused::NoSuchValue)?;
@@ -614,7 +614,7 @@ impl Target for Asked<'_, '_> {
     fn ordering(&mut self, ty: li::Ty) -> Option<Ordering> {
         use Ordering::*;
         match self.fx.g.itself(back(ty)) {
-            Some(Tk::Val(_, n, _)) => [Relaxed, Release, Acquire, AcqRel, SeqCst].get(n as usize).copied(),
+            Some(Tk::Val(_, n)) => [Relaxed, Release, Acquire, AcqRel, SeqCst].get(n as usize).copied(),
             _ => None,
         }
     }
@@ -781,7 +781,7 @@ impl Target for Asked<'_, '_> {
         let is_object = g.is_dyn(t);
         if is_object || g.tail(t) != DYN_TAIL && !drops || matches!(g.itself(t), Some(Tk::Slice(_))) || t == t::STR {
             let ends = if is_object {
-                let drop = g.intern(Tk::FnPtr(g.intern_tuple(&[t::USIZE, t::UNIT])));
+                let drop = g.fn_pointer(&[t::USIZE], t::UNIT);
                 Ends::Object { drop: out(drop) }
             } else {
                 let [each, before] = [intr::PER, intr::FIXED].map(|what| g.about(what.into(), t));

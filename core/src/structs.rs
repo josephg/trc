@@ -192,9 +192,10 @@ pub fn occur(g: &G) {
             return 0;
         }
         let inv = inv || {
-            let mut m = mods(t);
-            while m != 0 && m & 7 != MUTREF && m & 7 != CPTR + 1 {
-                m >>= 3;
+            let (mut m, mut to) = (mods(t), t);
+            while m != 0 && m != MUTREF && m != MPTR {
+                to = g.deref(to).1;
+                m = mods(to);
             }
             m != 0
         };
@@ -205,8 +206,11 @@ pub fn occur(g: &G) {
                 .filter(|i| seen[d.behind(g.base.adts) as usize] >> i & 1 != 0)
                 .fold(0, |m, i| m | of(g, seen, g.list(a)[i as usize], false)),
             Tk::App(_, a) | Tk::Tuple(a) => all(a, inv),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) => of(g, seen, e, inv),
-            Tk::Proj(_, e) | Tk::Dyn(_, e, _) => of(g, seen, e, true),
+            Tk::Array(e, _) | Tk::Slice(e) => of(g, seen, e, inv),
+            Tk::FnPtr(sig) => all(sig.types, inv),
+            Tk::FnDef(_, a) => all(a, inv),
+            Tk::Proj(_, a) => all(a, true),
+            Tk::Dyn(_) => g.children(g.base(t)).iter().fold(0, |m, t| m | of(g, seen, *t, true)),
             _ => 0,
         }
     }
@@ -295,7 +299,7 @@ pub fn finite(g: &G) {
                 // `struct S<A: Tr>(A::Out<Self>)`: only an instance tells. Each body asks for these if there may be
                 // something to drop.
                 Tk::Proj(_, a) => {
-                    if self.around(a) {
+                    if self.g.list(a).iter().any(|t| self.around(*t)) {
                         g.mayd.put(true);
                     }
                     0
@@ -312,7 +316,8 @@ pub fn finite(g: &G) {
             match self.g.look(t) {
                 Tk::App(d, a) => self.state.get(d.row()) == 1 || any(a),
                 Tk::Tuple(a) => any(a),
-                Tk::Array(e, _) | Tk::Proj(_, e) => self.around(e),
+                Tk::Proj(_, a) => any(a),
+                Tk::Array(e, _) => self.around(e),
                 _ => false,
             }
         }
@@ -357,7 +362,7 @@ fn drop_bound(g: &G, i: AdtId) {
         && g.nd(if a.np == 0 {
             a.ty
         } else {
-            g.intern_app(i, &params(a.np))
+            g.own_type(i)
         }) == Answer::Yes
     {
         crate::derives::not_copy(g, a.tok, "a field needs drop").raise();

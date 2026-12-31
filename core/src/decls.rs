@@ -762,7 +762,7 @@ fn layouts(g: &G) {
         let own = if a.np == 0 {
             a.ty
         } else {
-            g.intern_app(i, &params(a.np))
+            g.own_type(i)
         };
         let waits = g.has_opaque(own, 0);
         if waits {
@@ -834,7 +834,7 @@ fn check_types(g: &G) {
 fn constants(g: &G, lib: bool, needs_std: bool) {
     ceval::all(g);
     for c in own_consts(g) {
-        if c.kind.is_static() && c.ty.peek() >= t::NEVER && mods(c.ty.peek()) == 0 && g.lx(c.ty.peek()).un {
+        if c.kind.is_static() && c.ty.peek() != t::UNIT && mods(c.ty.peek()) == 0 && g.lx(c.ty.peek()).un {
             fail(c.tok - 1, "static of uninhabited type");
         }
     }

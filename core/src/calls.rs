@@ -58,21 +58,23 @@ pub fn abi_text(m: u8) -> String {
         format!("extern \"{}\" ", ABIS[m as usize >> 3])
     }
 }
-pub fn marks(l: &[Ty]) -> (usize, u8) {
-    let m = l.iter().rev().take_while(|x| **x == t::CABI).count();
-    (l.len() - 1 - m, m as u8)
-}
 
 impl G {
-    /// Of a fn pointer: parameters, result, and is it `extern "C"`?
-    pub fn ptr_sig(&self, l: Ty) -> (&[Ty], Ty, u8) {
-        let l = self.tuple_of(l);
-        let (n, m) = marks(l);
-        (&l[..n], l[n], m)
+    /// Of a fn pointer: parameters, result, and what a call must know: `erased::marks_of`.
+    pub fn ptr_sig(&self, sig: FnSig) -> (&[Ty], Ty, u8) {
+        let (ret, params) = self.list(sig.types).split_last().expect("the result comes last");
+        (params, *ret, crate::door::erased::marks_of(sig.header))
+    }
+    /// The signature of the fn pointer `t`.
+    pub fn sig_of(&self, t: Ty) -> FnSig {
+        match self.itself(t) {
+            Some(Tk::FnPtr(sig)) => sig,
+            _ => unreachable!("not a pointer to a fn: {}", self.tyname(t)),
+        }
     }
     /// For a call of a pointer to a C fn with signature `l`: what `cabi::callee` says. `rest`: the types of what is
     /// behind its parameters.
-    pub fn ptr_csig(&self, l: Ty, rest: &[Ty]) -> Option<crate::cabi::CFn> {
+    pub fn ptr_csig(&self, l: FnSig, rest: &[Ty]) -> Option<crate::cabi::CFn> {
         let (p, r, m) = self.ptr_sig(l);
         (m & 1 != 0)
             .then(|| ([p, rest].concat(), r, if m & 4 != 0 { p.len() as u32 } else { NONE }, self.win_abi(m as usize)))
@@ -364,7 +366,7 @@ impl G {
     /// none: it is taken to have `&Self`, so that a call of it is found and says no more than what is wrong there.
     #[inline]
     pub fn first_param(&self, f: &Func) -> Ty {
-        self.list(f.params).first().copied().unwrap_or(t::PARAM0.with_pointer(REF))
+        self.list(f.params).first().copied().unwrap_or(self.ptr_to(t::PARAM0, REF))
     }
     /// Is `t` the type of an async block? Its number and arguments.
     pub fn coro(&self, t: Ty) -> Option<(CloId, Ty)> {
@@ -372,7 +374,7 @@ impl G {
             return None;
         }
         match self.look(t) {
-            Tk::Closure(c, a) if self.clos[c].kind.peek().is_block() => Some((c, a)),
+            Tk::Closure(c, a) if self.clos[c].kind.peek().is_block() => Some((c, self.as_tuple(a))),
             _ => None,
         }
     }

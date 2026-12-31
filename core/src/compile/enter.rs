@@ -185,7 +185,6 @@ fn own_crate(g: &G, job: &Job, plan: &Plan, root: ModId, dollar: u32) -> Crate {
         feats: Default::default(),
         named: "",
         limit: 0,
-        params: 0,
     }
 }
 
@@ -216,7 +215,7 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
         traits: TraitId::at(n(g.traits.len())),
         timpls: TImplId::at(n(g.timpls.len())),
         impls: WrittenId::at(n(g.lib_impls.len())),
-        tys: n(g.tys.len()),
+        tys: n(g.terms.end() as usize),
         atys: ATyId::at(n(g.atys.len())),
         bounds: BoundId::at(n(g.bounds.len())),
         macs: n(g.mac.list.len()),

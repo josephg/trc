@@ -107,8 +107,6 @@ pub struct Crate {
     pub named: &'static str,
     // `#![recursion_limit]`, also then
     pub limit: u32,
-    // `t::params`
-    pub params: u32,
 }
 impl Crate {
     pub fn cfgs(&self) -> std::str::SplitTerminator<'static, char> {
@@ -381,14 +379,10 @@ impl Info {
                     vars: i.s()?,
                     feats: crate::unstable::Features(i.n()?),
                     limit: i.n()? as u32,
-                    params: i.n()? as u32,
                     named: i.str()?,
                 })
             })?
             .pop()?;
-        if krate.params > 64 {
-            t::one_more(krate.params - 1);
-        }
         let files = crate::load::Lib { paths: i.raw()?, files: i.raw()?, cuts: i.raw()? };
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
         Some(Info {
@@ -448,7 +442,7 @@ fn each_table(g: &G, nsym: usize, all: bool) -> Vec<Stretch> {
             $v.memory(if all { $v.cap() } else { $n })
         };
     }
-    let nt = g.tys.len();
+    let nt = g.terms.end() as usize;
     // Those of a crate without code are of no use to others.
     let old = |n: usize, base: u32| if g.old.making { n } else { base as usize };
     vec![
@@ -467,15 +461,14 @@ fn each_table(g: &G, nsym: usize, all: bool) -> Vec<Stretch> {
         t!(g.iitems, g.iitems.len()),
         t!(g.bounds, g.bounds.len()),
         t!(g.cands, g.cands.len()),
-        t!(g.tys, nt),
-        t!(g.tylist, g.tylist.len()),
+        g.terms.memory(all)[0],
+        g.terms.memory(all)[1],
         t!(g.natures, nt),
         t!(g.lay, nt),
         t!(g.found, nt),
         t!(g.offs, g.offs.len()),
         t!(g.lxi, nt),
         t!(g.lxs, g.lxs.len()),
-        t!(g.shapes, g.shapes.len()),
         t!(g.clos, g.clos.len()),
         t!(g.mac.defs, g.mac.defs.len()),
         t!(g.mac.scopes, g.mac.scopes.len()),
@@ -492,7 +485,7 @@ fn each_table(g: &G, nsym: usize, all: bool) -> Vec<Stretch> {
         t!(g.states, g.states.len()),
     ]
 }
-const NAMES: [&str; 42] = [
+const NAMES: [&str; 41] = [
     "modules",
     "globs",
     "adts",
@@ -508,15 +501,14 @@ const NAMES: [&str; 42] = [
     "iitems",
     "bounds",
     "cands",
-    "tys",
-    "tylist",
+    "terms",
+    "children",
     "natures",
     "lay",
     "found",
     "offs",
     "lxi",
     "lxs",
-    "shapes",
     "clos",
     "macros",
     "scopes",
@@ -537,10 +529,10 @@ const NAMES: [&str; 42] = [
     "natures",
 ];
 /// Behind the tables: text, tokens, their side words, `Syms::blocks`.
-const TEXT: usize = 38;
+const TEXT: usize = 37;
 /// `Syms::names`, which the lexer adds to, and `G::patsym`, whose marks it reads.
-const SYMS: usize = 29;
-const MARKS: usize = 28;
+const SYMS: usize = 28;
+const MARKS: usize = 27;
 /// `Syms::blocks`.
 const BLOCKS: usize = TEXT + 3;
 /// The regions that the lexer needs, which may run while the others are put in place. It reads the text of names too,
@@ -584,7 +576,7 @@ fn forget_opaques(g: &G) {
         below |= !own;
     }
     // Where `reveal` keeps what it found.
-    for t in (if below { 0 } else { b.tys }..g.tys.len() as u32).map(Ty::at) {
+    for t in (if below { 0 } else { b.tys }..g.terms.end() as usize as u32).map(Ty::at) {
         if let Some(Tk::Proj(it, _)) = g.itself(t) {
             if g.opaque(it) && g.atys[it].hid.get().is_none() {
                 g.found.row(t).put(0);
@@ -666,25 +658,9 @@ fn close(g: &G) {
             g.is_hidden_type(t)
         }
     };
-    for t in (b.tys..g.tys.len() as u32).map(Ty::at) {
-        let list = |a: List| g.list(a).iter().any(|t| hides(*t));
-        let adt = |a: AdtId| g.adts[a].vis != ModId::TOP;
-        let h = match g.look(t) {
-            Tk::Struct(a) | Tk::Enum(a) => adt(a),
-            Tk::App(a, s) => adt(a) || list(s),
-            Tk::Tuple(s) => list(s),
-            Tk::Array(e, n) => hides(e) || n.ty().is_some_and(hides),
-            Tk::Slice(e)
-            | Tk::Ptr(e)
-            | Tk::FnPtr(e)
-            | Tk::Proj(_, e)
-            | Tk::FnDef(_, e)
-            | Tk::Closure(_, e)
-            | Tk::Dyn(_, e, _) => hides(e),
-            _ => false,
-        };
-        let forgotten = Nature::HIDDEN.and(Nature::ASKED).and(Nature::IS_COPY).and(Nature::IS_CLONE);
-        g.set_nature(t, g.nature(t).without(forgotten).and(Nature::HIDDEN.when(h)));
+    // What was asked of the new types: who uses the crate may see less.
+    for t in b.tys..g.terms.end() {
+        g.set_nature(Ty::at(t), Nature::NONE);
     }
     for i in b.fns.run((g.fns.len() - b.fns.row()) as u32) {
         let f = g.fns.at(i);
@@ -762,26 +738,11 @@ pub fn leave(g: &G, id: u64) {
     c.libs = libs;
     c.feats = g.mac.feats.all();
     c.limit = g.mac.limit.load(Relaxed);
-    c.params = t::params();
     c.named = named.leak();
 }
 /// The same as `G::externs`.
 pub fn externs(g: &G) -> bool {
     g.externs()
-}
-/// Clears what the new types do not use of their words.
-fn plain(g: &G) {
-    const { assert!(std::mem::size_of::<Tk>() == 16) };
-    let all = g.tys.memory(g.tys.len());
-    for i in g.base.tys as usize..g.tys.len() {
-        let n = match g.look(Ty::at(i as u32)) {
-            Tk::Prim => 1,
-            Tk::Struct(_) | Tk::Enum(_) | Tk::Slice(_) | Tk::Ptr(_) | Tk::Param(_) => 2,
-            Tk::Tuple(..) | Tk::Array(..) | Tk::Proj(..) | Tk::FnDef(..) | Tk::Closure(..) | Tk::FnPtr(..) => 3,
-            Tk::App(..) | Tk::Val(..) | Tk::Dyn(..) => 4,
-        };
-        all.clear(FRONT + i * 16 + n * 4, 16 - n * 4);
-    }
 }
 /// Writes zeros where rows of the tables have no field: anything may be there, which differs from run to run.
 fn no_holes(g: &G) {
@@ -938,7 +899,6 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
     }
-    plain(g);
     if g.lib_impls.len() == g.base.impls.row() {
         g.lib_impls.extend(g.impls.all());
     }
@@ -1024,7 +984,6 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 libs: crate::link::own_libs(g),
                 feats: g.mac.feats.all(),
                 limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed),
-                params: t::params(),
                 named: g
                     .mac
                     .named
@@ -1111,7 +1070,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         }
     };
     // Regions: what, where in it, content.
-    g.clean_types();
+    g.terms.clean(g.base.tys);
     let tables = tables(g, nsym);
     let sources = [g.src.memory(), g.toks.memory(), g.side.memory(), Stretch::of_atoms(g.syms.blocks)];
     let mut l: Vec<(u32, usize, &[u8])> = tables
@@ -1239,7 +1198,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         patches: (0, 0),
         nth,
         whole: if whole { nth } else { base.map_or(0, |b| b.head.whole) },
-        bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64],
+        bound: [g.modules.len() as u64, g.traits.len() as u64, g.terms.end() as usize as u64],
         covers: nth.saturating_sub(first),
         key0: 0,
         nsym: nsym as u64,
@@ -1285,7 +1244,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     let mut types: Vec<u64> = vec![];
     for i in 0..16 {
         h.parts[i] = types.len() as u64;
-        types.extend(g.tymap.dump(i, over.iter().map(|m| m.types()[i])));
+        types.extend(g.terms.ids().dump(i, over.iter().map(|m| m.types()[i])));
     }
     let (mut end, mut all) = (ALIGN, vec![]);
     let mut put_at = |b, skew: usize| {
@@ -2005,7 +1964,7 @@ impl Image {
                 })
                 .collect(),
         );
-        g.tymap.stand_on(tables.iter().map(|m| m.types()));
+        g.terms.ids().stand_on(tables.iter().map(|m| m.types()));
         for (flag, cell) in [(1, &g.dr), (2, &g.hc), (4, &g.adtb), (16, &g.mac.core), (32, &g.has_externs)] {
             cell.put(h.flags & flag != 0);
         }

@@ -48,4 +48,17 @@ impl G {
             self.lifes_of(lt).len() as u32
         }
     }
+    /// The arguments of `a` within itself: lifetimes are erased, all others are its parameters.
+    pub fn own_args(&self, a: AdtId) -> Vec<Ty> {
+        let lifetimes = self.adt_lifes(a);
+        (0..self.adts[a].np).map(|n| if n < lifetimes { t::ERASED } else { Ty::param(n) }).collect()
+    }
+    /// The type `a` within itself.
+    pub fn own_type(&self, a: AdtId) -> Ty {
+        self.intern_app(a, &self.own_args(a))
+    }
+    /// A struct or enum that the compiler knows, which has no parameters but lifetimes.
+    pub fn lang_ty(&self, of: La) -> Ty {
+        self.own_type(self.lang_adt(of))
+    }
 }

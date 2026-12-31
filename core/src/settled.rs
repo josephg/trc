@@ -9,7 +9,7 @@ impl<'g> Fx<'g> {
             return t;
         }
         // The parameters stay.
-        self.g.subst(t, &params(t::params()))
+        self.g.subst(t, &params(t::NPARAM))
     }
     /// `t` with the arguments that the body is written for.
     pub(super) fn as_made_for(&self, t: Ty) -> Ty {
@@ -37,7 +37,7 @@ impl<'g> Fx<'g> {
             };
         }
         if t.is_prim() {
-            return if t <= t::NEVER {
+            return if matches!(t, t::UNIT | t::NEVER) {
                 Cls::Unit
             } else if is_wide(t) {
                 Cls::Agg

@@ -82,9 +82,10 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
                     todo.extend(list(a).iter().copied().zip(list(b).iter().copied()))
                 }
                 (Tk::Array(a, _), Tk::Array(b, _))
-                | (Tk::Slice(a), Tk::Slice(b))
-                | (Tk::FnPtr(a), Tk::FnPtr(b)) => todo.push((a, b)),
-                (Tk::Dyn(d, a, _), Tk::Dyn(e, b, _)) if d == e => todo.push((a, b)),
+                | (Tk::Slice(a), Tk::Slice(b)) => todo.push((a, b)),
+                (Tk::FnPtr(_), Tk::FnPtr(_)) | (Tk::Dyn(_), Tk::Dyn(_)) if g.children(x).len() == g.children(y).len() => {
+                    todo.extend(g.children(l2[0]).iter().copied().zip(g.children(l2[1]).iter().copied()))
+                }
                 _ => {}
             }
         }
@@ -196,9 +197,7 @@ pub fn link(g: &G) {
             let tys = match dk(cur) {
                 d::ALIAS => vec![g.aliases[AliasId::of(cur)].ty.peek()],
                 d::TYPE
-                    if di(cur) as u32 >= t::NPRIM
-                        && di(cur) < g.tys.len()
-                        && matches!(g.itself(cur.ty()), Some(Tk::Struct(_) | Tk::Enum(_))) =>
+                    if matches!(g.itself(cur.ty()), Some(Tk::Struct(_) | Tk::Enum(_))) =>
                 {
                     g.all_fields(cur.ty()).iter().map(|x| x.2).collect()
                 }
@@ -354,8 +353,8 @@ impl G {
         if t == Ty::NONE || t.is_local() || depth > 40 || !self.hasp(t) {
             return;
         }
-        let l: Vec<Ty> = match self.kind(t) {
-            Tk::Proj(it, a) => {
+        let t = self.base(t);
+        if let Tk::Proj(it, _) = self.look(t) {
                 if self.opaque(it) && !out.contains(&it) && yes(it) {
                     out.push(it);
                     let x = self.atys[it].clone();
@@ -363,16 +362,9 @@ impl G {
                         self.opaques_in(b.args, depth + 1, yes, out);
                     }
                 }
-                vec![a]
-            }
-            Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().map(|i| *i).collect(),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
-                vec![e]
-            }
-            _ => return,
-        };
-        for x in l {
-            self.opaques_in(x, depth + 1, yes, out);
+        }
+        for x in self.children(t) {
+            self.opaques_in(*x, depth + 1, yes, out);
         }
     }
     /// Does `t` name something whose form is known only when the opaque type in it is: an associated type of that, or a
@@ -381,7 +373,6 @@ impl G {
         if !self.names_opaque_type(t) {
             return false;
         }
-        let any = |all: List| self.list(all).iter().any(|part| self.is_known_late(*part));
         if mods(t) != 0 {
             let to = self.deref(t).1;
             let lacks_size =
@@ -389,12 +380,8 @@ impl G {
             return lacks_size || self.is_known_late(to);
         }
         match self.kind(t) {
-            Tk::Proj(it, args) => !self.opaque(it) || self.is_known_late(args),
-            Tk::Tuple(all) | Tk::App(_, all) => any(all),
-            Tk::Array(of, _) | Tk::Slice(of) | Tk::FnPtr(of) | Tk::FnDef(_, of) | Tk::Dyn(_, of, _) => {
-                self.is_known_late(of)
-            }
-            _ => false,
+            Tk::Proj(it, _) if !self.opaque(it) => true,
+            _ => self.children(t).iter().any(|part| self.is_known_late(*part)),
         }
     }
     /// Is an opaque type a part of the name of `t`?
@@ -408,17 +395,12 @@ impl G {
         if t == Ty::NONE || !self.hasc(t) {
             return;
         }
-        let l: Vec<Ty> = match self.kind(t) {
-            Tk::Closure(c, a) => {
-                out.push((c, a));
-                return;
+        match self.look(t) {
+            Tk::Closure(c, a) => out.push((c, self.as_tuple(a))),
+            Tk::Tuple(_) | Tk::App(..) | Tk::Array(..) | Tk::Slice(_) | Tk::Ptr(_) => {
+                self.children(t).iter().for_each(|x| self.closures_in(*x, out))
             }
-            Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().map(|i| *i).collect(),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => vec![e],
-            _ => return,
-        };
-        for x in l {
-            self.closures_in(x, out);
+            _ => {}
         }
     }
     /// Is a closure in `t` whose number is `from` or later?
@@ -426,19 +408,9 @@ impl G {
         if t == Ty::NONE {
             return false;
         }
-        let list = |a: List| self.list(a).iter().any(|i| self.clo_in(*i, from));
-        match self.kind(t) {
-            Tk::Closure(c, a) => c >= from || self.clo_in(a, from),
-            Tk::Tuple(a) | Tk::App(_, a) => list(a),
-            Tk::Array(e, _)
-            | Tk::Slice(e)
-            | Tk::Ptr(e)
-            | Tk::FnPtr(e)
-            | Tk::FnDef(_, e)
-            | Tk::Dyn(_, e, _)
-            | Tk::Proj(_, e) => self.clo_in(e, from),
-            _ => false,
-        }
+        self.has(t, Flags::CLOSURE)
+            && (matches!(self.itself(t), Some(Tk::Closure(c, _)) if c >= from)
+                || self.children(t).iter().any(|i| self.clo_in(*i, from)))
     }
     /// Is what opaque type `it` is told by a constant, and stays when a library is written? A number is not evaluated
     /// again, others are. Closures get other numbers then.

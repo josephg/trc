@@ -1,8 +1,8 @@
 //! Types as numbers: what is in a `Ty`, how one is made of others (`intern`), and questions about what occurs in one.
-use crate::{glob::*, layout::*, object::Object, plain::{bytes, list}, util::*};
+use crate::{glob::*, layout::*, object::Object, plain::{bytes, list as rows_in}, util::*};
 use derust_traits::{
     ids,
-    term::{Flags, FnHeader, Kind, Mutability, Primitive, Term},
+    term::{Abi, Flags, FnHeader, Kind, Mutability, Primitive, Term},
 };
 
 /// Types that lie side by side: the children of a type, or some of them, such as the arguments of a struct. What it
@@ -82,7 +82,7 @@ impl G {
     /// What a type is made of, lifetimes among it.
     #[inline]
     pub fn children(&self, t: Ty) -> &[Ty] {
-        list(bytes(self.terms.children(t.0)))
+        rows_in(bytes(self.terms.children(t.0)))
     }
     fn all_of(&self, t: Ty) -> List {
         List { of: t, from: 0, n: self.terms.children(t.0).len() as u16 }
@@ -90,6 +90,13 @@ impl G {
     /// A tuple of these, as a list.
     pub fn add_list(&self, l: &[Ty]) -> List {
         self.all_of(self.intern_tuple(l))
+    }
+    /// The same types as a tuple: the arguments of an instance.
+    pub fn as_tuple(&self, l: List) -> Ty {
+        match self.terms.kind(l.of.term()) {
+            Kind::Tuple if l.len() as usize == self.children(l.of).len() => l.of,
+            _ => self.intern_tuple(self.list(l)),
+        }
     }
     #[inline]
     pub fn list(&self, l: List) -> &[Ty] {
@@ -222,6 +229,16 @@ pub mod t {
     pub const F64: Ty = Ty(Term::primitive(Primitive::F64));
     pub const F16: Ty = Ty(Term::primitive(Primitive::F16));
     pub const F128: Ty = Ty(Term::primitive(Primitive::F128));
+    /// `u8` for 0, up to `u64` for 3.
+    #[track_caller]
+    pub fn unsigned(log2: u32) -> Ty {
+        [U8, U16, U32, U64][log2 as usize]
+    }
+    /// The same with a sign.
+    #[track_caller]
+    pub fn signed(log2: u32) -> Ty {
+        [I8, I16, I32, I64][log2 as usize]
+    }
     /// Where a lifetime stands, and a type that is wrong already.
     pub const ERASED: Ty = Ty(Term::ERASED);
     pub const ERROR: Ty = Ty(Term::ERROR);
@@ -231,7 +248,7 @@ pub mod t {
 }
 /// The signature of a pointer to a fn: the types of its parameters and, last, that of the result.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Sig {
+pub struct FnSig {
     pub types: List,
     pub header: FnHeader,
     /// How many lifetimes its `for<..>` binds.
@@ -259,7 +276,7 @@ pub enum Tk {
     App(AdtId, List),
     Proj(ATyId, List),
     FnDef(FnId, List),
-    FnPtr(Sig),
+    FnPtr(FnSig),
     Closure(CloId, List),
     Val(Ty, u128),
     Dyn(Object),
@@ -297,7 +314,7 @@ impl G {
             Kind::Assoc(id) => Tk::Proj(ATyId::at(id.0), self.all_of(t)),
             Kind::Opaque(id) => Tk::Proj(ATyId::at(id.0), self.all_of(t)),
             Kind::Function(id) => Tk::FnDef(self.fn_of_number(id), self.all_of(t)),
-            Kind::FnPointer(header, binds) => Tk::FnPtr(Sig { types: self.all_of(t), header, binds }),
+            Kind::FnPointer(header, binds) => Tk::FnPtr(FnSig { types: self.all_of(t), header, binds }),
             kind @ (Kind::Closure(_) | Kind::AsyncClosure(_) | Kind::Coroutine(_)) => {
                 let l = self.all_of(t);
                 let own = parts_of_closure(kind);
@@ -396,6 +413,11 @@ impl Ty {
     pub fn is_prim(self) -> bool {
         self == t::UNIT || self.0.as_primitive().is_some()
     }
+    /// A primitive type whose values have a size: any but `str`.
+    #[inline(always)]
+    pub fn is_sized_prim(self) -> bool {
+        self.is_prim() && self != t::STR
+    }
     #[inline(always)]
     pub fn is_param(self) -> bool {
         self.0.as_param().is_some()
@@ -466,6 +488,8 @@ impl Nature {
     pub const LOOKED: Nature = Nature(1 << 3);
     /// A struct or enum is in it that is not visible in the whole crate.
     pub const HIDDEN: Nature = Nature(1 << 4);
+    /// Its layout is not known while bodies are read, as it is made of the `impl Trait` of an alias.
+    pub const UNLAID: Nature = Nature(1 << 5);
     #[inline(always)]
     pub const fn and(self, more: Nature) -> Nature {
         Nature(self.0 | more.0)
@@ -500,7 +524,12 @@ impl G {
     /// The type of this kind with these children.
     #[inline]
     pub fn make(&self, kind: Kind, children: &[Ty]) -> Ty {
-        Ty(self.terms.make(kind, list(bytes(children))))
+        Ty(self.terms.make(kind, rows_in(bytes(children))))
+    }
+    /// A pointer to a safe fn of Rust.
+    pub fn fn_pointer(&self, params: &[Ty], ret: Ty) -> Ty {
+        let header = FnHeader { abi: Abi::RUST, safe: true, variadic: false };
+        self.make(Kind::FnPointer(header, 0), &[params, &[ret]].concat())
     }
     pub fn slice_of(&self, e: Ty) -> Ty {
         self.make(Kind::Slice, &[e])
@@ -614,7 +643,7 @@ impl G {
     /// Neither a parameter nor a closure occurs in it: the layout can be computed while bodies are checked.
     #[inline]
     pub fn plain(&self, t: Ty) -> bool {
-        !self.hasp(t) && !self.hasc(t)
+        !self.hasp(t) && !self.hasc(t) && !self.has(t, Flags::OPAQUE)
     }
     /// Does an associated or opaque type occur in this (global) type?
     #[inline]
@@ -898,7 +927,7 @@ impl G {
             Tk::Slice(e) => format!("[{}]", self.tyname(e)),
             Tk::Ptr(i) => self.tyname(i),
             Tk::Param(i) => format!("{}{i}{}", crate::wording::PARAM, crate::wording::PARAM_END),
-            Tk::Proj(it, a) if self.opaque(it) => self.name_of_opaque(it, a),
+            Tk::Proj(it, a) if self.opaque(it) => self.name_of_opaque(it, self.as_tuple(a)),
             Tk::Proj(it, _) => {
                 let x = &self.atys[it];
                 let tr = self.trait_of(it);

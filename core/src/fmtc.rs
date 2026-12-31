@@ -390,12 +390,12 @@ impl Fx<'_> {
     }
     /// The fn that makes a `fmt::Argument` of a width or a precision.
     pub(super) fn maker_of_count(&mut self) -> FnId {
-        let ty = self.g.adts[self.g.lang_adt(La::ARGUMENT)].ty;
+        let ty = self.g.lang_ty(La::ARGUMENT);
         self.core_def(ty, "from_usize")
     }
     /// An array of so many `fmt::Argument`.
     pub(super) fn array_of_arguments(&mut self, count: u32) -> Ty {
-        let ty = self.g.adts[self.g.lang_adt(La::ARGUMENT)].ty;
+        let ty = self.g.lang_ty(La::ARGUMENT);
         self.g.array_of(ty, Len::of(count))
     }
     /// The fn `name` of core's type `ty`.

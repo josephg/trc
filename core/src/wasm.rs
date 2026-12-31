@@ -3374,12 +3374,12 @@ impl Wasm {
                 if d != 0 {
                     self.fl[0].2 = g.pk;
                 }
-                (self.callee(g, CallableBits::closure(c), args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
+                (self.callee(g, CallableBits::closure(c), g.as_tuple(args)), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
             }
             Tk::Closure(c, args) => {
                 self.fl.remove(0);
                 self.drop1(b, a);
-                (self.callee(g, CallableBits::closure(c), args), (NOREF, 0), 0)
+                (self.callee(g, CallableBits::closure(c), g.as_tuple(args)), (NOREF, 0), 0)
             }
             Tk::FnDef(f, args) => {
                 self.fl.remove(0);
@@ -3388,7 +3388,7 @@ impl Wasm {
                     if g.fns[f].np == 0 {
                         g.plain_fn(f.into())
                     } else {
-                        self.callee(g, f.into(), args)
+                        self.callee(g, f.into(), g.as_tuple(args))
                     },
                     (NOREF, 0),
                     0,

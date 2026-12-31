@@ -26,8 +26,8 @@ pub fn derives(g: &G) {
         if a.der & 127 == 0 {
             continue;
         }
-        let l = params(a.np);
-        let ty = if a.np == 0 { a.ty } else { g.intern_app(i, &l) };
+        let l = g.own_args(i);
+        let ty = g.own_type(i);
         for (k, &(_, lang)) in DERIVES.iter().enumerate() {
             if a.der >> k & 1 == 0 {
                 continue;
@@ -76,13 +76,13 @@ pub fn derives(g: &G) {
             let mut items = vec![ImplItem::NONE; (x.nf + x.nc + x.nt) as usize];
             // Those of the real `Eq` have bodies.
             if x.nf != 0 && !g.fns[x.f0].has_body() {
-                let r = ty.with_pointer(REF);
-                let lt = |l: La| g.adts[g.lang_adt(l)].ty;
+                let r = g.ptr_to(ty, REF);
+                let lt = |l: La| g.lang_ty(l);
                 let (ps, ret) = match lang {
                     La::DEFAULT => (vec![], ty),
-                    La::HASH => (vec![r, Ty::param(a.np).with_pointer(MUTREF)], t::UNIT),
+                    La::HASH => (vec![r, g.ptr_to(Ty::param(a.np), MUTREF)], t::UNIT),
                     La::DEBUG => (
-                        vec![r, lt(La::FORMATTER).with_pointer(MUTREF)],
+                        vec![r, g.ptr_to(g.lang_ty(La::FORMATTER), MUTREF)],
                         g.intern_app(g.lang_adt(La::RESULT), &[t::UNIT, lt(La::FMT_ERROR)]),
                     ),
                     _ => (
@@ -90,7 +90,7 @@ pub fn derives(g: &G) {
                         if lang == La::EQ {
                             t::BOOL
                         } else {
-                            let o = g.adts[g.lang_adt(La::ORDERING)].ty;
+                            let o = g.lang_ty(La::ORDERING);
                             if lang == La::ORD {
                                 o
                             } else {
@@ -164,14 +164,16 @@ pub fn derives(g: &G) {
 /// Calls `f` for the projections of parameters in `t`.
 fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
     match g.kind(t) {
-        Tk::Proj(_, e) => {
+        Tk::Proj(_, a) => {
             if g.hasp(t) {
                 f(g.base(t));
             }
-            projs(g, e, f)
+            for e in g.list(a) {
+                projs(g, *e, f);
+            }
         }
-        Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) => projs(g, e, f),
-        Tk::Tuple(a) | Tk::App(_, a) => {
+        Tk::Array(e, _) | Tk::Slice(e) => projs(g, e, f),
+        Tk::Tuple(a) | Tk::App(_, a) | Tk::FnPtr(FnSig { types: a, .. }) => {
             for e in g.list(a) {
                 projs(g, *e, f);
             }
@@ -262,8 +264,8 @@ pub fn copies(g: &G) {
         if a.derive & 3 != 1 << COPY.bits() {
             continue;
         }
-        let l = params(a.np);
-        let me = if a.np == 0 { a.ty } else { g.intern_app(i, &l) };
+        let l = g.own_args(i);
+        let me = g.own_type(i);
         if g.is_refused(&g.within_derive(i, COPY), CLONE, me) {
             tell(g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, me));
         }
@@ -323,7 +325,7 @@ pub fn copy_fields(g: &G) {
         }
         // A union can only be cloned as a whole.
         if a.repr & attr::UNION != 0 && d == 1 << CLONE.bits() {
-            let me = if a.np == 0 { a.ty } else { g.intern_app(id, &params(a.np)) };
+            let me = g.own_type(id);
             if g.is_refused(&g.within_type(id), COPY, me) {
                 tell(g.unmet(crate::fail::Written::at(a.tok - 1), COPY, me));
             }

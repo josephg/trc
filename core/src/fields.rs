@@ -193,7 +193,7 @@ fn lacks_size(g: &G, ty: Ty, at: u32) -> ! {
 fn tail(g: &G, a: &Adt, adt: AdtId, mut t: Ty) -> Ty {
     let bounds = g.bounds.slice(a.b0, a.nb as usize);
     loop {
-        if mods(t) != 0 || t < t::STR || t.is_local() {
+        if mods(t) != 0 || t.is_sized_prim() || t.is_local() {
             return t::UNIT;
         }
         let is_open = match g.look(t) {

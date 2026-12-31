@@ -102,11 +102,10 @@ fn apart() -> (crate::pre::Reading, Shown) {
 
 /// The value of an `i128` or `u128` that is a constant argument.
 pub fn wide_of(g: &G, v: Ty) -> u128 {
-    let Some(Tk::Val(_, a, b)) = g.itself(v) else {
-        unreachable!()
-    };
-    let word = |bits: u32| g.num(Ty::of_bits(bits)) as u64 as u128;
-    word(a) | word(b) << 64
+    match g.itself(v) {
+        Some(Tk::Val(_, bits)) => bits,
+        _ => unreachable!("no number: {}", g.tyname(v)),
+    }
 }
 /// The value of const `c` for these arguments, for who compares patterns.
 pub fn as_pattern(g: &G, c: ConstId, args: Ty) -> Value {
@@ -189,7 +188,7 @@ fn argument(value: Place, tk: u32, deep: u32) -> Ty {
         fail(tk, "constant cannot be used as pattern: it contains itself, or is nested too deeply");
     }
     let (g, ty) = (value.g, value.ty);
-    let list = |l: Vec<Ty>| g.intern(Tk::Val(ty, g.intern_tuple(&l).bits(), 0));
+    let list = |l: Vec<Ty>| g.val128(ty, g.intern_tuple(&l).bits().into());
     let elements =
         |of: Place, n: u32, el: Ty| list((0..n).map(|i| argument(of.element(i, el), tk, deep + 1)).collect());
     if mods(ty) != 0 {
@@ -241,9 +240,10 @@ pub(super) fn object_of_argument(g: &G, ty: Ty, value: Ty) -> u32 {
 }
 /// Writes it to byte `at`.
 fn put_argument(g: &G, ob: &mut Obj, at: u32, ty: Ty, value: Ty) {
-    let Some(Tk::Val(_, parts, _)) = g.itself(value) else {
+    let Some(Tk::Val(_, parts)) = g.itself(value) else {
         unreachable!("a constant argument is a value")
     };
+    let parts = parts as u32;
     let mut put = |off: u32, bytes: &[u8]| {
         let start = (at + off) as usize;
         ob.bytes[start..start + bytes.len()].copy_from_slice(bytes)

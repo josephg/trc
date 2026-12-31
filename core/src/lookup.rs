@@ -17,8 +17,13 @@ pub fn prim(sym: u32) -> Def {
         s::BOOL => t::BOOL.def(),
         s::TCHAR => t::CHAR.def(),
         s::TSTR => t::STR.def(),
-        s::F32..=s::F128 => t::F32.nth(sym - s::F32).def(),
-        s::I128..=s::U128 => t::I128.nth(sym - s::I128).def(),
+        s::F32..=s::F128 => [t::F32, t::F64, t::F16, t::F128][(sym - s::F32) as usize].def(),
+        s::I128..=s::U128 => {
+            const ALL: [Ty; 12] = [
+                t::I128, t::I8, t::I16, t::I32, t::I64, t::ISIZE, t::U8, t::U16, t::U32, t::U64, t::USIZE, t::U128,
+            ];
+            ALL[(sym - s::I128) as usize].def()
+        },
         s::COPY => mkdef(d::TRAIT, COPY.bits()),
         s::CLONE => mkdef(d::TRAIT, CLONE.bits()),
         s::FNONCE => mkdef(d::TRAIT, FNONCE.bits()),
@@ -54,7 +59,7 @@ impl G {
         }
         match self.look(t) {
             Tk::App(a, ..) => self.adts[a].ty,
-            Tk::Dyn(d, _, _) => self.dyn_owner(d),
+            Tk::Dyn(ob) => self.dyn_owner(self.trait_of_object(ob)),
             Tk::Slice(_) => t::NEVER,
             Tk::Array(..) => t::UNIT,
             _ => t,
@@ -124,22 +129,12 @@ impl G {
         if t == Ty::NONE || t.is_local() || !self.is_hidden_type(t) {
             return None;
         }
-        let list = |a: List| self.list(a).iter().find_map(|t| self.hidden(*t, from));
         let adt = |a: AdtId| Some(&self.adts[a]).filter(|a| !self.open(a.vis) && !self.is_visible(a.vis, from));
-        match self.kind(t) {
-            Tk::Struct(a) | Tk::Enum(a) => adt(a),
-            Tk::App(a, s) => adt(a).or_else(|| list(s)),
-            Tk::Tuple(s) => list(s),
-            Tk::Array(e, _)
-            | Tk::Slice(e)
-            | Tk::Ptr(e)
-            | Tk::FnPtr(e)
-            | Tk::Proj(_, e)
-            | Tk::FnDef(_, e)
-            | Tk::Closure(_, e)
-            | Tk::Dyn(_, e, _) => self.hidden(e, from),
+        let itself = match self.itself(t) {
+            Some(Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, _)) => adt(a),
             _ => None,
-        }
+        };
+        itself.or_else(|| self.children(t).iter().find_map(|t| self.hidden(*t, from)))
     }
     /// Looks `sym` up in module `m`. `ns` 0 = types, 1 = values. Explicit names, then globs.
     #[inline]

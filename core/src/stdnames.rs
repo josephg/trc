@@ -275,9 +275,9 @@ impl<'g> Drops<'g> {
             Tk::Struct(a) | Tk::Enum(a) => self.own[a.row()],
             Tk::App(a, s) => self.own[a.row()] || any(s),
             Tk::Tuple(s) => any(s),
-            Tk::Proj(i, e) => self.items[i.row()] || self.within(e),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e, _) => self.within(e),
-            _ => false,
+            Tk::Proj(i, s) => self.items[i.row()] || any(s),
+            Tk::FnDef(..) | Tk::Closure(..) | Tk::Val(..) | Tk::Param(_) => false,
+            _ => self.g.children(t).iter().any(|t| self.within(*t)),
         }
     }
 

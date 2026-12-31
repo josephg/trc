@@ -98,9 +98,9 @@ impl G {
         // Of the same type rustc says what was asked for in the first place: `String: Pattern`, not `String: FnMut`.
         let (tr, t) = root.map_or((goal.tr, goal.args), |root| (root.tr, root.args));
         let mut l = if t.is_local() { t::UNIT } else { self.trargs(tr, &t)[0] };
-        if let (0, Tk::Proj(it, a)) = (mods(l), self.kind(l)) {
-            if self.opaque(it) && shown() && !self.hasp(a) && self.atys[it].hid.get().is_some() {
-                l = self.reveal(it, a);
+        if let (0, Tk::Proj(it, _)) = (mods(l), self.kind(l)) {
+            if self.opaque(it) && shown() && !self.hasp(l) && self.atys[it].hid.get().is_some() {
+                l = self.reveal(l);
             }
         }
         let co = self.coro(l).map(|c| {
@@ -378,8 +378,8 @@ impl G {
             Tk::Tuple(a) => {
                 (0..a.len()).any(|i| self.holds_self(self.list(a)[i as usize], i + 1 != a.len() || top && mods(t) == 0))
             }
-            Tk::Dyn(_, args, _) | Tk::FnPtr(args) => {
-                self.tuple_of(args).iter().any(|arg| self.holds_self(*arg, false))
+            Tk::Dyn(_) | Tk::FnPtr(_) => {
+                self.children(self.base(t)).iter().any(|arg| self.holds_self(*arg, false))
             }
             _ => false,
         }

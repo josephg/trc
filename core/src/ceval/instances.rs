@@ -96,17 +96,17 @@ fn evaluate(asked: Asked) -> KInstId {
 /// The value that `args` is for a const parameter.
 fn of_parameter(asked: Asked) -> KInstId {
     let Asked { g, c, args, .. } = asked;
-    let value = match g.look(args) {
+    let val = match g.look(args) {
         Tk::Val(ty, ..) if c == CPAR && !is_number(g, ty) => return outer(g, || of_tree(asked, ty)),
-        Tk::Val(_, low, _) if c == CPAR_LO => Ty::of_bits(low),
-        Tk::Val(_, _, high) if c == CPAR_HI => Ty::of_bits(high),
-        _ => args,
+        Tk::Val(_, bits) if c == CPAR_LO => bits as i64,
+        Tk::Val(_, bits) if c == CPAR_HI => (bits >> 64) as i64,
+        _ => g.num(args),
     };
-    asked.add(KInst { scalar: true, val: g.num(value), ..asked.empty() })
+    asked.add(KInst { scalar: true, val, ..asked.empty() })
 }
 /// Is a constant argument of type `ty` a number, and not a tree of others?
 fn is_number(g: &G, ty: Ty) -> bool {
-    (t::BOOL..t::STR).contains(&ty) || mods(ty) == 0 && g.is_cenum(ty) && g.layout(ty).kind != 0
+    matches!(ty, t::BOOL | t::CHAR) || is_int(ty) || mods(ty) == 0 && g.is_cenum(ty) && g.layout(ty).kind != 0
 }
 /// In its turn: a constant argument of type `ty` that is no number.
 fn of_tree(asked: Asked, ty: Ty) -> KInstId {

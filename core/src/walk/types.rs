@@ -27,7 +27,7 @@ impl Collect<'_> {
             der: derives.others() | open,
             derive: derives.copy_and_clone(),
             gt: generics.list,
-            np: generics.n,
+            np: self.g.lifes_of(lt).len() as u32 + generics.n,
             lt,
             wh,
             ..self.bare_adt(name, h.vis)

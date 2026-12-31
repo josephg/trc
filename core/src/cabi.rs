@@ -183,7 +183,7 @@ pub fn lacking(g: &G, l: &[Ty], ret: Ty, f: FnId) -> Option<(Ty, &'static str)> 
 }
 /// In C it is an array there, which goes as its address.
 fn valist(g: &G, t: Ty) -> bool {
-    mods(t) == 0 && g.adt(t).is_some_and(|a| a.ty == g.adts[g.lang_adt(La::VALIST)].ty)
+    mods(t) == 0 && matches!(g.itself(t), Some(Tk::App(a, _) | Tk::Struct(a)) if a == g.lang_adt(La::VALIST))
 }
 pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig {
     classify_v(g, params, ret, NONE)

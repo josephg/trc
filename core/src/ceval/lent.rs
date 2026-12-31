@@ -25,7 +25,7 @@ fn value_at(g: &G, tk: u32) -> u32 {
 }
 /// Is `x` a type with a cell in it, whatever its parameters are?
 fn has_cell(g: &G, x: Def) -> bool {
-    if dk(x) != d::TYPE || di(x) < t::NPRIM as usize {
+    if dk(x) != d::TYPE {
         return false;
     }
     let (Tk::Struct(a) | Tk::Enum(a)) = g.look(x.ty()) else {
@@ -33,7 +33,10 @@ fn has_cell(g: &G, x: Def) -> bool {
     };
     g.cells(match g.adts[a].np {
         0 => x.ty(),
-        np => g.intern_app(a, &vec![t::U8; np as usize]),
+        _ => {
+            let args = g.own_args(a).into_iter().map(|arg| if arg == t::ERASED { arg } else { t::U8 });
+            g.intern_app(a, &args.collect::<Vec<_>>())
+        }
     })
 }
 

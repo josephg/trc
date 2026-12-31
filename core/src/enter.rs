@@ -273,7 +273,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     }
     g.names.get_mut().reserve(names);
     b.lengthen(g);
-    if g.tys.len() >= crate::limits::end(crate::limits::Shared::Types) {
+    if g.terms.end() as usize >= crate::limits::end(crate::limits::Shared::Types) {
         crate::limits::is_full("too many types");
     }
     let bad: Vec<(Owner, u32)> = list

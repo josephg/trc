@@ -271,7 +271,7 @@ impl Build<'_> {
                 self.clock.text(),
                 self.clock.total(),
                 size.tokens,
-                self.g.tys.len(),
+                self.g.terms.end() as usize,
                 self.threads
             );
         }

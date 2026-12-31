@@ -258,6 +258,32 @@ holds! { impl<T: From<Held>> Holds<T> for struct FnHeader { abi, safe, variadic 
 holds_nothing!(Mutability, VarKind, Primitive, Abi, Flags, Params);
 
 impl Kind {
+    /// What lies behind its number in memory, with 0 where this kind has nothing.
+    fn fields(self) -> [u32; 2] {
+        use Kind::*;
+        let two = |low: u16, high: u16| u32::from(low) | u32::from(high) << 16;
+        match self {
+            Named(n) | LifetimeVar(n) | Placeholder(n) | Param(n) => [n, 0],
+            TypeVar(n) | IntVar(n) | FloatVar(n) | ConstVar(n) => [n, 0],
+            Bound(outwards, n) => [two(outwards, n), 0],
+            Primitive(p) => [p as u32, 0],
+            Ref(how) | Pointer(how) => [how as u32, 0],
+            FnPointer(FnHeader { abi, safe, variadic }, n) => {
+                [u32::from(abi.0) | u32::from(safe) << 8 | u32::from(variadic) << 16, n.into()]
+            }
+            Adt(AdtId(n)) | Foreign(ForeignId(n)) | Function(FnId(n)) | Closure(ClosureId(n)) => [n, 0],
+            AsyncClosure(AsyncClosureId(n)) | Coroutine(CoroutineId(n)) | Witness(CoroutineId(n)) => [n, 0],
+            DynTrait(TraitId(n), lifetimes) | DynAssoc(AssocId(n), lifetimes) => [n, lifetimes.into()],
+            DynAuto(TraitId(n)) | Trait(TraitId(n)) | NotTrait(TraitId(n)) | DynCompatible(TraitId(n)) => [n, 0],
+            Assoc(AssocId(n)) | Opaque(OpaqueId(n)) | Alias(AliasId(n)) | Unevaluated(ConstId(n)) => [n, 0],
+            UnsafeBinder(lifetimes) | ForAll(lifetimes) => [lifetimes.into(), 0],
+            Slot(kind, n) => [kind as u32, n],
+            Value(low, high) => [low, high],
+            Erased | Static | Array | Slice | Tuple | Dyn | Pattern | Error => [0; 2],
+            Equal | Outlives | TypeOutlives | ConstHasType | WellFormed | Subtype | Coerce => [0; 2],
+            ConstEqual | Ambiguous | Other => [0; 2],
+        }
+    }
     /// Whether the children stand inside a binder of this node.
     pub fn binds(self) -> bool {
         use Kind::*;

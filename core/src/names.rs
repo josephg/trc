@@ -1,5 +1,5 @@
 //! `type_name`: types with the paths of their items, written like rustc does.
-use crate::fx::slots::{Life, RET};
+use derust_traits::term::Kind;
 use crate::glob::*;
 use crate::lex::k;
 use crate::lex::Token;
@@ -8,7 +8,7 @@ impl G {
     /// The object with the name of `t`, and its length.
     #[cold]
     pub fn name_obj(&self, t: Ty) -> (u32, usize) {
-        let b = self.long(t, &Life::default()).into_bytes();
+        let b = self.long(t).into_bytes();
         let n = b.len();
         self.objs.has_room();
         (
@@ -27,13 +27,13 @@ impl G {
         self.objs.has_room();
         self.new_obj(Obj::text(text.into_bytes()))
     }
-    /// `life`: where the lifetimes are that a fn pointer or `dyn` around it binds. Those show.
-    fn long(&self, t: Ty, life: &Life) -> String {
+    /// Lifetimes that a fn pointer or `dyn` around it binds show.
+    fn long(&self, t: Ty) -> String {
         if is_ptr(t) {
             let (k, i) = self.deref(t);
-            let bound = k <= MUTREF && life.next();
-            let object = mods(i) == 0 && matches!(self.itself(i), Some(Tk::Dyn(..))) && life.bound();
-            let s = self.long(i, life);
+            let bound = k <= MUTREF && self.is_bound(self.children(t)[0]);
+            let object = self.is_dyn(i) && self.is_bound(self.children(i)[0]);
+            let s = self.long(i);
             let s = if object { format!("({s})") } else { s };
             return format!(
                 "{}{}",
@@ -42,47 +42,26 @@ impl G {
                 s
             );
         }
-        let at = life.at();
-        let s = self.long1(t, life);
-        life.to(at, self.life_slots(t));
-        s
-    }
-    fn long1(&self, t: Ty, life: &Life) -> String {
-        let list = |l: &[Ty]| l.iter().map(|x| self.long(*x, life)).collect::<Vec<_>>().join(", ");
+        let list = |l: &[Ty]| l.iter().map(|x| self.long(*x)).collect::<Vec<_>>().join(", ");
         match self.look(t) {
-            Tk::Struct(a) | Tk::Enum(a) => self.adt_path(a, &[], life),
-            Tk::App(a, l) => self.adt_path(a, self.list(l), life),
+            Tk::Lifetime => "'_".into(),
+            Tk::Struct(a) | Tk::Enum(a) => self.adt_path(a, &[]),
+            Tk::App(a, l) => self.adt_path(a, self.list(l)),
             Tk::Tuple(a) => {
                 format!("({}{})", list(self.list(a)), if a.len() == 1 { "," } else { "" })
             }
-            Tk::Array(e, n) => format!("[{}; {}]", self.long(e, life), n.said(|n| self.long(n, life))),
-            Tk::Slice(e) => format!("[{}]", self.long(e, life)),
-            Tk::Ptr(i) => self.long(i, life),
-            Tk::FnPtr(l) => {
-                let own = Life::new(self.mark_of(mark), life);
-                let (p, r, m) = self.ptr_sig(l);
-                let p: Vec<String> = p
-                    .iter()
-                    .enumerate()
-                    .map(|(i, x)| {
-                        own.arg(i as u32);
-                        self.long(*x, &own)
-                    })
-                    .chain((m & 4 != 0).then(|| "...".into()))
-                    .collect();
+            Tk::Array(e, n) => format!("[{}; {}]", self.long(e), n.said(|n| self.long(n))),
+            Tk::Slice(e) => format!("[{}]", self.long(e)),
+            Tk::FnPtr(sig) => {
+                let (p, r, m) = self.ptr_sig(sig);
+                let p: Vec<String> =
+                    p.iter().map(|x| self.long(*x)).chain((m & 4 != 0).then(|| "...".into())).collect();
                 format!(
                     "{}{}fn({}){}",
                     if m & 2 != 0 { "unsafe " } else { "" },
                     abi_text(m),
                     p.join(", "),
-                    if r == t::UNIT {
-                        String::new()
-                    } else {
-                        format!(" -> {}", {
-                            own.arg(RET);
-                            self.long(r, &own)
-                        })
-                    }
+                    if r == t::UNIT { String::new() } else { format!(" -> {}", self.long(r)) }
                 )
             }
             Tk::FnDef(f, l) => self.fn_path(f.into(), &self.tuple_of(l)),
@@ -99,74 +78,47 @@ impl G {
                 }
                 p
             }
-            Tk::Dyn(d, l, mark) => {
-                let own = Life::new(self.mark_of(mark), life);
-                let lives = own.own();
-                let (tr, items, autos) = self.shape(d);
-                let l = self.tuple_of(l);
+            Tk::Dyn(ob) => {
+                let parts = self.parts_of_object(ob);
                 let mut p = vec![];
-                if let Some(tr) = tr {
+                if let Some(tr) = parts.tr {
                     let x = &self.traits[tr];
-                    let (a, v) = l.split_at(l.len() - items.len());
                     let n = self.item_path(x.module, x.tok, x.name);
-                    p.push(
-                        if matches!(tr, FN | FNMUT | FNONCE)
-                            && a.len() == 1
-                            && mods(a[0]) == 0
-                            && (a[0] == t::UNIT || matches!(self.itself(a[0]), Some(Tk::Tuple(..))))
-                        {
-                            {
-                                let p: Vec<String> = self
-                                    .tuple_of(a[0])
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, x)| {
-                                        own.arg(i as u32);
-                                        self.long(*x, &own)
-                                    })
-                                    .collect();
-                                own.arg(RET);
-                                format!(
-                                    "{n}({}){}",
-                                    p.join(", "),
-                                    if v.first().is_none_or(|r| *r == t::UNIT) {
-                                        String::new()
-                                    } else {
-                                        format!(" -> {}", self.long(v[0], &own))
-                                    }
-                                )
-                            }
-                        } else {
-                            let l: Vec<String> = self
-                                .lifes_of(x.lt)
-                                .map(|_| {
-                                    own.next();
-                                    "'_".into()
-                                })
-                                .chain(a.iter().map(|t| self.long(*t, &own)))
-                                .chain(items.iter().zip(v).map(|(i, t)| {
-                                    format!("{} = {}", self.name(self.atys[*i].name), self.long(*t, &own))
-                                }))
-                                .collect();
-                            if l.is_empty() {
-                                n
-                            } else {
-                                format!("{n}<{}>", l.join(", "))
-                            }
-                        },
-                    );
+                    let takes = match (tr, parts.args) {
+                        (FN | FNMUT | FNONCE, [takes]) if matches!(self.itself(*takes), Some(Tk::Tuple(_))) || *takes == t::UNIT => {
+                            Some(*takes)
+                        }
+                        _ => None,
+                    };
+                    p.push(match takes {
+                        Some(takes) => {
+                            let gives = parts.items.first().filter(|item| item.1 != t::UNIT);
+                            let gives = gives.map_or(String::new(), |item| format!(" -> {}", self.long(item.1)));
+                            format!("{n}({}){gives}", list(self.children(takes)))
+                        }
+                        None => {
+                            let items = parts.items.iter();
+                            let items = items.map(|(i, t)| format!("{} = {}", self.name(self.atys[*i].name), self.long(*t)));
+                            let l: Vec<String> = parts.args.iter().map(|t| self.long(*t)).chain(items).collect();
+                            if l.is_empty() { n } else { format!("{n}<{}>", l.join(", ")) }
+                        }
+                    });
                 }
-                p.extend(autos.iter().map(|a| {
+                p.extend(parts.autos.iter().map(|a| {
                     let x = &self.traits[*a];
                     self.item_path(x.module, x.tok, x.name)
                 }));
-                if lives {
+                if self.is_bound(self.children(t)[0]) {
                     p.push("'_".into());
                 }
                 format!("dyn {}", p.join(" + "))
             }
             _ => self.tyname(t),
         }
+    }
+    /// Is it a lifetime that something around it binds?
+    fn is_bound(&self, lifetime: Ty) -> bool {
+        matches!(self.terms.kind(lifetime.term()), Kind::Bound(..))
     }
     /// As many as there are lifetimes in the list at `lt`, or 0.
     pub fn lifes_of(&self, lt: u32) -> std::ops::Range<u32> {
@@ -191,17 +143,10 @@ impl G {
         }
         0..n
     }
-    fn adt_path(&self, a: AdtId, l: &[Ty], life: &Life) -> String {
+    fn adt_path(&self, a: AdtId, l: &[Ty]) -> String {
         let x = &self.adts[a];
         let l = &l[..l.len() - self.by_default(a, l)];
-        let l: Vec<String> = self
-            .lifes_of(x.lt)
-            .map(|_| {
-                life.next();
-                "'_".into()
-            })
-            .chain(l.iter().map(|t| self.long(*t, life)))
-            .collect();
+        let l: Vec<String> = l.iter().map(|t| self.long(*t)).collect();
         self.item_path(x.module, x.tok, x.name)
             + &if l.is_empty() {
                 String::new()
@@ -336,7 +281,7 @@ impl G {
             if l.is_empty() {
                 String::new()
             } else {
-                format!("<{}>", l.iter().map(|t| self.long(*t, &Life::default())).collect::<Vec<_>>().join(", "))
+                format!("<{}>", l.iter().map(|t| self.long(*t)).collect::<Vec<_>>().join(", "))
             }
         };
         let nig = (x.nig as usize).min(l.len());
@@ -354,7 +299,7 @@ impl G {
             return if a.is_empty() {
                 format!("{p}::{n}")
             } else {
-                format!("<{} as {p}{}>::{n}{}", self.long(a[0], &Life::default()), show(&a[1..]), show(b))
+                format!("<{} as {p}{}>::{n}{}", self.long(a[0]), show(&a[1..]), show(b))
             };
         }
         if !x.home.is_own() {
@@ -376,6 +321,6 @@ impl G {
     }
     /// `t` with `_` for its parameters.
     fn blank(&self, t: Ty) -> String {
-        crate::wording::with_open_params(&self.long(t, &Life::default()))
+        crate::wording::with_open_params(&self.long(t))
     }
 }

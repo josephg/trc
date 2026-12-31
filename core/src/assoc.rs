@@ -23,36 +23,45 @@ impl G {
             return ImplItem::NONE;
         };
         let mut l = self.trargs(self.trait_of(it), &args).to_vec();
-        l.extend((0..x.np).map(|i| Ty::param(np + i)));
+        // Its own lifetimes come first, which an impl does not count.
+        let lifetimes = self.own_life_count(it);
+        l.extend((0..x.np).map(|i| i.checked_sub(lifetimes).map_or(t::ERASED, |i| Ty::param(np + i))));
         ImplItem::of_ty(self.subst(default, &l))
     }
     /// What `try_proj` or `reveal` has found `p` to be, a `Tk::Proj`.
     #[inline]
     fn projected(&self, p: Ty) -> Option<Ty> {
-        debug_assert!(matches!(self.itself(p), Some(Tk::Proj(..))));
+        debug_assert!(self.is_proj(p));
         Maybe::of_bits(self.found.row(p).get()).get()
     }
     #[inline]
     fn keep_projected(&self, p: Ty, is: Ty) {
-        debug_assert!(matches!(self.itself(p), Some(Tk::Proj(..))));
+        debug_assert!(self.is_proj(p));
         self.found.row(p).set(Maybe::from(Some(is)).bits());
     }
-    /// Associated type `it` of concrete trait reference `args`, if there is an impl.
-    pub fn try_proj(&self, it: ATyId, args: Ty) -> Option<Ty> {
-        let p = self.proj_ty(it, self.tuple_of(args));
+    /// The trait's arguments among those of the associated type `it`, as a bound has them.
+    pub fn trait_args_in(&self, it: ATyId, args: List) -> Ty {
+        let of = &self.list(args)[..self.traits[self.trait_of(it)].np as usize];
+        self.on_self(of[0], &of[1..])
+    }
+    /// What the associated type `p` is, whose arguments are concrete, if there is an impl.
+    pub fn try_proj(&self, p: Ty) -> Option<Ty> {
+        let Some(Tk::Proj(it, args)) = self.itself(p) else {
+            unreachable!("no associated type: {}", self.tyname(p))
+        };
         if let Some(r) = self.projected(p) {
             return Some(self.known(r));
         }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        let (tr, of) = (self.trait_of(it), self.trait_args_in(it, args));
         if DEPTH.get() > self.deep() {
-            self.too_deep(self.trait_of(it), self.own_split(it, args).0);
+            self.too_deep(tr, of);
         }
         // An `async` closure has two bodies, and this says which future is meant: that of a call by reference, or by value.
-        let (tr, of) = (self.trait_of(it), self.own_split(it, args).0);
         if let Some(gives) = self.called_async(tr, of) {
             let is_value = self.traits[tr].is(La::ASYNC_ONCE) && it != self.traits[tr].t0;
             let is = if is_value {
-                self.try_proj(self.traits[self.lang_trait(La::FUTURE)?].t0, gives)?
+                self.try_proj(self.proj_ty(self.traits[self.lang_trait(La::FUTURE)?].t0, &[gives]))?
             } else {
                 gives
             };
@@ -103,11 +112,13 @@ impl G {
             t
         }
     }
-    /// The type behind an opaque type with known arguments.
+    /// The type behind the opaque type `p`, whose arguments are known.
     #[cold]
-    pub fn reveal(&self, it: ATyId, a: Ty) -> Ty {
+    pub fn reveal(&self, p: Ty) -> Ty {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        let p = self.proj_ty(it, self.tuple_of(a));
+        let Some(Tk::Proj(it, a)) = self.itself(p) else {
+            unreachable!("no opaque type: {}", self.tyname(p))
+        };
         if let Some(r) = self.projected(p) {
             return r;
         }
@@ -132,7 +143,10 @@ impl G {
         };
         let level = Nest::on(&DEPTH);
         // It is kept for all, so with nothing opaque in it.
-        let r = crate::glob::showing(true, || self.subst(hidden, self.tuple_of(self.known(a))));
+        let r = crate::glob::showing(true, || {
+            let args: Vec<Ty> = self.list(a).iter().map(|t| self.known(*t)).collect();
+            self.subst(hidden, &args)
+        });
         drop(level);
         self.keep_projected(p, r);
         r
@@ -203,8 +217,10 @@ impl G {
             }
             match g.kind(t) {
                 Tk::Tuple(a) | Tk::App(_, a) => list(a, on, done),
-                Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
-                    walk(g, e, on, done)
+                Tk::Array(..) | Tk::Slice(_) | Tk::FnPtr(_) | Tk::FnDef(..) | Tk::Dyn(_) => {
+                    for part in g.children(g.base(t)) {
+                        walk(g, *part, on, done);
+                    }
                 }
                 // A future may hold itself behind a pointer.
                 Tk::Closure(c, _) if g.clos[c].kind.peek().is_block() => {
@@ -220,7 +236,7 @@ impl G {
                     list(c.caps.peek(), on, done);
                 }
                 Tk::Proj(it, a) => {
-                    walk(g, a, on, done);
+                    list(a, on, done);
                     let x = &g.atys[it];
                     if !x.of.peek().is_opaque() || it < g.base.atys || done[it.behind(g.base.atys) as usize] {
                         return;
@@ -275,33 +291,24 @@ impl G {
     }
     #[cold]
     #[inline(never)]
-    pub fn no_proj(&self, it: ATyId, args: Ty) -> Ty {
+    pub fn no_proj(&self, p: Ty) -> Ty {
+        let Some(Tk::Proj(it, args)) = self.itself(p) else {
+            unreachable!("no associated type: {}", self.tyname(p))
+        };
+        let any = |has: &dyn Fn(Ty) -> bool| self.list(args).iter().any(|t| has(*t));
         // The bounds of an `impl Trait` that a closure returns are not known here: it stays as it is until the thread
-        // may know the type itself.
-        if !shown() && self.hasc(args) {
-            return self.proj_ty(it, self.tuple_of(args));
+        // may know the type itself. Nor can anything be said of an associated type whose impl is yet to be read, see
+        // `try_proj`.
+        if !shown() && any(&|t| self.hasc(t)) || self.ready.peek() == 1 && any(&|t| self.hasj(t)) {
+            return p;
         }
-        // Nor can anything be said of an associated type whose impl is yet to be read, see `try_proj`.
-        if self.ready.peek() == 1 && self.hasj(args) {
-            return self.proj_ty(it, self.tuple_of(args));
-        }
-        let (tr, of) = (self.trait_of(it), self.own_split(it, args).0);
+        let (tr, of) = (self.trait_of(it), self.trait_args_in(it, args));
         // The impl was not found because this type is needed to find it. The search for a better reason would come back
         // here, and again.
         if self.is_sought(tr, of) {
-            let itself = self.tyname(self.proj_ty(it, self.tuple_of(args)));
-            fail(0, format!("overflow evaluating the requirement `{itself} == _`"));
+            fail(0, format!("overflow evaluating the requirement `{} == _`", self.tyname(p)));
         }
         self.unmet(Written::NOWHERE, tr, of).raise()
-    }
-    /// The arguments of the trait in those of associated type `it`, and its own if it has any (else `()`), see gat.rs.
-    #[inline]
-    pub fn own_split(&self, it: ATyId, a: Ty) -> (Ty, Ty) {
-        if self.atys[it].np == 0 {
-            (a, t::UNIT)
-        } else {
-            self.pair(a)
-        }
     }
     /// Position of a trait's fn, const or type among the items of an impl.
     pub fn iitem(&self, x: Def, tr: TraitId) -> u32 {
@@ -340,18 +347,14 @@ impl G {
         if t.is_local() || !self.hasc(t) {
             return false;
         }
-        let list = |a: List| self.list(a).iter().any(|t| self.unread(*t));
-        match self.kind(t) {
-            Tk::Closure(c, a) => {
+        let parts = || self.children(t).iter().any(|t| self.unread(*t));
+        match self.look(t) {
+            Tk::Closure(c, _) => {
                 let (kind, real) = (self.clos[c].kind.peek(), self.clos[c].real.peek());
                 // One of a block has at least the field with its state, once it is written.
-                kind == CloKind::Unread || kind.is_block() && real.is_empty() || self.unread(a)
+                kind == CloKind::Unread || kind.is_block() && real.is_empty() || parts()
             }
-            Tk::App(_, a) | Tk::Tuple(a) => list(a),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Proj(_, e) => {
-                self.unread(e)
-            }
-            _ => false,
+            _ => parts(),
         }
     }
     /// The trait that a coroutine of such a kind has of itself.

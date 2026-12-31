@@ -13,40 +13,32 @@ pub(super) fn builtin(g: &G) {
 
 fn types(g: &G) {
     let (pw, pk) = (g.pw, g.pk);
-    for _ in 0..t::NPRIM {
-        g.tys.push(Tk::Prim);
-        g.natures.push(Told::new(Nature::NONE));
-    }
-    for (sz, kd) in [
-        (0, 0),
-        (0, 0),
-        (1, 8),
-        (4, 10),
-        (16, 0),
-        (1, 12),
-        (2, 13),
-        (4, 14),
-        (8, 15),
-        (pw, pk | 4),
-        (1, 8),
-        (2, 9),
-        (4, 10),
-        (8, 11),
-        (pw, pk),
-        (16, 0),
-        (0, 0),
-        (4, KF32),
-        (8, KF64),
-        (2, 9),
-        (16, 0),
-    ] {
-        g.lay
-            .push(Told::new(Layout { size: sz, lg: sz.max(1).trailing_zeros() as u8, kind: kd }));
-    }
-    for i in 0..t::NPARAM {
-        g.tys.push(Tk::Param(i));
-        g.natures.push(Told::new(Nature::PARAM));
-        g.lay.push(Told::new(UNSET));
+    // Size and kind of each.
+    let all = [
+        (t::UNIT, 0, 0),
+        (t::NEVER, 0, 0),
+        (t::BOOL, 1, 8),
+        (t::CHAR, 4, 10),
+        (t::I128, 16, 0),
+        (t::I8, 1, 12),
+        (t::I16, 2, 13),
+        (t::I32, 4, 14),
+        (t::I64, 8, 15),
+        (t::ISIZE, pw, pk | 4),
+        (t::U8, 1, 8),
+        (t::U16, 2, 9),
+        (t::U32, 4, 10),
+        (t::U64, 8, 11),
+        (t::USIZE, pw, pk),
+        (t::U128, 16, 0),
+        (t::STR, 0, 0),
+        (t::F32, 4, KF32),
+        (t::F64, 8, KF64),
+        (t::F16, 2, 9),
+        (t::F128, 16, 0),
+    ];
+    for (ty, size, kind) in all {
+        g.lay.row(ty).set(Layout { size, lg: size.max(1).trailing_zeros() as u8, kind });
     }
 }
 
@@ -128,7 +120,7 @@ fn fns(g: &G) {
             self_ty: t::PARAM0,
             sig: 0,
             code: FnCodeBits::NONE,
-            params: g.add_list(&[t::PARAM0.with_pointer(REF)]),
+            params: g.add_list(&[g.ptr_to(t::PARAM0, REF)]),
             ret: t::PARAM0,
             igt: 0,
             gt: 0,
@@ -173,7 +165,7 @@ fn fns(g: &G) {
     g.fns.push(Func {
         name: lex::s::FDROP,
         home: Home::Trait(DROP).into(),
-        params: g.add_list(&[t::PARAM0.with_pointer(MUTREF)]),
+        params: g.add_list(&[g.ptr_to(t::PARAM0, MUTREF)]),
         ret: t::UNIT,
         ..g.fns[FCLONE]
     });

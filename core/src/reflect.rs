@@ -1,5 +1,6 @@
 //! What constants ask about the type that a `TypeId` names: `try_as_dyn`, `TypeId::info`. Such an id is the address of
 //! the name of the type, see lib/intrins.rs.
+use derust_traits::term::Kind;
 use crate::{builtin::La, glob::*, lex::*};
 
 /// What `TypeId::info` and the like ask for that is a number, by the numbers in lib/intrins.rs. `i` and `j` are what
@@ -236,7 +237,7 @@ impl G {
             Part::Output => signature().map(|of| of.1),
             Part::Field => {
                 nth(&self.fields_at(t, i)?, j)?;
-                let number = |n: usize| self.intern(Tk::Val(t::U32, n as u32, 0));
+                let number = |n: usize| self.val(t::U32, n as i64);
                 Some(self.intern_app(self.lang_adt(La::FIELD_TYPE), &[t, number(i), number(j)]))
             }
             Part::FieldType => Some(self.field_named(t)?.1.ty),
@@ -298,7 +299,7 @@ impl G {
     /// The number that a constant argument is.
     fn number_in(&self, t: Ty) -> usize {
         match self.kind(t) {
-            Tk::Val(_, low, high) => low as usize | (high as usize) << 32,
+            Tk::Val(_, bits) => bits as usize,
             _ => panic!("the number of a field is known where a constant asks for it"),
         }
     }
@@ -328,18 +329,15 @@ impl G {
     /// The traits that `dyn` type `t` names, each as a `dyn` type of its own; last those that are auto traits.
     #[cold]
     pub fn dyn_parts(&self, t: Ty) -> Vec<(Ty, bool)> {
-        let Some(Tk::Dyn(d, l, m)) = self.itself(t) else {
+        if !self.is_dyn(t) {
             return vec![];
-        };
-        let (tr, items, autos) = self.shape(d);
-        let main = tr.map(|_| (self.intern(Tk::Dyn(self.mkshape(tr, items, &[]), l, m)), false));
-        main.into_iter()
-            .chain(
-                autos
-                    .iter()
-                    .map(|a| (self.intern(Tk::Dyn(self.mkshape(None, &[], &[*a]), t::UNIT, t::UNMARKED)), true)),
-            )
-            .collect()
+        }
+        let (lifetime, parts) = self.children(t).split_first().expect("an object has a lifetime");
+        let is_auto = |part: &&Ty| matches!(self.terms.kind(part.term()), Kind::DynAuto(_));
+        let (autos, main): (Vec<Ty>, Vec<Ty>) = parts.iter().copied().partition(|part| is_auto(&part));
+        let of = |parts: &[Ty]| self.make(Kind::Dyn, &[&[*lifetime], parts].concat());
+        let main = (!main.is_empty()).then(|| (of(&main), false));
+        main.into_iter().chain(autos.iter().map(|auto| (of(&[*auto]), true))).collect()
     }
     /// The vtable of `t` for `dyn` type `d`, if it has these traits whatever its lifetimes are.
     #[cold]
@@ -347,13 +345,8 @@ impl G {
         if self.no_size(t) || !self.is_dyn(d) {
             return None;
         }
-        let (_, items, autos) = {
-            let Some(Tk::Dyn(d, _, _)) = self.itself(d) else {
-                unreachable!()
-            };
-            self.shape(d)
-        };
-        if !items.is_empty() || !autos.is_empty() {
+        let parts = self.parts_of_object(crate::object::Object::of(d));
+        if !parts.items.is_empty() || !parts.autos.is_empty() {
             return None;
         }
         let b = self.dyn_ref(d, t)?;
@@ -400,8 +393,9 @@ impl G {
     fn about_fns(&self, t: Ty) -> bool {
         match self.kind(t) {
             Tk::FnPtr(_) => true,
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Dyn(_, e, _) => self.about_fns(e),
-            Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().any(|i| self.about_fns(*i)),
+            Tk::Array(..) | Tk::Slice(_) | Tk::Dyn(_) | Tk::Tuple(_) | Tk::App(..) => {
+                self.children(self.base(t)).iter().any(|i| self.about_fns(*i))
+            }
             _ => false,
         }
     }

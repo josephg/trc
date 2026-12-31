@@ -40,10 +40,10 @@ impl G {
     pub fn transmutes(&self, args: Ty) -> bool {
         let l = self.tuple_of(args);
         let [dst, src, how] = l[..] else { return false };
-        let Some(Tk::Val(_, l, _)) = self.itself(how) else {
+        let Some(Tk::Val(_, l)) = self.itself(how) else {
             return false;
         };
-        let l = self.tuple_of(Ty::of_bits(l));
+        let l = self.tuple_of(Ty::of_bits(l as u32));
         // The constant may be of a type other than `Assume`, which is an error of its own.
         if l.len() != 4 {
             return false;

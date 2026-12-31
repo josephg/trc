@@ -196,11 +196,8 @@ impl G {
                 return *n;
             }
             let below = match g.look(t) {
-                Tk::Tuple(a) | Tk::App(_, a) => g.list(a).iter().map(|i| levels(g, *i, on, memo)).max().unwrap_or(0),
-                Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Closure(_, e) | Tk::FnDef(_, e) | Tk::FnPtr(e) => {
-                    levels(g, e, on, memo)
-                }
-                _ => 0,
+                Tk::Param(_) | Tk::Proj(..) | Tk::Val(..) | Tk::Dyn(_) => 0,
+                _ => g.children(t).iter().map(|i| levels(g, *i, on, memo)).max().unwrap_or(0),
             };
             let r = below + on.contains(&t) as u32;
             memo.insert(t, r);
@@ -256,9 +253,9 @@ impl G {
     pub fn code_of(&self, t: Ty, depth: u32) -> CodeRef {
         match self.look(t) {
             Tk::FnDef(f, _) if self.fns[f].np == 0 => self.plain_fn(f.into()),
-            Tk::FnDef(f, a) if self.fns[f].of_trait().is_some() => self.resolve(f.into(), a, depth),
-            Tk::FnDef(f, a) => self.instance_code(f.into(), a, depth),
-            Tk::Closure(c, a) => self.instance_code(CallableBits::closure(c), a, depth),
+            Tk::FnDef(f, a) if self.fns[f].of_trait().is_some() => self.resolve(f.into(), self.as_tuple(a), depth),
+            Tk::FnDef(f, a) => self.instance_code(f.into(), self.as_tuple(a), depth),
+            Tk::Closure(c, a) => self.instance_code(CallableBits::closure(c), self.as_tuple(a), depth),
             _ => unreachable!(),
         }
     }

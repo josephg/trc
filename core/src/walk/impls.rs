@@ -343,7 +343,7 @@ impl Collect<'_> {
             gt: generics.list,
             lt,
             tok: self.p,
-            np: generics.n + 1,
+            np: 1 + self.g.lifes_of(lt).len() as u32 + generics.n,
             f0: FnId::new(self.found.fns.len()),
             nf: 0,
             c0: ConstId::new(self.found.consts.len()),
@@ -470,7 +470,9 @@ impl Collect<'_> {
         let end = self.p;
         let generics = self.skip_generics();
         let it = ATyId::new(self.found.atys.len());
-        let (gt, np) = (generics.list, generics.n);
+        // Behind the name, where its own lifetimes are.
+        let own = if self.g.tok(end) == k::LT { self.g.lifes_of(end).len() as u32 } else { 0 };
+        let (gt, np) = (generics.list, own + generics.n);
         self.found.atys.push(AType { name, gt, np, ..unnamed_type(id, self.p) });
         let is_glued = matches!(self.t(), k::GE | k::SHREQ) && self.g.ends_in_eq(end, self.p);
         if !is_glued && !matches!(self.t(), k::COLON | k::SEMI | k::EQ) && self.t() != kw(s::WHERE) {

@@ -142,13 +142,13 @@ impl Machine<'_> {
             let (ty, value) = self.called_value(g.tuple_of(args)[0], self.get(f, site.args[0]));
             match g.look(ty) {
                 Tk::Closure(c, a) if mods(ty) == 0 => {
-                    (of, args, called) = (CallableBits::closure(c), a, Some(value));
+                    (of, args, called) = (CallableBits::closure(c), g.as_tuple(a), Some(value));
                 }
                 Tk::FnDef(h, a) if mods(ty) == 0 => {
                     (of, args) = if g.fns[h].of_trait().is_some() {
-                        g.resolved(h, a)
+                        g.resolved(h, g.as_tuple(a))
                     } else {
-                        (h.into(), self.args_of(h, a))
+                        (h.into(), self.args_of(h, g.as_tuple(a)))
                     };
                     called = Some(value);
                 }

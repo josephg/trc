@@ -317,7 +317,8 @@ impl<'g> Fx<'g> {
 #[cold]
 pub fn relaxed(g: &G, a: AdtId, i: u32) -> bool {
     let x = &g.adts[a];
-    relaxed_in(g, x.gt, x.wh, i)
+    // The lists that this looks at have no lifetimes.
+    i.checked_sub(g.adt_lifes(a)).is_some_and(|i| x.gt & !GC != 0 && relaxed_in(g, x.gt, x.wh, i))
 }
 /// The last word of the path behind the `?` at `q`.
 fn unasked(g: &G, q: u32) -> u32 {

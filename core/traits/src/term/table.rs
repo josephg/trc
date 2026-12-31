@@ -2,7 +2,7 @@
 //! and read what is there without a lock.
 use super::*;
 use crate::trial::*;
-use derust_rows::{hash::Ids, key::Key, util::VArr};
+use derust_rows::{hash::Ids, key::Key, memory::Stretch, util::{VArr, FRONT}};
 use std::sync::{
     atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed},
     Arc, Mutex,
@@ -129,6 +129,33 @@ impl Global {
         }
         for n in 0..=Term::MOST_LENGTHS {
             assert_eq!(self.value(n.into(), Term::primitive(Primitive::Usize)), Term::first(Term::LENGTHS + n));
+        }
+    }
+    /// For an image: the memory of the rows and of the children, `all` of it or only what is used.
+    pub fn memory(&self, all: bool) -> [Stretch; 2] {
+        let count = |cap: usize, len: usize| if all { cap } else { len };
+        [
+            self.nodes.memory(count(self.nodes.cap(), self.nodes.len())),
+            self.kids.memory(count(self.kids.cap(), self.kids.len())),
+        ]
+    }
+    pub fn ids(&self) -> &Ids<16> {
+        &self.ids
+    }
+    /// Writes zeros where the rows from `first` on have no field: anything may be there, which differs from run to
+    /// run. No other thread may read them now.
+    pub fn clean(&self, first: u32) {
+        let rows = self.nodes.memory(self.nodes.len());
+        for n in first..self.end() {
+            let kind = self.nodes.row(Term::first(n)).kind;
+            // The kind is the first in the row, and its number the first in that.
+            let at = FRONT + n as usize * size_of::<Node>();
+            for (word, at) in kind.fields().into_iter().zip([at + 4, at + 8]) {
+                if rows.word(at) != word {
+                    rows.put_word(at, word)
+                }
+            }
+            assert!(self.nodes.row(Term::first(n)).kind == kind, "a kind of term is laid out in another way");
         }
     }
     /// The same terms, for somebody else, with all that will be there.
@@ -304,7 +331,7 @@ impl Global {
         self.all().map(|term| (term, self.node(term)))
     }
     /// One more than the highest number.
-    pub(crate) fn end(&self) -> u32 {
+    pub fn end(&self) -> u32 {
         self.nodes.len() as u32
     }
     pub(crate) fn take_new(&mut self) -> Vec<Term> {

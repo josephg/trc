@@ -732,6 +732,8 @@ pub struct Clo {
     pub caps: Told<List>,
     pub inner: Told<List>, // `CORO`: what is there at some `.await`
     pub at: Told<u32>, // and for each field behind the state the only state that needs it, or `NONE`: in `G::states`
+    /// Its type within its own fn, once its body is checked.
+    pub ty: Told<Ty>,
     pub real: Told<List>, // the same with what a captured reference points to: `caps` has `&()` for it
     pub kind: Told<CloKind>,
     pub params: Told<Ty>,
@@ -760,6 +762,7 @@ impl Clo {
             at: Told::new(0),
             caps: Told::new(List::EMPTY),
             real: Told::new(List::EMPTY),
+            ty: Told::new(Ty::NONE),
             kind: Told::new(CloKind::Unread),
             params: Told::new(t::UNIT),
             ret: Told::new(t::UNIT),
@@ -1247,11 +1250,8 @@ pub struct G {
     pub patsym: VArr<Told<u8>>,
 
     // ---- Types, and what is known of each: these are indexed by its base, as `tys`.
-    pub tys: ByType<Tk>,
     /// All types, see `Term`.
     pub terms: derust_traits::term::Global,
-    pub tylist: VArr<Ty>,
-    pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: what is in it.
     pub natures: ByType<Told<Nature>>,
     pub lay: ByType<Told<Layout>>, // computed on demand by any worker
@@ -1276,12 +1276,6 @@ pub struct G {
     pub dtarget: [ByType<Told<crate::telling::DropCode>>; 2],
     /// Per type, memoised: the address of the list `dyn_bounds`.
     pub dynb: ByType<ToldRef<Box<[Bound]>>>,
-    /// The shapes of `dyn` types, see object.rs.
-    pub shapes: VArr<u32>,
-    pub shapemap: crate::shared::One<Mutex<HashMap<Vec<u32>, u32>>>,
-    /// Shapes the text names, where, and which have been checked: before the signatures are known they can only be
-    /// noted.
-    pub dynuse: Mutex<(bool, Vec<(u32, u32)>, std::collections::HashSet<u32>)>,
 
     // ---- Instances, the bodies of fns, and memoised answers.
     pub insts: VArr<InstRow>,

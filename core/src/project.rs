@@ -333,7 +333,7 @@ macro_rules! windowed {
 /// The tables without windows, in which all crates take row by row.
 macro_rules! common {
     ($m:ident) => {
-        $m! { impl_links item_links tylist offs lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies
+        $m! { impl_links item_links offs lxs clos states tsym patsym insts kinsts objs gbodies kbodies
         type_at arena objcode calls }
     };
 }
@@ -350,7 +350,7 @@ fn settle(g: &G) {
     let _ = g.all_declared.set(g.all_declared());
     let library = place(g);
     for (of, used) in [
-        (limits::Shared::Types, g.tys.len()),
+        (limits::Shared::Types, g.terms.end() as usize),
         (limits::Shared::Text, library.text),
         (limits::Shared::Tokens, library.toks),
         (limits::Shared::MadeText, g.mac.text.0.load(Relaxed)),
@@ -418,7 +418,7 @@ pub fn enter(old: &G, new: &G, base: &Image) {
         Route {
             own: w,
             lists: old.lists.unwrap(),
-            tys: old.tys.shared(),
+            terms: old.terms.shared(),
             roots: below()
                 .map(|l| NameSlot {
                     key: l.krate.dollar as u64 + 1,
@@ -1820,7 +1820,7 @@ fn memory(g: &G) {
     let mut out: Vec<(usize, String)> = vec![];
     macro_rules! tables { ($($f:ident)*) => { $(out.push((kb(g.$f.memory(g.$f.cap())), stringify!($f).into()));)* } }
     tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls tys
-    impl_links item_links    tylist natures lay found offs lxi lxs clos states tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
+    impl_links item_links    natures lay found offs lxi lxs clos states tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
     out.push((kb(g.arena.memory(g.arena.len())), "arena (bodies)".into()));
     let toks = g.toks.memory();
     let own = (g.mac.space.next.0.load(Relaxed) - X0 as usize) * 4;

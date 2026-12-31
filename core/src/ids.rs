@@ -1,6 +1,7 @@
 //! The hash tables: `Ids`, sets of numbers whose keys are elsewhere, and `Names`, what each name stands for in a
 //! module.
 use crate::limits;
+use derust_traits::term::Kind;
 use crate::memory::rows;
 use crate::{glob::*, util::*};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
@@ -144,7 +145,7 @@ pub struct Route {
     pub own: u16,
     pub lists: crate::shared::One<crate::shared::Lists>,
     /// To find the crate of a struct or enum.
-    pub tys: crate::column::ByType<Tk>,
+    pub terms: derust_traits::term::Global,
     /// `$crate` of each crate, a name in module 0.
     pub roots: Vec<NameSlot>,
     pub sees: crate::shared::Sees,
@@ -180,10 +181,10 @@ impl Route {
                 return self.lists.impls.here(of, sym).filter(|e| e.val.is_some()).map(Some).ok_or(())
             }
             1 => owner & !Owner::TRAIT,
-            _ => match self.look(Ty::at(owner & !Owner::TYPE)) {
-                Tk::Struct(a) | Tk::Enum(a) => a.bits(),
+            _ => match self.terms.kind(Ty::of_bits(owner & !Owner::TYPE).term()) {
+                Kind::Adt(a) => a.0,
                 // Items of `dyn Trait`, by the crate of the trait: few ask for these.
-                Tk::Dyn(..) => return self.sees.list.iter().find_map(|c| in_crate(*c)).map(Some).ok_or(()),
+                Kind::Dyn => return self.sees.list.iter().find_map(|c| in_crate(*c)).map(Some).ok_or(()),
                 _ => return Err(()),
             },
         };

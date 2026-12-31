@@ -33,7 +33,7 @@ impl Asked<'_, '_> {
             let ty = g.closure_ty(id, g.tuple_of(params));
             self.by_number.push(ty);
             rows.push(Some(id));
-            self.types.closures.insert(closure.closure.ok_or(Refused::NoSuchValue)?, ty);
+            self.types.closures.insert(closure.closure.ok_or(Refused::NoSuchValue)?, id);
         }
         for (n, outer) in code.fns.iter().enumerate().skip(1) {
             for inner in outer.insts.iter().filter(|i| i.op == lc::Op::Closure) {
@@ -87,7 +87,7 @@ impl Asked<'_, '_> {
                 g.clos[id].st.set(real.len() as u32);
                 // The body names `<F as Future>::Output` within other types.
                 g.clos[id].ret.set(ret);
-                real.push(t::U8.nth(derust_lower::number_kind(closure.rests.len()).into()));
+                real.push(t::unsigned(derust_lower::number_kind(closure.rests.len()).into()));
             }
             self.fx.pclos.push(clo::PClo {
                 id,

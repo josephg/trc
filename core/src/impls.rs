@@ -61,7 +61,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
     let is_local = |t: Ty| {
         mods(t) == 0
             && match g.look(t) {
-                Tk::Dyn(d, _, _) => g.shape(d).0.is_some_and(|tr| tr >= g.base.traits),
+                Tk::Dyn(ob) => g.trait_of_object(ob).is_some_and(|tr| tr >= g.base.traits),
                 _ => adt(t).is_some_and(|a| a >= g.base.adts),
             }
     };
@@ -595,7 +595,7 @@ pub fn reveal_impls(g: &G) {
             continue;
         }
         let old = glob::show(true);
-        let a = guard(|| g.subst(x.args, &params(t::params())));
+        let a = guard(|| g.subst(x.args, &params(t::NPARAM)));
         glob::show(old);
         let a = a.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
         // Others are found as they are.
@@ -904,7 +904,7 @@ pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32
     let object = mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Dyn(..)));
     if own && !g.is_core() && mods(ty) == 0 {
         if let Some((n, q)) = match g.look(ty) {
-            Tk::Dyn(d, _, _) => g.shape(d).0.map(|tr| {
+            Tk::Dyn(ob) => g.trait_of_object(ob).map(|tr| {
                 let t = &g.traits[tr];
                 (t.name, t.tok)
             }),
@@ -913,11 +913,11 @@ pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32
             own = open_to(g, n, q);
         }
     }
-    if object && matches!(g.itself(ty), Some(Tk::Dyn(d, _, _)) if g.shape(d).0.is_none()) {
+    if object && matches!(g.itself(ty), Some(Tk::Dyn(ob)) if g.trait_of_object(ob).is_none()) {
         fail(im.ty_tok, "cannot define inherent `impl` for a dyn auto trait");
     }
-    if let Tk::Dyn(d, _, _) = g.kind(ty) {
-        if object && !own && g.shape(d).0.is_some_and(|tr| tr < g.base.traits) {
+    if let Tk::Dyn(ob) = g.kind(ty) {
+        if object && !own && g.trait_of_object(ob).is_some_and(|tr| tr < g.base.traits) {
             fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
         }
     }

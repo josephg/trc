@@ -3,9 +3,6 @@
 use super::*;
 use derust_traits::{ids, term::Kind};
 use crate::plain::{bytes, list};
-/// With a shape: it is named in an alias, see `see_shape`.
-const IN_ALIAS: u32 = 1 << 31;
-
 /// The type of an object.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Object(Ty);
@@ -40,11 +37,6 @@ pub enum Slot {
 }
 
 impl G {
-    /// Does the program have such types?
-    #[inline]
-    pub fn has_dyn(&self) -> bool {
-        self.shapes.len() != 0
-    }
     #[inline]
     pub fn is_dyn(&self, t: Ty) -> bool {
         mods(t) == 0 && !t.is_local() && matches!(self.itself(t), Some(Tk::Dyn(..)))
@@ -134,7 +126,7 @@ impl G {
                 mods(me) == 0 && matches!(self.itself(me), Some(Tk::Dyn(..)))
             };
             for s in self.bounds.slice(x.b0, x.ns as usize) {
-                // A type told by means of `Self` is written in the type of the object, see `check_shape`.
+                // A type told by means of `Self` is written in the type of the object.
                 if !s.tr.is_trait() && object() && self.names_self(b.tr.expect_trait(), self.pair(s.args).1, false) {
                     continue;
                 }
@@ -192,23 +184,6 @@ impl G {
         )
     }
     pub fn check_dyns(&self) {
-        let mut l = {
-            let mut u = self.dynuse.lock().unwrap();
-            if u.1.is_empty() {
-                u.0 = true;
-            }
-            std::mem::take(&mut u.1)
-        };
-        if !self.has_dyn() {
-            return;
-        }
-        l.sort_by_key(|x| self.order(x.1));
-        for &(d, tok) in &l {
-            if self.dynuse.lock().unwrap().2.insert(d) {
-                self.check_shape(d, tok);
-            }
-        }
-        self.dynuse.lock().unwrap().0 = true;
         let projected = |mut q: u32| {
             while self.tok(q) != kw(s::FOR) {
                 q = if self.tok(q) == k::LT {
@@ -233,52 +208,6 @@ impl G {
                         "the object type `{}` automatically implements the trait `{}`",
                         self.tyname(me),
                         self.name(self.traits[x.tr].name)
-                    ),
-                );
-            }
-        }
-    }
-    #[cold]
-    fn check_shape(&self, d: u32, tok: u32) {
-        let (alias, d) = (d & IN_ALIAS != 0, d & !IN_ALIAS);
-        let (Some(tr), items, _) = self.shape(d) else {
-            return;
-        };
-        let np = self.traits[tr].np;
-        let me = if np == 1 {
-            t::PARAM0
-        } else {
-            self.intern_tuple(&(0..np).map(|i| Ty::param(i)).collect::<Vec<_>>())
-        };
-        let mut l = vec![Bound { tr: tr.into(), args: me }];
-        self.supers(&mut l);
-        for b in l.iter().filter(|b| !alias && b.tr.is_trait()) {
-            if let Some(why) = self.no_dyn(b.tr) {
-                let name = self.name(self.traits[tr].name);
-                CompileError::new(tok, format!("the trait `{name}` is not dyn compatible"))
-                    .note(why)
-                    .raise();
-            }
-        }
-        // What a supertrait says of a type counts, unless it names `Self`, which the object hides.
-        for b in l.iter().filter(|b| b.tr.is_trait()) {
-            let x = &self.traits[b.tr.expect_trait()];
-            for i in x.t0.run(x.nt) {
-                let a = &self.atys[i];
-                if a.name == s::IMPL
-                    || items.contains(&i)
-                    || self.type_wants_sized(a.tok, x.module)
-                    || l.iter()
-                        .any(|b| b.tr == Asks::item(i) && !self.names_self(tr, self.pair(b.args).1, false))
-                {
-                    continue;
-                }
-                fail(
-                    tok,
-                    format!(
-                        "the value of the associated type `{}` in `{}` must be specified",
-                        self.name(a.name),
-                        self.name(x.name)
                     ),
                 );
             }
@@ -470,11 +399,11 @@ impl G {
                     },
                 }];
                 self.supers(&mut l);
-                if l.contains(&Bound { tr: of.into(), args: a }) {
+                if l.contains(&Bound { tr: of.into(), args: self.trait_args_in(it, a) }) {
                     return false;
                 }
             }
-            return self.names_self(tr, a, projs);
+            return self.list(a).iter().any(|t| self.names_self(tr, *t, projs));
         }
         self.parts_of(t).iter().any(|t| self.names_self(tr, *t, projs))
     }
@@ -502,16 +431,14 @@ impl G {
     /// The types that `t` is made of.
     pub fn parts_of(&self, t: Ty) -> Vec<Ty> {
         match self.look(t) {
-            Tk::Array(e, _)
-            | Tk::Slice(e)
-            | Tk::Ptr(e)
-            | Tk::FnPtr(e)
-            | Tk::FnDef(_, e)
-            | Tk::Closure(_, e)
-            | Tk::Proj(_, e)
-            | Tk::Dyn(_, e, _) => vec![e],
-            Tk::App(_, s) | Tk::Tuple(s) => self.list(s).to_vec(),
-            _ => vec![],
+            Tk::Array(e, _) => vec![e],
+            Tk::FnDef(_, s) | Tk::Closure(_, s) | Tk::App(_, s) => self.list(s).to_vec(),
+            Tk::Dyn(ob) => {
+                let parts = self.parts_of_object(ob);
+                parts.args.iter().copied().chain(parts.items.iter().map(|item| item.1)).collect()
+            }
+            Tk::Val(..) => vec![],
+            _ => self.children(t).to_vec(),
         }
     }
     /// `T: Unsize<U>` for the pair of types `args`.
@@ -591,7 +518,7 @@ impl G {
     /// Is fn `f` of a trait, with these arguments of the fn, one of an object?
     #[inline]
     pub fn fn_virt(&self, f: FnId, args: Ty) -> bool {
-        self.has_dyn() && self.through(f, args)
+        self.through(f, args)
     }
     #[cold]
     fn through(&self, f: FnId, args: Ty) -> bool {
@@ -938,24 +865,20 @@ impl G {
     }
     /// The name of `dyn` type `t`.
     pub fn dyn_name(&self, t: Ty) -> String {
-        let Some(Tk::Dyn(d, l, _)) = self.itself(t) else {
-            unreachable!()
-        };
-        let (tr, items, autos) = self.shape(d);
-        let l = self.tuple_of(l);
+        let Parts { tr, args, items, autos } = self.parts_of_object(Object::of(t));
         let mut p = vec![];
         if let Some(tr) = tr {
-            let (a, v) = l.split_at(l.len() - items.len());
+            let a: Vec<Ty> = args.iter().copied().filter(|t| *t != t::ERASED).collect();
+            let v: Vec<Ty> = items.iter().map(|item| item.1).collect();
             let mut x: Vec<String> = a.iter().map(|t| self.tyname(*t)).collect();
             x.extend(
                 items
                     .iter()
-                    .zip(v)
                     .map(|(i, t)| format!("{} = {}", self.name(self.atys[*i].name), self.tyname(*t))),
             );
             let n = self.trimmed_path(mkdef(d::TRAIT, tr.bits()));
             let is_fn = matches!(tr, FN | FNMUT | FNONCE);
-            p.push(if let Some((of, result)) = is_fn.then(|| self.parameters_and_result(a, v)).flatten() {
+            p.push(if let Some((of, result)) = is_fn.then(|| self.parameters_and_result(&a, &v)).flatten() {
                 format!("{n}({}){result}", of.join(", "))
             } else if x.is_empty() {
                 n
