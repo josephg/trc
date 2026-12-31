@@ -315,6 +315,8 @@ pub struct FnCx {
     /// What the values have that it gives. Only of a constant.
     pub has: Qualities,
     pub mentions: Vec<LocalId>,
+    /// What a closure of an edition before 2021 takes though it does nothing with it, as in `let _ = x;`.
+    pub named: Vec<LocalId>,
     pub outer_paths: Vec<(LocalId, PathId)>,
     pub takes: Takes,
     /// What it takes by value whatever is done with it: the parameters of an `async` fn or closure.
@@ -356,6 +358,7 @@ impl FnCx {
             forever,
             has,
             mentions,
+            named,
             outer_paths,
             takes,
             params,
@@ -376,6 +379,7 @@ impl FnCx {
         of_constants.clear();
         (*forever, *has) = (None, Qualities::default());
         mentions.clear();
+        named.clear();
         outer_paths.clear();
         params.clear();
         (*id, *parent, *live, *diverges, *moving) = (ClosureId(0), ClosureId(0), false, false, false);
