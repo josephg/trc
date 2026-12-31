@@ -1258,7 +1258,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             let mut arm = self.arm_begin(&mut m, pat, !matches!(guard, Guard::None));
             if let Guard::Conds(conds) = guard {
-                let mut cond = self.conds_begin(&arm);
+                let mut cond = self.conds_begin(&mut arm);
                 self.walk_conds(&mut cond, conds);
                 self.conds_hold(&m, &mut arm);
                 let val = self.ready(body, Cx { want: m.want, extend: cx.extend, ..Cx::NONE });

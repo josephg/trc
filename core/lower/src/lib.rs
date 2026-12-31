@@ -34,6 +34,6 @@ pub use rows::{Class, Form, Passing, Row, Tail, Tells, Variant};
 pub use soft::Soft;
 pub use states::number_kind;
 pub use target::{
-    Assembly, CallBy, Callee, Check, Constants, Convention, Ends, Field, ForeignAbi, FormatArg, Input, Intrinsic,
+    Assembly, CallBy, Callee, Check, Constants, Convention, Rest, Ends, Field, ForeignAbi, FormatArg, Input, Intrinsic,
     Known, LastField, Ordering, Overflow, Refused, Routine, Setting, Sum, Tags, Target, Unary, Unsized,
 };

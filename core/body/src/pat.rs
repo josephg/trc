@@ -822,6 +822,11 @@ impl<W: Door> Check<'_, '_, W> {
                 End::Const(id, args) => {
                     let is = self.sol.const_(id).ty.erased;
                     let is = self.sol.inst(is, args);
+                    let is = self.sol.ty.shallow(is);
+                    // `Zero::ZERO..=1`: what is matched says whose constant that is.
+                    if self.sol.ty.is_open(is) {
+                        self.same(is, ty, tok);
+                    }
                     self.sol.ty.shallow(is)
                 }
             };

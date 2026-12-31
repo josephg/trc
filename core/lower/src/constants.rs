@@ -292,6 +292,7 @@ impl<T: Target> Pass<'_, T> {
             id: self.id,
             owner: self.owner,
             convention: crate::Convention::Rust,
+            rest: crate::Rest::No,
             ret: None,
             ret_at: None,
             env: None,

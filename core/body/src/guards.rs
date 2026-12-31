@@ -25,9 +25,10 @@ pub struct GuardCopy {
     pub to: Position,
     pub labels: Range<u32>,
     pub inner: Range<usize>,
-    /// Where it runs, too, and the instruction there that reads its result.
+    /// Where it runs, too, and the instruction there that reads its result. None if the body of the arm is copied
+    /// with it.
     pub at: Position,
-    pub result: InstId,
+    pub result: Option<InstId>,
 }
 
 impl<W: Door> Check<'_, '_, W> {
@@ -83,6 +84,7 @@ impl<W: Door> Check<'_, '_, W> {
 
 /// What one copy has added to its function, each at the end of a list.
 struct Made {
+    f: ClosureId,
     insts: Range<u32>,
     events: Range<u32>,
     labels: Range<u32>,
@@ -112,8 +114,10 @@ impl<'a> Copier<'a> {
         let (mut inst_to, mut event_to) = (f.code.insts.len() as u32, f.events.len() as u32);
         let mut label_to = f.code.labels.len() as u32;
         let guard = (from.inst..to.inst, from.event..to.event, labels.clone());
+        // Not those in closures: these are not copied.
         let within = made[inner.clone()]
             .iter()
+            .filter(|made| made.f == copy.f)
             .map(|made| (made.insts.clone(), made.events.clone(), made.labels.clone()));
         let mut sources = Vec::new();
         for (insts, events, labels) in std::iter::once(guard).chain(within) {
@@ -148,7 +152,7 @@ impl<'a> Copier<'a> {
         let stands = |piece: &Moved| piece.insts.from;
         let from = self.f.moved[..known].partition_point(|piece| stands(piece) < copy.from.inst);
         let to = self.f.moved[..known].partition_point(|piece| stands(piece) < copy.to.inst);
-        let within = made[copy.inner.clone()].iter().flat_map(|made| made.moved.clone());
+        let within = made[copy.inner.clone()].iter().filter(|made| made.f == copy.f).flat_map(|made| made.moved.clone());
         for i in (from..to).chain(within) {
             let Moved { insts, events } = self.f.moved[i];
             let piece = Moved::new(
@@ -162,9 +166,12 @@ impl<'a> Copier<'a> {
         let (from, to) = (guard.position(copy.from.inst, copy.from.event), guard.position(copy.to.inst, copy.to.event));
         self.f.moved.push(Moved::new(copy.at, from, to));
         // BACK: what waits for the guard's result reads that of this copy.
-        let read = self.f.code.insts[copy.result.index()].a;
-        self.f.code.insts[copy.result.index()].a = self.operand(read);
+        if let Some(result) = copy.result {
+            let read = self.f.code.insts[result.index()].a;
+            self.f.code.insts[result.index()].a = self.operand(read)
+        }
         Made {
+            f: copy.f,
             insts: first_inst..self.f.code.insts.len() as u32,
             events: first_event..self.f.events.len() as u32,
             labels: first_label..self.f.code.labels.len() as u32,

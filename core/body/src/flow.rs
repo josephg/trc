@@ -402,11 +402,9 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// The same for a guard with a `let`: an arm `pat if let .. => body` is `pat => if let .. { body } else { the next
     /// arm }`.
-    pub fn conds_begin(&mut self, a: &Arm) -> Cond {
-        if a.rows.len() > 1 {
-            self.error(Missing::LetInGuard, self.at)
-        }
+    pub fn conds_begin(&mut self, a: &mut Arm) -> Cond {
         self.flush_waits();
+        a.guard = self.guard_start();
         self.open_cond()
     }
     /// The variables of the pattern get their values. They live longer than those of the guard.
@@ -420,13 +418,48 @@ impl<W: Door> Check<'_, '_, W> {
         let locals = self.pattern_names(a.pat).into_iter().map(|(_, local)| local).collect();
         self.schedule_all(locals, Some(of_arm));
     }
-    pub fn guarded_arm_end(&mut self, m: &mut Match, a: Arm, c: Cond, val: Val) {
+    pub fn guarded_arm_end(&mut self, m: &mut Match, mut a: Arm, c: Cond, val: Val) {
         self.merge_value(&mut m.merge, val);
         m.all_diverge &= self.s.f.diverges;
         self.s.f.diverges = false;
         self.close_cond(c, m.merge.end);
+        if a.rows.len() > 1 {
+            self.other_rows_with_body(m, &mut a)
+        }
         self.close_scope();
         self.goto(a.next)
+    }
+    /// Like `other_rows` for a guard with a `let`. What such a guard has made is dropped at the end of the body, or
+    /// where the guard fails, so the body is copied with it, and the next choice is tried behind both.
+    fn other_rows_with_body(&mut self, m: &Match, a: &mut Arm) {
+        let (from, first_label, first_copy) = a.guard;
+        self.end_label();
+        let to = self.position();
+        let labels = first_label..self.s.f.code.labels.len() as u32;
+        let inner = first_copy..self.s.guard_copies.len();
+        // May the guard fail?
+        let goes_on = self.s.f.live;
+        for (i, row) in a.rows.iter().enumerate().skip(1) {
+            self.put(a.fail);
+            a.fail = if i + 1 == a.rows.len() { a.next } else { self.label() };
+            let mut variant = m.variant;
+            self.test(a.pat, m.pl, a.fail, &mut variant, row);
+            self.bind_row(a.pat, m.pl, When::Guards, row);
+            self.s.alias.clear();
+            self.end_label();
+            if self.s.f.live {
+                self.s.guard_copies.push(GuardCopy {
+                    f: self.s.f.id,
+                    from,
+                    to,
+                    labels: labels.clone(),
+                    inner: inner.clone(),
+                    at: self.position(),
+                    result: None,
+                });
+                self.s.f.live = goes_on
+            }
+        }
     }
     /// The scope of the guard's temporaries.
     pub fn guard_begin(&mut self, a: &mut Arm) {
@@ -479,7 +512,7 @@ impl<W: Door> Check<'_, '_, W> {
                     labels: labels.clone(),
                     inner: inner.clone(),
                     at,
-                    result,
+                    result: Some(result),
                 })
             }
             self.unless(result, a.fail);
@@ -964,7 +997,9 @@ impl<W: Door> Check<'_, '_, W> {
                                 (found.count, found.params) = (count, self.tuple_parts(args))
                             }
                             if is_value {
-                                found.returns = Some(value)
+                                // The body of the coroutine knows no lifetime of the `for`.
+                                let any = vec![self.sol.ty.plain.erased; count.into()];
+                                found.returns = Some(self.sol.ty.a.terms.open(value, &any))
                             } else {
                                 found.ret = Some(value)
                             }
@@ -1417,6 +1452,14 @@ impl<W: Door> Check<'_, '_, W> {
             self.s
                 .repeats
                 .push(Repeated { ty: val.ty, len, tok: self.s.tape.tok(val.first).at })
+        }
+        // Nobody asks for the value of the block in `[const { panic!() }; 0]`.
+        if count == 0
+            && let View::Const(at) = op.view()
+            && let Const::Block(_) = self.s.out.consts[at.index()].1
+        {
+            self.s.f.code.required.retain(|other| *other != at);
+            return self.make(ty, 0, 0);
         }
         if count == 0 && !item && self.sol.drops(val.ty) != Tri::No {
             // It is made all the same, and dropped at once.

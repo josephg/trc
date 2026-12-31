@@ -445,6 +445,13 @@ impl<W: Door> Check<'_, '_, W> {
             self.use_val(val);
             return;
         }
+        // `x;` where there would be a value of type `!`.
+        if self.sol.ty.kind(val.ty) == TyKind::Never && matches!(val.is, Is::Place(_) | Is::Behind(..)) {
+            self.use_val(val);
+            self.emit_unreachable();
+            self.s.f.live = false;
+            return;
+        }
         if let Is::Op(op) = val.is
             && !matches!(op.view(), View::Move(_))
             && self.sol.drops(val.ty) == Tri::No

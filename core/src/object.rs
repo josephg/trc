@@ -613,7 +613,9 @@ impl G {
         self.bounds.slice(x.b0, x.nb as usize).iter().any(|b| {
             b.tr != tr && b.tr.is_trait() && {
                 let a = self.subst(b.args, self.tuple_of(args));
-                !self.holds(b.tr, a, 0)
+                // The rows say of a constant parameter that it is `Copy`.
+                let is_value = matches!(self.itself(self.trargs(b.tr.expect_trait(), &a)[0]), Some(Tk::Val(..)));
+                !is_value && !self.holds(b.tr, a, 0)
             }
         })
     }
@@ -675,6 +677,10 @@ impl G {
     /// The slot of the vtable of `dyn` type `from` that leads to that of `to`, for a supertrait. 0: it begins with it.
     pub fn up_slot(&self, from: Ty, to: Ty) -> u32 {
         let Some(want) = self.dyn_ref(to, from) else { return 0 };
+        // What says only how to drop it and how large it is stands at the front of each: `dyn MetaSized`.
+        if self.slots(want).is_empty() {
+            return 0;
+        }
         let b = self.dyn_ref(from, from).unwrap();
         if self.begins(b, want) {
             return 0;

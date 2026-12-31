@@ -24,7 +24,7 @@
 //!
 //! `validate_rvalue`: how it was computed
 //! - copy, tuple, array, struct, variant, `[x; N]`: the same [`tuple`, `repeated`, `in_struct`]
-//! - a union: `UnionInConstant`
+//! - a union: the same if its first field is written, else `UnionInConstant`
 //! - a closure of constants: the same [`closure`]; what one captures is a variable
 //! - the number of a variant: the same [`variant`, `variant_of_part`]
 //! - casts, but from an address to a number: the same [`cast`, `pointer`]; from address to address, too
@@ -255,8 +255,13 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         if self.s.loose[local.index()]
             && matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_union)
         {
-            self.constant_of(held, &mut Vec::new())?;
-            return Err(Not::Told(Missing::UnionInConstant));
+            let at = self.constant_of(held, &mut Vec::new())?;
+            // Written like a struct with one field, for which it has to be the first.
+            let first = self.proj_ty(ty, Proj::Field { variant: 0, field: 0 });
+            if len > 0 || self.sol.ty.resolve(first) != self.sol.ty.resolve(self.s.out.consts[at.index()].0) {
+                return Err(Not::Told(Missing::UnionInConstant));
+            }
+            return Ok(self.new_const(ty, Const::Tree { variant: 0, parts: vec![at] }));
         }
         // What made the temporary stays, as it is stored there.
         let at = self.constant_of(held, &mut Vec::new())?;

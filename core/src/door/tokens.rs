@@ -322,13 +322,22 @@ impl G {
                 q = at_self + 1;
             } else {
                 let from = q;
-                while self.tok(q).kind() != k::COLON {
-                    q = self.behind(q);
-                    if q >= end {
-                        return None;
+                let mut depth = 0;
+                while q < end && self.tok(q).kind() != k::COLON && (depth > 0 || self.tok(q) != k::COMMA) {
+                    match self.tok(q).kind() {
+                        k::LT => depth += 1,
+                        k::GT => depth -= 1,
+                        k::SHR => depth -= 2,
+                        _ => {}
                     }
+                    q = self.behind(q);
                 }
-                list.push(from..q);
+                if q < end && self.tok(q).kind() == k::COLON {
+                    list.push(from..q);
+                } else {
+                    // `...`; and until edition 2018 a trait may say only the type.
+                    list.push(from..from);
+                }
             }
             let mut depth = 0;
             while q < end && (depth > 0 || self.tok(q).kind() != k::COMMA) {

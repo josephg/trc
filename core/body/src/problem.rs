@@ -72,7 +72,6 @@ pub enum Missing {
     /// `&U { a: 1 }` of a union, a constant.
     UnionInConstant,
     /// `A(x, _) | A(_, x) if let ..`: of a value that fits both, the guard may refuse only one.
-    LetInGuard,
     /// `match x { C => .., .. }`, where only the parts of the constant's value could tell whether all is covered.
     ConstantInMatch,
 }

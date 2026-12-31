@@ -85,18 +85,32 @@ impl Judge<'_> {
     /// The parameters of a fn without a body are names and no patterns.
     fn params_named(&mut self, fun: &Func) {
         let g = self.g;
+        let patterns = g.param_patterns(fun.sig).unwrap_or_default();
+        // Until edition 2018 a trait may say only the type of a parameter. What a macro has written has its edition.
+        let must_be_named = |pattern: &&std::ops::Range<u32>| {
+            let of_old_trait = fun.of_trait().is_some() && g.edition(pattern.start) == "2015";
+            pattern.is_empty() && !of_old_trait && g.tok(pattern.start) != k::DOT2
+        };
+        if let Some(unnamed) = patterns.iter().find(must_be_named) {
+            let msg = "expected one of `:`, `@`, or `|` behind the name of a parameter";
+            self.tell(CompileError::new(unnamed.start, msg));
+        }
+        if fun.vari && (fun.has_body() || fun.of_trait().is_some()) {
+            if let Some(unnamed) = patterns.last().filter(|pattern| pattern.is_empty()) {
+                self.tell(CompileError::new(unnamed.start, "missing pattern for `...` argument"));
+            }
+            if fun.asyn {
+                self.tell(CompileError::new(fun.sig, "functions cannot be both `async` and C-variadic"));
+            }
+            if fun.konst && !g.writes("const_c_variadic") {
+                let msg = "c-variadic const function definitions are unstable";
+                self.tell(CompileError::new(fun.sig, msg).with_code(658));
+            }
+        }
         if fun.has_body() {
             return;
         }
-        let patterns = g.param_patterns(fun.sig);
-        if patterns.is_none() && fun.of_trait().is_some() && g.edition(fun.sig) != "2015" {
-            let end = fun.sig + g.tok(fun.sig).payload();
-            // `fn f(a: u8, ...)`
-            if !(fun.sig..end).any(|q| g.tok(q) == k::DOT2) {
-                self.tell(CompileError::new(fun.sig + 1, "expected one of `:`, `@`, or `|` behind the name of a parameter"));
-            }
-        }
-        for pattern in patterns.unwrap_or_default() {
+        for pattern in patterns.into_iter().filter(|pattern| !pattern.is_empty()) {
             let is_mut = g.tok(pattern.start) == kw(s::MUT);
             let is_name = pattern.len() == 1 + usize::from(is_mut);
             if is_name && is_mut {
