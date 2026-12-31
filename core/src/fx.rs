@@ -113,6 +113,9 @@ pub struct Room {
     /// A constant is read, or a fn that has to be `const`.
     pub cmode: bool,
     pub kctx: bool,
+    /// Bodies are read to find what is wrong in them, and nobody wants their instructions: those of a library, which has
+    /// none in its file. What derust can't write yet is then told to who uses such a fn.
+    pub checks_alone: bool,
     /// Nothing that follows is ever reached.
     dead: bool,
     /// The parameters in scope: name, what stands for it, and of a constant its type, else `cgen::NO_CONST`.
@@ -229,6 +232,7 @@ impl<'g> Fx<'g> {
                 gener: false,
                 inbody: false,
                 cmode: false,
+                checks_alone: false,
                 kctx: false,
                 dead: false,
                 psc: vec![],

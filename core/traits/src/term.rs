@@ -466,6 +466,9 @@ struct Common {
     erased: Term,
     unit: Term,
     primitives: [Term; Primitive::ALL.len()],
+    error: Term,
+    /// `&str` with an erased lifetime.
+    str_ref: Term,
     /// By number: the lengths of arrays that are used most.
     lengths: Vec<Term>,
 }
@@ -496,7 +499,9 @@ impl Global {
         let primitives = Primitive::ALL.map(|p| terms.make(Kind::Primitive(p), &[]));
         let usize = primitives[Primitive::Usize as usize];
         let lengths = (0..=MOST_LENGTHS).map(|n| terms.new_length(usize, n)).collect();
-        let _ = terms.common.set(Common { erased, unit, primitives, lengths });
+        let error = terms.make(Kind::Error, &[]);
+        let str_ref = terms.make(Kind::Ref(Mutability::Not), &[erased, primitives[Primitive::Str as usize]]);
+        let _ = terms.common.set(Common { erased, unit, primitives, error, str_ref, lengths });
         terms
     }
     fn new_length(&self, usize: Term, n: u64) -> Term {
@@ -528,6 +533,13 @@ impl Global {
     }
     pub fn erased(&self) -> Term {
         self.common().erased
+    }
+    pub fn error(&self) -> Term {
+        self.common().error
+    }
+    /// `&str` with an erased lifetime.
+    pub fn str_ref(&self) -> Term {
+        self.common().str_ref
     }
     /// `()`.
     pub fn unit(&self) -> Term {
@@ -637,8 +649,8 @@ impl Global {
 impl Global {
     /// Those that every project has.
     pub(crate) fn pinned(&self) -> impl Iterator<Item = Term> + '_ {
-        let Common { erased, unit, primitives, lengths } = self.common();
-        [*erased, *unit].into_iter().chain(primitives.iter().copied()).chain(lengths.iter().copied())
+        let Common { erased, unit, primitives, error, str_ref, lengths } = self.common();
+        [*erased, *unit, *error, *str_ref].into_iter().chain(primitives.iter().copied()).chain(lengths.iter().copied())
     }
     /// For tests: all that are there.
     pub fn all(&self) -> impl Iterator<Item = Term> + '_ {

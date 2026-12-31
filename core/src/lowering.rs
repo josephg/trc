@@ -15,7 +15,10 @@ use derust_lower::{
     Tail, Target, Tells, Unary, Unsized, Variant, Wanted,
 };
 use derust_traits::items::{CoroutineKind, ParamKind};
-use derust_traits::{ids, term::Term};
+use derust_traits::{
+    ids,
+    term::{Kind, Term},
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -474,6 +477,12 @@ impl<'g> Fx<'g> {
                 place => g.callpos(place),
             };
         }
+        if self.wants_no_instructions(&core.code, &core.assemblies) {
+            g.ask_later(&later);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
+            self.dead = true;
+            return Ok(());
+        }
         let done = self
             .lower(lowerer, &core.code, row, &core.assemblies)
             .map_err(|(why, detail)| NotTaken::Refused(why, detail));
@@ -528,6 +537,40 @@ impl<'g> Fx<'g> {
                 crate::fx::denied::found(g, at, l::bindings_with_variant_name, msg)
             }
         }
+    }
+    /// A `const { .. }` gets its value as the instructions are written, which may fail, a fn with opaque types tells
+    /// what its closures are, and a coroutine what it keeps while it rests. `DERUST_STRICT` has all written: so the tests see what can't be, whoever uses it.
+    ///
+    /// Of a fn without parameters rustc makes the code in the library, and tells what goes wrong only then: a constant
+    /// of an impl or trait that has no value, a type that is too large, what the arguments of a callee or an object
+    /// lack, and much that takes an unstable feature. So such a fn is written if it has any of these.
+    fn wants_no_instructions(&self, code: &lc::Code, assemblies: &[assembly::Assembly]) -> bool {
+        let g = self.g;
+        let Some(fun) = self.cur.filter(|_| self.checks_alone && !g.watched).map(|f| &g.fns[f]) else {
+            return false;
+        };
+        let may_fail_later = || {
+            let is_for_arguments = |(_, value): &(_, lc::Const)| matches!(value, lc::Const::Item(_, args) if args.len > 0);
+            let takes_arguments = |callee: &lc::Callee| !matches!(callee, lc::Callee::Fn { args, .. } if args.len == 0);
+            let makes_object = |inst: &lc::Inst| inst.op == lc::Op::Coerce && inst.flags == lc::Coercion::Unsize as u8;
+            // `[u8; usize::MAX]`: nothing has asked for its size yet.
+            let terms = derust_traits::items::Items::terms(g);
+            let is_huge = |ty: Term| {
+                let is_array = !ty.is_local() && terms.kind(ty) == Kind::Array;
+                is_array && terms.length_of(terms.children(ty)[1]).is_some_and(|n| n >= 1 << 28)
+            };
+            let types = code.tys.iter().chain(code.locals.iter().map(|local| &local.ty));
+            g.bigs.load(Relaxed)
+                || types.copied().any(is_huge)
+                || !assemblies.is_empty()
+                || !g.mac.named.lock().unwrap().is_empty()
+                || code.consts.iter().any(is_for_arguments)
+                || code.callees.iter().any(takes_arguments)
+                || code.fns.iter().any(|f| !f.required.is_empty() || f.insts.iter().any(makes_object))
+        };
+        fun.opaques.is_none()
+            && !code.fns.iter().any(|f| f.is_constant || f.coroutine.is_some())
+            && (fun.np != 0 || !may_fail_later())
     }
     /// Does the body make a `&mut`, or a `&` to something with a cell in it?
     fn lends_changeable(&mut self, code: &lc::Code, params: &[ParamKind]) -> bool {
