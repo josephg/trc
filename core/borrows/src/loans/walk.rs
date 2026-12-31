@@ -146,7 +146,11 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
         self.enter();
         let (code, f) = (self.code, self.f);
         steps::each(endless, code, f, |step, spot| self.step(step, spot));
+        let params: Vec<LocalId> = self.own_locals().take(f.params as usize).collect();
         let spots = self.graph.write(&mut self.r.log);
+        let vars = &self.vars;
+        let var = |local: LocalId| Some((vars.get(&local)?.dropped?, params.contains(&local)));
+        super::moved::cut_ways(&self.events, &mut self.r.log, var);
         let late = self.said.map(|said| said.kinds.len() as u32).filter(|_| self.id.index() == 0);
         let is_fn_mut = self.f.kind == Some(ClosureKind::FnMut);
         let itself = self.itself.filter(|_| is_fn_mut).and_then(|itself| self.r.region(itself));
@@ -286,11 +290,12 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
     }
     /// Also what traits demand of whatever has them: `trait A: 'static`.
     fn is_known_with_all_above(&mut self, clause: Term) {
+        let clause = self.r.for_static(clause);
         self.is_known(clause);
         if !matches!(self.r.asker.terms.kind(clause), Kind::Trait(_)) {
             return;
         }
-        for goal in self.r.asker.supertraits(clause) {
+        for goal in self.r.with_all_above(clause) {
             let Kind::Trait(id) = self.r.asker.terms.kind(goal) else {
                 continue;
             };
@@ -500,6 +505,7 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
     }
     /// A type of the text: lifetimes that are left out in it are new ones.
     pub fn written_type(&mut self, ty: Term) -> Term {
+        let ty = self.r.with_numbered(ty);
         let ty = self.r.renew(ty);
         self.r.normal(ty, None, Why::Written)
     }
@@ -551,7 +557,7 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
                 self.point(spot);
                 self.is_used(place.local)
             }
-            Step::Open(_) | Step::Close => {}
+            Step::Open(_) | Step::Close | Step::Apart => {}
             Step::Begin(local, scope) => self.begins(local, scope),
             Step::End(local) => {
                 self.point(spot);
@@ -721,6 +727,10 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
     /// of its own. If it must not, as it has something to drop, that is an error of another kind.
     // TODO not behind an `if`: there rustc says E0716.
     fn lasts(&self, local: LocalId) -> bool {
+        // In a `const { .. }`: what is still there at its end, and not what a statement in it has left behind.
+        if self.f.is_constant && self.id.index() > 0 {
+            return self.is_over;
+        }
         let is_constant = self.row.owner == Owner::Const && self.id.index() == 0;
         is_constant && (self.is_over || self.code.locals[local.index()].name.is_none())
     }

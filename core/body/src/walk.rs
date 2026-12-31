@@ -583,7 +583,9 @@ impl<W: Door> Check<'_, '_, W> {
         self.told_at = self.value_at;
         let has_else = self.peek() == Kind::Else;
         let val = match declared {
-            Some(ty) if hold.is_none() => self.fit(val, ty, false),
+            // The variable has the type that is written, where the value's binds other lifetimes: `fn(&u8, &u8)` that
+            // becomes a `fn(&u8, &'a u8)`.
+            Some(ty) if hold.is_none() => Val { ty, ..self.fit(val, ty, false) },
             Some(ty) => {
                 self.sol.ty.try_unify(ty, val.ty);
                 val

@@ -25,20 +25,31 @@ enum To {
 
 impl Graph {
     pub fn new(labels: usize) -> Graph {
-        let mut graph = Graph { labels: vec![None; labels], is_new: true, ..Graph::default() };
-        graph.point(Spot::Token(0));
+        let mut graph = Graph { labels: vec![None; labels], ..Graph::default() };
+        graph.begin(Spot::Token(0));
         graph
     }
+    /// A block has a first point at which nothing is done: a loan that a loop comes back to is dead there, if nobody
+    /// asks for it. In rustc's MIR the temporary for the loan begins to live there.
     pub fn point(&mut self, spot: Spot) -> Point {
-        let at = self.spots.len() as u32;
-        if std::mem::take(&mut self.is_new) {
-            let block = self.blocks.len() as u32;
-            self.goes(To::Block(block));
-            self.blocks.push((at, vec![]));
-            self.before = Some(block)
+        if self.is_new {
+            self.begin(spot);
         }
+        self.add(spot)
+    }
+    /// The first point of a block.
+    fn begin(&mut self, spot: Spot) -> Point {
+        let at = self.add(spot);
+        let block = self.blocks.len() as u32;
+        self.goes(To::Block(block));
+        self.blocks.push((at.0, vec![]));
+        self.before = Some(block);
+        self.is_new = false;
+        at
+    }
+    fn add(&mut self, spot: Spot) -> Point {
         self.spots.push(spot);
-        Point(at)
+        Point(self.spots.len() as u32 - 1)
     }
     fn goes(&mut self, to: To) {
         if let Some(before) = self.before {
@@ -47,8 +58,7 @@ impl Graph {
     }
     /// The label is at the next point, which this makes.
     pub fn label(&mut self, label: LabelId, spot: Spot) -> Point {
-        self.is_new = true;
-        let at = self.point(spot);
+        let at = self.begin(spot);
         self.labels[label.index()] = self.before;
         at
     }

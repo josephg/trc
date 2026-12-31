@@ -49,7 +49,7 @@
 //!   those stay as long as the value: see `FnCx::forever`, and `publish.rs` of the evaluator
 
 use crate::{
-    check::Check,
+    check::{Check, LateBorrow},
     code::{BinOp, Borrow, Callee, Coercion, Const, ConstIx, Inst, LocalId, Op, Operand, Place, PlaceId, Proj, View},
     door::Door,
     emit::Pl,
@@ -94,6 +94,28 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             }
         }
         Some(at)
+    }
+    /// The constant that a value is, if only its type, which is not told yet, can say whether that may live for ever:
+    /// `&Matrix::IDENTITY`, where a call will say that it is a matrix of `f32`.
+    pub fn constant_perhaps(&mut self, op: Operand, ty: Ty) -> Option<ConstIx> {
+        if !self.sol.ty.has_open(ty) {
+            return None;
+        }
+        let first = self.s.out.consts.len();
+        let found = self.constant_of(op, &mut Vec::new()).ok();
+        if found.is_none() {
+            self.s.out.consts.truncate(first)
+        }
+        found
+    }
+    /// All types are told.
+    pub fn settle_borrow(&mut self, late: LateBorrow) {
+        let LateBorrow { f, borrow, of } = late;
+        if self.may_stay(of).is_ok() {
+            let ty = self.inst(f, borrow).ty;
+            let op = self.constant(ty, Const::Ref(of));
+            *self.inst(f, borrow) = Inst { a: op.bits(), ..Inst::of(Op::Use, ty) }
+        }
     }
     /// The same for a temporary or a part of it: `&(1, 2).0`, and what `ref` binds in `let ref x = 1`. As in rustc, all
     /// of the temporary lives for ever, whichever part is meant. The constant ends where only the running program knows

@@ -1,6 +1,6 @@
 //! Writing instructions: values, places, scopes, labels, and what is noted for later.
 
-use crate::check::{Check, Late, LateCopy, Sides};
+use crate::check::{Check, Late, LateBorrow, LateCopy, Sides};
 use crate::code::*;
 use crate::coerce::Adj;
 use crate::coroutine::Resting;
@@ -792,6 +792,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
             }
             _ => {
                 let first = val.first;
+                let perhaps = match val.is {
+                    Is::Op(op) if !mutable => self.constant_perhaps(op, val.ty),
+                    _ => None,
+                };
                 let pl = self.place(val, hold);
                 if mutable {
                     self.for_writing(pl.over)
@@ -799,7 +803,11 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 let place = self.place_id(pl);
                 self.tell_spot(place, first);
                 self.note_use(pl, place, if mutable { How::Mut } else { How::Read });
-                Is::Op(Operand::result(self.emit_borrow(kind, ty, place)))
+                let borrow = self.emit_borrow(kind, ty, place);
+                if let Some((of, borrow)) = perhaps.zip(borrow) {
+                    self.s.late.push(Late::Borrow(LateBorrow { f: self.s.f.id, borrow, of }))
+                }
+                Is::Op(Operand::result(borrow))
             }
         };
         Val { ty, is, ..val }

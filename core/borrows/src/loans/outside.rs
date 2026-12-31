@@ -29,8 +29,17 @@ pub(super) fn check<W: Door>(
             if is_known(&seen.known, *from, *shorter) {
                 continue;
             }
-            let is_for_others = f > 0 && !matches!(is, Outside::Any | Outside::Bound);
-            if is_for_others {
+            // Of one that each call of a closure chooses, one that it is known to outlive answers for it, as `'a` for
+            // `'x` in `|v: &'a A<'x>|`. rustc: `non_local_lower_bound`.
+            let is_chosen = matches!(is, Outside::Any | Outside::Bound);
+            let is_shorter = |(of, is): &&(Region, Outside)| {
+                matches!(is, Outside::Around | Outside::Named(_)) && is_known(&seen.known, *from, *of)
+            };
+            let longer = match outside.iter().find(is_shorter).filter(|_| f > 0 && is_chosen) {
+                Some((of, _)) => Some(*of),
+                None => (f > 0 && !is_chosen).then_some(*from),
+            };
+            if let Some(longer) = longer {
                 // One that each call chooses has no name out there. In its place stands one that is known to be longer,
                 // as `'e` in `for<'s> Fn(&'s Scope<'s, 'e>)`, or else `'static`. rustc: `non_local_upper_bound`.
                 let is_any = matches!(what, Outside::Any | Outside::Bound);
@@ -43,13 +52,13 @@ pub(super) fn check<W: Door>(
                     None => *shorter,
                 };
                 // Of many that are all alike only a chain is told.
-                if is_known(&told, *from, shorter) {
+                if is_known(&told, longer, shorter) {
                     continue;
                 }
-                let (Some(longer), Some(term)) = (r.term_of(*from), r.term_of(shorter)) else {
+                told.push((longer, shorter));
+                let (Some(longer), Some(term)) = (r.term_of(longer), r.term_of(shorter)) else {
                     continue;
                 };
-                told.push((*from, shorter));
                 let (why, spot) = blame(r, seen, *from, shorter, is_any);
                 needs.push(Need { longer, shorter: term, why, spot: spot.found(code) });
                 continue;

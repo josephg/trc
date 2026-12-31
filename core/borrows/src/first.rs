@@ -117,7 +117,7 @@ impl<'a> First<'a> {
                 self.is_live = false
             }
             // rustc looks at the place only when something is taken out of it.
-            Step::Look(..) | Step::Open(_) | Step::Close | Step::Runs(_) | Step::Type(_) => {}
+            Step::Look(..) | Step::Open(_) | Step::Close | Step::Runs(_) | Step::Apart | Step::Type(_) => {}
         }
     }
     /// The element of an array that the way of the place begins with.

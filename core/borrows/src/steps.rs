@@ -59,6 +59,8 @@ pub enum Step {
     Stop,
     /// The steps of this instruction come next.
     Runs(InstId),
+    /// What comes next is not done by the instruction before: a value is taken from its place, to be used later.
+    Apart,
     /// Something about a type with its lifetimes. Only with `Tells::All`.
     Type(Tell),
 }
@@ -152,6 +154,9 @@ fn used(op: Operand) -> Option<(PlaceId, How)> {
 }
 
 fn tell_step(code: &Code, taken: &[(PlaceId, How)], tell: &Tell, step: &mut impl FnMut(Step)) {
+    if let Tell::Read(_) | Tell::Taken(_) = tell {
+        step(Step::Apart)
+    }
     step(match *tell {
         Tell::Open(scope) => Step::Open(scope),
         Tell::Close(_) => Step::Close,

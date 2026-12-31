@@ -50,6 +50,7 @@ pub enum Late {
     Bin(LateBin),
     Assign(LateAssign),
     Call(LateCall),
+    Borrow(LateBorrow),
 }
 
 /// Instruction `Use` that moves, if the type is not `Copy`.
@@ -105,6 +106,12 @@ pub struct Sides {
     pub lhs: Position,
     pub rhs: Position,
     pub end: Position,
+}
+/// `&` of a temporary with the value of a constant, which is lent in its place if the type then says that it may be.
+pub struct LateBorrow {
+    pub f: ClosureId,
+    pub borrow: InstId,
+    pub of: ConstIx,
 }
 /// A call of a closure whose kind is not known.
 pub struct LateCall {

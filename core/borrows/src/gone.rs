@@ -306,7 +306,7 @@ impl<'a> Graph<'a> {
                 }
             }
             Step::Stop => self.is_live = false,
-            Step::Look(..) | Step::Runs(_) | Step::Type(_) => {}
+            Step::Look(..) | Step::Runs(_) | Step::Apart | Step::Type(_) => {}
             Step::Do { how, place, way } => {
                 if self.is_live && self.follows[place.local.index()] {
                     let at = at.found(self.code);

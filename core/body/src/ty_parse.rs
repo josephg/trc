@@ -6,9 +6,10 @@ use crate::items::{Def, Generics, ModuleId, ParamKind, ScopeId, Space, TraitId, 
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Text, Tok};
+use crate::told::{BESIDE, FOUND_OUT, LEFT_OUT};
 use crate::types::{mutability, AssocId, IntTy, Ty, TyKind, Tys};
 use derust_traits::items::Scheme;
-use derust_traits::term::{FnHeader, Kind as TermKind};
+use derust_traits::term::{Flags, FnHeader, Kind as TermKind};
 
 #[path = "ty_parse/declared.rs"]
 mod declared;
@@ -36,6 +37,8 @@ pub struct TyParser<'a, 'w, W> {
     pub holes: Vec<Ty>,
     /// The type is read as it is written: how many of the holes it has met. See `written`.
     is_written: Option<usize>,
+    /// How many lifetimes that are left out have a number.
+    left_out: u32,
     /// See `declaring`.
     in_declaration: bool,
     /// See `going_on`.
@@ -145,6 +148,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             near: None,
             holes: Vec::new(),
             is_written: None,
+            left_out: 0,
             in_declaration: false,
             goes_on: false,
             is_name_as_argument: false,
@@ -303,6 +307,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 }
             }
             Some((depth, i)) => self.sol.ty.mk(TermKind::Bound(depth, i), &[]),
+            None if left_out => self.numbered(LEFT_OUT),
             None => erased,
         }
     }
@@ -573,7 +578,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                             let told = self.sol.plain_inst(told, of_trait);
                             // What `F::Item` is may not be asked while a declaration is read: it is taken for the same,
                             // so that the type is one wherever it is written.
-                            if told == self.sol.ty.a.terms.erase(ty) || self.sol.ty.a.terms.has(told, derust_traits::term::Flags::ASSOC) {
+                            if told == self.without_lifetimes(ty) || self.sol.ty.a.terms.has(told, Flags::ASSOC) {
                                 continue;
                             }
                         }
@@ -644,9 +649,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
         }
         match self.near {
-            Some(near) => near,
+            Some(near) => match self.sol.ty.a.terms.kind(near) {
+                TermKind::Placeholder(n @ LEFT_OUT..FOUND_OUT) => {
+                    self.sol.ty.mk(TermKind::Placeholder(n - LEFT_OUT + BESIDE), &[])
+                }
+                _ => near,
+            },
             None if self.in_declaration => self.sol.ty.mk(TermKind::Static, &[]),
-            None => self.sol.ty.plain.erased,
+            None => self.numbered(FOUND_OUT),
         }
     }
     /// `<T>` or `<T as Trait<..>>`, with the brackets.
@@ -696,8 +706,26 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
         match self.elided() {
             Some((depth, which)) => self.sol.ty.mk(TermKind::Bound(depth, which), &[]),
-            None => self.sol.ty.plain.erased,
+            None => self.numbered(LEFT_OUT),
         }
+    }
+    fn without_lifetimes(&mut self, ty: Ty) -> Ty {
+        let erased = self.sol.ty.plain.erased;
+        let terms = &mut self.sol.ty.a.terms;
+        let ty = terms.map(ty, &mut |terms, t, _| match terms.kind(t) {
+            TermKind::Placeholder(LEFT_OUT..) => Some(erased),
+            _ => (!terms.has(t, Flags::PLACEHOLDER)).then_some(t),
+        });
+        terms.erase(ty)
+    }
+    /// A lifetime that a written type in a body doesn't say has a number, so that it is one and the same wherever an
+    /// alias puts it, and in both places of `&dyn A`. `from`: `LEFT_OUT` or `FOUND_OUT`.
+    fn numbered(&mut self, from: u32) -> Ty {
+        if self.is_written.is_none() || self.in_declaration {
+            return self.sol.ty.plain.erased;
+        }
+        self.left_out += 1;
+        self.sol.ty.mk(TermKind::Placeholder(from + self.left_out - 1), &[])
     }
 
     fn fn_ptr(&mut self, names: Vec<Symbol>) -> Res<Ty> {
@@ -810,7 +838,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// An argument that is more than a literal or a name.
     fn stands_in_braces(&self) -> Res<()> {
         let begins = self.peek();
-        let is_statement = matches!(begins, Kind::If | Kind::Match | Kind::Loop | Kind::While | Kind::For | Kind::Unsafe);
+        let is_statement =
+            matches!(begins, Kind::If | Kind::Match | Kind::Loop | Kind::While | Kind::For | Kind::Unsafe);
         if is_statement || matches!(begins, Kind::Or | Kind::OrOr | Kind::Move) {
             return Err(Wrong::NoConstArgument.into());
         }
@@ -967,7 +996,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             },
             // All of it, and not only the beginning, as in `[u8; m!().len()]`.
             Kind::OpenNone
-                if self.holds_one_thing() && self.end_of_constant(is) == self.tape.close(self.at as u32) as usize + 1 =>
+                if self.holds_one_thing()
+                    && self.end_of_constant(is) == self.tape.close(self.at as u32) as usize + 1 =>
             {
                 self.at += 1;
                 let ty = self.constant(of, Unnamed::Argument)?;
@@ -975,7 +1005,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 Ok(ty)
             }
             Kind::OpenBrace
-                if self.holds_one_thing() && self.end_of_constant(is) == self.tape.close(self.at as u32) as usize + 1 =>
+                if self.holds_one_thing()
+                    && self.end_of_constant(is) == self.tape.close(self.at as u32) as usize + 1 =>
             {
                 self.at += 1;
                 let has_more_braces = self.peek() == Kind::OpenBrace;
@@ -1116,15 +1147,22 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// Why the name here means nothing, in this module or else in the scope.
     fn why_unnamed(&self, within: Option<ModuleId>) -> Wrong {
         let name = self.tape.toks[self.at];
-        let from = if within.is_some() { self.tape.scope_of(name.mark) } else { Some(self.scope) };
+        let from = if within.is_some() {
+            self.tape.scope_of(name.mark)
+        } else {
+            Some(self.scope)
+        };
         self.sol.door.why_unnamed(from, within, name, Space::Types)
     }
 
-    /// May the name of a trait, `first` at `start`, be a type? For `&$x` with an `$x:path` rustc asks for the edition of
-    /// the macro, whose `&` stands before it here; `assert_obj_safe!` lives by that.
+    /// May the name of a trait, `first` at `start`, be a type? For `&$x` with an `$x:path` rustc asks for the edition
+    /// of the macro, whose `&` stands before it here; `assert_obj_safe!` lives by that.
     fn is_bare_object(&self, first: Tok, start: usize) -> bool {
         let before = start.checked_sub(1).map(|before| self.tape.toks[before]);
-        [Some(first), before].into_iter().flatten().any(|tok| self.sol.door.edition_at(tok.at) < 2021)
+        [Some(first), before]
+            .into_iter()
+            .flatten()
+            .any(|tok| self.sol.door.edition_at(tok.at) < 2021)
     }
 
     /// `T::Name`: the trait is that of a bound of `T`, or of the impl that this is in.
@@ -1161,11 +1199,19 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if self.in_declaration {
             return self.assoc_assumed(ty, name);
         }
-        let ty = if self.is_written.is_some() {
-            self.sol.ty.a.terms.erase(ty)
-        } else {
-            ty
-        };
+        if self.is_written.is_some() {
+            let erased = self.without_lifetimes(ty);
+            let (assoc, args) = self.assoc_named_of(erased, name)?;
+            // The trait is found without lifetimes, but `Self::Name` in `impl A for B<'a>` is that of `B<'a>`.
+            let mut args = self.sol.ty.list(args).to_vec();
+            if let Some(whose) = args.first_mut().filter(|whose| **whose == erased) {
+                *whose = ty
+            }
+            return Some((assoc, self.sol.ty.make_list(&args)));
+        }
+        self.assoc_named_of(ty, name)
+    }
+    fn assoc_named_of(&mut self, ty: Ty, name: Symbol) -> Option<(AssocId, Tys)> {
         for (of, goal) in self.sol.bounds_on(ty) {
             if let Some((assoc, _)) = self.sol.door.trait_(of).assocs.iter().find(|a| a.0 == name).map(|a| (a.1, ())) {
                 return Some((assoc, self.sol.ty.kids(goal)));
