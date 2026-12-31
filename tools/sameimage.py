@@ -2,7 +2,8 @@
 """sameimage.py COMPILER FILE.. [-- FLAG..]
 
 Makes the images of the library several times, with 1, 3 and 8 threads, and checks that each program has the same bytes with each of them, with `-g` too.
-The images themselves may differ: threads number types and instances as they come. Nothing of that may show in a program."""
+Those made with one thread must have the same bytes themselves. The others may still differ: threads number types and instances as they come. Nothing
+of that may show in a program."""
 import hashlib
 import os
 import shutil
@@ -11,7 +12,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-THREADS = ["1", "3", "8", "8"]
+THREADS = ["1", "1", "3", "8", "8"]
 # At once.
 JOBS = 4
 
@@ -28,6 +29,24 @@ def make_images(compiler, directory, threads):
     for flags in [], ["-O"]:
         subprocess.run([copy, first, "-o", os.path.join(directory, "first"), *flags], env=env, check=True, capture_output=True, timeout=300)
     return copy, env
+
+
+# Where the head of an image has the time of its file.
+TIME = slice(1008, 1016)
+
+
+def images_of(directory):
+    """The hash of each image in it but for its time, by its name."""
+    found = {}
+    for folder, _, files in os.walk(directory):
+        for name in files:
+            path = os.path.join(folder, name)
+            with open(path, "rb") as f:
+                content = bytearray(f.read())
+            if content.startswith(b"derust 1"):
+                content[TIME] = bytes(8)
+                found[os.path.relpath(path, directory)] = hashlib.sha256(content).hexdigest()
+    return found
 
 
 def digest(image, number, program, flags):
@@ -54,6 +73,14 @@ def main():
     bad = 0
     with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(JOBS) as pool:
         images = [make_images(compiler, os.path.join(directory, str(i)), n) for i, n in enumerate(THREADS)]
+
+        first, second = (images_of(os.path.join(directory, str(i))) for i, n in enumerate(THREADS) if n == "1")
+        if not first:
+            sys.exit("no images were made")
+        for name in sorted(first.keys() | second.keys()):
+            if first.get(name) != second.get(name):
+                bad += 1
+                print(f"DIFFERENT IMAGES with one thread: {name}", flush=True)
 
         def compare(case):
             number, (program, flags) = case
