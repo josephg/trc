@@ -178,7 +178,7 @@ fn each_read(terms: &Global, known: &[Known], f: &mut dyn FnMut(Read, Reader)) {
     for (table, known) in known.iter().enumerate() {
         for (id, answer) in known.iter() {
             index(&terms, table, id, answer, &mut entries);
-            let reader = Reader { table: table as u8, id, part: Part::Lifetimes };
+            let reader = Reader { table: u8::try_from(table).expect("there are `Known::TABLES`"), id, part: Part::Lifetimes };
             let lifetimes = answer.made().and_then(|made| made.lifetimes.get());
             entries.extend(lifetimes.into_iter().flat_map(|l| &l.reads).map(|&read| (read, reader)));
             entries.drain(..).for_each(|(read, reader)| f(read, reader));
@@ -373,7 +373,7 @@ impl Tables {
             };
             found.each_held(&mut |part| edits.hold(part));
             edits.unswept.push(Held::Lifetimes(table, id));
-            let reader = Reader { table: table as u8, id, part: Part::Lifetimes };
+            let reader = Reader { table: u8::try_from(table).expect("there are `Known::TABLES`"), id, part: Part::Lifetimes };
             entries.extend(found.reads.iter().map(|&read| (read, reader)));
         }
         if self.trial.has(Mistake::NewAnswersUnknown) && !edits.terms.is_empty() && !edits.old.is_empty() {
@@ -986,7 +986,7 @@ fn is_same(old: &Found, new: &Found) -> bool {
 
 /// The entries of an answer in the index. What a goal about a trait implies stands there under the trait and its list.
 fn index(terms: &Terms, table: usize, id: AnswerId, answer: &Answer, entries: &mut Vec<(Read, Reader)>) {
-    let reader = Reader { table: table as u8, id, part: Part::Found };
+    let reader = Reader { table: u8::try_from(table).expect("there are `Known::TABLES`"), id, part: Part::Found };
     let is_listed = |read: &Read| !matches!(read.kind(), ReadKind::Blanket | ReadKind::Special);
     let implied = implied_by(terms, answer.goal).into_iter().flatten().filter(is_listed);
     let made = answer.made().into_iter().flat_map(|made| made.reads.iter().copied());

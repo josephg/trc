@@ -185,7 +185,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     let (b0, nb) = (x.b0.nth(na), x.nb - na);
     for f in t.f0.run(t.nf) {
         let f = g.fns.at(f);
-        (f.b0, f.nb) = (b0, nb as u16);
+        (f.b0, f.nb) = (b0, nb as u32);
     }
     for c in t.c0.run(t.nc) {
         let c = g.consts.at(c);

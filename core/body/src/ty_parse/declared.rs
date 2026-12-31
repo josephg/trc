@@ -888,7 +888,7 @@ impl<W: Door> TyParser<'_, '_, W> {
     /// The goal with a `for<..>` of the lifetimes that it names, counted in their order in it.
     fn in_for(&mut self, goal: Ty) -> Ty {
         let mut goals = [goal];
-        match self.sol.ty.a.terms.in_order(&mut goals).len() as u16 {
+        match counted(self.sol.ty.a.terms.in_order(&mut goals)) {
             0 => goals[0],
             count => self.sol.ty.mk(TermKind::ForAll(count), &goals),
         }
@@ -920,7 +920,8 @@ impl<W: Door> TyParser<'_, '_, W> {
         if self.peek() == Kind::PathSep {
             return Err(Wrong::NoSuchAssocType.into());
         }
-        Ok((ty, self.binders[0].names.len() as u16))
+        counts_as_binder(&self.binders[0].names)?;
+        Ok((ty, counted(self.binders[0].names.clone())))
     }
     /// The type of an impl of a trait, which is next, and the goal that the impl proves; the trait stands at `at`. The
     /// lifetimes that are left out count in the order of the text, in which the trait comes first.
@@ -941,7 +942,8 @@ impl<W: Door> TyParser<'_, '_, W> {
             TermKind::Trait(of)
         };
         let goal = self.sol.ty.mk(kind, &args);
-        let count = self.binders[0].names.len() as u16;
+        counts_as_binder(&self.binders[0].names)?;
+        let count = counted(self.binders[0].names.clone());
         let of_trait = count - of_me;
         let place = |n: u16| if n < of_me { of_trait + n } else { n - of_me };
         let with: Vec<Ty> = (0..count).map(|n| self.sol.ty.mk(TermKind::Bound(0, place(n)), &[])).collect();
@@ -954,6 +956,7 @@ impl<W: Door> TyParser<'_, '_, W> {
     /// With the names of all lifetimes that it binds, `None` for those that are left out; the `late` ones that
     /// it does not name come last.
     pub fn signature(&mut self, header: FnHeader, late: Vec<Symbol>, me: Option<Ty>) -> Res<Signed> {
+        counts_as_binder(&late)?;
         self.binders.clear();
         (self.spots, self.in_result) = (Some(Vec::new()), false);
         self.binders.push(Binder { of: BinderOf::Item, elides: Elides::New, ..Binder::new(late.clone()) });
@@ -1030,7 +1033,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         let left_out = match (binder.elides, &binder.inputs[..], &binder.named[..]) {
             (Elides::Input(Some(which)), ..) => {
                 let place = order.iter().position(|n| *n == which);
-                place.map(|n| self.sol.ty.mk(TermKind::Bound(0, n as u16), &[]))
+                place.map(|n| self.sol.ty.mk(TermKind::Bound(0, u16::try_from(n).expect("it is one of the binder")), &[]))
             }
             (Elides::Input(None), [], [only]) => Some(*only),
             (Elides::SelfLent(lifetime), ..) => Some(lifetime),
@@ -1044,7 +1047,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         if left_out.is_some() {
             self.unsaid = Unsaid::Known
         }
-        let pointer = self.sol.ty.mk(TermKind::FnPointer(header, order.len() as u16), &tys);
+        let pointer = self.sol.ty.mk(TermKind::FnPointer(header, counted(order)), &tys);
         Ok(Signed { pointer, names, left_out, elided })
     }
     /// How the lifetimes are written in the signature, with the bounds of each `impl Trait` in it.

@@ -248,10 +248,11 @@ impl<T: Target> Pass<'_, T> {
         let count = args.len() as u32;
         w.b.extra
             .extend([count | how.flag | if in_registers { ir::GRET } else { 0 }, to.0]);
-        for (n, (r, _)) in args.iter().enumerate() {
-            if n < 8 && !typed {
-                w.goes_to_argument(*r, n as u16);
-            }
+        // As many as go in registers.
+        for (n, (r, _)) in (0..8).zip(&*args).filter(|_| !typed) {
+            w.goes_to_argument(*r, n);
+        }
+        for (r, _) in args.iter() {
             w.uses(*r);
             w.b.extra.push(r.0);
         }

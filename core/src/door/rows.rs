@@ -372,8 +372,12 @@ impl<'g> Rows<'g> {
         let header = &read.header;
         let types = self.types(&read.parts, fun.sig);
         let (ret, params) = types.split_last().expect("the result comes last");
-        (fun.nig, fun.np) = (around.kinds.len() as u16, header.kinds.len() as u16);
-        (fun.nil, fun.nl) = (lifetimes_among(&around.kinds) as u16, lifetimes_among(&header.kinds) as u16);
+        // rustc has 16 bits for that, too.
+        if u16::try_from(params.len()).is_err() {
+            fail(fun.sig + 1, "function can not have more than 65535 arguments")
+        }
+        (fun.nig, fun.np) = (around.kinds.len() as u32, header.kinds.len() as u32);
+        (fun.nil, fun.nl) = (lifetimes_among(&around.kinds), lifetimes_among(&header.kinds));
         fun.anon = read.unnamed != 0;
         (fun.params, fun.ret, fun.has_self) = (g.add_list(params), *ret, read.has_self);
         fun.vari = matches!(g.terms.kind(read.pointer), Kind::FnPointer(how, _) if how.variadic);
@@ -384,7 +388,7 @@ impl<'g> Rows<'g> {
         if !own.is_empty() {
             let mut all = g.bounds.slice(fun.b0, fun.nb as usize).to_vec();
             all.extend(own);
-            (fun.b0, fun.nb) = (g.bounds.extend(&all), all.len() as u16);
+            (fun.b0, fun.nb) = (g.bounds.extend(&all), all.len() as u32);
         }
         if let Some(me) = params.first().filter(|_| read.names_type_of_self && read.has_self) {
             let is_plain = *me == fun.self_ty || g.deref(*me).1 == fun.self_ty && g.deref(*me).0 <= MUTREF;

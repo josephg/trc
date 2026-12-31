@@ -40,7 +40,7 @@ impl List {
     #[inline]
     pub fn part(self, from: u32, n: u32) -> List {
         assert!(from <= self.len() && n <= self.len() - from);
-        List { from: self.from + from as u16, n: n as u16, ..self }
+        List { from: self.from + how_many(from as usize), n: how_many(n as usize), ..self }
     }
 }
 /// What has types in it, one behind the other: a `List`, or a tuple.
@@ -98,7 +98,7 @@ impl G {
     }
     /// All children of `t`: of a tuple what is in it.
     pub fn all_of(&self, t: Ty) -> List {
-        List { of: t, from: 0, n: self.terms.children(t.term()).len() as u16 }
+        List { of: t, from: 0, n: how_many(self.terms.children(t.term()).len()) }
     }
     /// A tuple of these, as a list.
     pub fn add_list(&self, l: &[Ty]) -> List {
@@ -120,6 +120,15 @@ impl G {
     }
 }
 
+/// A `List` has 16 bits for it. More types than that side by side are in no program that anybody has written.
+#[inline]
+fn how_many(types: usize) -> u16 {
+    #[cold]
+    fn too_many(types: usize) -> ! {
+        crate::glob::fail(0, format!("unsupported: a type or a fn with {types} types side by side"))
+    }
+    u16::try_from(types).unwrap_or_else(|_| too_many(types))
+}
 /// The length of an array type: a number below 2^31, or a type that stands for it. That is a parameter, in `Fx` also a
 /// variable, or the `Tk::Val` of a larger number: never one whose value fits here.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

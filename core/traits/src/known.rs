@@ -51,17 +51,17 @@ pub enum Verdict {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Source {
     /// A bound in scope, by its place in the set that the goal was cut down to (`Asker::cut_env`).
-    Env(u16),
+    Env(u32),
     /// A bound that the declaration of an associated or opaque type has.
     Declared {
-        place: u16,
+        place: u32,
         /// It is about the type itself, not about one that it is within.
         own: bool,
     },
     Impl(ImplId),
     BuiltIn,
     /// The type is a `dyn` type, and the trait is this one of its main trait and that one's supertraits.
-    Object(u16),
+    Object(u32),
 }
 
 /// What an answer says.
@@ -199,7 +199,7 @@ impl Known {
     /// The one that `index` gives this number.
     pub fn table(index: usize) -> Known {
         Known {
-            which: index as u8,
+            which: u8::try_from(index).expect("there are few of them"),
             all: Arena::new(1 << 8),
             ids: SharedIds::new(),
             raced: AtomicU64::new(0),

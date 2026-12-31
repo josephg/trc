@@ -114,12 +114,12 @@ pub fn derives(g: &G) {
                     gt: 0,
                     home: Home::Impl(id).into(),
                     b0,
-                    nb: b.len() as u16,
-                    nig: a.np as u16,
+                    nb: b.len() as u32,
+                    nig: a.np,
                     nib: 0,
-                    np: (a.np + hash as u32) as u16,
-                    nil: a.nl as u16,
-                    nl: a.nl as u16,
+                    np: (a.np + hash as u32),
+                    nil: a.nl,
+                    nl: a.nl,
                     has_self: !ps.is_empty(),
                     sized: false,
                     cabi: false,
@@ -254,7 +254,7 @@ pub fn derived_bounds(g: &G, from: TImplId) {
         let x = g.timpls.at(i);
         (x.b0, x.nb) = (b0, nb);
         if let Some(f) = f {
-            (f.b0, f.nb) = (b0, b.len() as u16);
+            (f.b0, f.nb) = (b0, b.len() as u32);
         }
     }
 }

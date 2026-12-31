@@ -333,7 +333,7 @@ impl<'w> Terms<'w> {
         for term in all {
             *term = self.map(*term, &mut |terms, t, depth| {
                 let node = terms.node(t);
-                if u16::from(node.outer) <= depth {
+                if node.outer <= depth {
                     return Some(t);
                 }
                 let which = node.kind.bound_at(depth)?;
@@ -345,7 +345,7 @@ impl<'w> Terms<'w> {
                 if place == usize::from(which) {
                     return Some(t);
                 }
-                Some(terms.global.make(Kind::Bound(depth, place as u16), &[]))
+                Some(terms.global.make(Kind::Bound(depth, u16::try_from(place).expect("a binder with too many lifetimes is refused")), &[]))
             });
         }
         order
@@ -357,7 +357,7 @@ impl<'w> Terms<'w> {
         }
         self.map(term, &mut |terms, t, depth| {
             let node = terms.node(t);
-            if u16::from(node.outer) <= depth {
+            if node.outer <= depth {
                 return Some(t);
             }
             match node.kind {
@@ -372,7 +372,7 @@ impl<'w> Terms<'w> {
     pub fn open(&mut self, body: Term, with: &[Term]) -> Term {
         self.map(body, &mut |terms, t, depth| {
             let node = terms.node(t);
-            if u16::from(node.outer) <= depth {
+            if node.outer <= depth {
                 return Some(t);
             }
             node.kind.bound_at(depth).map(|i| terms.inwards(with[i as usize], depth))
@@ -383,7 +383,7 @@ impl<'w> Terms<'w> {
     pub fn open_erased(&mut self, body: Term) -> Term {
         self.map(body, &mut |terms, t, depth| {
             let node = terms.node(t);
-            if u16::from(node.outer) <= depth && !node.flags.any_of(Flags::TOLD_LIFETIME) {
+            if node.outer <= depth && !node.flags.any_of(Flags::TOLD_LIFETIME) {
                 return Some(t);
             }
             let is_erased = node.kind.bound_at(depth).is_some()

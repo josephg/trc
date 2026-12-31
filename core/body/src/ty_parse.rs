@@ -109,6 +109,21 @@ pub enum Unsaid {
 
 type Res<T> = Result<T, Problem>;
 
+/// So many binders further out. Whoever reads types of types that deep has no stack left long before.
+fn outwards(binders: usize) -> u16 {
+    u16::try_from(binders).expect("types are not nested that deep")
+}
+/// How many lifetimes a binder has of which these are the names or numbers: `counts_as_binder` has looked.
+fn counted<T>(lifetimes: Vec<T>) -> u16 {
+    u16::try_from(lifetimes.len()).expect("a binder with too many lifetimes is refused")
+}
+fn counts_as_binder(names: &[Symbol]) -> Res<()> {
+    match u16::try_from(names.len()) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(Missing::TooManyLifetimes.into()),
+    }
+}
+
 /// A `for<..>`, or something that binds lifetimes without one.
 struct Binder {
     of: BinderOf,
@@ -360,7 +375,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     fn spot(&mut self, at: usize, way: Way, is: Ty) {
         let is_outermost = self.eliding().is_none_or(|(n, _)| n == 0);
         let Some(spots) = self.spots.as_mut().filter(|_| is_outermost) else { return };
-        let depth = self.binders.len().saturating_sub(1) as u16;
+        let depth = outwards(self.binders.len().saturating_sub(1));
         let is = match self.sol.ty.a.terms.kind(is) {
             TermKind::Bound(within, which) if within == depth && self.binders[0].of == BinderOf::Item => {
                 self.sol.ty.mk(TermKind::Bound(0, which), &[])
@@ -491,8 +506,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             Elides::Input(only) => only?,
             Elides::SelfLent(_) => return None,
             Elides::New | Elides::Around => {
+                let new = binder.names.len();
                 binder.names.push(NAMELESS);
-                let new = binder.names.len() as u16 - 1;
+                let Ok(new) = u16::try_from(new) else {
+                    self.sol.error(Missing::TooManyLifetimes, self.tape.toks.at(self.at - 1));
+                    return None;
+                };
                 binder.inputs.push(new);
                 new
             }
@@ -502,12 +521,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     fn bound(&mut self, name: Symbol) -> Option<(u16, u16)> {
         let (depth, which) = (0..).zip(self.binders.iter().rev()).find_map(|(depth, binder)| {
             let which = binder.names.iter().rposition(|other| *other == name)?;
-            Some((depth, which as u16))
+            Some((depth, u16::try_from(which).expect("`for_lifetimes` has counted them")))
         })?;
         // It is named in the parameters of the innermost fn pointer or `Fn(..)` alone, for which it may be one from
         // outside: `fn(&'a u8) -> &u8`.
         if let Some((n, Elides::New)) = self.eliding() {
-            let within = (self.binders.len() - 1 - n) as u16;
+            let within = outwards(self.binders.len() - 1 - n);
             if within == depth && !self.binders[n].inputs.contains(&which) {
                 self.binders[n].inputs.push(which)
             } else if within < depth {
@@ -872,7 +891,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     fn end_binder(&mut self, tys: &mut [Ty]) -> u16 {
         self.binders.pop().expect("pushed");
         if self.sol.door.binds_lifetimes() {
-            self.sol.ty.a.terms.in_order(tys).len() as u16
+            counted(self.sol.ty.a.terms.in_order(tys))
         } else {
             0
         }
@@ -1042,12 +1061,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             self.close_angle()?;
         }
+        counts_as_binder(&names)?;
         Ok(names)
     }
 
     fn ask(&mut self, space: Space, name: Tok) -> Option<Def> {
         if let Some(me) = self.of_header.filter(|_| name.kind == Kind::SelfType && space == Space::Types) {
-            let within = self.binders.len().saturating_sub(1) as u16;
+            let within = outwards(self.binders.len().saturating_sub(1));
             let me = self.sol.ty.a.terms.inwards(me, within);
             return Some(Def::Type(Scheme { erased: me, written: me }));
         }

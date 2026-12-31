@@ -137,7 +137,8 @@ class Tests:
     def directories_without_a_step(self):
         """Every directory of tests must be in a list, or be named here because a step of its own has it."""
         own = {"bigtree", "creep", "crates", "crates_err", "procmac", "cargo", "cargo_macros", "harness", "unwind", "realstd", "upstream", "said_warnings", "polonius", "loans", "invariants", "all_errors",
-               "engine"}  # by hand: it needs the plans and sources of real builds that lie on simbox
+               "engine",  # by hand: it needs the plans and sources of real builds that lie on simbox
+               "facts"}  # by hand: tests/facts/facts.py builds 11 crates with rustc's own library, too
         own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
         own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
         # tests/lifetimes/bad is not run: only a borrow checker rejects those.
@@ -315,6 +316,7 @@ class Steps:
             self.add(f"precompiled-realstd{name}", f"tools/precompiled.py -j {self.jobs} {self.compiler} tests/realstd/*.rs -- {options}")
         self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
         self.add("std-bodies", f"python3 tests/std_bodies.py {self.compiler}")
+        self.add("large-counts", f"python3 tests/large_counts.py {self.compiler}")
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
         self.add("one-go", f"python3 tests/one_go.py {self.compiler}")
         self.add("loans", f"python3 tests/loans.py {self.compiler}")

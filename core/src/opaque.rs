@@ -22,9 +22,9 @@ pub fn given_by_fns(g: &G, id: TImplId) -> bool {
     let slot = |it: ATyId| (im.items + t.nf + t.nc + it.behind(t.t0)) as usize;
     for k in 0..t.nf {
         let tf = g.fns[t.f0.nth(k)];
-        let own = (tf.nig as u32..tf.np as u32).map(|n| match tf.is_lifetime(n) {
+        let own = (tf.nig..tf.np as u32).map(|n| match tf.is_lifetime(n) {
             true => t::ERASED,
-            false => Ty::param(im.np + n - tf.nig as u32),
+            false => Ty::param(im.np + n - tf.nig),
         });
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend(own);
