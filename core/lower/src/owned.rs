@@ -466,7 +466,14 @@ impl<T: Target> Pass<'_, T> {
     /// The next instruction may panic: what is due then is that of the instruction that is written.
     #[inline]
     pub fn due_now(&mut self) -> Res<()> {
-        if !self.w.unwinds || self.fun.unwind.is_empty() || self.pinned || self.is_leaving() {
+        if !self.w.unwinds || self.pinned {
+            return Ok(());
+        }
+        // Where the body itself drops nothing, a value that waits for its place may have been due.
+        if self.fun.unwind.is_empty() {
+            return if self.w.due == NONE { Ok(()) } else { self.due_from(None) };
+        }
+        if self.is_leaving() {
             return Ok(());
         }
         let (inst, unwind) = (self.inst, &self.fun.unwind);
