@@ -15,7 +15,10 @@ use derust_lower::{
     Tail, Target, Tells, Unary, Unsized, Variant, Wanted,
 };
 use derust_traits::items::{CoroutineKind, ParamKind};
-use derust_traits::{ids, term::Term};
+use derust_traits::{
+    ids,
+    term::{Kind, Term},
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -541,7 +544,15 @@ impl<'g> Fx<'g> {
         };
         let may_fail_later = || {
             let is_for_arguments = |(_, value): &(_, lc::Const)| matches!(value, lc::Const::Item(_, args) if args.len > 0);
+            // `[u8; usize::MAX]`: nothing has asked for its size yet.
+            let terms = derust_traits::items::Items::terms(g);
+            let is_huge = |ty: Term| {
+                let is_array = !ty.is_local() && terms.kind(ty) == Kind::Array;
+                is_array && terms.length_of(terms.children(ty)[1]).is_some_and(|n| n >= 1 << 28)
+            };
+            let types = code.tys.iter().chain(code.locals.iter().map(|local| &local.ty));
             g.bigs.load(Relaxed)
+                || types.copied().any(is_huge)
                 || !assemblies.is_empty()
                 || !g.mac.named.lock().unwrap().is_empty()
                 || code.consts.iter().any(is_for_arguments)
