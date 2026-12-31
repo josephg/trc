@@ -26,7 +26,7 @@ pub enum Head {
     Dyn(Option<TraitId>),
     UnsafeBinder(u16),
     /// The value of a constant.
-    Value(TextId),
+    Value(Term),
 }
 
 impl Head {
@@ -50,8 +50,8 @@ impl Head {
             Kind::Witness(id) => Head::Witness(id),
             Kind::Dyn => Head::Dyn(main_trait(terms, term).map(|(id, _)| id)),
             Kind::UnsafeBinder(lifetimes) => Head::UnsafeBinder(lifetimes),
-            Kind::Value(text) => Head::Value(text),
-            Kind::Pattern(_) => return Head::of(terms, terms.child(term, 0)),
+            Kind::Value(..) => Head::Value(term),
+            Kind::Pattern => return Head::of(terms, terms.child(term, 0)),
             _ => return None,
         })
     }

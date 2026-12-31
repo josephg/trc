@@ -33,23 +33,76 @@ impl<T: From<Held>> Holds<T> for Term {
     }
 }
 
+/// What kind of pointer a type of the project is itself: everybody asks that, so it stands in the number.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u32)]
+pub enum PointerKind {
+    Ref = 1,
+    MutRef = 2,
+    Const = 3,
+    Mut = 4,
+}
+
 impl Term {
     const LOCAL: u32 = 1 << 31;
+    /// Behind the number: `PointerKind`, or 0.
+    const POINTER: u32 = 28;
+    const NUMBER: u32 = (1 << 27) - 1;
     const fn first(number: u32) -> Term {
         Term { bits: number, generation: Generation::FIRST }
     }
+    const fn of_kind(number: u32, kind: Kind) -> Term {
+        let pointer = match kind {
+            Kind::Ref(Mutability::Not) => PointerKind::Ref as u32,
+            Kind::Ref(Mutability::Mut) => PointerKind::MutRef as u32,
+            Kind::Pointer(Mutability::Not) => PointerKind::Const as u32,
+            Kind::Pointer(Mutability::Mut) => PointerKind::Mut as u32,
+            _ => 0,
+        };
+        Term::first(number | pointer << Self::POINTER)
+    }
     // Those that every project has, in this order.
-    pub const ERASED: Term = Term::first(0);
     /// `()`.
-    pub const UNIT: Term = Term::first(1);
+    pub const UNIT: Term = Term::first(0);
+    pub const ERASED: Term = Term::first(1);
     pub const ERROR: Term = Term::first(2);
-    /// `&str` with an erased lifetime.
-    pub const STR_REF: Term = Term::first(3 + Primitive::ALL.len() as u32);
     pub const fn primitive(which: Primitive) -> Term {
         Term::first(3 + which as u32)
     }
+    /// `&str` with an erased lifetime.
+    pub const STR_REF: Term =
+        Term::of_kind(3 + Primitive::ALL.len() as u32, Kind::Ref(Mutability::Not));
+    /// `param`: a parameter, of which every project has the first so many.
+    pub const PARAMS: u32 = 512;
+    const FIRST_PARAM: u32 = 4 + Primitive::ALL.len() as u32;
+    #[track_caller]
+    pub const fn param(n: u32) -> Term {
+        assert!(n < Self::PARAMS, "more parameters than an item may have");
+        Term::first(Self::FIRST_PARAM + n)
+    }
+    /// The number of the parameter that it is.
+    #[inline]
+    pub fn as_param(self) -> Option<u32> {
+        let n = self.bits.wrapping_sub(Self::FIRST_PARAM);
+        (n < Self::PARAMS).then_some(n)
+    }
+    /// The primitive type that it is.
+    #[inline]
+    pub fn as_primitive(self) -> Option<Primitive> {
+        Primitive::ALL.get(self.bits.wrapping_sub(3) as usize).copied()
+    }
+    #[inline(always)]
+    pub fn pointer_kind(self) -> Option<PointerKind> {
+        match (self.bits & !Self::LOCAL) >> Self::POINTER {
+            1 => Some(PointerKind::Ref),
+            2 => Some(PointerKind::MutRef),
+            3 => Some(PointerKind::Const),
+            4 => Some(PointerKind::Mut),
+            _ => None,
+        }
+    }
     /// The lengths of arrays that are used most: from this one on, `MOST_LENGTHS` and 0.
-    const LENGTHS: u32 = Self::STR_REF.bits + 1;
+    const LENGTHS: u32 = Self::FIRST_PARAM + Self::PARAMS;
     const MOST_LENGTHS: u32 = 64;
     const PINNED: u32 = Self::LENGTHS + Self::MOST_LENGTHS + 1;
 
@@ -79,7 +132,7 @@ impl Term {
     #[inline]
     pub fn number(self) -> u32 {
         debug_assert!(!self.is_local());
-        self.bits
+        self.bits & Self::NUMBER
     }
 }
 
@@ -135,8 +188,9 @@ pub enum Kind {
     Opaque(OpaqueId),
     Alias(AliasId),
     Param(u32),
-    /// A type with a pattern that restricts it, by the text of the pattern.
-    Pattern(TextId),
+    /// A type that a pattern restricts, then the least and the greatest number that it lets through: `u128`. If the
+    /// least is greater, those between the two are left out.
+    Pattern,
     UnsafeBinder(u16),
     /// The type of something that is wrong already. It equals everything.
     Error,
@@ -150,8 +204,9 @@ pub enum Kind {
     Slot(VarKind, u32),
 
     // ---- constants
-    /// By its text; the child is its type.
-    Value(TextId),
+    /// A number, `bool` or `char`, by its bits without a sign, lower half first; the first child is its type. What has
+    /// more than 64 bits has the upper ones as a second child. `Global::value` makes them.
+    Value(u32, u32),
     Unevaluated(ConstId),
 
     // ---- goals
@@ -183,9 +238,9 @@ holds! { impl<T: From<Held>> Holds<T> for enum Kind {
     Primitive(which), Adt(id), Foreign(id), Array, Slice, Ref(mutability), Pointer(mutability), Tuple,
     FnPointer(header, lifetimes), Function(id), Closure(id), AsyncClosure(id), Coroutine(id), Witness(id), Dyn,
     DynTrait(id, lifetimes), DynAssoc(id, lifetimes), DynAuto(id), Assoc(id), Opaque(id), Alias(id), Param(number),
-    Pattern(text), UnsafeBinder(lifetimes), Error,
+    Pattern, UnsafeBinder(lifetimes), Error,
     TypeVar(number), IntVar(number), FloatVar(number), ConstVar(number), Slot(kind, number),
-    Value(text), Unevaluated(id),
+    Value(low, high), Unevaluated(id),
     Trait(id), NotTrait(id), Equal, Outlives, TypeOutlives, ConstHasType, WellFormed, DynCompatible(id), Subtype,
         Coerce,
     ConstEqual, Ambiguous, ForAll(lifetimes), Other,
@@ -331,6 +386,8 @@ impl Flags {
     pub const STATIC: Flags = Flags(1 << 11);
     /// `dyn Trait`.
     pub const OBJECT: Flags = Flags(1 << 12);
+    /// A closure or coroutine.
+    pub const CLOSURE: Flags = Flags(1 << 13);
     /// Of an empty place in the table.
     const GONE: Flags = Flags(1 << 15);
     /// Lifetimes that a term of a try that relates them may have where others have an erased one.
@@ -366,6 +423,7 @@ impl Flags {
             Kind::Slot(..) => Flags::SLOT,
             Kind::Adt(_) | Kind::Function(_) | Kind::DynTrait(..) => Flags::DECLARED,
             Kind::Dyn => Flags::OBJECT,
+            Kind::Closure(_) | Kind::AsyncClosure(_) | Kind::Coroutine(_) | Kind::Witness(_) => Flags::CLOSURE,
             _ => Flags::NONE,
         }
     }
@@ -421,7 +479,7 @@ derust_rows::zeroed_by! {
     Abi = Abi::RUST;
     Flags = Flags::NONE;
     Params = Params(0);
-    Term = Term::ERASED;
+    Term = Term::UNIT;
 }
 derust_rows::zeroed_by! { Kind: u32 = Kind::Erased }
 derust_rows::zeroed! { Node { kind few count params first flags outer unused generation } }

@@ -55,8 +55,8 @@ impl<I: Items> Asker<'_, I> {
             (Primitive(p), IntVar(j)) if p.is_integer() => self.bind(j, a),
             (FloatVar(i), Primitive(p)) if p.is_float() => self.bind(i, b),
             (Primitive(p), FloatVar(j)) if p.is_float() => self.bind(j, a),
-            (ConstVar(i), Value(_) | Param(_) | Assoc(_) | Unevaluated(_) | Placeholder(_)) => self.bind(i, b),
-            (Value(_) | Param(_) | Assoc(_) | Unevaluated(_) | Placeholder(_), ConstVar(j)) => self.bind(j, a),
+            (ConstVar(i), Value(..) | Param(_) | Assoc(_) | Unevaluated(_) | Placeholder(_)) => self.bind(i, b),
+            (Value(..) | Param(_) | Assoc(_) | Unevaluated(_) | Placeholder(_), ConstVar(j)) => self.bind(j, a),
             _ => kind_a == kind_b && self.unify_known(a, b),
         }
     }

@@ -29,7 +29,7 @@ impl Variance {
         match kind {
             Kind::Adt(_) => of_adt.get(i).copied().unwrap_or(Invariant),
             Kind::Ref(Mutability::Not) | Kind::Pointer(Mutability::Not) => Covariant,
-            Kind::Slice | Kind::Tuple | Kind::Pattern(_) => Covariant,
+            Kind::Slice | Kind::Tuple | Kind::Pattern => Covariant,
             // A lifetime or a type, then what may not vary.
             Kind::Ref(Mutability::Mut) | Kind::Array | Kind::Dyn if i == 0 => Covariant,
             Kind::FnPointer(..) if i + 1 < len => Contravariant,

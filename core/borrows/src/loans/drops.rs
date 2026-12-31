@@ -39,7 +39,7 @@ impl<W: Door> Regions<'_, W> {
             Kind::Tuple => children.iter().for_each(|of| self.add_needed(*of, needed, seen, depth + 1)),
             // `[T; 0]`
             Kind::Array if self.is_empty_array(ty) => {}
-            Kind::Array | Kind::Slice | Kind::Pattern(_) => self.add_needed(children[0], needed, seen, depth + 1),
+            Kind::Array | Kind::Slice | Kind::Pattern => self.add_needed(children[0], needed, seen, depth + 1),
             Kind::Closure(_) => self.add_needed(*children.last().expect("its captures"), needed, seen, depth + 1),
             // While it rests it may have something of its own to drop, which may refer to all that it holds.
             Kind::Coroutine(id) if self.resting.contains(&id) => needed.extend(children),

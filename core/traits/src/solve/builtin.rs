@@ -192,7 +192,7 @@ impl<I: Items> Asker<'_, I> {
                 nothing()
             }
             Kind::Tuple => self.if_all_have(id, children.last().map_or(&[], std::slice::from_ref)),
-            Kind::Pattern(_) => self.if_all_have(id, children),
+            Kind::Pattern => self.if_all_have(id, &children[..1]),
             Kind::Adt(adt) => {
                 let what_counts = self.items.inside(adt).and_then(|a| if meta { a.meta_sized } else { a.sized });
                 match what_counts {
@@ -209,7 +209,8 @@ impl<I: Items> Asker<'_, I> {
     fn is_copy(&mut self, id: TraitId, me: Term, children: &[Term]) -> BuiltIn {
         let captures = match self.terms.kind(me) {
             Kind::Function(_) | Kind::FnPointer(..) => return surely(),
-            Kind::Tuple | Kind::Pattern(_) => return self.if_all_have(id, children),
+            Kind::Pattern => return self.if_all_have(id, &children[..1]),
+            Kind::Tuple => return self.if_all_have(id, children),
             Kind::Closure(_) => closure_parts(children).captures,
             Kind::AsyncClosure(_) => async_closure_captures(children),
             // Nor an `async` block, ever. rustc says so only when it knows what the block keeps; whoever reads the
@@ -445,7 +446,7 @@ impl<I: Items> Asker<'_, I> {
                 parts.push(self.terms.make(Kind::Slice, &[bytes]));
             }
             Kind::Primitive(_) | Kind::Function(_) | Kind::FnPointer(..) => {}
-            Kind::Pointer(_) | Kind::Slice | Kind::Pattern(_) | Kind::Array | Kind::UnsafeBinder(_) => {
+            Kind::Pointer(_) | Kind::Slice | Kind::Pattern | Kind::Array | Kind::UnsafeBinder(_) => {
                 parts.push(children[0])
             }
             Kind::Ref(_) => parts.push(children[1]),

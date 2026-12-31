@@ -962,18 +962,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 match of.map(|ty| (self.kind(ty), ty)) {
                     Some((TyKind::Int(IntTy::Usize), _)) => Ok(self.sol.ty.length(n as u64)),
                     Some((TyKind::Int(int), ty)) => {
-                        let text = g.text(&format!("{n:x}/{}", int.bits() / 8));
-                        Ok(g.make(TermKind::Value(text), &[ty]))
+                        Ok(g.value(n & u128::MAX >> (128 - int.bits()), ty))
                     }
                     _ => Err(Missing::ConstantOfType.into()),
                 }
             }
             Kind::True | Kind::False => {
                 self.at += 1;
-                Ok(g.make(
-                    TermKind::Value(g.text(if tok.kind == Kind::True { "1/1" } else { "0/1" })),
-                    &[self.sol.ty.plain.bool],
-                ))
+                Ok(g.value((tok.kind == Kind::True).into(), self.sol.ty.plain.bool))
             }
             Kind::Underscore if self.in_declaration => Err(Wrong::PlaceholderInItem.into()),
             Kind::Underscore => {

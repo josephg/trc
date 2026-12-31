@@ -62,7 +62,7 @@ impl<I: Items> Asker<'_, I> {
         let mut goals: Vec<Term> = demanded.iter().map(|&clause| self.instantiate(clause, &children)).collect();
         match kind {
             Kind::TypeVar(_) | Kind::ConstVar(_) => goals.push(self.terms.make(Kind::WellFormed, &[term])),
-            Kind::Array | Kind::Slice | Kind::Pattern(_) => {
+            Kind::Array | Kind::Slice | Kind::Pattern => {
                 goals.push(self.sized_goal(children[0]));
                 if kind == Kind::Array && matches!(self.terms.kind(children[1]), Kind::Param(_)) {
                     let usize_ = self.terms.global.primitive(Primitive::Usize);

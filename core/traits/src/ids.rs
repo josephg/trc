@@ -31,8 +31,6 @@ numbers! {
     EnvId
     /// An answer in one of the tables of `Known`.
     AnswerId
-    /// A text, see `Global::text`.
-    TextId
 }
 
 // What nobody counts. An answer is counted, but its number says too little: see `Held::Answer`.
@@ -56,12 +54,6 @@ impl<T: From<Held>> Holds<T> for EnvId {
         found(Held::Env(*self).into())
     }
 }
-impl<T: From<Held>> Holds<T> for TextId {
-    fn each_held(&self, found: &mut dyn FnMut(T)) {
-        found(Held::Text(*self).into())
-    }
-}
-
 /// Anything that has a crate and a name.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Item {

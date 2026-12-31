@@ -64,7 +64,7 @@ impl Show<'_, '_> {
             Kind::IntVar(i) => format!("?int{i}"),
             Kind::FloatVar(i) => format!("?float{i}"),
             Kind::ConstVar(i) => format!("?const{i}"),
-            Kind::Value(text) => self.terms.global.text_of(text).split('/').next().unwrap_or_default().into(),
+            Kind::Value(..) => format!("{:x}", self.terms.global.bits_of(term).unwrap_or_default()),
             Kind::Trait(id) => format!("{}: {}", children[0], self.applied(Item::Trait(id), &children[1..])),
             Kind::NotTrait(id) => format!("{}: !{}", children[0], self.applied(Item::Trait(id), &children[1..])),
             Kind::Equal => format!("{} == {}", children[0], children[1]),

@@ -27,8 +27,9 @@ impl<W: Door> TyParser<'_, '_, W> {
         self.ranges_in(of, ends.map(|ends| ends.0), mask, &mut ranges)?;
         self.expect(Kind::CloseParen)?;
         let Range { from, to } = in_one(ranges, mask).ok_or(Missing::PatternType)?;
-        let text = self.sol.door.global().text(&format!("{from:x}-{to:x}"));
-        Ok(self.sol.ty.mk(TermKind::Pattern(text), &[of]))
+        let end = |bits| self.sol.door.global().value(bits, Ty::primitive(Primitive::U128));
+        let parts = [of, end(from), end(to)];
+        Ok(self.sol.ty.mk(TermKind::Pattern, &parts))
     }
     /// `1..=5 | 7..`, maybe as a macro got it: as one pattern.
     fn ranges_in(&mut self, of: Ty, ends: Option<Range>, mask: u128, ranges: &mut Vec<Range>) -> Res<()> {
@@ -96,13 +97,8 @@ impl<W: Door> TyParser<'_, '_, W> {
     fn number_in(&mut self, of: Ty) -> Res<u128> {
         let end = self.end_of_constant(Unnamed::Argument);
         let value = self.constant_up_to(Some(of), end)?;
-        let terms = &self.sol.ty.a.terms;
-        let TermKind::Value(text) = terms.kind(value) else {
-            return Err(Missing::PatternType.into());
-        };
-        let text = terms.global.text_of(text);
-        let bits = text.split('/').next().unwrap_or_default();
-        u128::from_str_radix(bits, 16).map_err(|_| Missing::PatternType.into())
+        let bits = (!value.is_local()).then(|| self.sol.door.global().bits_of(value)).flatten();
+        bits.ok_or(Missing::PatternType.into())
     }
 }
 

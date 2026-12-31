@@ -41,7 +41,6 @@ pub enum Held {
     Term(Term),
     /// The same because somebody has read what is noted with it.
     Mark(Term),
-    Text(TextId),
     Env(EnvId),
     /// By the number of its table.
     Answer(usize, AnswerId),
@@ -98,7 +97,6 @@ type Slot = (usize, AnswerId);
 #[derive(Default)]
 struct Edits {
     terms: Vec<u32>,
-    texts: Vec<u32>,
     envs: Vec<u32>,
     answers: [Vec<Uses>; Known::TABLES],
     readers: Readers,
@@ -126,7 +124,6 @@ pub struct Wanted {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Sizes {
     pub terms: u32,
-    pub texts: usize,
     pub envs: u32,
     pub answers: [usize; Known::TABLES],
 }
@@ -140,7 +137,6 @@ impl Edits {
     fn hold(&mut self, what: Held) {
         match what {
             Held::Term(t) | Held::Mark(t) => self.terms[t.place()] += 1,
-            Held::Text(id) => self.texts[id.0 as usize] += 1,
             Held::Env(id) => self.envs[id.0 as usize] += 1,
             Held::Answer(table, id) => self.answers[table][id.0 as usize].inner += 1,
             Held::Lifetimes(table, id) => {
@@ -154,7 +150,6 @@ impl Edits {
     fn let_go(&mut self, what: Held) -> bool {
         let count = match what {
             Held::Term(t) | Held::Mark(t) => &mut self.terms[t.place()],
-            Held::Text(id) => &mut self.texts[id.0 as usize],
             Held::Env(id) => &mut self.envs[id.0 as usize],
             Held::Answer(table, id) => {
                 let uses = &mut self.answers[table][id.0 as usize];
@@ -169,7 +164,6 @@ impl Edits {
     fn is_unused(&self, what: Held) -> bool {
         match what {
             Held::Term(t) | Held::Mark(t) => self.terms[t.place()] == 0,
-            Held::Text(id) => self.texts[id.0 as usize] == 0,
             Held::Env(id) => self.envs[id.0 as usize] == 0,
             Held::Answer(table, id) => self.answers[table][id.0 as usize] == Uses::default(),
             Held::Lifetimes(table, id) => self.answers[table][id.0 as usize].lifetimes == 0,
@@ -208,7 +202,6 @@ impl Tables {
     pub fn sizes(&self) -> Sizes {
         Sizes {
             terms: self.terms.len(),
-            texts: self.terms.text_count(),
             envs: self.envs.len(),
             answers: std::array::from_fn(|i| self.known[i].len()),
         }
@@ -243,7 +236,7 @@ impl Tables {
                 return;
             }
             Held::Lifetimes(table, id) => edits.answers[table][id.0 as usize].outer_lifetimes += 1,
-            Held::Text(_) | Held::Env(_) => {}
+            Held::Env(_) => {}
         }
         edits.hold(what);
     }
@@ -266,7 +259,7 @@ impl Tables {
                 edits.answers[table][id.0 as usize].outer_lifetimes -= 1;
                 edits.let_go(what)
             }
-            Held::Text(_) | Held::Env(_) => edits.let_go(what),
+            Held::Env(_) => edits.let_go(what),
         };
         if is_last {
             self.free(vec![what]);
@@ -284,7 +277,7 @@ impl Tables {
             Held::Mark(_) => ReadKind::Mark,
             Held::Answer(..) => ReadKind::Answer,
             Held::Lifetimes(..) => ReadKind::Lifetimes,
-            Held::Term(_) | Held::Text(_) | Held::Env(_) => return false,
+            Held::Term(_) | Held::Env(_) => return false,
         }))
     }
     /// Gives up what nobody holds, and what was only held by it.
@@ -295,7 +288,6 @@ impl Tables {
             let mut add = |part| parts.push(part);
             match what {
                 Held::Term(term) | Held::Mark(term) => self.terms.free(&self.notes, term, self.trial).each_held(&mut add),
-                Held::Text(id) => self.terms.free_text(id),
                 Held::Env(id) => self.envs.take(id, self.trial).into_iter().for_each(add),
                 Held::Answer(table, id) => {
                     // Nobody holds what it says about lifetimes, or that would hold the answer.
@@ -335,13 +327,11 @@ impl Tables {
             return;
         };
         grow(&mut edits.terms, self.terms.end() as usize);
-        grow(&mut edits.texts, self.terms.text_end());
         grow(&mut edits.envs, self.envs.end() as usize);
         for (uses, known) in edits.answers.iter_mut().zip(&self.known) {
             grow(uses, known.end() as usize);
         }
         // First all that is new holds its parts.
-        edits.unswept.extend(self.terms.take_new_texts().into_iter().map(Held::Text));
         for term in self.terms.take_new() {
             self.terms.parts(term).each_held(&mut |part| edits.hold(part));
             edits.unswept.push(Held::Term(term));
@@ -458,7 +448,6 @@ impl Tables {
         for what in std::mem::take(&mut edits.unswept) {
             let is_there = match what {
                 Held::Term(term) | Held::Mark(term) => self.terms.find_node(term).is_some(),
-                Held::Text(id) => self.terms.has_text(id),
                 Held::Env(id) => self.envs.find(id).is_some(),
                 Held::Answer(table, id) => self.known[table].find_answer(id).is_some(),
                 Held::Lifetimes(table, id) => {
@@ -896,7 +885,6 @@ impl Tables {
         };
         let mut again = Edits {
             terms: vec![0; edits.terms.len()],
-            texts: vec![0; edits.texts.len()],
             envs: vec![0; edits.envs.len()],
             answers: std::array::from_fn(|i| vec![Uses::default(); edits.answers[i].len()]),
             ..Edits::default()
@@ -964,7 +952,6 @@ impl Tables {
             Ok(())
         }
         compare("term", &edits.terms, &again.terms, |i| self.terms.nth(i).is_some())?;
-        compare("text", &edits.texts, &again.texts, |i| self.terms.has_text(TextId(i)))?;
         compare("set of bounds", &edits.envs, &again.envs, |i| self.envs.find(EnvId(i)).is_some())?;
         for (table, known) in self.known.iter().enumerate() {
             let is_there = |i| known.find_answer(AnswerId(i)).is_some();

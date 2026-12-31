@@ -125,7 +125,7 @@ impl<'w, I: Items> Asker<'w, I> {
                 Some(&last) => last,
                 None => return true,
             },
-            Kind::Pattern(_) => self.terms.child(term, 0),
+            Kind::Pattern => self.terms.child(term, 0),
             Kind::Adt(id) => match self.items.inside(id).and_then(|a| a.sized) {
                 Some(rest) => {
                     let arguments = self.children_of(term);
@@ -169,7 +169,7 @@ impl<'w, I: Items> Asker<'w, I> {
             _ => false,
         };
         let is_right = match kind {
-            Kind::Array | Kind::Slice | Kind::Pattern(_) => self.is_sized_or_open(children[0], depth),
+            Kind::Array | Kind::Slice | Kind::Pattern => self.is_sized_or_open(children[0], depth),
             Kind::Tuple => children
                 .split_last()
                 .is_none_or(|(_, first)| first.iter().all(|&t| self.is_sized_or_open(t, depth))),

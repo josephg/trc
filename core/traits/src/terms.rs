@@ -244,7 +244,7 @@ impl<'w> Terms<'w> {
             return self.global.term(there);
         }
         let made = self.global.make(Kind::Ref(mutability), &[erased, to]);
-        note.fetch_or(u64::from(made.bits()) << shift, Relaxed);
+        note.fetch_or(u64::from(made.number()) << shift, Relaxed);
         made
     }
 
