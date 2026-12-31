@@ -612,9 +612,11 @@ impl<W: Door> Check<'_, '_, W> {
                 if subs.is_none()
                     && let Some((id, args)) = self.member_const(self_ty, of, name) =>
             {
-                // `T::A`: only an impl says what it is.
-                let of_param = matches!(self.sol.ty.kind(self_ty), TyKind::Param(_));
-                if of_param && matches!(self.sol.const_(id).container, Container::Trait(_)) {
+                // `T::A` by a bound of `T`: only the impl says what it is.
+                if matches!(self.sol.ty.kind(self_ty), TyKind::Param(_))
+                    && let Container::Trait(of) = self.sol.const_(id).container
+                    && self.sol.bounds_on(self_ty).iter().any(|bound| bound.0 == of)
+                {
                     self.error(Wrong::GenericPattern, start)
                 }
                 return self.pat_node(Pat::Const(id, args), start)
