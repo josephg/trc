@@ -897,6 +897,7 @@ impl<W: Door> Check<'_, '_, W> {
             let ways = self.async_block(returns);
             let block = self.reserve_coroutine(first, &ways);
             self.gives_async(closure, block.0);
+            self.sig_of_async(closure, block.1.ty);
             let takes = if node.is_move {
                 Takes::ByValueIfAny
             } else {

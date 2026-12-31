@@ -243,7 +243,7 @@ impl<'w> Terms<'w> {
         new
     }
     /// The term with other children.
-    pub(crate) fn map_children(&mut self, term: Term, mut f: impl FnMut(&mut Self, Term) -> Term) -> Term {
+    pub fn map_children(&mut self, term: Term, mut f: impl FnMut(&mut Self, Term) -> Term) -> Term {
         const FEW: usize = 7;
         let node = self.node(term);
         let (kind, len) = (node.kind, node.children.len());

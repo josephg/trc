@@ -72,9 +72,27 @@ impl<I: Items> Asker<'_, I> {
     pub(super) fn is_opaque_and_hidden(&self, a: Term, b: Term) -> bool {
         !self.hidden.is_empty() && (self.hidden_of(a) == Some(b) || self.hidden_of(b) == Some(a))
     }
+    /// A fn that calls itself with what it gives: `f(f(x))` is of the opaque type of an opaque type, whose hidden type
+    /// is known here, so it may be the one that `f` has itself.
+    fn with_hidden_arguments(&mut self, term: Term) -> Term {
+        if !matches!(self.terms.kind(term), Kind::Opaque(_)) || self.hidden.iter().any(|(own, _)| *own == term) {
+            return term;
+        }
+        let term = self.resolve(term);
+        let arguments = self.children_of(term);
+        if !arguments.iter().any(|argument| self.terms.has(*argument, Flags::OPAQUE)) {
+            return term;
+        }
+        let told: Vec<(Term, Term)> = self.hidden.iter().map(|(own, hidden)| (*own, self.shallow(*hidden))).collect();
+        let told: Vec<_> = told.into_iter().filter(|(_, hidden)| !self.is_type_var(*hidden)).collect();
+        self.terms.map_children(term, |terms, argument| {
+            terms.map(argument, &mut |_, part, _| told.iter().find(|(own, _)| *own == part).map(|(_, hidden)| *hidden))
+        })
+    }
     /// If one of the two is an opaque type to which this body gives the hidden one. `None`: it is a type like others
     /// here.
     fn unify_hidden(&mut self, a: Term, b: Term) -> Option<bool> {
+        let [a, b] = [a, b].map(|side| self.with_hidden_arguments(side));
         if self.is_opaque_and_hidden(a, b) {
             return Some(true);
         }
