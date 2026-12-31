@@ -602,7 +602,9 @@ impl G {
     /// With all that the traits in them demand of `Self`, also of its associated types.
     pub(super) fn elaborated(&self, l: Vec<Scheme>) -> Vec<Scheme> {
         let w = &self.answers().terms;
-        let mut seen: FxHashSet<Scheme> = l.iter().copied().collect();
+        /// So many are looked through one by one: nearly always there are fewer.
+        const FEW: usize = 16;
+        let mut seen: FxHashSet<Scheme> = Default::default();
         let (mut all, mut next) = (l, 0);
         while let Some(goal) = all.get(next).map(|c| c.written) {
             next += 1;
@@ -614,7 +616,11 @@ impl G {
             let row = si::Items::trait_(self, id).expect("each has a row");
             for above in &row.supers {
                 let above = self.as_written(self.within_for(above.written, w.children(inside), count));
-                if seen.insert(above) {
+                if all.len() > FEW && seen.is_empty() {
+                    seen.extend(&all);
+                }
+                let is_new = if seen.is_empty() { !all.contains(&above) } else { seen.insert(above) };
+                if is_new {
                     all.push(above);
                 }
             }
