@@ -33,7 +33,7 @@ class Step(threading.Thread):
     def __init__(self, name, command, look, **environment):
         super().__init__()
         self.name, self.command, self.look = name, command, look
-        self.environment = {**os.environ, "DERUST_BORROWCK": "no", "CARGO_JOBS": "2", **environment}
+        self.environment = {**os.environ, "DERUST_BORROWCK": "yes", "CARGO_JOBS": "2", **environment}
         self.wrong = [f"{name}: did not end"]
 
     def run(self):
@@ -64,7 +64,7 @@ def main():
     def of_projects(said, _):
         wrong = []
         for name, (targets, tests) in projects.items():
-            results = [json.load(open(x)) for x in os.scandir(f"{APPS}/results") if re.match(rf"{re.escape(name)}-\d.*-unchecked\.json$", x.name) and x.stat().st_mtime > started]
+            results = [json.load(open(x)) for x in os.scandir(f"{APPS}/results") if re.match(rf"{re.escape(name)}-\d[^-]*\.json$", x.name) and x.stat().st_mtime > started]
             if len(results) != 1 or "good" not in results[0]:
                 wrong.append(f"{name}: not compared: {said[-800:]}")
                 continue
@@ -91,7 +91,7 @@ def main():
         started = time.time()
         steps = [
             Step("our programs", ["python3", "tests/lowering.py", compiler], own, CORES="3"),
-            Step("projects", ["python3", "tools/apps.py", "run", compiler, *projects, "--unchecked", "--again", "-j", "2"], of_projects, APPS=APPS),
+            Step("projects", ["python3", "tools/apps.py", "run", compiler, *projects, "--again", "-j", "2"], of_projects, APPS=APPS),
             Step("crates", ["python3", "tools/cratetests.py", compiler, *crates, "-j", "2"], of_crates, CARGO_HOME=os.environ.get("CARGO_HOME", os.path.expanduser("~/.cargo"))),
         ]
         for step in steps:

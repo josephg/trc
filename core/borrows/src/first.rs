@@ -3,7 +3,8 @@
 //! does
 //! little: `gone` follows those that it finds.
 use crate::steps::{How, Step};
-use derust_body::code::{ClosureId, Code, FnCode, Place, Proj, Within};
+use derust_body::code::{ClosureId, Code, FnCode, LocalId, Place, Proj, Within};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// What it finds out of a variable.
 #[derive(Clone, Default)]
@@ -14,6 +15,15 @@ struct Seen {
     /// It began without a value.
     is_late: bool,
 }
+/// The places of one variable that are gone.
+#[derive(Default)]
+struct Gone {
+    all: Vec<Place>,
+    /// The elements from the front of an array that they begin with: a pattern may take out thousands, one by one.
+    elements: FxHashSet<u32>,
+    /// Is there one that begins otherwise, so that it may be anywhere?
+    others: bool,
+}
 /// One pass in the order of the text, with a list of what is gone at the moment. As jumps lead forwards, but for loops,
 /// it is right for all that is no loop; what is gone when a loop goes back is followed.
 pub struct First<'a> {
@@ -21,7 +31,7 @@ pub struct First<'a> {
     id: ClosureId,
     seen: Vec<Seen>,
     /// What was moved on some way here.
-    gone: Vec<Place>,
+    gone: FxHashMap<LocalId, Gone>,
     is_live: bool,
     /// By label: where it is, once it was seen, and what is gone on the ways that lead there.
     labels: Vec<(Option<u32>, Vec<Place>)>,
@@ -35,7 +45,7 @@ impl<'a> First<'a> {
             code,
             id,
             seen: vec![Seen::default(); code.locals.len()],
-            gone: Vec::new(),
+            gone: FxHashMap::default(),
             is_live: true,
             labels: vec![(None, Vec::new()); f.labels.len()],
             params: f.params,
@@ -48,12 +58,12 @@ impl<'a> First<'a> {
             Step::Do { how: How::Drop, .. } => {}
             Step::Do { how: How::Write, place, .. } if place.len == 0 => {
                 self.seen[place.local.index()].writes += 1;
-                self.gone.retain(|gone| gone.local != place.local)
+                self.gone.remove(&place.local);
             }
             // It is followed in any case.
             Step::Do { place, .. } if self.seen[place.local.index()].follows => {}
             Step::Do { how, place, way } if self.is_live => {
-                if !self.gone.is_empty() && self.gone.iter().any(|gone| self.meet(*gone, place)) {
+                if !self.gone.is_empty() && self.is_gone(place) {
                     self.seen[place.local.index()].follows = true
                 }
                 if how == How::Move {
@@ -67,7 +77,7 @@ impl<'a> First<'a> {
                         .iter()
                         .position(|step| step.from == Within::Union)
                         .unwrap_or(place.len as usize);
-                    self.gone.push(Place { len: len as u32, ..place })
+                    self.is_taken(Place { len: len as u32, ..place })
                 }
             }
             Step::Do { .. } => {}
@@ -78,14 +88,14 @@ impl<'a> First<'a> {
                     seen.begins.is_none() && seen.writes == 0 && self.code.locals[local.index()].name.is_some();
                 seen.begins = seen.begins.or(Some(n))
             }
-            Step::End(local) => self.gone.retain(|gone| gone.local != local),
+            Step::End(local) => drop(self.gone.remove(&local)),
             Step::Label(label) => {
                 self.labels[label.index()].0 = Some(n);
                 // Each once: else they would double wherever two ways meet.
                 let there: Vec<Place> = self.labels[label.index()].1.drain(..).collect();
                 for gone in there {
-                    if !self.gone.iter().any(|known| self.is_same(*known, gone)) {
-                        self.gone.push(gone)
+                    if !self.is_known(gone) {
+                        self.is_taken(gone)
                     }
                 }
                 self.is_live = true
@@ -93,10 +103,10 @@ impl<'a> First<'a> {
             Step::Jump(label) => {
                 let (at, there) = &mut self.labels[label.index()];
                 match at {
-                    None => there.extend_from_slice(&self.gone),
+                    None => there.extend(self.gone.values().flat_map(|gone| &gone.all)),
                     Some(at) => {
-                        for gone in &self.gone {
-                            let seen = &mut self.seen[gone.local.index()];
+                        for local in self.gone.keys() {
+                            let seen = &mut self.seen[local.index()];
                             seen.follows |= seen.begins.unwrap_or(0) < *at
                         }
                     }
@@ -109,6 +119,38 @@ impl<'a> First<'a> {
             // rustc looks at the place only when something is taken out of it.
             Step::Look(..) | Step::Open(_) | Step::Close | Step::Runs(_) | Step::Type(_) => {}
         }
+    }
+    /// The element of an array that the way of the place begins with.
+    fn element(&self, place: Place) -> Option<u32> {
+        match self.code.projs[place.from as usize..][..place.len as usize].first() {
+            Some(Proj::At { index, from_end: false }) => Some(*index),
+            _ => None,
+        }
+    }
+    /// Those of the same variable that the place may have to do with.
+    fn near(&self, place: Place) -> &[Place] {
+        let Some(gone) = self.gone.get(&place.local) else {
+            return &[];
+        };
+        let is_apart = !gone.others && self.element(place).is_some_and(|element| !gone.elements.contains(&element));
+        if is_apart {
+            &[]
+        } else {
+            &gone.all
+        }
+    }
+    fn is_gone(&self, place: Place) -> bool {
+        self.near(place).iter().any(|gone| self.meet(*gone, place))
+    }
+    fn is_known(&self, place: Place) -> bool {
+        self.near(place).iter().any(|gone| self.is_same(*gone, place))
+    }
+    fn is_taken(&mut self, place: Place) {
+        let element = self.element(place);
+        let gone = self.gone.entry(place.local).or_default();
+        gone.all.push(place);
+        gone.elements.extend(element);
+        gone.others |= element.is_none()
     }
     fn is_same(&self, a: Place, b: Place) -> bool {
         let projs = |place: Place| &self.code.projs[place.from as usize..][..place.len as usize];

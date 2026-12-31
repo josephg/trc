@@ -12,7 +12,6 @@ import threading
 import time
 from pathlib import Path
 
-os.environ.setdefault("DERUST_BORROWCK", "no")  # tests/borrowck.py has the tests of the borrow checker
 
 # Per project its crates: name, "lib" or "bin", what it needs, its text, what the program has to print, and maybe more options.
 PROJECTS = {
