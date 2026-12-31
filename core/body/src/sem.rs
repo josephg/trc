@@ -1014,8 +1014,15 @@ impl<W: Door> Check<'_, '_, W> {
             }
             _ => None,
         };
-        if found.is_none() {
-            self.error(Wrong::NoFieldOfType, at)
+        match found {
+            None => self.error(Wrong::NoFieldOfType, at),
+            // Where a field without a size begins is known only by the value.
+            Some((Some(_), ty)) if !self.sol.door.has_named_feature(self.scope_id(), "offset_of_slice") => {
+                let goal = self.sol.ty.mk(TermKind::Trait(self.sol.lang.sized), &[ty]);
+                let at = self.place_of(at);
+                self.sol.register(goal, at, None)
+            }
+            _ => {}
         }
         found
     }

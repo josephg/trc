@@ -1601,6 +1601,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             let own = self.generic_args(&own, all.len(), Takes::OfItem);
             (self.at, self.half) = here;
             all.extend(own?);
+        } else if !self.sol.door.assoc_generics(assoc, all.len()).kinds[all.len()..].is_empty() {
+            // `C<DType = T>`, where that has parameters of its own.
+            return Err(Wrong::GenericArgCount.into());
         }
         Ok((assoc, all))
     }
