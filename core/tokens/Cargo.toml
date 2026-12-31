@@ -1,0 +1,8 @@
+[package]
+name = "derust-tokens"
+version = "0.1.0"
+edition = "2021"
+description = "The tokens of the compiler, which the lexer writes and all others read"
+
+[lints.rust]
+unsafe_code = "forbid"

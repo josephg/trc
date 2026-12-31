@@ -148,7 +148,7 @@ impl Fx<'_> {
         let g = self.g;
         let attribute = |name| crate::stability::fn_attr(g, f, name);
         let feature = attribute("rustc_const_unstable").and_then(|at| crate::stability::feature_named(g, at));
-        let Some(token) = feature.and_then(|token| G::text_token(crate::door::tokens::literal(token))) else {
+        let Some(token) = feature.and_then(|token| G::text_token(derust_body::token::Symbol::literal(token))) else {
             return false;
         };
         let name = crate::lex::str_bytes(g.lit(token.payload()), 0);

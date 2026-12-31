@@ -5,12 +5,13 @@ edition = "2021"
 
 [workspace]
 # Not used by the compiler yet; the others it depends on, so they need no line here.
-members = ["body", "body/lab", "borrows", "holding", "rows", "facts", "facts/trial", "traits", "traits/world", "traits/edits"]
+members = ["tokens", "body", "body/lab", "borrows", "holding", "rows", "facts", "facts/trial", "traits", "traits/world", "traits/edits"]
 
 [dependencies]
 # What `derust build` has to do, from Cargo.toml: a part of its own.
 derust-plan = { path = "plan" }
 # The new reader of bodies and its solver, see src/door.rs.
+derust-tokens = { path = "tokens" }
 derust-body = { path = "body" }
 derust-borrows = { path = "borrows" }
 derust-traits = { path = "traits" }

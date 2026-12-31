@@ -5,6 +5,7 @@ edition = "2024"
 description = "Reads the bodies of functions: names, types, calls and drops in one pass, and writes their instructions"
 
 [dependencies]
+derust-tokens = { path = "../tokens" }
 derust-traits = { path = "../traits" }
 rustc-hash = "2"
 

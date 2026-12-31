@@ -11,6 +11,7 @@ dependencies = [
  "derust-lower",
  "derust-plan",
  "derust-rows",
+ "derust-tokens",
  "derust-traits",
  "rustc-hash",
  "tinyvec",
@@ -20,6 +21,7 @@ dependencies = [
 name = "derust-body"
 version = "0.1.0"
 dependencies = [
+ "derust-tokens",
  "derust-traits",
  "rustc-hash",
 ]
@@ -91,6 +93,10 @@ dependencies = [
  "rustc-hash",
  "tinyvec",
 ]
+
+[[package]]
+name = "derust-tokens"
+version = "0.1.0"
 
 [[package]]
 name = "derust-traits"

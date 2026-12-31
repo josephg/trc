@@ -166,7 +166,7 @@ impl Unfolder<'_, '_> {
         Some(text)
     }
     fn text_at(&self, at: usize) -> Option<String> {
-        match &*self.g.literal_for_body(self.text.toks[at].sym)? {
+        match &*self.g.literal_for_body(self.text.toks.sym(at))? {
             Literal::Str(text) => Some(text.to_string()),
             _ => None,
         }
@@ -176,10 +176,10 @@ impl Unfolder<'_, '_> {
         let toks = &self.text.toks;
         let Range { mut start, mut end } = arg;
         while start < end {
-            match toks[start].kind {
+            match toks.kind(start) {
                 Kind::OpenNone | Kind::OpenParen => end -= 1,
                 Kind::And | Kind::AndAnd => {
-                    if toks.get(start + 1).is_some_and(|tok| tok.kind == Kind::Mut) {
+                    if toks.kind(start + 1) == Kind::Mut {
                         start += 1;
                     }
                 }
@@ -190,7 +190,7 @@ impl Unfolder<'_, '_> {
         if start >= end {
             return None;
         }
-        let Tok { kind, sym, .. } = toks[start];
+        let Tok { kind, sym, .. } = toks.tok(start);
         match kind {
             Kind::Str if end == start + 1 => {
                 Some(Known::Text(self.text_at(start)?.replace('{', "{{").replace('}', "}}")))

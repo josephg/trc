@@ -1,11 +1,12 @@
-//! The tokens of a body and of what macros gave, with an index of the brackets.
+//! The tokens of a body and of what macros gave, with an index of the brackets. As in the source, an opening bracket
+//! carries the distance to its partner, here that in this text.
 
 use crate::items::ScopeId;
-use crate::token::{Expansion, Kind, Mark, Tok, END, NO_MARK};
+use crate::token::{Expansion, Kind, Mark, NO_MARK, Tok, Toks};
+use derust_tokens::{Token, k, tok};
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Group {
-    pub close: u32,
     /// The last `;`, `,` and `=` that stand directly in the group; 0 if there is none.
     pub last_semi: u32,
     pub last_comma: u32,
@@ -14,7 +15,7 @@ pub struct Group {
 
 #[derive(Default)]
 pub struct Tape {
-    pub toks: Vec<Tok>,
+    pub toks: Toks,
     /// By token: for an opening bracket its place in `groups`.
     group: Vec<u32>,
     groups: Vec<Group>,
@@ -62,17 +63,17 @@ impl Tape {
     }
 
     pub fn kind(&self, at: u32) -> Kind {
-        self.toks.get(at as usize).map_or(Kind::End, |t| t.kind)
+        self.toks.kind(at as usize)
     }
     pub fn tok(&self, at: u32) -> Tok {
-        self.toks.get(at as usize).copied().unwrap_or(END)
+        self.toks.tok(at as usize)
     }
     pub fn group(&self, open: u32) -> Group {
         self.groups[self.group[open as usize] as usize]
     }
     /// The bracket that closes the one at `open`.
     pub fn close(&self, open: u32) -> u32 {
-        self.group(open).close
+        open + self.toks.token(open as usize).map_or(0, |token| token.payload())
     }
 
     /// Indexes the tokens from `from` on, and puts an end behind them. Brackets are balanced: the tables were filled.
@@ -80,9 +81,9 @@ impl Tape {
         self.group.resize(self.toks.len(), 0);
         let mut now = Group::default();
         for i in from..self.toks.len() {
-            let kind = self.toks[i].kind;
+            let kind = self.toks.kind(i);
             match kind {
-                Kind::Ident | Kind::SelfValue => self.last_name = self.last_name.max(self.toks[i].sym.index()),
+                Kind::Ident | Kind::SelfValue => self.last_name = self.last_name.max(self.toks.sym(i).index()),
                 Kind::Semi => now.last_semi = i as u32,
                 Kind::Comma => now.last_comma = i as u32,
                 Kind::Eq => now.last_eq = i as u32,
@@ -93,9 +94,11 @@ impl Tape {
                     self.outer.push(std::mem::take(&mut now));
                 }
                 _ if kind.is_close() => {
-                    if let (Some((_, group)), Some(around)) = (self.open.pop(), self.outer.pop()) {
-                        self.groups[group as usize] = Group { close: i as u32, ..now };
+                    if let (Some((open, group)), Some(around)) = (self.open.pop(), self.outer.pop()) {
+                        self.groups[group as usize] = now;
                         now = around;
+                        let bracket = self.toks.token(open as usize).expect("it was there");
+                        self.toks.put(open as usize, tok(bracket.kind(), i as u32 - open));
                     }
                 }
                 _ => {}
@@ -104,14 +107,13 @@ impl Tape {
         self.top = now;
         self.open.clear();
         self.outer.clear();
-        self.toks.push(END);
+        self.toks.push(k::EOF, 0, NO_MARK);
         self.group.push(0);
     }
 
     /// Takes the first half of a `||` away.
     pub fn halve(&mut self, at: u32) {
-        let tok = &mut self.toks[at as usize];
-        (tok.kind, tok.at) = (Kind::Or, tok.at + 1);
+        self.toks.put(at as usize, k::OR);
     }
 
     pub fn len(&self) -> (usize, usize) {

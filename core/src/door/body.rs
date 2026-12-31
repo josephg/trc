@@ -1278,7 +1278,7 @@ impl Door for G {
         answers.coroutines.get(id.0, || of);
         id
     }
-    fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>) {
+    fn tokens(&self, of: &std::ops::Range<u32>, to: &mut derust_body::token::Toks) {
         self.tokens_for_body(of, to)
     }
     fn text(&self, of: Symbol) -> &str {

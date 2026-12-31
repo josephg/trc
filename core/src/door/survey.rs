@@ -3,7 +3,7 @@
 //! `core/borrows/ui.py` compares that with rustc. All types go through the door and back.
 use super::*;
 use derust_body::code::Verdict;
-use derust_body::token::{Text, END};
+use derust_body::token::{Text, NO_MARK};
 use derust_body::told::Tells;
 use derust_body::Worker;
 use std::collections::BTreeMap;
@@ -115,17 +115,17 @@ impl G {
         let (mut text, mut marks) = (Text::default(), tokens::Marks::default());
         for param in &Door::body(self, body).params {
             self.tokens_for_body(&param.pattern, &mut text.params);
-            text.params.push(END);
+            text.params.push(k::EOF, 0, NO_MARK);
         }
         let open = self.fns[f].body();
         self.tokens_for_body(&(open..self.behind_tree(open)), &mut text.toks);
-        for tok in text
-            .params
-            .iter_mut()
-            .chain(&mut text.toks)
-            .filter(|tok| tok.at >= crate::load::X0)
-        {
-            tok.mark = marks.of(self, self.ctx(tok.at), &mut text.expansions, &mut |_| None);
+        for toks in [&mut text.params, &mut text.toks] {
+            let all = std::mem::take(toks);
+            for (n, tok) in all.iter().enumerate() {
+                let context = (tok.at >= crate::load::X0).then(|| self.ctx(tok.at)).flatten();
+                let mark = marks.of(self, context, &mut text.expansions, &mut |_| None);
+                toks.push(all.token(n).expect("it is one of them"), tok.at, mark);
+            }
         }
         text
     }

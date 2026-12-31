@@ -12,15 +12,17 @@ use crate::pat::{PatId, PatOf, Pats};
 use crate::paths::{PathId, Paths};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
-use crate::token::{Kind, Literal, Mark, Symbol, Text, Tok, END};
+use crate::token::{Kind, Literal, Mark, NO_MARK, Symbol, Text, Tok, Toks};
 use crate::told::{PathPart, Written};
 use crate::ty_parse::TyParser;
 use crate::types::{AssocId, Ty, Tys};
 use crate::walk::Cx;
 use crate::write::ListAt;
+use derust_tokens::k;
 use derust_traits::items::CoroutineKind;
 use derust_traits::term::Kind as TermKind;
 use rustc_hash::FxHashMap;
+use std::ops::Range;
 
 /// What needs no `unsafe` although it names a place that otherwise does. rustc: `UnsafetyVisitor::visit_expr`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -160,7 +162,7 @@ pub struct Repeated {
 pub struct BodyState {
     pub tape: Tape,
     /// The patterns of the parameters, each with an `END` behind it.
-    params: Vec<Tok>,
+    params: Toks,
     /// By symbol: the place of its last name in `names`, plus one.
     pub latest: Vec<u32>,
     names: Vec<Name>,
@@ -468,7 +470,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 sol.door.tokens(&item.toks, &mut s.tape.toks);
                 for param in &item.params {
                     sol.door.tokens(&param.pattern, &mut s.params);
-                    s.params.push(END);
+                    s.params.push(k::EOF, 0, NO_MARK);
                 }
             }
         }
@@ -527,31 +529,32 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             // The names of an `async` fn's parameters belong to the block that is all of it.
             let of_block = item.coroutine.is_some();
             let params = std::mem::take(&mut self.s.params);
-            let mut patterns = params.split(|tok| tok.kind == Kind::End);
+            let mut ends = (0..params.len()).filter(|at| params.kind(*at) == Kind::End);
+            let mut begins = 0;
             for param in &item.params {
                 let ty = self.sol.normal(param.ty.erased);
-                let pattern = patterns.next().expect("one for each parameter");
+                let end = ends.next().expect("one for each parameter");
+                let pattern = std::mem::replace(&mut begins, end + 1)..end;
                 // `self` in any of its forms, a name, or `mut` and a name.
-                let name = match pattern {
-                    [.., name] if name.kind == Kind::SelfValue => Some(*name),
-                    [name] | [Tok { kind: Kind::Mut, .. }, name]
-                        if name.kind == Kind::Ident && !self.names_item(*name) =>
-                    {
-                        Some(*name)
-                    }
-                    _ => None,
-                };
+                let is_mut = params.kind(pattern.start) == Kind::Mut;
+                let last = pattern.clone().last().map(|at| params.tok(at));
+                let is_one = pattern.len() == 1 + usize::from(is_mut);
+                let name = last.filter(|name| match name.kind {
+                    Kind::SelfValue => true,
+                    Kind::Ident => is_one && !self.names_item(*name),
+                    _ => false,
+                });
                 let local = self.new_local(ty, name.map(|t| t.sym));
                 if let Some(name) = name {
                     let of = &mut self.s.out.locals[local.index()];
-                    (of.mutable, of.at) = (pattern[0].kind == Kind::Mut, name.at)
+                    (of.mutable, of.at) = (is_mut, name.at)
                 }
                 if let Some(name) = name {
                     self.fact_bind(name, ty)
                 }
                 taken.push((local, ty, name, pattern));
             }
-            for &(local, ty, name, pattern) in &taken {
+            for (local, ty, name, pattern) in taken.iter().cloned() {
                 self.begin_life(local, None);
                 if self.sol.drops(ty) != crate::solve::Tri::No {
                     self.schedule(local, true, None)
@@ -559,7 +562,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 match name {
                     _ if of_block => {}
                     Some(name) => self.declare(name, local),
-                    None => self.param_pattern(pattern, local, ty),
+                    None => self.param_pattern(&params, pattern, local, ty),
                 }
             }
             if let Some((kind, ty)) = item.coroutine {
@@ -583,7 +586,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                     self.take_param(outer, local);
                     match name {
                         Some(name) => self.declare(name, local),
-                        None => self.param_pattern(pattern, local, ty),
+                        None => self.param_pattern(&params, pattern, local, ty),
                     }
                 }
                 whole = Some(all);
@@ -653,10 +656,10 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
 
     /// A pattern of a parameter, whose tokens are not those of the body.
-    fn param_pattern(&mut self, toks: &[Tok], local: LocalId, ty: Ty) {
+    fn param_pattern(&mut self, params: &Toks, of: Range<usize>, local: LocalId, ty: Ty) {
         let size = self.s.tape.len();
         let from = self.s.tape.toks.len() as u32;
-        self.s.tape.toks.extend_from_slice(toks);
+        self.s.tape.toks.extend_from(params, of);
         self.s.tape.index(from as usize);
         self.grow_symbols();
         let back = std::mem::replace(&mut self.at, from);
@@ -684,7 +687,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
 
     #[inline]
     pub fn peek(&self) -> Kind {
-        self.s.tape.toks[self.at as usize].kind
+        self.s.tape.kind(self.at)
     }
     pub fn peek_at(&self, ahead: u32) -> Kind {
         self.s.tape.kind(self.at + ahead)

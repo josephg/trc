@@ -180,11 +180,11 @@ pub fn check(door: &impl Door, body: BodyId, code: &Code) -> Vec<Fault> {
     let toks = std::cell::OnceCell::new();
     check_at(door, Some(body), code, Rules::Nll, |n| {
         let toks = toks.get_or_init(|| {
-            let mut toks = vec![];
+            let mut toks = derust_body::token::Toks::default();
             door.tokens(&door.body(body).toks, &mut toks);
             toks
         });
-        toks.get(n as usize).or(toks.last()).map_or(0, |tok| tok.at)
+        toks.at((n as usize).min(toks.len().saturating_sub(1)))
     })
 }
 /// The same for a body whose text is not the door's own, as its macros have been expanded. `place`: where the token of

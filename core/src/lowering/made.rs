@@ -5,7 +5,7 @@ use crate::attr::{PACKED, UNION};
 use crate::door::tokens;
 use crate::glob::BENCH;
 use derust_body::items as bi;
-use derust_body::token::{self as body, Kind, Symbols, Text, Tok, NO_MARK};
+use derust_body::token::{Text, Toks, NO_MARK};
 use std::fmt::Write;
 
 /// Within such a text, core.
@@ -32,35 +32,32 @@ impl Made {
         *to = Text::default();
         for param in &self.params {
             cut(g, at, param, &mut to.params);
-            to.params.push(body::END);
+            to.params.push(k::EOF, 0, NO_MARK);
         }
         cut(g, at, &self.text, &mut to.toks);
     }
 }
-/// Cuts `text` into tokens of today's names and literals.
-pub(super) fn cut(g: &G, at: u32, text: &str, to: &mut Vec<Tok>) {
-    let mut symbols = Symbols::default();
-    let mut toks = vec![];
-    body::lex(text, 0, &mut symbols, &mut toks).unwrap_or_else(|(_, why)| panic!("{why} in a made text: {text}"));
-    to.extend(toks.into_iter().map(|tok| {
-        let spelling = symbols.text(tok.sym);
-        let sym = match tok.kind {
-            Kind::Int => tokens::number(spelling.parse().expect("made texts have small numbers")),
-            Kind::Str => match symbols.literal(tok.sym) {
-                Literal::Str(is) => tokens::literal(tok_of_text(g, is)),
-                _ => unreachable!("it was cut as a text"),
-            },
-            _ if spelling == CORE => tokens::name(g.crates[0].dollar),
-            _ if spelling.starts_with(|c: char| c == '_' || c.is_alphabetic()) => {
-                tokens::name(g.syms.find(spelling).or_else(|| g.new_name(spelling)).expect("it is a name"))
-            }
-            _ => tok.sym,
-        };
-        Tok { kind: tok.kind, mark: NO_MARK, at, sym }
-    }));
+/// Cuts `text` into tokens, all at `at`.
+pub(super) fn cut(g: &G, at: u32, text: &str, to: &mut Toks) {
+    let tokens = derust_tokens::cut::cut(text, &mut Names(g));
+    let tokens = tokens.unwrap_or_else(|(_, why)| panic!("{why} in a made text: {text}"));
+    tokens.into_iter().for_each(|(token, _)| to.push(token, at, NO_MARK))
 }
-fn tok_of_text(g: &G, text: &str) -> u32 {
-    tok(k::STR, g.new_str(text.as_bytes()))
+struct Names<'g>(&'g G);
+impl derust_tokens::cut::Names for Names<'_> {
+    fn name(&mut self, text: &str) -> u32 {
+        let g = self.0;
+        match text {
+            CORE => g.crates[0].dollar,
+            _ => g.syms.find(text).or_else(|| g.new_name(text)).expect("it is a name"),
+        }
+    }
+    fn literal(&mut self, kind: u32, text: &str) -> u32 {
+        match kind {
+            k::INT => tok(k::INT, text.parse().expect("made texts have small numbers")),
+            _ => tok(kind, self.0.new_text(text.as_bytes())),
+        }
+    }
 }
 
 /// A struct, or a variant of an enum, as `Self { a: x, .. }`.
@@ -479,11 +476,9 @@ impl G {
     }
     /// With `r#`, if it is a word of the language.
     fn written_name(&self, name: u32) -> String {
+        let is_word = name < NKW;
         let name = self.name(name);
-        let mut toks = vec![];
-        let is_name = body::lex(name, 0, &mut Symbols::default(), &mut toks).is_ok()
-            && toks.first().is_some_and(|tok| tok.kind == Kind::Ident);
-        format!("{}{name}", if is_name { "" } else { "r#" })
+        format!("{}{name}", if is_word { "r#" } else { "" })
     }
 
     /// The type that `f` is derived for.

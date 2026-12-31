@@ -5,6 +5,7 @@
 //! what can't be read yet waits until the others are, and is an error only if nothing more is found.
 use super::*;
 use crate::items::ConstParam;
+use derust_tokens::k;
 
 /// What a declaration demands of its parameters.
 #[derive(Clone, Default, Debug)]
@@ -39,17 +40,18 @@ pub struct Around<'a> {
 }
 /// `Item<'a>=&'a T`, `B<T = Vec<u8>>= T`: what ends a list there and the `=` behind it become two tokens.
 fn part_ends_of_lists(text: &mut Text) {
-    if !text
-        .toks
-        .iter()
-        .any(|tok| matches!(tok.kind, Kind::Ge | Kind::ShrEq | Kind::PlusEq))
+    let toks = &text.toks;
+    if !toks
+        .kinds(0..toks.len())
+        .any(|kind| matches!(kind, Kind::Ge | Kind::ShrEq | Kind::PlusEq))
     {
         return;
     }
+    let mut parted = Toks::default();
     // How many lists `<..>` are open, within each pair of brackets that is.
     let mut open = vec![0];
-    let mut at = 0;
-    while let Some(tok) = text.toks.get(at).copied() {
+    for (at, tok) in toks.iter().enumerate() {
+        let token = toks.token(at).expect("it is one of them");
         let lists = open.last_mut().expect("it never gets empty");
         match tok.kind {
             Kind::Lt => *lists += 1,
@@ -58,24 +60,27 @@ fn part_ends_of_lists(text: &mut Text) {
             Kind::Shr => *lists -= 2,
             // `T: Clone += u8` in a list, too.
             Kind::Ge | Kind::ShrEq | Kind::PlusEq if *lists > 0 => {
-                let (kind, count) = match tok.kind {
-                    Kind::Ge => (Kind::Gt, 1),
-                    Kind::ShrEq => (Kind::Shr, 2),
-                    _ => (Kind::Plus, 0),
+                let (first, count) = match tok.kind {
+                    Kind::Ge => (k::GT, 1),
+                    Kind::ShrEq => (k::SHR, 2),
+                    _ => (k::PLUS, 0),
                 };
                 *lists -= count;
-                text.toks[at].kind = kind;
-                text.toks.insert(at + 1, Tok { kind: Kind::Eq, ..tok });
+                parted.push(first, tok.at, tok.mark);
+                parted.push(k::EQ, tok.at, tok.mark);
+                let first = parted.len() as u32 - 2;
                 for (begins, _) in &mut text.scopes {
-                    *begins += u32::from(*begins > at as u32);
+                    *begins += u32::from(*begins > first);
                 }
+                continue;
             }
             kind if kind.is_open() => open.push(0),
             kind if kind.is_close() && open.len() > 1 => _ = open.pop(),
             _ => {}
         }
-        at += 1;
+        parted.push(token, tok.at, tok.mark)
     }
+    text.toks = parted
 }
 impl<'w, W: Door> Declarations<'w, W> {
     pub fn new(door: &'w W) -> Self {
@@ -126,10 +131,9 @@ impl<'w, W: Door> Declarations<'w, W> {
         self.wrong = std::mem::take(&mut self.sol.s.errors);
         // Of all in one item rustc tells once.
         let was_told = &mut self.told_placeholder;
-        self.wrong.retain(|(wrong, _)| {
-            *wrong != Wrong::PlaceholderInItem.into() || !std::mem::replace(was_told, true)
-        });
-        result.map_err(|problem| (problem, self.tape.toks[at].at))
+        self.wrong
+            .retain(|(wrong, _)| *wrong != Wrong::PlaceholderInItem.into() || !std::mem::replace(was_told, true));
+        result.map_err(|problem| (problem, self.tape.toks.at(at)))
     }
 }
 
@@ -238,17 +242,17 @@ impl<W: Door> TyParser<'_, '_, W> {
             let toks = &self.tape.toks;
             let is_self = |one: &Due| match one.subject {
                 Subject::Known(_) => true,
-                Subject::At(at) => toks[at].kind == Kind::SelfType && toks[at + 1].kind == Kind::Colon,
+                Subject::At(at) => toks.kind(at) == Kind::SelfType && toks.kind(at + 1) == Kind::Colon,
             };
             let of_where = due.split_off(first);
             due.extend(of_where.into_iter().filter(is_self))
         }
         due.retain(|one| {
             let mut at = one.at;
-            while matches!(self.tape.toks[at].kind, Kind::OpenParen) {
+            while matches!(self.tape.toks.kind(at), Kind::OpenParen) {
                 at += 1
             }
-            !matches!(self.tape.toks[at].kind, Kind::Lifetime | Kind::Question | Kind::Use)
+            !matches!(self.tape.toks.kind(at), Kind::Lifetime | Kind::Question | Kind::Use)
         });
         Ok(due)
     }
@@ -287,7 +291,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         self.open_angle();
         while !self.at_close_angle() && self.peek() != Kind::End {
             if self.eat(Kind::Const) {
-                let name = self.tape.toks[self.at];
+                let name = self.tape.toks.tok(self.at);
                 self.at += 1;
                 self.expect(Kind::Colon)?;
                 let ty = self.ty()?;
@@ -317,7 +321,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         self.open_angle();
         while !self.at_close_angle() && self.peek() != Kind::End {
             self.eat(Kind::Const);
-            let is_it = self.peek() == Kind::Ident && self.tape.toks[self.at].sym == name;
+            let is_it = self.peek() == Kind::Ident && self.tape.toks.sym(self.at) == name;
             self.at += 1;
             while matches!(self.peek(), Kind::Colon | Kind::Plus) {
                 self.at += 1;
@@ -432,7 +436,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         }
         while !self.at_close_angle() {
             if self.eat(Kind::Const) {
-                let name = self.tape.toks[self.at];
+                let name = self.tape.toks.tok(self.at);
                 self.at += 1;
                 self.expect(Kind::Colon)?;
                 let ty = self.ty()?;
@@ -448,7 +452,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                 let subject = if self.peek() == Kind::Lifetime {
                     self.lifetime()
                 } else {
-                    let name = self.tape.toks[self.at];
+                    let name = self.tape.toks.tok(self.at);
                     self.expect(Kind::Ident)?;
                     let Some(Def::Param(n)) = self.ask(Space::Types, name) else {
                         return Err(Wrong::NoSuchName.into());
@@ -508,7 +512,7 @@ impl<W: Door> TyParser<'_, '_, W> {
                 Kind::Gt => (0, 1),
                 Kind::Shr => (0, 2 - i32::from(self.half)),
                 Kind::Comma | Kind::Plus | Kind::Eq | Kind::OpenBrace | Kind::Semi | Kind::Where if depth == 0 => {
-                    return
+                    return;
                 }
                 Kind::End => return,
                 kind if kind.is_close() => return,
@@ -534,7 +538,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         self.expect(Kind::Lt)?;
         let (mut names, mut params) = (Vec::new(), Vec::new());
         while !self.at_close_angle() && self.peek() != Kind::End {
-            let tok = self.tape.toks[self.at];
+            let tok = self.tape.toks.tok(self.at);
             if matches!(tok.kind, Kind::Ident | Kind::Lifetime) {
                 if names.contains(&tok.sym) {
                     return Err(Wrong::CapturedNameTwice.into());
@@ -702,7 +706,7 @@ impl<W: Door> TyParser<'_, '_, W> {
     /// `impl A + B` in a declaration: a parameter without a name if it stands in those of a fn, else what the door
     /// says.
     pub(super) fn impl_trait(&mut self) -> Res<Ty> {
-        let at = self.tape.toks[self.at].at;
+        let at = self.tape.toks.at(self.at);
         let Some(is) = self.sol.door.impl_trait(self.scope, at) else {
             return Err(if self.sol.door.names_opaque_types() {
                 Missing::ImplTrait.into()
@@ -965,8 +969,7 @@ impl<W: Door> TyParser<'_, '_, W> {
     /// Whether the receiver that begins at this token has its type by the name `Self`, or by that of the type itself.
     fn names_self(&mut self, from: usize, me: Option<Ty>) -> bool {
         let tape = self.tape;
-        let toks = &tape.toks[from..self.at];
-        let Some(colon) = toks.iter().position(|tok| tok.kind == Kind::Colon) else {
+        let Some(colon) = (from..self.at).find(|at| tape.toks.kind(*at) == Kind::Colon) else {
             return true;
         };
         let adt = me.and_then(|me| match self.sol.ty.a.terms.kind(me) {
@@ -976,7 +979,7 @@ impl<W: Door> TyParser<'_, '_, W> {
         // Of a type without a name of its own nobody can tell.
         let Some(adt) = adt else { return true };
         // Only what the names lead to is asked, not the row of the type: whoever reads that may wait for this very fn.
-        toks[colon..].iter().any(|tok| match tok.kind {
+        tape.toks.range(colon..self.at).any(|tok| match tok.kind {
             Kind::SelfType => true,
             Kind::Ident => {
                 let scope = self.tape.scope_of(tok.mark);
@@ -1008,16 +1011,16 @@ impl<W: Door> TyParser<'_, '_, W> {
     pub fn late_lifetimes(tape: &Tape, list: usize, ends: [usize; 3]) -> Vec<Symbol> {
         let [list_end, params_end, result_end] = ends;
         let names_it = |from: usize, to: usize, name: Symbol| {
-            tape.toks[from..to]
-                .iter()
+            tape.toks
+                .range(from..to)
                 .any(|tok| tok.kind == Kind::Lifetime && tok.sym == name)
         };
         // Of `impl A<'a> + 'b` in the parameters, which is a bound.
-        let is_impl = |at: &usize| tape.toks[*at].kind == Kind::Impl;
+        let is_impl = |at: &usize| tape.toks.kind(*at) == Kind::Impl;
         let ends_impl = |at: usize| {
             let (mut at, mut depth) = (at, 0);
             while at < params_end {
-                match tape.toks[at].kind {
+                match tape.toks.kind(at) {
                     Kind::Lt => depth += 1,
                     Kind::Shl => depth += 2,
                     Kind::Gt => depth -= 1,
@@ -1035,15 +1038,15 @@ impl<W: Door> TyParser<'_, '_, W> {
         let mut late = Vec::new();
         let mut at = list + 1;
         while at < list_end {
-            if tape.toks[at].kind == Kind::Pound {
+            if tape.toks.kind(at) == Kind::Pound {
                 at = tape.close(at as u32 + 1) as usize + 1;
                 continue;
             }
-            if tape.toks[at].kind != Kind::Lifetime {
+            if tape.toks.kind(at) != Kind::Lifetime {
                 break;
             }
-            let name = tape.toks[at].sym;
-            let in_bound = tape.toks[at + 1].kind == Kind::Colon && tape.toks[at + 2].kind == Kind::Lifetime
+            let name = tape.toks.sym(at);
+            let in_bound = tape.toks.kind(at + 1) == Kind::Colon && tape.toks.kind(at + 2) == Kind::Lifetime
                 || names_it(list, at, name)
                 || names_it(at + 1, list_end, name)
                 || names_it(result_end, tape.toks.len(), name)
@@ -1052,7 +1055,7 @@ impl<W: Door> TyParser<'_, '_, W> {
             if !in_bound && !only_in_result {
                 late.push(name)
             }
-            while at < list_end && tape.toks[at].kind != Kind::Comma {
+            while at < list_end && tape.toks.kind(at) != Kind::Comma {
                 at += 1
             }
             at += 1

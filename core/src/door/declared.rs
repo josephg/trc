@@ -472,8 +472,8 @@ impl<'g> Reader<'g> {
             }
         };
         // `impl From<[u8; Self::N]> for A`: a length there is a body of its own, which has to know what `Self` is.
-        let names_self = |tok: &Tok| tok.kind == derust_body::token::Kind::SelfType;
-        let scope = if im.for_tok != 0 && self.reader.tape().toks[at..me_at].iter().any(names_self) {
+        let names_self = |kind| kind == derust_body::token::Kind::SelfType;
+        let scope = if im.for_tok != 0 && self.reader.tape().toks.kinds(at..me_at).any(names_self) {
             let w = &g.terms;
             match self.read_on((&header, scope), me_at, false, |p| p.header_type()) {
                 Ok((me, count)) => {
@@ -626,12 +626,12 @@ impl<'g> Reader<'g> {
             (listed_params(tape, 0).0, late)
         };
         self.add_params(&mut header, &params, &late);
-        let is_impl = |tok: &&Tok| tok.kind == derust_body::token::Kind::Impl;
+        let is_impl = |tok: &Tok| tok.kind == derust_body::token::Kind::Impl;
         // `<I: Iterator<Item = impl A>>` has one, too.
         let toks = &self.reader.tape().toks;
-        let unnamed: Vec<u32> = toks[params_at..params_end]
-            .iter()
-            .chain(&toks[..params_at])
+        let unnamed: Vec<u32> = toks
+            .range(params_at..params_end)
+            .chain(toks.range(0..params_at))
             .filter(is_impl)
             .map(|tok| tok.at)
             .collect();
@@ -649,8 +649,7 @@ impl<'g> Reader<'g> {
             .collect();
         let names_type_of_self;
         let has_self = {
-            let mut toks = self.reader.tape().toks[params_at + 1..params_end].iter();
-            let kinds = toks.by_ref().map(|tok| tok.kind);
+            let kinds = self.reader.tape().toks.kinds(params_at + 1..params_end);
             use derust_body::token::Kind as T;
             let mut kinds = kinds.skip_while(|kind| matches!(kind, T::And | T::Lifetime | T::Mut));
             let is_self = kinds.next() == Some(T::SelfValue);
@@ -775,10 +774,11 @@ impl<'g> Reader<'g> {
             all.push((bound, place.map_or(erased, |n| self.lifetime(first + n as u32))))
         }
         let left_out_is = |of: &(Term, Term)| Some(of.0) == left_out;
-        let toks = &self.reader.tape().toks[result];
-        if let Some(at) = toks.windows(2).position(|two| two[0].kind == T::Use && two[1].kind == T::Lt) {
-            let listed = toks[at..]
-                .iter()
+        let toks = &self.reader.tape().toks;
+        let is_list = |at: &usize| toks.kind(*at) == T::Use && toks.kind(*at + 1) == T::Lt;
+        if let Some(at) = result.clone().find(is_list) {
+            let listed = toks
+                .range(at..result.end)
                 .take_while(|tok| tok.kind != T::Gt)
                 .filter(|tok| tok.kind == T::Lifetime);
             let listed: Vec<Term> = listed
@@ -887,7 +887,7 @@ impl<'g> Reader<'g> {
             g.where_of_header(at)
         });
         let behind = place(if is_given { g.where_of_header(sign + 1) } else { 0 });
-        let is_sign = |tok: &Tok| tok.at == sign && tok.kind == derust_body::token::Kind::Eq;
+        let is_sign = |tok: Tok| tok.at == sign && tok.kind == derust_body::token::Kind::Eq;
         let value_at = is_given.then(|| self.reader.tape().toks.iter().position(is_sign)).flatten();
         let list = place(list);
         let me = it.map(|it| self.item_itself(it, &header));

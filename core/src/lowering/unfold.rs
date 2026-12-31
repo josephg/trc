@@ -6,10 +6,10 @@
 //! that rustc makes of them.
 use super::flatten::Format;
 use super::*;
-use crate::door::tokens::{literal, name, Marks};
+use crate::door::tokens::Marks;
 use crate::itemattrs;
 use crate::mac::{self, Expansion, X};
-use derust_body::token::{Kind, Text, Tok, NO_MARK};
+use derust_body::token::{Kind, Text, NO_MARK};
 use std::ops::Range;
 
 /// What stands between two brackets, or what a macro made.
@@ -82,10 +82,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         };
         for param in params {
             if param.is_empty() {
-                unfolder.sign(Kind::Underscore, param.start)
+                unfolder.sign(kw(s::UNDERSCORE), param.start)
             }
             unfolder.tokens(param, Around::Other)?;
-            unfolder.sign(Kind::End, 0);
+            unfolder.sign(k::EOF, 0);
         }
         std::mem::swap(&mut unfolder.text.toks, &mut unfolder.text.params);
         unfolder.tokens(of, Around::Other)?;
@@ -130,8 +130,8 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 }
                 k::GE | k::SHREQ => {
                     unfolder.tokens(from..q, Around::Other)?;
-                    unfolder.sign(if token.kind() == k::GE { Kind::Gt } else { Kind::Shr }, q);
-                    unfolder.sign(Kind::Eq, q);
+                    unfolder.sign(if token.kind() == k::GE { k::GT } else { k::SHR }, q);
+                    unfolder.sign(k::EQ, q);
                     q + 1
                 }
                 _ => {
@@ -148,22 +148,20 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         Ok(())
     }
 
-    fn push(&mut self, kind: Kind, sym: Symbol, at: u32) {
-        self.text.toks.push(Tok { kind, mark: NO_MARK, at, sym });
-    }
-    fn sign(&mut self, kind: Kind, at: u32) {
-        self.push(kind, Symbol(0), at);
+    /// A token that stands for something at `at`.
+    fn sign(&mut self, token: u32, at: u32) {
+        self.text.toks.push(token, at, NO_MARK);
     }
     /// Is there a comma in the text from `from` on that is in no brackets?
     fn has_comma(&self, from: usize) -> bool {
         let mut depth = 0;
-        self.text.toks[from..].iter().any(|tok| {
-            depth += i32::from(tok.kind.is_open()) - i32::from(tok.kind.is_close());
-            depth == 0 && tok.kind == Kind::Comma
+        self.text.toks.kinds(from..self.text.toks.len()).any(|kind| {
+            depth += i32::from(kind.is_open()) - i32::from(kind.is_close());
+            depth == 0 && kind == Kind::Comma
         })
     }
     fn last(&self) -> Option<Kind> {
-        self.text.toks.last().map(|tok| tok.kind)
+        self.text.toks.last_kind()
     }
 
     pub(super) fn tokens(&mut self, of: Range<u32>, around: Around) -> Result<(), NotTaken> {
@@ -199,8 +197,8 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 (k::EQ, Some(0)) | (k::SEMI, _) => angles = None,
                 // `let a: S<T>= b`: here the sign is two.
                 (k::GE, Some(1)) | (k::SHREQ, Some(2)) => {
-                    self.sign(if token.kind() == k::GE { Kind::Gt } else { Kind::Shr }, q);
-                    self.sign(Kind::Eq, q);
+                    self.sign(if token.kind() == k::GE { k::GT } else { k::SHR }, q);
+                    self.sign(k::EQ, q);
                     angles = None;
                     q += 1;
                     continue;
@@ -239,17 +237,17 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                                 .push((self.text.toks.len() as u32, g.scope_of_block(self.whose.body, module)))
                         }
                     }
-                    self.sign(Kind::OpenBrace, q);
+                    self.sign(k::LC, q);
                     let inner = if arms == Some(q) { Around::Arms } else { Around::Braces };
                     self.tokens(q + 1..end, inner)?;
-                    self.sign(Kind::CloseBrace, end);
+                    self.sign(k::RC, end);
                     (self.x.module, self.x.live) = before;
                     end + 1
                 }
                 k::LP | k::LB => {
                     let end = q + token.payload();
                     let (before, cuts) = (self.x.live, self.cuts);
-                    g.token_for_body(q, of.end, &mut self.text.toks);
+                    g.token_for_body(q, of.end, NO_MARK, &mut self.text.toks);
                     let inside = self.text.toks.len();
                     self.tokens(q + 1..end, Around::Other)?;
                     // `(#[cfg(..)] 1, 2)` is a tuple of one then, and no `2` in brackets.
@@ -257,16 +255,16 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                         let mut parts = std::iter::successors(Some(q + 1), |at| Some(g.behind_tree(*at)));
                         let was_list = parts.by_ref().take_while(|at| *at < end).any(|at| g.tok(at) == k::COMMA);
                         if was_list && !self.has_comma(inside) {
-                            self.sign(Kind::Comma, end)
+                            self.sign(k::COMMA, end)
                         }
                     }
-                    g.token_for_body(end, of.end, &mut self.text.toks);
+                    g.token_for_body(end, of.end, NO_MARK, &mut self.text.toks);
                     self.x.live = before;
                     end + 1
                 }
                 _ if token == kw(s::MATCH) => {
                     arms = Some(g.skip_scrutinee(q + 1));
-                    g.token_for_body(q, of.end, &mut self.text.toks)
+                    g.token_for_body(q, of.end, NO_MARK, &mut self.text.toks)
                 }
                 _ if token == odd::TRAP => self.known(q)?,
                 _ if token == tok(k::IDENT, s::BUILTIN) && g.tok(q + 1) == k::HASH => {
@@ -275,29 +273,28 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                         continue;
                     }
                     // `builtin # offset_of(..)` is a macro for the reader. It names those that it lacks.
-                    self.push(Kind::Ident, name(g.tok(q + 2).payload()), q);
-                    self.sign(Kind::Not, q);
+                    self.sign(tok(k::IDENT, g.tok(q + 2).payload()), q);
+                    self.sign(k::BANG, q);
                     let after = g.behind_tree(q + 3);
                     self.tokens(q + 3..after, Around::Other)?;
                     after
                 }
                 _ => {
-                    let first = self.text.toks.len();
-                    let next = g.token_for_body(q, of.end, &mut self.text.toks);
-                    if q >= crate::load::X0 {
-                        let Unfolder { x, marks, text, .. } = self;
-                        let mark = marks.of(g, g.ctx(q), &mut text.expansions, &mut |context| {
+                    let Unfolder { x, marks, text, .. } = self;
+                    let mark = if q >= crate::load::X0 {
+                        marks.of(g, g.ctx(q), &mut text.expansions, &mut |context| {
                             let defined = x.local_of(context).and_then(|number| x.locals.get(number as usize));
                             defined.map(|local| local.undo)
-                        });
-                        self.text.toks[first..].iter_mut().for_each(|tok| tok.mark = mark);
-                    }
-                    next
+                        })
+                    } else {
+                        NO_MARK
+                    };
+                    g.token_for_body(q, of.end, mark, &mut text.toks)
                 }
             };
         }
         if added == Some(self.text.toks.len()) {
-            self.text.toks.pop();
+            self.text.toks.truncate(self.text.toks.len() - 1);
         }
         Ok(())
     }
@@ -343,7 +340,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             return behind;
         }
         let Some(behind) = g.behind_attribute(q) else {
-            self.sign(Kind::Pound, q);
+            self.sign(k::HASH, q);
             return q + 1;
         };
         let mut item = behind;
@@ -362,9 +359,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         }
         self.sign(
             if g.is_coroutine_mark(q) {
-                Kind::CoroutineMark
+                odd::COROUTINE
             } else {
-                Kind::Pound
+                k::HASH
             },
             q,
         );
@@ -434,17 +431,17 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 self.tokens(inner, Around::Other)?
             }
             mac::Fragment::Ty if g.tok(end + 1) == k::PATH => {
-                self.sign(Kind::Lt, q);
+                self.sign(k::LT, q);
                 self.tokens(inner, Around::Other)?;
-                self.sign(Kind::Gt, end);
+                self.sign(k::GT, end);
             }
             // A literal of two tokens is `-3`: `$x.abs()` is of all of it.
             kind if !is_literal
                 && (kind.is_expr() || kind.is_pat() || matches!(kind, mac::Fragment::Ty | mac::Fragment::Literal)) =>
             {
-                self.sign(Kind::OpenNone, q);
+                self.sign(k::NTO, q);
                 self.tokens(inner, Around::Other)?;
-                self.sign(Kind::CloseNone, end);
+                self.sign(k::NTC, end);
             }
             mac::Fragment::Stmt if is_start => self.tokens(inner, Around::Statements)?,
             _ => self.tokens(inner, Around::Other)?,
@@ -471,26 +468,26 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         self.x.depth += 1;
         if !is_statement {
             let cuts = self.cuts;
-            self.sign(Kind::OpenNone, q);
+            self.sign(k::NTO, q);
             let from = self.text.toks.len();
             self.tokens(first..end, Around::Other)?;
             if self.text.toks.len() == from && self.cuts > cuts {
                 // An element that a `cfg` in the macro has cut out.
-                self.text.toks.pop();
+                self.text.toks.truncate(self.text.toks.len() - 1);
                 self.x.depth -= 1;
                 return Ok(after + (next == k::COMMA) as u32);
             }
             // `m!()` may be a value although the macro has a `;` behind it.
             if self.text.toks.len() > from && self.last() == Some(Kind::Semi) {
-                self.text.toks.pop();
+                self.text.toks.truncate(self.text.toks.len() - 1);
             }
-            self.sign(Kind::CloseNone, q);
+            self.sign(k::NTC, q);
         } else {
             let from = self.text.toks.len();
             self.tokens(first..end, Around::Statements)?;
             let made = self.text.toks.len() > from;
             if made && after < of.end && next != k::SEMI && self.last() != Some(Kind::Semi) {
-                self.sign(Kind::Semi, q);
+                self.sign(k::SEMI, q);
                 *added = Some(self.text.toks.len());
             }
         }
@@ -510,10 +507,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             return Ok(after);
         }
         if self.in_declaration && g.tok(q + 1).payload() == 8 {
-            self.sign(Kind::PatternMark, q);
-            self.sign(Kind::OpenParen, open);
+            self.sign(odd::PATTERN, q);
+            self.sign(k::LP, open);
             self.tokens(args, Around::Other)?;
-            self.sign(Kind::CloseParen, after - 1);
+            self.sign(k::RP, after - 1);
             return Ok(after);
         }
         const ENTERED: &str = "internal error: entered unreachable code";
@@ -529,20 +526,20 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 // As rustc has it for constants, which can't format anything else.
                 if let (0, Some(shown)) = (what, self.shown_alone(args.clone())) {
                     self.path_in_core(q, &["panicking", "panic_display"]);
-                    self.sign(Kind::OpenParen, q);
+                    self.sign(k::LP, q);
                     self.lent(q, shown)?;
-                    self.sign(Kind::CloseParen, q);
+                    self.sign(k::RP, q);
                     return Ok(after);
                 }
                 self.path_in_core(q, &["panicking", "panic_fmt"]);
-                self.sign(Kind::OpenParen, q);
+                self.sign(k::LP, q);
                 let front = if what == 1 {
                     format!("{ENTERED}: ")
                 } else {
                     String::new()
                 };
                 self.format_args(q, args, &front, false)?;
-                self.sign(Kind::CloseParen, q);
+                self.sign(k::RP, q);
             }
             4 => {
                 let mut text = "assertion failed: ".to_string();
@@ -551,10 +548,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 self.panic(q, &text);
             }
             _ => {
-                self.push(Kind::Ident, name(s::BUILTIN), q);
-                self.sign(Kind::Not, q);
-                self.sign(Kind::OpenParen, q);
-                self.sign(Kind::CloseParen, q);
+                self.sign(tok(k::IDENT, s::BUILTIN), q);
+                self.sign(k::BANG, q);
+                self.sign(k::LP, q);
+                self.sign(k::RP, q);
             }
         }
         Ok(after)
@@ -577,26 +574,26 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         if is_entered {
             self.path_in_core(q, &["panicking", "unreachable_display"]);
         } else if has_std && !self.whose.is_const {
-            self.sign(Kind::PathSep, q);
+            self.sign(k::PATH, q);
             self.path_in(s::STD, q, &["rt", "begin_panic"]);
         } else {
             self.path_in_core(q, &["panicking", "panic_str_2015"]);
         }
-        self.sign(Kind::OpenParen, q);
+        self.sign(k::LP, q);
         if is_entered {
             self.lent(q, arg)?;
         } else {
             self.tokens(arg, Around::Other)?;
         }
-        self.sign(Kind::CloseParen, q);
+        self.sign(k::RP, q);
         Ok(())
     }
     /// A reference to all of this expression, as `&(x as i32)`.
     fn lent(&mut self, q: u32, of: Range<u32>) -> Result<(), NotTaken> {
-        self.sign(Kind::And, q);
-        self.sign(Kind::OpenNone, q);
+        self.sign(k::AND, q);
+        self.sign(k::NTO, q);
         self.tokens(of, Around::Other)?;
-        self.sign(Kind::CloseNone, q);
+        self.sign(k::NTC, q);
         Ok(())
     }
     /// The `x` of `"{}", x`.
@@ -631,23 +628,23 @@ impl<'a, 'g> Unfolder<'a, 'g> {
     }
     fn panic(&mut self, q: u32, text: &str) {
         self.path_in_core(q, &["panicking", "panic"]);
-        self.sign(Kind::OpenParen, q);
+        self.sign(k::LP, q);
         self.string(q, text);
-        self.sign(Kind::CloseParen, q);
+        self.sign(k::RP, q);
     }
     fn string(&mut self, q: u32, text: &str) {
-        self.push(Kind::Str, literal(tok(k::STR, self.g.new_str(text.as_bytes()))), q);
+        self.sign(tok(k::STR, self.g.new_str(text.as_bytes())), q);
     }
     fn path_in_core(&mut self, q: u32, path: &[&str]) {
         self.path_in(self.g.crates[0].dollar, q, path)
     }
     fn path_in(&mut self, root: u32, q: u32, path: &[&str]) {
         let g = self.g;
-        self.push(Kind::Ident, name(root), q);
+        self.sign(tok(k::IDENT, root), q);
         for part in path {
             let sym = g.syms.find(part).expect("the library has this name");
-            self.sign(Kind::PathSep, q);
-            self.push(Kind::Ident, name(sym), q);
+            self.sign(k::PATH, q);
+            self.sign(tok(k::IDENT, sym), q);
         }
     }
     /// `format_args!` with these arguments and `front` before its text; `line`: a line feed behind it. The reader gets
@@ -682,9 +679,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         }
         let numbered = fmtc::numbered(g, args.start, &text, names, &starts);
         let whole = self.text.toks.len();
-        self.push(Kind::Ident, name(g.syms.find("format_args").expect("core has this name")), q);
-        self.sign(Kind::Not, q);
-        self.sign(Kind::OpenParen, q);
+        self.sign(tok(k::IDENT, g.syms.find("format_args").expect("core has this name")), q);
+        self.sign(k::BANG, q);
+        self.sign(k::LP, q);
         let from = self.text.toks.len();
         self.string(q, &numbered.text);
         let mut parts = vec![];
@@ -693,7 +690,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             first..end
         });
         for arg in given.into_iter().chain(captured.collect::<Vec<_>>()) {
-            self.sign(Kind::Comma, q);
+            self.sign(k::COMMA, q);
             let start = self.text.toks.len();
             self.tokens(arg, Around::Other)?;
             parts.push(start..self.text.toks.len());
@@ -703,9 +700,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             let was = parts.clone();
             self.string(q, &text);
             for part in &mut parts {
-                self.sign(Kind::Comma, q);
+                self.sign(k::COMMA, q);
                 let start = self.text.toks.len();
-                self.text.toks.extend_from_slice(&before[part.start - from..part.end - from]);
+                self.text.toks.extend_from(&before, part.start - from..part.end - from);
                 *part = start..self.text.toks.len();
             }
             // Blocks and macros in the arguments are known by the number of their token.
@@ -728,7 +725,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 .filter_map(|of| of.defined_at.as_mut())
                 .for_each(moved);
         }
-        self.sign(Kind::CloseParen, q);
+        self.sign(k::RP, q);
         // Those within it can't be asked for any longer.
         self.formats.retain(|format| format.whole.start < whole);
         self.formats.push(Format { whole: whole..self.text.toks.len(), args: parts });

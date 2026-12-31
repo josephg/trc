@@ -1,165 +1,21 @@
-//! Today's tokens as those of `core/body`, body by body, straight into the list where its reader keeps them. So
-//! no text is cut a second time.
-//!
-//! - `Tok::at` is the number of today's token: it says where something is just as well, and names closures.
-//! - A name has today's number. A literal has its token as its number, with the top bit set: what it is worth can be
-//!   told from that alone.
+//! The tokens of the compiler as `core/body` reads them, body by body, and what a literal among them is worth.
 use crate::glob::*;
 use crate::lex::{self, half, k, odd, s, Token as _};
 use crate::side::Context;
-use derust_body::token::{Expansion, Kind, Literal, LiteralRead, Mark, Symbol, Tok, NO_MARK};
+use derust_body::token::{Expansion, Kind, Literal, LiteralRead, Mark, Symbol, Toks, NO_MARK};
 use derust_body::types::IntTy;
 use derust_traits::term::Primitive;
 use std::collections::HashMap;
 
-const LITERAL: u32 = 1 << 31;
-/// Bits of a token's payload.
-const PAYLOAD: u32 = 26;
-
 pub fn name(sym: u32) -> Symbol {
     Symbol(sym)
 }
-pub fn literal(token: u32) -> Symbol {
-    Symbol(LITERAL | (token.kind() - k::INT) << PAYLOAD | token.payload())
-}
-/// Field `n` of a tuple.
 pub fn number(n: u32) -> Symbol {
-    literal(lex::tok(k::INT, n))
+    Symbol::number(n)
 }
-fn token_of(sym: Symbol) -> Option<u32> {
-    let kind = k::INT + (sym.0 >> PAYLOAD & 7);
-    (sym.0 & LITERAL != 0).then(|| lex::tok(kind, sym.0 & (1 << PAYLOAD) - 1))
-}
-/// Today's number of a name.
+/// The number of a name.
 pub fn old(sym: Symbol) -> Option<u32> {
-    Some(sym.0).filter(|n| n & LITERAL == 0)
-}
-
-/// Other words of today's lexer are names for the reader.
-const WORDS: [(u32, Kind); 40] = [
-    (s::AS, Kind::As),
-    (s::BREAK, Kind::Break),
-    (s::CONST, Kind::Const),
-    (s::CONTINUE, Kind::Continue),
-    (s::CRATE, Kind::Crate),
-    (s::DYN, Kind::Dyn),
-    (s::ELSE, Kind::Else),
-    (s::ENUM, Kind::Enum),
-    (s::FALSE, Kind::False),
-    (s::FN, Kind::Fn),
-    (s::FOR, Kind::For),
-    (s::IF, Kind::If),
-    (s::IMPL, Kind::Impl),
-    (s::IN, Kind::In),
-    (s::LET, Kind::Let),
-    (s::LOOP, Kind::Loop),
-    (s::MATCH, Kind::Match),
-    (s::MOD, Kind::Mod),
-    (s::MOVE, Kind::Move),
-    (s::MUT, Kind::Mut),
-    (s::PUB, Kind::Pub),
-    (s::REF, Kind::Ref),
-    (s::RETURN, Kind::Return),
-    (s::SELF, Kind::SelfValue),
-    (s::SELFTY, Kind::SelfType),
-    (s::STATIC, Kind::Static),
-    (s::STRUCT, Kind::Struct),
-    (s::SUPER, Kind::Super),
-    (s::TRAIT, Kind::Trait),
-    (s::TRUE, Kind::True),
-    (s::TYPE, Kind::Type),
-    (s::UNSAFE, Kind::Unsafe),
-    (s::USE, Kind::Use),
-    (s::WHERE, Kind::Where),
-    (s::WHILE, Kind::While),
-    (s::ASYNC, Kind::Async),
-    (s::AWAIT, Kind::Await),
-    (s::YIELD, Kind::Yield),
-    (s::EXTERN, Kind::Extern),
-    (s::UNDERSCORE, Kind::Underscore),
-];
-const SIGNS: [(u32, Kind); 53] = [
-    (k::IDENT, Kind::Ident),
-    (k::MACID, Kind::Ident),
-    (k::INT, Kind::Int),
-    (k::INTBIG, Kind::Int),
-    (k::FLOAT, Kind::Float),
-    (k::CHAR, Kind::Char),
-    (k::BYTE, Kind::Byte),
-    (k::STR, Kind::Str),
-    (k::BSTR, Kind::ByteStr),
-    (k::LIFE, Kind::Lifetime),
-    (k::LP, Kind::OpenParen),
-    (k::LB, Kind::OpenBracket),
-    (k::LC, Kind::OpenBrace),
-    (k::RP, Kind::CloseParen),
-    (k::RB, Kind::CloseBracket),
-    (k::RC, Kind::CloseBrace),
-    (k::COMMA, Kind::Comma),
-    (k::SEMI, Kind::Semi),
-    (k::COLON, Kind::Colon),
-    (k::PATH, Kind::PathSep),
-    (k::DOT, Kind::Dot),
-    (k::DOT2, Kind::DotDot),
-    (k::DOT2EQ, Kind::DotDotEq),
-    (k::ARROW, Kind::Arrow),
-    (k::FATARROW, Kind::FatArrow),
-    (k::HASH, Kind::Pound),
-    (k::AT, Kind::At),
-    (k::EQ, Kind::Eq),
-    (k::MULEQ, Kind::StarEq),
-    (k::DIVEQ, Kind::SlashEq),
-    (k::REMEQ, Kind::PercentEq),
-    (k::ADDEQ, Kind::PlusEq),
-    (k::SUBEQ, Kind::MinusEq),
-    (k::SHLEQ, Kind::ShlEq),
-    (k::SHREQ, Kind::ShrEq),
-    (k::ANDEQ, Kind::AndEq),
-    (k::XOREQ, Kind::CaretEq),
-    (k::OREQ, Kind::OrEq),
-    (k::STAR, Kind::Star),
-    (k::SLASH, Kind::Slash),
-    (k::PCT, Kind::Percent),
-    (k::PLUS, Kind::Plus),
-    (k::MINUS, Kind::Minus),
-    (k::SHL, Kind::Shl),
-    (k::SHR, Kind::Shr),
-    (k::AND, Kind::And),
-    (k::XOR, Kind::Caret),
-    (k::OR, Kind::Or),
-    (k::EQEQ, Kind::EqEq),
-    (k::NE, Kind::Ne),
-    (k::LT, Kind::Lt),
-    (k::GT, Kind::Gt),
-    (k::LE, Kind::Le),
-];
-const MORE_SIGNS: [(u32, Kind); 6] = [
-    (k::GE, Kind::Ge),
-    (k::ANDAND, Kind::AndAnd),
-    (k::OROR, Kind::OrOr),
-    (k::BANG, Kind::Not),
-    (k::NTO, Kind::OpenNone),
-    (k::NTC, Kind::CloseNone),
-];
-const fn table<const N: usize>(mut of: [Kind; 64], list: [(u32, Kind); N]) -> [Kind; 64] {
-    let mut n = 0;
-    while n < N {
-        of[list[n].0 as usize] = list[n].1;
-        n += 1;
-    }
-    of
-}
-/// `End`: this kind stands for nothing that the reader knows.
-const BY_KIND: [Kind; 64] = table(table([Kind::End; 64], SIGNS), MORE_SIGNS);
-const BY_WORD: [Kind; 64] = table([Kind::Reserved; 64], WORDS);
-
-fn kind_of(token: u32) -> Kind {
-    match token.kind() {
-        k::ODD if token == odd::QUEST => Kind::Question,
-        k::ODD if token == odd::DOLLAR => Kind::Dollar,
-        k::KW => BY_WORD.get(token.payload() as usize).copied().unwrap_or(Kind::Ident),
-        kind => BY_KIND[kind as usize],
-    }
+    sym.name()
 }
 
 /// The marks of what macros wrote, as a text for the reader has them.
@@ -247,45 +103,53 @@ impl G {
     pub fn is_cfg(&self, q: u32) -> bool {
         self.tok(self.name_of_attribute(q)) == lex::tok(k::IDENT, s::CFG)
     }
-    /// All tokens in `of`, as they are.
-    pub fn tokens_for_body(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>) {
+    /// All tokens in `of`, but for attributes that say nothing to the reader.
+    pub fn tokens_for_body(&self, of: &std::ops::Range<u32>, to: &mut Toks) {
         to.reserve(of.len());
-        let mut q = of.start;
+        let (mut from, mut q) = (of.start, of.start);
+        // All between two places that need a look goes in one piece.
+        let copy = |from: u32, q: u32, to: &mut Toks| to.extend((from..q).map(|q| self.tok(q)), from);
         while q < of.end {
+            let token = self.tok(q);
+            let is_odd = match token.kind() {
+                k::HASH | k::FLOAT => true,
+                k::DOT2 => self.tok(q + 1) == half::DOT,
+                _ => false,
+            };
+            if !is_odd {
+                q += 1;
+                continue;
+            }
+            copy(from, q, to);
             q = match self.behind_attribute(q).filter(|_| self.is_for_lints(q)) {
                 Some(behind) => behind,
-                None => self.token_for_body(q, of.end, to),
+                None => self.token_for_body(q, of.end, NO_MARK, to),
             };
+            from = q
         }
+        copy(from, q, to)
     }
     /// The token at `q`: where the next one is. The text goes up to `end`.
-    pub fn token_for_body(&self, q: u32, end: u32, to: &mut Vec<Tok>) -> u32 {
+    pub fn token_for_body(&self, q: u32, end: u32, mark: Mark, to: &mut Toks) -> u32 {
         let token = self.tok(q);
-        let of = |kind, sym| Tok { kind, mark: NO_MARK, at: q, sym };
-        let one = match token.kind() {
+        match token.kind() {
             k::DOT2 if q + 1 < end && self.tok(q + 1) == half::DOT => {
-                to.push(of(Kind::DotDotDot, Symbol(0)));
+                to.push(odd::DOT3, q, mark);
                 return q + 2;
             }
             // `t.0.1`: two fields for the reader.
-            k::FLOAT if to.last().is_some_and(|t| t.kind == Kind::Dot) => {
+            k::FLOAT if to.last_kind() == Some(Kind::Dot) => {
                 for (n, part) in self.tok_text(token).split('.').enumerate() {
                     if n > 0 {
-                        to.push(of(Kind::Dot, Symbol(0)));
+                        to.push(k::DOT, q, mark);
                     }
                     if let Ok(n) = part.parse() {
-                        to.push(of(Kind::Int, number(n)));
+                        to.push(lex::tok(k::INT, n), q, mark);
                     }
                 }
-                return q + 1;
             }
-            k::IDENT | k::MACID | k::KW => of(kind_of(token), name(token.payload())),
-            k::INT..=k::LIFE => of(kind_of(token), literal(token)),
-            // Of an attribute, which the reader names as something that it lacks.
-            k::HASH => of(Kind::Pound, Symbol(0)),
-            _ => of(kind_of(token), Symbol(0)),
-        };
-        to.push(one);
+            _ => to.push(token, q, mark),
+        }
         q + 1
     }
     /// The token behind the brackets that open at `q`, or behind `q`.
@@ -356,7 +220,7 @@ impl G {
     }
     /// The spelling; of a lifetime without its `'`, but for `'_` and `'static`.
     pub fn text_for_body(&self, sym: Symbol) -> &str {
-        let Some(token) = token_of(sym) else {
+        let Some(token) = sym.token() else {
             return self.name(sym.0);
         };
         match token.kind() {
@@ -371,7 +235,7 @@ impl G {
         }
     }
     pub fn literal_for_body(&self, sym: Symbol) -> Option<LiteralRead<'_>> {
-        let token = token_of(sym)?;
+        let token = sym.token()?;
         let n = token.payload();
         Some(LiteralRead::Made(match token.kind() {
             k::INT => Literal::Int(n as u128, None),
@@ -401,6 +265,6 @@ impl G {
     }
     /// The object of a text, as today's reader has it: which token it is.
     pub fn text_token(sym: Symbol) -> Option<u32> {
-        token_of(sym).filter(|t| matches!(t.kind(), k::STR | k::BSTR))
+        sym.token().filter(|t| matches!(t.kind(), k::STR | k::BSTR))
     }
 }

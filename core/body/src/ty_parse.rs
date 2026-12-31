@@ -5,9 +5,9 @@ use crate::index::Tape;
 use crate::items::{Def, Generics, ModuleId, ParamKind, ScopeId, Space, TraitId, Unnamed};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
-use crate::token::{Kind, Literal, Symbol, Text, Tok};
+use crate::token::{Kind, Literal, Symbol, Text, Tok, Toks};
 use crate::told::{BESIDE, FOUND_OUT, LEFT_OUT};
-use crate::types::{mutability, AssocId, IntTy, Ty, TyKind, Tys};
+use crate::types::{AssocId, IntTy, Ty, TyKind, Tys, mutability};
 use derust_traits::items::Scheme;
 use derust_traits::term::{Flags, FnHeader, Kind as TermKind};
 
@@ -15,7 +15,7 @@ use derust_traits::term::{Flags, FnHeader, Kind as TermKind};
 mod declared;
 #[path = "ty_parse/pattern.rs"]
 mod pattern;
-pub use declared::{listed_params, Around, Declarations, Demands, Signed};
+pub use declared::{Around, Declarations, Demands, Signed, listed_params};
 
 pub struct TyParser<'a, 'w, W> {
     pub sol: &'a mut Solver<'w, W>,
@@ -208,7 +208,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.peek_at(0)
     }
     fn peek_at(&self, ahead: usize) -> Kind {
-        self.tape.toks.get(self.at + ahead).map_or(Kind::End, |t| t.kind)
+        self.tape.toks.kind(self.at + ahead)
     }
     pub fn eat(&mut self, kind: Kind) -> bool {
         let found = self.peek() == kind;
@@ -216,11 +216,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         found
     }
     pub fn expect(&mut self, kind: Kind) -> Res<()> {
-        if self.eat(kind) {
-            Ok(())
-        } else {
-            Err(self.unexpected())
-        }
+        if self.eat(kind) { Ok(()) } else { Err(self.unexpected()) }
     }
     /// What is wrong if something else should stand here.
     fn unexpected(&self) -> Problem {
@@ -231,9 +227,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
     }
     pub fn ident(&mut self) -> Res<Symbol> {
-        let sym = self.tape.toks.get(self.at).map(|t| t.sym);
+        let sym = self.tape.toks.sym(self.at);
         self.expect(Kind::Ident)?;
-        Ok(sym.expect("a token"))
+        Ok(sym)
     }
     /// One `<`, also if it is the half of `<<`.
     fn open_angle(&mut self) -> bool {
@@ -268,7 +264,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let erased = self.sol.ty.plain.erased;
         let name = if self.peek() == Kind::Lifetime {
             self.at += 1;
-            let tok = self.tape.toks[self.at - 1];
+            let tok = self.tape.toks.tok(self.at - 1);
             if !matches!(self.sol.door.text(tok.sym), "'static" | "'_") {
                 self.note_lifetime(tok.at)
             }
@@ -382,7 +378,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         match problem {
             Problem::Wrong(wrong) if self.goes_on && wrong != Wrong::Syntax => {
                 let at = self.at.min(self.tape.toks.len().saturating_sub(2));
-                let at = self.tape.toks[at].at;
+                let at = self.tape.toks.at(at);
                 if std::mem::take(&mut self.of_both) {
                     self.sol.error(Wrong::LifetimeArgCount, at)
                 }
@@ -734,14 +730,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if self.eat(Kind::Extern) {
             abi = "C".into();
             if self.peek() == Kind::Str {
-                if let Literal::Str(name) = &*self.sol.door.literal_there(self.tape.toks[self.at].sym) {
+                if let Literal::Str(name) = &*self.sol.door.literal_there(self.tape.toks.sym(self.at)) {
                     abi = name.replace(' ', "_")
                 }
                 self.at += 1;
             }
         }
         self.expect(Kind::Fn)?;
-        self.note_lifetime(self.tape.toks[self.at].at);
+        self.note_lifetime(self.tape.toks.at(self.at));
         self.expect(Kind::OpenParen)?;
         self.binders.push(Binder { elides: Elides::New, ..Binder::new(names) });
         let mut variadic = false;
@@ -785,7 +781,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if self.eat(Kind::For) {
             self.expect(Kind::Lt)?;
             while self.peek() == Kind::Lifetime {
-                names.push(self.tape.toks[self.at].sym);
+                names.push(self.tape.toks.sym(self.at));
                 self.at += 1;
                 if !self.eat(Kind::Comma) {
                     break;
@@ -864,9 +860,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let ty = of.ok_or(Missing::ConstantOfType)?;
         let Tape { toks, expansions, scopes, .. } = self.tape;
         let within = scopes.iter().filter(|(at, _)| (from..end).contains(&(*at as usize)));
+        let mut of_it = Toks::default();
+        of_it.extend_from(toks, from..end);
         let mut text = Text {
-            toks: toks[from..end].to_vec(),
-            params: Vec::new(),
+            toks: of_it,
+            params: Toks::default(),
             expansions: expansions.clone(),
             scopes: within.map(|(at, scope)| (at - from as u32, *scope)).collect(),
         };
@@ -892,7 +890,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             if kind(at) != Kind::Lifetime {
                 continue;
             }
-            let name = self.tape.toks[at].sym;
+            let name = self.tape.toks.sym(at);
             let is_label = at > from && matches!(kind(at - 1), Kind::Break | Kind::Continue)
                 || kind(at + 1) == Kind::Colon
                     && matches!(kind(at + 2), Kind::Loop | Kind::While | Kind::For | Kind::OpenBrace);
@@ -950,7 +948,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         open + 2 == close
     }
     fn simple_constant(&mut self, of: Option<Ty>, is: Unnamed) -> Res<Ty> {
-        let tok = self.tape.toks[self.at];
+        let tok = self.tape.toks.tok(self.at);
 
         let g = self.sol.door.global();
         match self.peek() {
@@ -961,9 +959,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 };
                 match of.map(|ty| (self.kind(ty), ty)) {
                     Some((TyKind::Int(IntTy::Usize), _)) => Ok(self.sol.ty.length(n as u64)),
-                    Some((TyKind::Int(int), ty)) => {
-                        Ok(g.value(n & u128::MAX >> (128 - int.bits()), ty))
-                    }
+                    Some((TyKind::Int(int), ty)) => Ok(g.value(n & u128::MAX >> (128 - int.bits()), ty)),
                     _ => Err(Missing::ConstantOfType.into()),
                 }
             }
@@ -1022,12 +1018,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// The name behind the `::` that is next, if there is one.
     fn name_behind(&self) -> Option<Symbol> {
         let is_there = self.peek() == Kind::PathSep && self.peek_at(1) == Kind::Ident;
-        is_there.then(|| self.tape.toks[self.at + 1].sym)
+        is_there.then(|| self.tape.toks.sym(self.at + 1))
     }
     /// What the first name of a path is, `::` before it included. It is read.
     fn first_of_path(&mut self) -> Option<Def> {
         let is_of_crate = self.eat(Kind::PathSep);
-        let name = self.tape.toks[self.at];
+        let name = self.tape.toks.tok(self.at);
         self.at += 1;
         if is_of_crate {
             self.sol.door.name_of_crate(self.scope, name.at, Space::Types, name.sym)
@@ -1046,7 +1042,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     fn path(&mut self) -> Res<Ty> {
         let start = self.at;
         let mut def = self.first_of_path();
-        let first = self.tape.toks[self.at - 1];
+        let first = self.tape.toks.tok(self.at - 1);
         if let Some(Def::Module(module)) = def
             && let Some(plain) = self.sol.plain_type(module, first.sym, self.name_behind())
         {
@@ -1057,7 +1053,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             within = Some(module);
             self.no_args()?;
             self.expect(Kind::PathSep)?;
-            let name = self.tape.toks[self.at];
+            let name = self.tape.toks.tok(self.at);
             self.at += 1;
             def = self
                 .sol
@@ -1085,7 +1081,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     && self.peek_at(1) == Kind::Ident
                     && let Some((of, goal)) = self.sol.own_trait
                     && self.sol.ty.a.terms.child(goal, 0) == ty
-                    && let Some(assoc) = self.sol.door.own_assoc_named(of, self.tape.toks[self.at + 1].sym)
+                    && let Some(assoc) = self.sol.door.own_assoc_named(of, self.tape.toks.sym(self.at + 1))
                 {
                     self.at += 2;
                     let args = self.sol.ty.kids(goal);
@@ -1142,7 +1138,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     }
     /// Why the name here means nothing, in this module or else in the scope.
     fn why_unnamed(&self, within: Option<ModuleId>) -> Wrong {
-        let name = self.tape.toks[self.at];
+        let name = self.tape.toks.tok(self.at);
         let from = if within.is_some() {
             self.tape.scope_of(name.mark)
         } else {
@@ -1154,7 +1150,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// May the name of a trait, `first` at `start`, be a type? For `&$x` with an `$x:path` rustc asks for the edition
     /// of the macro, whose `&` stands before it here; `assert_obj_safe!` lives by that.
     fn is_bare_object(&self, first: Tok, start: usize) -> bool {
-        let before = start.checked_sub(1).map(|before| self.tape.toks[before]);
+        let before = start.checked_sub(1).map(|before| self.tape.toks.tok(before));
         [Some(first), before]
             .into_iter()
             .flatten()
@@ -1167,7 +1163,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             return Ok(ty);
         }
         // `T::name(..)` and `T::NAME` are no types: the path goes on for whoever asked.
-        let name = self.tape.toks[self.at + 1].sym;
+        let name = self.tape.toks.sym(self.at + 1);
         let Some((assoc, args)) = self.assoc_named(ty, name) else {
             // In a declaration nobody does. The bound that tells it may stand further behind.
             if self.in_declaration {
@@ -1247,7 +1243,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let args = self.sol.ty.make_list(&all);
         // What the item demands of its own parameters: that shows no more when it is known which type this is.
         if !self.in_declaration && self.is_written.is_none() && !own.kinds.is_empty() {
-            self.sol.need_of_item(assoc, args, self.tape.toks[self.at.saturating_sub(1)].at)
+            self.sol.need_of_item(assoc, args, self.tape.toks.at(self.at.saturating_sub(1)))
         }
         Ok(self.associated(assoc, args))
     }
@@ -1373,7 +1369,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         while let Some(Def::Module(module)) = def {
             within = Some(module);
             self.expect(Kind::PathSep)?;
-            let name = self.tape.toks[self.at];
+            let name = self.tape.toks.tok(self.at);
             self.at += 1;
             def = self
                 .sol
@@ -1509,11 +1505,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                         _ => 0,
                     })
                     .sum();
-                if depth == 0 {
-                    end
-                } else {
-                    self.at
-                }
+                if depth == 0 { end } else { self.at }
             }
             (Kind::Ident, _) => self.at + 1,
             _ => self.at,

@@ -1,11 +1,13 @@
-//! Tokens. They are plain: nothing here says where a bracket ends or what a name means.
+//! The text of a body or a declaration: tokens of the compiler, as they stand in the source or as macros made them, with
+//! the places where they stand. `Tok` and `Kind` are how the reader looks at one; nothing is kept in that form.
 
 use crate::items::ScopeId;
+use derust_tokens::{NKW, PRE, Token, is_among, k, odd, s, tok};
 use derust_traits::term::Primitive;
-use rustc_hash::FxHashMap;
+use std::ops::Range;
 
 id!(
-    /// A spelling. Equal spellings have equal numbers.
+    /// A name by its number, or a literal: its token, with the top bit set.
     Symbol,
     /// The expansion of a macro that wrote a token, by its place in `Text::expansions`, plus one; 0 is the source.
     Mark,
@@ -21,19 +23,184 @@ impl Mark {
     }
 }
 
-/// 16 bytes.
+const LITERAL: u32 = 1 << 31;
+/// Bits of a token's payload.
+const PAYLOAD: u32 = 26;
+
+impl Symbol {
+    /// Of a literal or a lifetime.
+    pub fn literal(token: u32) -> Symbol {
+        Symbol(LITERAL | (token.kind() - k::INT) << PAYLOAD | token.payload())
+    }
+    /// Field `n` of a tuple.
+    pub fn number(n: u32) -> Symbol {
+        Symbol::literal(tok(k::INT, n))
+    }
+    /// The token of a literal or a lifetime.
+    pub fn token(self) -> Option<u32> {
+        let kind = k::INT + (self.0 >> PAYLOAD & 7);
+        (self.0 & LITERAL != 0).then(|| tok(kind, self.0 & (1 << PAYLOAD) - 1))
+    }
+    /// The compiler's number of a name.
+    pub fn name(self) -> Option<u32> {
+        Some(self.0).filter(|n| n & LITERAL == 0)
+    }
+    /// What this token spells, if it is a name, a word, a literal or a lifetime.
+    fn of(token: u32) -> Symbol {
+        match token.kind() {
+            k::IDENT | k::MACID | k::KW => Symbol(token.payload()),
+            k::INT..=k::LIFE => Symbol::literal(token),
+            _ => Symbol(0),
+        }
+    }
+}
+
+/// What the reader sees of a token.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Tok {
     pub kind: Kind,
     pub mark: Mark,
-    /// Byte offset in the text of the program.
+    /// Where it stands: its number among all tokens of the program. What a macro or the compiler made may have that of
+    /// the call.
     pub at: u32,
-    /// Spelling of names, lifetimes and literals. For a literal, `Symbols::literal` gives the value.
+    /// Spelling of names, lifetimes and literals.
     pub sym: Symbol,
 }
 
 /// Stands behind the last token.
 pub const END: Tok = Tok { kind: Kind::End, mark: NO_MARK, at: 0, sym: Symbol(0) };
+
+/// Tokens that follow each other in the program and that the same expansion wrote.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Run {
+    /// Its first one in the text, and in the program.
+    from: u32,
+    at: u32,
+    mark: Mark,
+}
+
+/// A row of tokens. Where they stand is kept only once for all that follow each other in the program.
+#[derive(Clone, Default, Debug)]
+pub struct Toks {
+    tokens: Vec<u32>,
+    /// The first one begins with the first token.
+    runs: Vec<Run>,
+}
+
+impl Toks {
+    pub fn len(&self) -> usize {
+        self.tokens.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.tokens.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.truncate(0)
+    }
+    pub fn reserve(&mut self, more: usize) {
+        self.tokens.reserve(more)
+    }
+    pub fn push(&mut self, token: u32, at: u32, mark: Mark) {
+        let from = self.tokens.len() as u32;
+        let goes_on = |run: &Run| run.mark == mark && run.at + (from - run.from) == at;
+        if !self.runs.last().is_some_and(goes_on) {
+            self.runs.push(Run { from, at, mark })
+        }
+        self.tokens.push(token)
+    }
+    /// Tokens of the source, the first of which stands at `at`.
+    pub fn extend(&mut self, tokens: impl Iterator<Item = u32>, at: u32) {
+        let from = self.tokens.len() as u32;
+        self.tokens.extend(tokens);
+        let goes_on = |run: &Run| run.mark == NO_MARK && run.at + (from - run.from) == at;
+        if self.tokens.len() as u32 > from && !self.runs.last().is_some_and(goes_on) {
+            self.runs.push(Run { from, at, mark: NO_MARK })
+        }
+    }
+    /// Those of `other` in this range.
+    pub fn extend_from(&mut self, other: &Toks, of: Range<usize>) {
+        if of.is_empty() {
+            return;
+        }
+        let new = self.tokens.len() as u32;
+        self.tokens.extend_from_slice(&other.tokens[of.clone()]);
+        let (from, first) = (of.start as u32, other.run_of(of.start));
+        let runs = other.runs[first..].iter().take_while(|run| run.from < of.end as u32);
+        self.runs.extend(runs.map(|run| {
+            let skipped = from.saturating_sub(run.from);
+            Run { from: new + (run.from + skipped - from), at: run.at + skipped, mark: run.mark }
+        }));
+    }
+    pub fn truncate(&mut self, len: usize) {
+        self.tokens.truncate(len);
+        let runs = self.runs.partition_point(|run| (run.from as usize) < len);
+        self.runs.truncate(runs)
+    }
+    /// All from this one on, which are gone here.
+    pub fn split_off(&mut self, from: usize) -> Toks {
+        let mut rest = Toks::default();
+        rest.extend_from(self, from..self.len());
+        self.truncate(from);
+        rest
+    }
+    /// Another token in the place of this one.
+    pub fn put(&mut self, at: usize, token: u32) {
+        self.tokens[at] = token
+    }
+
+    /// The run that this token is in.
+    fn run_of(&self, at: usize) -> usize {
+        self.runs.partition_point(|run| run.from as usize <= at) - 1
+    }
+    pub fn token(&self, at: usize) -> Option<u32> {
+        self.tokens.get(at).copied()
+    }
+    /// `Kind::End` behind the last one, as in all that follows.
+    #[inline]
+    pub fn kind(&self, at: usize) -> Kind {
+        self.token(at).map_or(Kind::End, Kind::of)
+    }
+    pub fn sym(&self, at: usize) -> Symbol {
+        self.token(at).map_or(Symbol(0), Symbol::of)
+    }
+    pub fn at(&self, at: usize) -> u32 {
+        self.tok(at).at
+    }
+    pub fn tok(&self, at: usize) -> Tok {
+        self.get(at).unwrap_or(END)
+    }
+    pub fn get(&self, at: usize) -> Option<Tok> {
+        let token = self.token(at)?;
+        Some(self.runs[self.run_of(at)].tok(at, token))
+    }
+    pub fn first(&self) -> Option<Tok> {
+        self.get(0)
+    }
+    pub fn last_kind(&self) -> Option<Kind> {
+        self.tokens.last().map(|token| Kind::of(*token))
+    }
+    pub fn iter(&self) -> impl Iterator<Item = Tok> + '_ {
+        self.range(0..self.len())
+    }
+    pub fn range(&self, of: Range<usize>) -> impl Iterator<Item = Tok> + '_ {
+        let mut run = if of.is_empty() { 0 } else { self.run_of(of.start) };
+        of.map(move |at| {
+            if self.runs.get(run + 1).is_some_and(|next| next.from as usize == at) {
+                run += 1
+            }
+            self.runs[run].tok(at, self.tokens[at])
+        })
+    }
+    pub fn kinds(&self, of: Range<usize>) -> impl Iterator<Item = Kind> + '_ {
+        self.tokens[of].iter().map(|token| Kind::of(*token))
+    }
+}
+impl Run {
+    fn tok(&self, at: usize, token: u32) -> Tok {
+        let at = self.at + (at as u32 - self.from);
+        Tok { kind: Kind::of(token), mark: self.mark, at, sym: Symbol::of(token) }
+    }
+}
 
 /// The expansion of a macro. What it wrote itself, and did not get, names no variables and labels of others.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,55 +216,115 @@ pub struct Expansion {
 /// The tokens of a body whose macros are expanded.
 #[derive(Clone, Default, Debug)]
 pub struct Text {
-    pub toks: Vec<Tok>,
-    /// The patterns of its parameters, each with a `Kind::End` behind it.
-    pub params: Vec<Tok>,
+    pub toks: Toks,
+    /// The patterns of its parameters, each with a `k::EOF` behind it.
+    pub params: Toks,
     pub expansions: Vec<Expansion>,
     /// The blocks that have items, by the token `{`, in order: where names in them are looked up.
     pub scopes: Vec<(u32, ScopeId)>,
 }
 
-macro_rules! kinds {
-    (words: $($word:ident $text:literal)*; signs: $($sign:ident $spelling:literal)*;) => {
-        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-        #[repr(u8)]
-        pub enum Kind {
-            Ident, Lifetime, Int, Float, Str, ByteStr, CStr, Char, Byte,
-            /// Invisible brackets around what a macro got as `$x:expr`, unless that is one token.
-            OpenNone, CloseNone,
-            End,
-            /// A word that no item or variable may have, and that begins nothing the reader knows: `abstract`, `do`.
-            Reserved,
-            /// `#[coroutine]`, the only attribute that says what an expression is.
-            CoroutineMark,
-            /// Before the brackets of a pattern type: `(u32 is 1..)`.
-            PatternMark,
-            $($word,)* $($sign,)*
-        }
-        const WORDS: &[(&str, Kind)] = &[$(($text, Kind::$word)),*];
-        /// Longest first.
-        const SIGNS: &[(&str, Kind)] = &[$(($spelling, Kind::$sign)),*];
-    };
+/// What the reader distinguishes. It has one name for each word and sign.
+#[rustfmt::skip]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum Kind {
+    Ident, Lifetime, Int, Float, Str, ByteStr, Char, Byte,
+    /// Invisible brackets around what a macro got as `$x:expr`, unless that is one token.
+    OpenNone, CloseNone,
+    End,
+    /// A word that no item or variable may have, and that begins nothing the reader knows: `abstract`, `do`.
+    Reserved,
+    /// See `odd::COROUTINE`.
+    CoroutineMark,
+    /// See `odd::PATTERN`.
+    PatternMark,
+    As, Break, Const, Continue, Crate, Dyn, Else, Enum, False, Fn, For, If, Impl, In, Let, Loop, Match, Mod, Move, Mut,
+    Pub, Ref, Return, SelfValue, SelfType, Static, Struct, Super, Trait, True, Type, Unsafe, Use, Where, While, Async,
+    Await, Extern, Yield, Underscore,
+    DotDotEq, DotDotDot, ShlEq, ShrEq, DotDot, PathSep, Arrow, FatArrow, AndAnd, OrOr, EqEq, Ne, Le, Ge, PlusEq,
+    MinusEq, StarEq, SlashEq, PercentEq, CaretEq, AndEq, OrEq, Shl, Shr, OpenParen, CloseParen, OpenBracket,
+    CloseBracket, OpenBrace, CloseBrace, Plus, Minus, Star, Slash, Percent, Caret, Not, And, Or, Eq, Lt, Gt, At, Dot,
+    Comma, Semi, Colon, Pound, Question, Dollar,
 }
 
-kinds! {
-    words:
-        As "as" Break "break" Const "const" Continue "continue" Crate "crate" Dyn "dyn" Else "else" Enum "enum"
-        False "false" Fn "fn" For "for" If "if" Impl "impl" In "in" Let "let" Loop "loop" Match "match" Mod "mod"
-        Move "move" Mut "mut" Pub "pub" Ref "ref" Return "return" SelfValue "self" SelfType "Self" Static "static"
-        Struct "struct" Super "super" Trait "trait" True "true" Type "type" Unsafe "unsafe" Use "use" Where "where"
-        While "while" Async "async" Await "await" Extern "extern" Yield "yield" Underscore "_";
-    signs:
-        DotDotEq "..=" DotDotDot "..." ShlEq "<<=" ShrEq ">>="
-        DotDot ".." PathSep "::" Arrow "->" FatArrow "=>" AndAnd "&&" OrOr "||" EqEq "==" Ne "!=" Le "<=" Ge ">="
-        PlusEq "+=" MinusEq "-=" StarEq "*=" SlashEq "/=" PercentEq "%=" CaretEq "^=" AndEq "&=" OrEq "|="
-        Shl "<<" Shr ">>"
-        OpenParen "(" CloseParen ")" OpenBracket "[" CloseBracket "]" OpenBrace "{" CloseBrace "}"
-        Plus "+" Minus "-" Star "*" Slash "/" Percent "%" Caret "^" Not "!" And "&" Or "|" Eq "=" Lt "<" Gt ">"
-        At "@" Dot "." Comma "," Semi ";" Colon ":" Pound "#" Question "?" Dollar "$";
+/// `End`: nothing that the reader knows.
+#[rustfmt::skip]
+const fn sign(kind: u32) -> Kind {
+    match kind {
+        k::IDENT | k::MACID => Kind::Ident,
+        k::INT | k::INTBIG => Kind::Int,
+        k::FLOAT => Kind::Float, k::CHAR => Kind::Char, k::BYTE => Kind::Byte, k::STR => Kind::Str,
+        k::BSTR => Kind::ByteStr, k::LIFE => Kind::Lifetime,
+        k::LP => Kind::OpenParen, k::LB => Kind::OpenBracket, k::LC => Kind::OpenBrace,
+        k::RP => Kind::CloseParen, k::RB => Kind::CloseBracket, k::RC => Kind::CloseBrace,
+        k::NTO => Kind::OpenNone, k::NTC => Kind::CloseNone,
+        k::COMMA => Kind::Comma, k::SEMI => Kind::Semi, k::COLON => Kind::Colon, k::PATH => Kind::PathSep,
+        k::DOT => Kind::Dot, k::DOT2 => Kind::DotDot, k::DOT2EQ => Kind::DotDotEq,
+        k::ARROW => Kind::Arrow, k::FATARROW => Kind::FatArrow, k::HASH => Kind::Pound, k::AT => Kind::At,
+        k::EQ => Kind::Eq, k::MULEQ => Kind::StarEq, k::DIVEQ => Kind::SlashEq, k::REMEQ => Kind::PercentEq,
+        k::ADDEQ => Kind::PlusEq, k::SUBEQ => Kind::MinusEq, k::SHLEQ => Kind::ShlEq, k::SHREQ => Kind::ShrEq,
+        k::ANDEQ => Kind::AndEq, k::XOREQ => Kind::CaretEq, k::OREQ => Kind::OrEq,
+        k::STAR => Kind::Star, k::SLASH => Kind::Slash, k::PCT => Kind::Percent, k::PLUS => Kind::Plus,
+        k::MINUS => Kind::Minus, k::SHL => Kind::Shl, k::SHR => Kind::Shr, k::AND => Kind::And,
+        k::XOR => Kind::Caret, k::OR => Kind::Or,
+        k::EQEQ => Kind::EqEq, k::NE => Kind::Ne, k::LT => Kind::Lt, k::GT => Kind::Gt, k::LE => Kind::Le,
+        k::GE => Kind::Ge, k::ANDAND => Kind::AndAnd, k::OROR => Kind::OrOr, k::BANG => Kind::Not,
+        _ => Kind::End,
+    }
 }
+#[rustfmt::skip]
+const fn word(sym: u32) -> Kind {
+    match sym {
+        s::AS => Kind::As, s::BREAK => Kind::Break, s::CONST => Kind::Const, s::CONTINUE => Kind::Continue,
+        s::CRATE => Kind::Crate, s::DYN => Kind::Dyn, s::ELSE => Kind::Else, s::ENUM => Kind::Enum,
+        s::FALSE => Kind::False, s::FN => Kind::Fn, s::FOR => Kind::For, s::IF => Kind::If, s::IMPL => Kind::Impl,
+        s::IN => Kind::In, s::LET => Kind::Let, s::LOOP => Kind::Loop, s::MATCH => Kind::Match, s::MOD => Kind::Mod,
+        s::MOVE => Kind::Move, s::MUT => Kind::Mut, s::PUB => Kind::Pub, s::REF => Kind::Ref,
+        s::RETURN => Kind::Return, s::SELF => Kind::SelfValue, s::SELFTY => Kind::SelfType, s::STATIC => Kind::Static,
+        s::STRUCT => Kind::Struct, s::SUPER => Kind::Super, s::TRAIT => Kind::Trait, s::TRUE => Kind::True,
+        s::TYPE => Kind::Type, s::UNSAFE => Kind::Unsafe, s::USE => Kind::Use, s::WHERE => Kind::Where,
+        s::WHILE => Kind::While, s::ASYNC => Kind::Async, s::AWAIT => Kind::Await, s::YIELD => Kind::Yield,
+        s::EXTERN => Kind::Extern, s::UNDERSCORE => Kind::Underscore,
+        _ => Kind::Reserved,
+    }
+}
+const SIGNS: [Kind; 64] = {
+    let mut all = [Kind::End; 64];
+    let mut n = 0;
+    while n < 64 {
+        all[n as usize] = sign(n);
+        n += 1
+    }
+    all
+};
+const WORDS: [Kind; 64] = {
+    let mut all = [Kind::Reserved; 64];
+    let mut n = 0;
+    while n < 64 {
+        all[n as usize] = word(n);
+        n += 1
+    }
+    all
+};
 
 impl Kind {
+    #[inline]
+    pub fn of(token: u32) -> Kind {
+        match token.kind() {
+            // `$crate` is a word above all others.
+            k::KW => WORDS.get(token.payload() as usize).copied().unwrap_or(Kind::Ident),
+            k::ODD => match token {
+                odd::QUEST => Kind::Question,
+                odd::DOLLAR => Kind::Dollar,
+                odd::DOT3 => Kind::DotDotDot,
+                odd::COROUTINE => Kind::CoroutineMark,
+                odd::PATTERN => Kind::PatternMark,
+                _ => Kind::End,
+            },
+            kind => SIGNS[kind as usize],
+        }
+    }
     pub fn is_open(self) -> bool {
         matches!(self, Kind::OpenParen | Kind::OpenBracket | Kind::OpenBrace | Kind::OpenNone)
     }
@@ -110,30 +337,16 @@ impl Kind {
         matches!(self, Ident | SelfType | Lt | Shl | PathSep | Crate | Super | SelfValue)
     }
     pub fn is_literal(self) -> bool {
-        matches!(
-            self,
-            Kind::Int
-                | Kind::Float
-                | Kind::Str
-                | Kind::ByteStr
-                | Kind::CStr
-                | Kind::Char
-                | Kind::Byte
-                | Kind::True
-                | Kind::False
-        )
-    }
-    /// The spelling of a word or sign.
-    pub fn text(self) -> Option<&'static str> {
-        WORDS.iter().chain(SIGNS).find(|(_, kind)| *kind == self).map(|(text, _)| *text)
+        use Kind::*;
+        matches!(self, Int | Float | Str | ByteStr | Char | Byte | True | False)
     }
 }
 
 /// A word that is one in every edition.
 pub fn is_keyword(text: &str) -> bool {
-    const KEPT: &str = "abstract become box do final macro override priv typeof unsized virtual";
-    let of_later_editions = matches!(text, "async" | "await" | "dyn");
-    !of_later_editions && (WORDS.iter().any(|(word, _)| *word == text) || KEPT.split(' ').any(|word| word == text))
+    const LATER: u64 = 1 << s::ASYNC | 1 << s::AWAIT | 1 << s::DYN | 1 << s::TRY;
+    let word = PRE[..NKW as usize].iter().position(|word| *word == text);
+    word.is_some_and(|word| !is_among(tok(k::KW, word as u32), LATER))
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -164,306 +377,4 @@ impl std::ops::Deref for LiteralRead<'_> {
             LiteralRead::Made(literal) => literal,
         }
     }
-}
-
-/// All spellings of a program.
-#[derive(Default)]
-pub struct Symbols {
-    texts: Vec<Box<str>>,
-    numbers: FxHashMap<Box<str>, Symbol>,
-    literals: FxHashMap<Symbol, Literal>,
-}
-
-impl Symbols {
-    pub fn text(&self, sym: Symbol) -> &str {
-        &self.texts[sym.index()]
-    }
-    /// `None`: this spelling is nowhere in the program.
-    pub fn find(&self, text: &str) -> Option<Symbol> {
-        self.numbers.get(text).copied()
-    }
-    pub fn literal(&self, sym: Symbol) -> &Literal {
-        &self.literals[&sym]
-    }
-    pub fn literal_of(&self, sym: Symbol) -> Option<&Literal> {
-        self.literals.get(&sym)
-    }
-    pub fn intern(&mut self, text: &str) -> Symbol {
-        if let Some(&sym) = self.numbers.get(text) {
-            return sym;
-        }
-        let sym = Symbol::new(self.texts.len());
-        self.texts.push(text.into());
-        self.numbers.insert(text.into(), sym);
-        sym
-    }
-}
-
-/// Cuts `text` into tokens; offsets count from `base`. `Err` has the offset and what is wrong there.
-pub fn lex(text: &str, base: u32, symbols: &mut Symbols, out: &mut Vec<Tok>) -> Result<(), (u32, String)> {
-    let bytes = text.as_bytes();
-    let empty = symbols.intern("");
-    let word = |b: u8| b == b'_' || b.is_ascii_alphanumeric() || !b.is_ascii();
-    let mut i = 0;
-    while i < bytes.len() {
-        let start = i;
-        let err = |what: &str| Err((base + start as u32, what.to_string()));
-        let kind = match bytes[i] {
-            b if b.is_ascii_whitespace() => {
-                i += 1;
-                continue;
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i += text[i..].find('\n').unwrap_or(text.len() - i);
-                continue;
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                let mut depth = 0;
-                loop {
-                    if text[i..].starts_with("/*") {
-                        (depth, i) = (depth + 1, i + 2);
-                    } else if text[i..].starts_with("*/") {
-                        (depth, i) = (depth - 1, i + 2);
-                    } else if i < bytes.len() {
-                        i += 1;
-                        while !text.is_char_boundary(i) {
-                            i += 1
-                        }
-                    } else {
-                        return err("comment without end");
-                    }
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                continue;
-            }
-            b'r' if text[i..].starts_with("r#") && bytes.get(i + 2).is_some_and(|b| word(*b)) => {
-                // A name that is a word of the language elsewhere.
-                i += 2;
-                let from = i;
-                while i < bytes.len() && word(bytes[i]) {
-                    i += 1
-                }
-                out.push(Tok {
-                    kind: Kind::Ident,
-                    mark: NO_MARK,
-                    at: base + start as u32,
-                    sym: symbols.intern(&text[from..i]),
-                });
-                continue;
-            }
-            b'r' | b'b' | b'c' if let Some((kind, value, len)) = string(&text[i..]) => {
-                i += len;
-                let sym = symbols.intern(&text[start..i]);
-                symbols.literals.insert(
-                    sym,
-                    match kind {
-                        Kind::Str => Literal::Str(value.into()),
-                        Kind::ByteStr => Literal::ByteStr(value.chars().map(|c| c as u8).collect()),
-                        _ => Literal::CStr,
-                    },
-                );
-                kind
-            }
-            b'"' => {
-                let (value, len) = quoted(&text[i..], '"').ok_or((base + start as u32, "bad string".to_string()))?;
-                i += len;
-                let sym = symbols.intern(&text[start..i]);
-                symbols.literals.insert(sym, Literal::Str(value.into()));
-                Kind::Str
-            }
-            b'b' if bytes.get(i + 1) == Some(&b'\'') => {
-                let Some((value, len)) = quoted(&text[i + 1..], '\'') else {
-                    return err("bad byte");
-                };
-                i += len + 1;
-                let Some(byte) = value.chars().next().and_then(|c| u8::try_from(c as u32).ok()) else {
-                    return err("bad byte");
-                };
-                let sym = symbols.intern(&text[start..i]);
-                symbols.literals.insert(sym, Literal::Byte(byte));
-                Kind::Byte
-            }
-            b'\'' => match quoted(&text[i..], '\'').filter(|(value, _)| value.chars().count() == 1) {
-                Some((value, len)) => {
-                    i += len;
-                    let sym = symbols.intern(&text[start..i]);
-                    symbols.literals.insert(sym, Literal::Char(value.chars().next().unwrap()));
-                    Kind::Char
-                }
-                None => {
-                    i += if text[i..].starts_with("'r#") { 3 } else { 1 };
-                    while i < bytes.len() && word(bytes[i]) {
-                        i += 1
-                    }
-                    Kind::Lifetime
-                }
-            },
-            b'0'..=b'9' => {
-                let decimal =
-                    !(text[i..].starts_with("0x") || text[i..].starts_with("0b") || text[i..].starts_with("0o"));
-                let digits = |mut i: usize| {
-                    while i < bytes.len() && word(bytes[i]) {
-                        i += 1
-                    }
-                    i
-                };
-                // `t.0.1` is not a float
-                let after_dot = out.last().is_some_and(|t| t.kind == Kind::Dot);
-                i = digits(i);
-                let mut float = false;
-                if decimal && !after_dot {
-                    if bytes.get(i) == Some(&b'.')
-                        && !bytes
-                            .get(i + 1)
-                            .is_some_and(|b| *b == b'.' || *b == b'_' || b.is_ascii_alphabetic())
-                    {
-                        float = true;
-                        i = digits(i + 1);
-                    }
-                    let exponent = text[start..i].contains(['e', 'E']);
-                    if exponent && matches!(bytes[i - 1], b'e' | b'E') && matches!(bytes.get(i), Some(b'-' | b'+')) {
-                        i = digits(i + 1)
-                    }
-                    float |= exponent && !text[start..i].contains("size") || text[start..i].contains('f');
-                }
-                let sym = symbols.intern(&text[start..i]);
-                if float {
-                    let of = Primitive::ALL
-                        .into_iter()
-                        .find(|p| p.is_float() && text[start..i].ends_with(p.name()));
-                    symbols.literals.insert(sym, Literal::Float(of));
-                    Kind::Float
-                } else {
-                    let Some(value) = integer(&text[start..i]) else {
-                        return err("not an integer");
-                    };
-                    symbols.literals.insert(sym, value);
-                    Kind::Int
-                }
-            }
-            b if word(b) => {
-                while i < bytes.len() && word(bytes[i]) {
-                    i += 1
-                }
-                let name = &text[start..i];
-                WORDS
-                    .iter()
-                    .find(|(text, _)| *text == name)
-                    .map_or(Kind::Ident, |(_, kind)| *kind)
-            }
-            _ => match SIGNS.iter().find(|(sign, _)| text[i..].starts_with(sign)) {
-                Some((sign, kind)) => {
-                    i += sign.len();
-                    *kind
-                }
-                None => return err("unknown character"),
-            },
-        };
-        let spelled = word(bytes[start]) || matches!(bytes[start], b'"' | b'\'');
-        let sym = if spelled {
-            symbols.intern(&text[start..i])
-        } else {
-            empty
-        };
-        out.push(Tok { kind, mark: NO_MARK, at: base + start as u32, sym });
-    }
-    Ok(())
-}
-
-/// Kind, value and length of a raw string, or one of bytes or for C.
-fn string(text: &str) -> Option<(Kind, String, usize)> {
-    let kind = match text.as_bytes()[0] {
-        b'b' => Kind::ByteStr,
-        b'c' => Kind::CStr,
-        _ => Kind::Str,
-    };
-    let rest = if kind == Kind::Str { text } else { &text[1..] };
-    if let Some(raw) = rest.strip_prefix('r') {
-        let hashes = raw.len() - raw.trim_start_matches('#').len();
-        let inner = raw[hashes..].strip_prefix('"')?;
-        let end = inner.find(&format!("\"{}", "#".repeat(hashes)))?;
-        return Some((kind, inner[..end].into(), text.len() - inner.len() + end + 1 + hashes));
-    }
-    if kind == Kind::Str || !rest.starts_with('"') {
-        return None;
-    }
-    let (value, len) = quoted(rest, '"')?;
-    Some((kind, value, len + 1))
-}
-
-fn integer(text: &str) -> Option<Literal> {
-    let text = text.replace('_', "");
-    let (radix, digits) = match text.get(..2) {
-        Some("0x") => (16, &text[2..]),
-        Some("0b") => (2, &text[2..]),
-        Some("0o") => (8, &text[2..]),
-        _ => (10, &text[..]),
-    };
-    let end = digits.find(|c: char| !c.is_digit(radix)).unwrap_or(digits.len());
-    let ty = match &digits[end..] {
-        "" => None,
-        name => Some(crate::types::IntTy::from_name(name)?),
-    };
-    Some(Literal::Int(u128::from_str_radix(&digits[..end], radix).ok()?, ty))
-}
-
-/// Value and length of a quoted text at the start of `text`.
-fn quoted(text: &str, quote: char) -> Option<(String, usize)> {
-    let mut value = String::new();
-    let mut chars = text.char_indices().skip(1).peekable();
-    while let Some((at, c)) = chars.next() {
-        match c {
-            _ if c == quote => return Some((value, at + 1)),
-            '\\' => match chars.next()?.1 {
-                'n' => value.push('\n'),
-                't' => value.push('\t'),
-                'r' => value.push('\r'),
-                '0' => value.push('\0'),
-                'x' => {
-                    let digits: String = [chars.next()?.1, chars.next()?.1].iter().collect();
-                    value.push(char::from(u8::from_str_radix(&digits, 16).ok()?));
-                }
-                'u' => {
-                    let digits: String = chars
-                        .by_ref()
-                        .map(|(_, c)| c)
-                        .take_while(|c| *c != '}')
-                        .filter(|c| *c != '{')
-                        .collect();
-                    value.push(char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?);
-                }
-                '\n' => while chars.next_if(|(_, c)| c.is_whitespace()).is_some() {},
-                c => value.push(c),
-            },
-            _ => value.push(c),
-        }
-        if quote == '\'' && value.chars().count() > 1 {
-            return None;
-        }
-    }
-    None
-}
-
-/// Index of the bracket that closes the one at `open`. `None` if there is none.
-/// For filling the tables and for macros; a lab that needs it often will want something better.
-pub fn closing(toks: &[Tok], open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (i, tok) in toks.iter().enumerate().skip(open) {
-        if tok.kind.is_open() {
-            depth += 1;
-        } else if tok.kind.is_close() {
-            depth = depth.checked_sub(1)?;
-            if depth == 0 {
-                return Some(i);
-            }
-        }
-    }
-    None
-}
-
-/// Offset just behind a token.
-pub fn end_of(tok: Tok, symbols: &Symbols) -> u32 {
-    tok.at + tok.kind.text().map_or_else(|| symbols.text(tok.sym).len(), str::len) as u32
 }
