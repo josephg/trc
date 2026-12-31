@@ -122,6 +122,10 @@ pub struct Answers {
     heads: heads::Heads,
     headers: Arc<said::Headers>,
     said: Arc<said::Said>,
+    /// For a caller, or a constant, and a callee: does it lack features that the callee has?
+    lacks_features: Found<(Option<FnId>, FnId), bool>,
+    /// What a name is in a module, by the module, `Space` and symbol; `Def::NONE`: nothing. `None`: several things.
+    names: Found<(ModId, u32, u32), Option<Def>>,
     has_private_types: std::sync::OnceLock<bool>,
     /// For a type and a module: which type in there can't be named here.
     private_types: Found<(Term, ModId), Option<AdtId>>,
@@ -282,6 +286,8 @@ impl Answers {
                 .filter(|_| all_declared)
                 .map_or_else(|| Arc::new(said::Said::new()), |before| before.said.clone()),
             private_types: Found::new(),
+            names: Found::new(),
+            lacks_features: Found::new(),
             has_private_types: Default::default(),
             marked: Table::new(),
             deprecated: Table::new(),
