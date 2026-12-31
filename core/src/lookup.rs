@@ -565,10 +565,15 @@ impl G {
         })
     }
     pub fn wrote(&self, n: u32) -> bool {
-        self.files
-            .own()
-            .iter()
-            .any(|c| self.toks_at(c.base, c.base + c.n).any(|t| t == tok(k::IDENT, n)))
+        let files = self.files.own();
+        // The same few words are asked for again and again.
+        let mut known = self.wrote.lock().unwrap();
+        if known.files != files.len() {
+            *known = Wrote { files: files.len(), ..Wrote::default() };
+        }
+        *known.by_symbol.entry(n).or_insert_with(|| {
+            files.iter().any(|c| self.toks_at(c.base, c.base + c.n).any(|t| t == tok(k::IDENT, n)))
+        })
     }
     /// The modules of this crate, the root first.
     pub fn own_modules(&self) -> impl Iterator<Item = ModId> + Clone {

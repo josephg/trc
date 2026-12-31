@@ -77,20 +77,27 @@ impl Header {
     }
 }
 
+/// See `Reader::scope_of_impl`.
+struct ScopeOfImpl {
+    id: WrittenId,
+    module: ModId,
+    stage: usize,
+    scope: bi::ScopeId,
+}
 /// Reads one declaration after the other.
 pub struct Reader<'g> {
     g: &'g G,
     reader: Declarations<'g, G>,
     /// What expands the macros in them, unless the last one had some: their tokens stay where they are.
     expander: Option<crate::mac::X<'g>>,
-    /// The impl and the module of the last fn that had no parameters of its own, the stage, and its scope.
-    last_scope: Option<(Maybe<WrittenId>, ModId, usize, bi::ScopeId)>,
+    /// Methods without parameters of their own share the scope of their impl.
+    of_impl: Option<ScopeOfImpl>,
     /// Only the memory of the last text.
     text: derust_body::token::Text,
 }
 impl<'g> Reader<'g> {
     pub fn new(g: &'g G) -> Self {
-        Reader { g, reader: Declarations::new(g), expander: None, last_scope: None, text: Default::default() }
+        Reader { g, reader: Declarations::new(g), expander: None, of_impl: None, text: Default::default() }
     }
     /// The next text, of an item in this module.
     fn begin(&mut self, module: ModId, mut of: std::ops::Range<u32>) -> Result<&Tape, Unread> {
@@ -147,6 +154,19 @@ impl<'g> Reader<'g> {
         let of_impl = header.of.map(|(of, goal)| (of, self.g.as_written(goal).erased));
         let scope = Scope { module, blocks: vec![], names, own, of_impl, env: None, impls };
         numbers::scope_of_declaration(self.g.answers().declarations.add(|_| scope))
+    }
+    /// The scope of a method that has no parameters of its own: that of its impl, whose methods mostly come one after
+    /// the other.
+    fn scope_of_impl(&mut self, id: WrittenId, header: &Header, module: ModId) -> bi::ScopeId {
+        // Scopes are counted anew at each stage.
+        let stage = self.g.stage();
+        let is_it = |last: &ScopeOfImpl| (last.id, last.module, last.stage) == (id, module, stage);
+        if let Some(last) = self.of_impl.as_ref().filter(|last| is_it(last)) {
+            return last.scope;
+        }
+        let scope = self.scope(header, module, vec![]);
+        self.of_impl = Some(ScopeOfImpl { id, module, stage, scope });
+        scope
     }
     fn read<T>(
         &mut self,
@@ -706,15 +726,10 @@ impl<'g> Reader<'g> {
                 .names
                 .push((Space::Lifetimes, *name, BodyDef::Lifetime(self.lifetime(n))))
         }
-        // Without parameters of its own it has the scope of what it is in.
-        let is_plain = list == 0 && impls.is_empty();
-        let scope = match self.last_scope.filter(|last| is_plain && (last.0, last.1, last.2) == (fun.imp, fun.module, g.stage())) {
-            Some((_, _, _, scope)) if fun.imp.get().is_some() => scope,
-            _ => self.scope(&header, fun.module, impls),
+        let scope = match fun.imp.get().filter(|_| list == 0 && impls.is_empty()) {
+            Some(id) => self.scope_of_impl(id, &header, fun.module),
+            None => self.scope(&header, fun.module, impls),
         };
-        if is_plain {
-            self.last_scope = Some((fun.imp, fun.module, g.stage(), scope))
-        }
         header.names.truncate(names);
         if list != 0 || where_ != 0 || unnamed != 0 {
             self.add_demands(&mut header, scope, list, where_)?;

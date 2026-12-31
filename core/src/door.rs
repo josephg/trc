@@ -124,8 +124,10 @@ pub struct Answers {
     said: Arc<said::Said>,
     /// For a caller, or a constant, and a callee: does it lack features that the callee has?
     lacks_features: Found<(Option<FnId>, FnId), bool>,
-    /// What a name is in a module, by the module, `Space` and symbol; `Def::NONE`: nothing. `None`: several things.
-    names: Found<(ModId, u32, u32), Option<Def>>,
+    /// Strings and byte strings.
+    strings: Found<Symbol, derust_body::token::Literal>,
+    /// What a name is in a module; `Def::NONE`: nothing. `None`: several things.
+    names: Found<(ModId, Space, Symbol), Option<Def>>,
     has_private_types: std::sync::OnceLock<bool>,
     /// For a type and a module: which type in there can't be named here.
     private_types: Found<(Term, ModId), Option<AdtId>>,
@@ -287,6 +289,7 @@ impl Answers {
                 .map_or_else(|| Arc::new(said::Said::new()), |before| before.said.clone()),
             private_types: Found::new(),
             names: Found::new(),
+            strings: Found::new(),
             lacks_features: Found::new(),
             has_private_types: Default::default(),
             marked: Table::new(),

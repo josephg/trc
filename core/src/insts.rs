@@ -522,7 +522,8 @@ impl G {
             if let Some(o) = self.made([crate::pre::STR, sym, 1, 0]) {
                 return o;
             }
-            let mut b = str_bytes(self.lit(sym), 0);
+            let read = self.bytes_read(sym).map(<[u8]>::to_vec);
+            let mut b = read.unwrap_or_else(|| str_bytes(self.lit(sym), 0));
             if is_cstr(self.lit(sym)) {
                 b.push(0);
             }
