@@ -40,8 +40,8 @@ LINUX = "x86_64-unknown-linux-gnu"
 MAC = "aarch64-apple-darwin"
 WASM = "wasm32-wasip1"
 FREEBSD = "x86_64-unknown-freebsd"
-# The crates that plant mistakes in others are built apart: cargo would give these to the compiler, too. The lab of core/body goes away.
-WITH_MISTAKES = ["derust-traits-world", "derust-traits-edits", "derust-facts-trial"]
+# The crates that plant mistakes in others are built apart, and with them those that get these: cargo would give these to the compiler, too. The lab of core/body goes away.
+WITH_MISTAKES = ["derust-traits-world", "derust-traits-edits", "derust-facts-trial", "derust-facts", "derust-traits", "derust-holding"]
 UNIT = (f"cargo test --workspace --exclude derust-body-lab {' '.join('--exclude ' + name for name in WITH_MISTAKES)}"
         f" && cargo test {' '.join('-p ' + name for name in WITH_MISTAKES)}")
 HOST = MAC if sys.platform == "darwin" else LINUX
