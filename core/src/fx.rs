@@ -3,8 +3,6 @@
 //! writer asks of types.
 use crate::verify::Step;
 use crate::{glob::*, ir::*, lex::*, mac::*, places::pn};
-#[path = "asmx.rs"]
-mod asmx;
 #[path = "body.rs"]
 mod body;
 #[path = "branch.rs"]

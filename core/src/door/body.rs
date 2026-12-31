@@ -1006,6 +1006,7 @@ impl Door for G {
         &self,
         from: bi::ScopeId,
         is: bi::Unnamed,
+        in_body: bool,
         text: &mut derust_body::token::Text,
         ty: Term,
     ) -> Result<Term, derust_body::problem::Missing> {
@@ -1045,7 +1046,16 @@ impl Door for G {
         let env = scope.env.unwrap_or_else(|| t.envs.add(&self.terms, vec![]));
         let generics = bi::Generics { kinds, ..Default::default() };
         let body = self.add_constant(0..0, ty, generics, env, scope);
-        Ok((crate::ceval::value_of_text(self, module, body, text, ty)).term())
+        let value = crate::fail::guard(|| crate::ceval::value_of_text(self, module, body, text, ty));
+        // Within a body what is behind may be wrong, too. In a declaration somebody else gathers.
+        let is_in_body = in_body && self.ready.peek() == 3 && !crate::ceval::busy();
+        value.map(Ty::term).map_err(|error| {
+            if !is_in_body || error.is_internal() {
+                error.raise();
+            }
+            self.note_in_body(error);
+            derust_body::problem::Missing::WrongConstant
+        })
     }
     fn object_lifetime(&self, of: Defaults, param: u32) -> Option<ObjectLifetime> {
         *self
@@ -1102,6 +1112,9 @@ impl Door for G {
     }
     fn is_auto_trait(&self, id: ids::TraitId) -> bool {
         self.traits[TraitId::at(id.0)].auto && !self.traits[TraitId::at(id.0)].is(La::FNPTR)
+    }
+    fn asked_of_object(&self, of: ids::TraitId) -> &[ids::AssocId] {
+        &self.items_of_object(of).0
     }
     fn told_by_bounds(&self, of: ids::TraitId, item: ids::AssocId) -> Option<Term> {
         if self.trait_with(item) == Some(of) {

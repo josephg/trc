@@ -407,7 +407,12 @@ pub fn laid(g: &G, t: Ty) {
 /// Evaluates the discriminants of enum `a`; no two may be the same.
 pub fn discs(g: &G, a: &Adt) {
     for v in a.variants.run(a.nvariants) {
-        g.disc(v);
+        crate::fail::gather(g, || {
+            g.disc(v);
+        });
+    }
+    if a.variants.run(a.nvariants).any(|v| !g.variants[v].state.peek().is_known()) {
+        CompileError::echo().raise();
     }
     let vs = g.variants.slice(a.variants, a.nvariants as usize);
     if a.repr & attr::C != 0 && a.int_type().is_some() && vs.iter().all(|v| v.kind == Form::Unit) {

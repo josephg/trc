@@ -183,7 +183,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.end_let(locals, home);
     }
     /// `let _ = x;` does nothing with it: a closure does not take `x` for that, nor does it count for the order of what
-    /// it takes.
+    /// it takes. Until edition 2021 it takes it, behind all else.
     fn forget_mention(&mut self, local: LocalId) {
         if !self
             .s
@@ -192,7 +192,11 @@ impl<W: Door> Check<'_, '_, W> {
             .iter()
             .any(|used| self.s.out.places[used.place.index()].local == local)
         {
-            self.s.f.mentions.retain(|known| *known != local)
+            self.s.f.mentions.retain(|known| *known != local);
+            let is_outer = self.s.f.id != ClosureId(0) && self.s.out.locals[local.index()].owner != self.s.f.id;
+            if is_outer && self.sol.door.edition_at(self.s.f.code.begins) < 2021 {
+                self.s.f.named.push(local)
+            }
         }
     }
     /// The variables are there while the temporaries of the statement are dropped, below them.
@@ -1357,7 +1361,9 @@ impl<W: Door> Check<'_, '_, W> {
         let outer = self.s.outer.pop().expect("a closure is in a function");
         let mut f = std::mem::replace(&mut self.s.f, outer);
         f.parent = self.s.f.id;
-        self.sol.s.closures[id.index()].mentions = !f.mentions.is_empty();
+        self.sol.s.closures[id.index()].mentions = !f.mentions.is_empty() || !f.named.is_empty();
+        let named = f.named.iter().filter(|local| self.s.out.locals[local.index()].owner != self.s.f.id);
+        self.s.f.named.extend(named);
         for &local in &f.mentions {
             if self.s.out.locals[local.index()].owner != self.s.f.id && !self.s.f.mentions.contains(&local) {
                 self.s.f.mentions.push(local)

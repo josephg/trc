@@ -1025,7 +1025,15 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let mut val = Val { first, last, fact: None, ..val };
         self.s.f.parts_diverge = self.s.f.diverges;
         if self.sol.ty.shallow(val.ty) == self.sol.ty.plain.never {
-            self.s.f.diverges = true
+            self.s.f.diverges = true;
+            // A constant of this type has no value: to need it is an error, so nobody gets behind it.
+            if self.s.f.live
+                && let Is::Op(op) = val.is
+                && matches!(op.view(), View::Const(_))
+            {
+                self.emit_unreachable();
+                self.s.f.live = false
+            }
         }
         if self.facts.is_some() {
             let span = self.span(&val);

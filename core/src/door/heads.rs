@@ -67,6 +67,15 @@ impl Heads {
     }
 }
 
+/// `None`: this thread is reading that part already. Whoever reads as much as can be known by now, as for a constant in
+/// this very part, does without what asks for it: `type A = [u8; size_of::<u8>()]; impl B for C where C: D<A> {}`.
+fn enter_or_later(part: Part) -> Option<Entered> {
+    let entered = enter(part);
+    if entered.is_none() {
+        super::rows::puts_constant_off();
+    }
+    entered
+}
 /// `None`: this thread is reading the fields of type `a` already, for a length in one of them.
 pub(super) fn while_reading_fields<T>(a: AdtId, read: impl FnOnce() -> T) -> Option<T> {
     let _entered = enter(Part::Fields(a))?;
@@ -75,7 +84,7 @@ pub(super) fn while_reading_fields<T>(a: AdtId, read: impl FnOnce() -> T) -> Opt
 
 /// Reads what an alias stands for. If it is an alias of itself, that is an error here and no wait without end.
 pub(super) fn while_reading_alias<T>(g: &G, a: AliasId, read: impl FnOnce() -> T) -> T {
-    let Some(_entered) = enter(Part::Alias(a)) else {
+    let Some(_entered) = enter_or_later(Part::Alias(a)) else {
         let x = &g.aliases[a];
         let name = g.path_of(x.module);
         let line = g.place(x.tok).0;

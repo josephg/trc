@@ -222,7 +222,12 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
             self.is_formed(ret);
             let of_it = self.r.regions_in(ret);
             self.unnamable.extend(of_it);
-            self.result_type = Some(self.normal_by_caller(ret));
+            let ret = self.normal_by_caller(ret);
+            // Also those that its associated types brought with them: the caller has what is in them.
+            for region in self.r.regions_in(ret) {
+                self.r.stays_alive(region)
+            }
+            self.result_type = Some(ret);
             if self.r.asker.terms.has(row.ret.erased, Flags::OPAQUE)
                 && let Some(hidden) = self.f.signature.last()
             {

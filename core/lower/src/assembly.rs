@@ -76,6 +76,9 @@ impl<T: Target> Pass<'_, T> {
                 Input::Late(which) => late.push((which, self.one(*known)?)),
             }
         }
+        if let Some(first) = made.jumps_to {
+            late.push((0, self.address_of_fn(first)))
+        }
         late.sort_unstable_by_key(|(which, _)| *which);
         let (callee, how) = self.t.runs_assembly()?;
         self.s.args.extend([(block, Ty::NONE), (Ref::object(made.code), Ty::NONE)]);

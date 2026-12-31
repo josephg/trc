@@ -211,6 +211,7 @@ impl<'g> Fx<'g> {
         let mut errors = match &why {
             NotTaken::Wrong(errors) => errors
                 .iter()
+                .filter(|error| error.wrong != derust_body::problem::Wrong::InConstant)
                 .map(|error| said(error.at, error.wrong.words(), error.wrong.code()))
                 .collect(),
             NotTaken::NotConst(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
@@ -225,6 +226,9 @@ impl<'g> Fx<'g> {
                 vec![CompileError::not_yet(at, &why.words())]
             }
         };
+        if errors.is_empty() {
+            CompileError::echo().raise()
+        }
         let mut first = errors.remove(0);
         if !errors.is_empty() {
             first.more.get_or_insert_default().next = errors

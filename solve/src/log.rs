@@ -10,6 +10,8 @@ pub const FORWARD: u8 = 1;
 pub const BACKWARD: u8 = 2;
 /// Alive everywhere: the caller chose this region, or it belongs to the hidden type of an `impl Trait`.
 pub const UNIVERSAL: u8 = 4;
+/// Its variable lives without it: the type is `impl Iterator + 'a`, say, and this is another lifetime in it.
+pub const UNASKED: u8 = 8;
 
 /// Places are numbers that grow through the body. At one place first conflicts are looked at, then variables are used,
 /// then loans are made and regions related, then variables get a new value.
@@ -124,6 +126,10 @@ impl Log {
     }
     pub fn make_universal(&mut self, region: u32) {
         self.regions[region as usize].flags |= u32::from(UNIVERSAL)
+    }
+    /// The type of a variable has this region, and yet it is not alive because of that variable.
+    pub fn is_unasked(&mut self, region: u32) {
+        self.regions[region as usize].flags |= u32::from(UNASKED)
     }
     /// A new variable, which is there from this place on.
     pub fn add_var(&mut self, declared: u32) -> u32 {
@@ -277,7 +283,7 @@ impl Log {
             must(r.vars[0] != NONE || r.vars[1] == NONE && r.more == NONE, "the first variable comes first");
         }
         // Between two places a loan stays only in what is alive. A region of a temporary that no variable has must be
-        // left where it is entered.
+        // left where it is entered, unless it is said that nobody asks for it.
         let mut entered: Vec<Vec<u32>> = vec![vec![]; self.regions.len()];
         for r in &self.rels {
             entered[r.to as usize].push(r.at);
@@ -289,7 +295,7 @@ impl Log {
             .regions
             .iter()
             .zip(&entered)
-            .filter(|x| x.0.vars[0] == NONE && x.0.flags & UNIVERSAL as u32 == 0)
+            .filter(|x| x.0.vars[0] == NONE && x.0.flags & u32::from(UNIVERSAL | UNASKED) == 0)
         {
             let mut at = r.rel;
             while at != NONE {

@@ -223,8 +223,9 @@ impl Build<'_> {
         let (g, o) = (self.g, self.job.o);
         let bodies = Bodies::<C>::compile(g, o, size, self.threads, self.plan.free, errs);
         bodies.check_rest(o);
-        if g.broken.peek() {
-            for wrong in std::mem::take(&mut *g.wrong.lock().unwrap()) {
+        let wrong = std::mem::take(&mut *g.wrong.lock().unwrap());
+        if g.broken.peek() || !wrong.is_empty() {
+            for wrong in wrong {
                 errs.add(g, wrong);
             }
             return Err(errs.tell(g).err().unwrap_or(Stop::Failed));

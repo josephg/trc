@@ -97,16 +97,7 @@ impl G {
     }
     /// Bounds of an item with the parameters `kinds`, without the two marks of a constant parameter.
     pub(super) fn clauses(&self, l: &[Bound], kinds: &[ParamKind], out: &mut Vec<Scheme>) {
-        let w = &self.terms;
         let mut add = |goal: Term| {
-            // The row does not say that there was a `for<..>`, but what that binds is still in it.
-            let goal = if w.is_open(goal) {
-                let mut all = [goal];
-                let named = Terms::new(w).in_order(&mut all).len() as u16;
-                w.make(Kind::ForAll(named), &all)
-            } else {
-                goal
-            };
             if !out.iter().any(|c| c.erased == goal) {
                 out.push(same(goal));
             }
@@ -155,7 +146,7 @@ impl G {
         if count == 0 {
             return Scheme { written: general, ..fact };
         }
-        Scheme { written: self.terms.make(Kind::ForAll(count), &[general]), ..fact }
+        self.as_written(self.terms.make(Kind::ForAll(count), &[general]))
     }
     /// The bounds in scope of a body, with what their associated types are, as in rustc: in an impl with `type Item =
     /// u8` the bound `F: Fn(Self::Item)` is one on `Fn(u8)`. What can't be told, or hangs on a lifetime of a `for`,
@@ -170,9 +161,14 @@ impl G {
         for clause in clauses.iter_mut().filter(|c| has_types(c)) {
             let new = self.with_types_told(clause.erased, env);
             if new != clause.erased {
-                *clause = same(new)
+                let written = self.with_types_told(clause.written, env);
+                let is_known = Asker::new(self, Rules::Old, Mode::Check).terms.erase(written) == new;
+                *clause = if is_known { Scheme { erased: new, written } } else { same(new) }
             }
         }
+        // `T::Item: Bound<'a>` may say now what `T: Bound<'a>` says: once is enough, or neither would be chosen.
+        let mut seen = rustc_hash::FxHashSet::default();
+        clauses.retain(|c| seen.insert(*c));
         clauses
     }
     /// A goal with what the associated types in it are, as far as this can be told: `env` says what is known. What `<T

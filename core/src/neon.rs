@@ -591,7 +591,7 @@ impl Cg<Arm64> {
             .extend(rel.iter().map(|r| Reloc { at: n0 + r.at, target: r.target }));
         n0 as usize
     }
-    /// `asm_(block, code)`: see asmx.rs.
+    /// `asm_(block, code)`: see lowering/assembly.rs.
     fn asm(&mut self, g: &G, b: &Ir, i: usize) -> bool {
         let x = b.insts[i].b as usize;
         let (block, code) = (b.extra[x + 2], b.extra[x + 3]);
@@ -613,7 +613,7 @@ impl Cg<Arm64> {
         // Register, class, place.
         let go = |s: &mut Self, store: bool, w: u32| {
             let (r, at) = (w & 255, o + (w >> 16) as i32);
-            // See `narrow` in asmx.rs.
+            // See `narrow` in lowering/assembly.rs.
             let narrow = (w >> 12 & 15).checked_sub(1);
             if w >> 8 & 15 == 0 {
                 s.mem(store, narrow.unwrap_or(3) as u8, r, n, at);

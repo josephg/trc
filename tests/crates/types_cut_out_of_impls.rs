@@ -5,3 +5,5 @@ pub struct U; impl Tr for U { #[cfg(any())] type D = NotThere; #[cfg(all())] typ
 //@ main.rs: lib1
 // Of the types that a `cfg` cuts out of an impl nothing counts, also where only the text of the library tells.
 use lib1::*; fn main() { let a: <S as Tr>::D = 5; let b: <U as Tr>::D = 6; println!("{a} {b} {} {}", S::d(), U::d()); }
+//@ expected
+5 6 4 2

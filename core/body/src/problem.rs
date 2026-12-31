@@ -6,6 +6,8 @@
 pub enum Missing {
     /// A constant that a type needs, as a length or an argument, and that must be worked out.
     ConstantOfType,
+    /// The same, and that failed, which was told.
+    WrongConstant,
     /// `pattern_type!(u32 is 1..)` in a declaration.
     PatternType,
     /// An `impl Trait` where nobody can say what it stands for.
@@ -174,6 +176,9 @@ wrongs! {
     PrivateField 451 "field is private",
     /// A question about traits that leads to itself.
     Endless 275 "overflow evaluating a requirement",
+    /// It was told when the constant was worked out.
+    InConstant 0 "a constant in this body is wrong",
+    UntoldInObject 191 "the value of an associated type of this trait must be specified",
     NotDynCompatible 38 "the trait is not dyn compatible",
     ConstantOfOtherType 0 "the constant is not of the type of its parameter",
     FutureNotSent 0 "future cannot be sent between threads safely",
@@ -204,6 +209,7 @@ wrongs! {
     NoSuchLabel 426 "use of undeclared label",
     NoSuchPath 433 "failed to resolve this path",
     SliceCount 527 "pattern requires another number of elements than the array has",
+    SliceOfUnknownLen 730 "cannot pattern-match on an array without a fixed length",
     SliceTooShort 528 "pattern requires more elements than the array has",
     SliceOfOthers 529 "expected an array or slice",
     BindsLikeStatic 530 "bindings cannot shadow this item",
@@ -249,6 +255,7 @@ wrongs! {
     PatternTooComplex 0 "reached pattern complexity limit",
     ConstantForType 747 "constant provided when a type was expected",
     ImplNotAllowed 562 "`impl Trait` is not allowed outside of function and inherent method argument and return types",
+    SelfInConstParam 0 "cannot use `Self` in const parameter type",
     PlaceholderInItem 121 "the placeholder `_` is not allowed within types on item signatures",
     /// Several globs give it.
     AmbiguousName 659 "this name is ambiguous",

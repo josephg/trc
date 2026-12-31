@@ -274,6 +274,10 @@ impl CompileError {
     pub fn raise(self) -> ! {
         std::panic::resume_unwind(Box::new(self))
     }
+    /// The size of a type was asked for that has none here: see `G::has_no_layout`.
+    pub fn has_no_layout(&self) -> bool {
+        self.msg.starts_with(NO_LAYOUT)
+    }
     /// Is it no error of the program, but something that the compiler could not do?
     pub fn is_internal(&self) -> bool {
         self.msg.starts_with(INTERNAL)
@@ -331,12 +335,19 @@ impl crate::glob::G {
     }
     /// Something is wrong with a declaration. Whoever comes behind goes on as if that part of it were right.
     #[cold]
-    pub fn note_wrong(&self, mut error: CompileError) {
+    pub fn note_wrong(&self, error: CompileError) {
+        if !error.is_echo {
+            self.broken.put(true);
+            self.note_in_body(error);
+        }
+    }
+    /// The same within a body, which leaves the others as they are.
+    #[cold]
+    pub fn note_in_body(&self, mut error: CompileError) {
         if error.is_echo {
             return;
         }
         self.blame(&mut error);
-        self.broken.put(true);
         let mut all = self.wrong.lock().unwrap();
         if !all.iter().any(|known| (known.tok, known.spot, &known.msg) == (error.tok, error.spot, &error.msg)) {
             all.push(error)
@@ -349,6 +360,8 @@ pub fn too_big(msg: &str) -> bool {
     msg.starts_with("values of t") && msg.contains("too big for the target")
         || msg.starts_with("unsupported: `") && msg.ends_with("a type of 2 GiB or more")
 }
+/// How the text of an error begins that has met a type without a layout.
+pub const NO_LAYOUT: &str = "internal: the size of";
 /// How the text of an error begins that is the compiler's own.
 pub const INTERNAL: &str = "internal compiler error";
 /// Runs `f`; an error comes back as one. A crash comes back only beside errors that are known, and then it has been

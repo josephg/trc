@@ -75,7 +75,7 @@ pub trait Door: Items {
     /// What a constant is worth that stands in a type of a body, as an argument of a type: the `N * 2` of `[u8; N *
     /// 2]`. It is a body of its own, which sees the items of the scope but no parameters. What is wrong with it is told
     /// by whoever implements this. `Err`: this door can't say it yet.
-    fn value_in(&self, _from: ScopeId, _is: Unnamed, _text: &mut Text, _ty: Ty) -> Result<Ty, Missing> {
+    fn value_in(&self, _from: ScopeId, _is: Unnamed, _in_body: bool, _text: &mut Text, _ty: Ty) -> Result<Ty, Missing> {
         Err(Missing::ConstantOfType)
     }
     /// The lifetime of an object that says none and stands for parameter `param` of this item: `T: 'a` in its bounds.
@@ -188,6 +188,10 @@ pub trait Door: Items {
     /// Does the body belong to the library, where our own text may call `Drop::drop` by name?
     fn may_call_drop(&self, _: BodyId) -> bool {
         false
+    }
+    /// The associated types that an object of this trait has to name.
+    fn asked_of_object(&self, _: TraitId) -> &[AssocId] {
+        &[]
     }
     /// Is `==` derived for this type?
     fn is_structural(&self, _: AdtId) -> bool {
@@ -529,8 +533,15 @@ impl<'w, W: Door> Noted<'w, W> {
         self.door.value(id, args)
     }
     /// What it asks is noted for the constant, which is a body itself.
-    pub fn value_in(&self, from: ScopeId, is: Unnamed, text: &mut Text, ty: Ty) -> Result<Ty, Missing> {
-        self.door.value_in(from, is, text, ty)
+    pub fn value_in(
+        &self,
+        from: ScopeId,
+        is: Unnamed,
+        in_body: bool,
+        text: &mut Text,
+        ty: Ty,
+    ) -> Result<Ty, Missing> {
+        self.door.value_in(from, is, in_body, text, ty)
     }
     pub fn object_lifetime(&self, of: Defaults, param: u32) -> Option<ObjectLifetime> {
         self.door.object_lifetime(of, param)
@@ -632,6 +643,9 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn has_named_feature(&self, of: ScopeId, name: &str) -> bool {
         self.door.symbol(name).is_some_and(|name| self.door.has_feature(of, name))
+    }
+    pub fn asked_of_object(&self, of: TraitId) -> &'w [AssocId] {
+        self.door.asked_of_object(of)
     }
     pub fn is_structural(&self, id: AdtId) -> bool {
         self.door.is_structural(id)

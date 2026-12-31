@@ -25,7 +25,7 @@ impl G {
             Kind::DynTrait(id, _) => Some(id),
             _ => None,
         })?;
-        let asked = self.asked_of_object(of);
+        let asked = &self.items_of_object(of).0;
         if asked.is_empty() {
             return None;
         }
@@ -40,9 +40,6 @@ impl G {
         };
         let msg = format!("the value of the {what} in `{}` must be specified", self.name(self.traits[of].name));
         Some(CompileError::new(at, msg).with_code(191))
-    }
-    fn asked_of_object(&self, of: ids::TraitId) -> &[ids::AssocId] {
-        &self.items_of_object(of).0
     }
     /// What an object of this trait has to say, and what its bounds say already.
     pub(super) fn items_of_object(&self, of: ids::TraitId) -> &(Vec<ids::AssocId>, Vec<(ids::AssocId, Term)>) {
