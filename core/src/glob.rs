@@ -7,13 +7,13 @@
 //!
 //! | Table in `G`                       | Row        | Its number is in |
 //! |------------------------------------|------------|------------------|
-//! | `tys`                              | `Tk`       | `Ty::base`       |
+//! | `terms`                            | `Term`     | `Ty`, without lifetimes; `look` gives a `Tk` |
 //! | `modules`                          | `Module`   | `Def`, `module`, `vis` (0: visible everywhere), `parent` |
 //! | `adts` structs, enums, unions      | `Adt`      | `Def`, `Tk::Struct`, `Enum`, `App`, `Variant::adt` |
 //! | `variants`, `fields`               |            | `Def`; `Adt::variants` and `fields` are where a run begins |
 //! | `fns`                              | `Func`     | `Def`, `Tk::FnDef`, `Instance::f`, `CodeRef` |
 //! | `consts` and statics               | `Konst`    | `Def`, `KInst::c`, `Obj::own` |
-//! | `aliases`, `traits`                |            | `Def`; of a trait also `Bound::tr`, `Func::home`  |
+//! | `aliases`, `traits`                |            | `Def`; of a trait also `Func::home`   |
 //! | `atys` associated and opaque types | `AType`    | `Def`, `Tk::Proj` |
 //! | `bounds`                           | `Bound`    | `b0` and `nb` of an item: a run |
 //! | `impls`, of any kind, in the text  | `Impl`     | `Func::imp`, by `G::impl_at` |
@@ -28,15 +28,13 @@
 //! symbol (`name`, `sym`: a name in `syms`).
 //!
 //! Many numbers have something in their upper bits:
-//! - `Ty`: the lower 23 bits are the index, `LOCAL` marks one of the body that is being checked, and above are two
-//!   levels of pointers, see types.rs. It is a type of its own, which is asked by methods. `G::tys[t]` is only right
-//!   without these: `mods(t) == 0`, or `g.base(t)`;
+//! - `Ty`: a term of the project's table, with the kind of a pointer above its number, see `derust_traits::erased`;
 //! - `Len`: the length of an array type, a number or the type that stands for it, see types.rs;
 //! - `Def`: the kind in the upper 4 bits (`d`, `dk`), the index below (`di`). It is a type of its own;
 //! - `CodeRef`, what a call or a pointer to a fn refers to: a fn or an instance, for example. It is a type of its own.
 //!   `Reloc::target` is that or an object, and says in its upper 2 bits what is meant, see `cg::RelocTarget`;
 //! - `Instance::f`: a fn or a closure, see `keys::Callable`; below `NBF` a fn that the compiler makes, as `FDROP`;
-//! - `Bound::tr`: a trait or an associated type, see `keys::Asked`;
+//! - `Asks`: a trait or an associated type;
 //! - `vis`: a module, in a `Vis` with a mark or without;
 //! - `Owner`, whose a name in `Names` is: a module, a type or a trait. See there for `BLOCK`, `HEAD`, `SCOPE` and
 //!   `EXT`.
