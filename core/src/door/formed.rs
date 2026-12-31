@@ -463,6 +463,10 @@ impl Judge<'_> {
             }
             judge.assume(&header.kinds, said);
             let ty = declared::read_or_fail(reader.type_at(&header, x.module, x.tok + 1));
+            // What is wrong in the type itself may have been noted just now.
+            if g.is_wrong_within(x.tok..g.skip_ty(x.tok + 1)) {
+                return;
+            }
             judge.demand_formed(g.as_written(ty).erased, x.tok + 1);
         });
     }
@@ -494,7 +498,8 @@ impl Judge<'_> {
                 let id = TImplId::new(n);
                 // One that may not be there at all, as neither trait nor type are of this crate, is told as that only.
                 let at = g.timpls[id].tok;
-                if g.is_wrong_within(at..at + 1) {
+                let begins = || (1..at).rev().find(|q| g.tok(*q) == kw(s::IMPL)).unwrap_or(at);
+                if g.broken.peek() && g.is_wrong_within(begins()..at + 1) {
                     return;
                 }
                 self.impl_fits(id);

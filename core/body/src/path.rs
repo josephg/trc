@@ -125,7 +125,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn tell_unnamed(&mut self, start: u32) {
         let NoName { why, at } = self.s.unnamed;
         // What is there is another thing: that is the whole path.
-        let is_other = matches!(why, Wrong::NotAValue | Wrong::NotAType);
+        let is_other = matches!(why, Wrong::OnlyType | Wrong::OnlyValue);
         self.error(why, if is_other { start } else { at.max(start) })
     }
     /// The same where a struct or a pattern is asked for. `else_`: what it is if there is nothing of that name.

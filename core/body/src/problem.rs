@@ -163,6 +163,8 @@ wrongs! {
     NameTwiceInPattern 416 "identifier is bound more than once in the same pattern",
     NoSuchStruct 422 "cannot find this struct, variant or union type in this scope",
     NotAValue 423 "expected value, found another item",
+    /// There is only a type of that name.
+    OnlyType 423 "cannot find this value in this scope",
     NoSelf 424 "`self` is not a value here",
     NoSuchName 425 "cannot find this name in this scope",
     NoSuchLabel 426 "use of undeclared label",
@@ -180,6 +182,8 @@ wrongs! {
     NeedsUnsafe 133 "this is unsafe and requires an unsafe function or block",
     BreakWithValue 571 "`break` with value from a loop that has none",
     NotAType 573 "expected type, found another item",
+    /// There is only a value of that name.
+    OnlyValue 573 "cannot find this type in this scope",
     NotAStruct 574 "expected struct, variant or union type, found another type",
     NotInTrait 576 "cannot find this associated item in the trait",
     ClosureParamCount 593 "closure is expected to take another number of arguments",
@@ -218,6 +222,8 @@ wrongs! {
     VariableInItem 434 "can't capture dynamic environment in a fn item",
     TraitAsType 782 "expected a type, found a trait",
     NotATrait 404 "expected trait, found another item",
+    /// There is only a value of that name.
+    NoTraitButValue 404 "cannot find this trait in this scope",
     PrivateMember 624 "this method or associated item is private",
     PrivateFieldRead 616 "this field is private",
     AmbiguousAssocType 223 "ambiguous associated type",

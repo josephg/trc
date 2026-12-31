@@ -44,8 +44,8 @@ impl G {
             (None, None) => false,
         };
         match space {
-            Space::Values if is_there(other) => Wrong::NotAValue,
-            Space::Types if is_there(other) => Wrong::NotAType,
+            Space::Values if is_there(other) => Wrong::OnlyType,
+            Space::Types if is_there(other) => Wrong::OnlyValue,
             _ => Wrong::NoSuchName,
         }
     }

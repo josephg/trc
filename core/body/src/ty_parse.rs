@@ -1103,7 +1103,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 Err(match self.why_unnamed(within) {
                     Wrong::NoSuchName if goes_on => Wrong::NoSuchPath,
                     // It may have been meant as a constant.
-                    Wrong::NotAType if is_argument => Wrong::ConstantForType,
+                    Wrong::OnlyValue if is_argument => Wrong::ConstantForType,
                     wrong => wrong,
                 }
                 .into())
@@ -1340,7 +1340,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             return Err(match self.why_unnamed(within) {
                 _ if def.is_some() => Wrong::NotATrait,
                 Wrong::NoSuchName => Wrong::NoSuchTrait,
-                Wrong::NotAType => Wrong::NotATrait,
+                Wrong::OnlyValue => Wrong::NoTraitButValue,
                 wrong => wrong,
             }
             .into());
