@@ -325,6 +325,10 @@ impl crate::glob::G {
     pub fn is_spoiled(&self, a: AdtId) -> bool {
         self.broken.peek() && self.spoiled.lock().unwrap().contains(&a)
     }
+    /// Was something wrong found in this text? What else could be said of it may only follow from that.
+    pub fn is_wrong_within(&self, text: std::ops::Range<u32>) -> bool {
+        self.broken.peek() && self.wrong.lock().unwrap().iter().any(|wrong| text.contains(&wrong.tok))
+    }
     /// Something is wrong with a declaration. Whoever comes behind goes on as if that part of it were right.
     #[cold]
     pub fn note_wrong(&self, mut error: CompileError) {

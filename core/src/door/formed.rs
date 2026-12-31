@@ -492,6 +492,11 @@ impl Judge<'_> {
             Look::ImplHeader => self.impl_formed(&g.impls.all()[n]),
             Look::Impl => {
                 let id = TImplId::new(n);
+                // One that may not be there at all, as neither trait nor type are of this crate, is told as that only.
+                let at = g.timpls[id].tok;
+                if g.is_wrong_within(at..at + 1) {
+                    return;
+                }
                 self.impl_fits(id);
                 self.derive_fits(id);
                 self.drop_fits(id);
@@ -499,7 +504,7 @@ impl Judge<'_> {
             Look::Fn => self.fn_formed(FnId::new(n)),
             Look::Const => {
                 let x = &g.consts[ConstId::new(n)];
-                if x.tok != 0 && !x.is_promoted() && g.tok(x.tok) == k::COLON {
+                if x.tok != 0 && !x.is_promoted() && g.tok(x.tok) == k::COLON && !g.is_wrong_within(x.tok..g.skip_ty(x.tok + 1)) {
                     self.const_formed(ConstId::new(n))
                 }
             }

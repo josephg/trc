@@ -209,6 +209,7 @@ wrongs! {
     /// It lends a static that may change.
     ChangeableInPattern 0 "constant cannot be used as pattern",
     PatternTooComplex 0 "reached pattern complexity limit",
+    ConstantForType 747 "constant provided when a type was expected",
     PlaceholderInItem 121 "the placeholder `_` is not allowed within types on item signatures",
     /// Several globs give it.
     AmbiguousName 659 "this name is ambiguous",

@@ -31,7 +31,7 @@ impl G {
         if let Some(there) = modules().find(|m| self.lookup(*m, sym, ns).is_some()) {
             return if self.gives_several(there, sym, ns) { Wrong::AmbiguousName } else { Wrong::PrivateItem };
         }
-        if module.is_none() {
+        if module.is_none() && at != 0 {
             let at = if at >= crate::X0 { self.srcpos(at) } else { at };
             if let Some(wrong) = self.of_other_item(at, sym) {
                 return wrong;

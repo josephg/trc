@@ -40,6 +40,8 @@ pub struct TyParser<'a, 'w, W> {
     in_declaration: bool,
     /// See `going_on`.
     goes_on: bool,
+    /// The type to be read is an argument that is no more than a name.
+    is_name_as_argument: bool,
     /// Both the lifetimes and the other arguments were too few or too many in the list that was just read.
     of_both: bool,
     /// In a declaration: the bounds that are known by now, as they are written.
@@ -145,6 +147,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             is_written: None,
             in_declaration: false,
             goes_on: false,
+            is_name_as_argument: false,
             of_both: false,
             assumed: Vec::new(),
             of_assocs: Vec::new(),
@@ -1096,8 +1099,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             None => {
                 let goes_on = self.peek() == Kind::PathSep;
                 self.at = last;
+                let is_argument = std::mem::take(&mut self.is_name_as_argument);
                 Err(match self.why_unnamed(within) {
                     Wrong::NoSuchName if goes_on => Wrong::NoSuchPath,
+                    // It may have been meant as a constant.
+                    Wrong::NotAType if is_argument => Wrong::ConstantForType,
                     wrong => wrong,
                 }
                 .into())
@@ -1269,10 +1275,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let arg = if kinds.get(args.len()) == Some(&ParamKind::Const) {
                     self.constant(generics.const_type(from + args.len()), Unnamed::Argument)?
                 } else {
-                    match of {
+                    let is_end = matches!(self.peek_at(1), Kind::Comma | Kind::Gt | Kind::Shr);
+                    self.is_name_as_argument = self.peek() == Kind::Ident && is_end;
+                    let arg = match of {
                         Some(of) => self.arg_ty(of, args.len(), &args)?,
                         None => self.ty_near(None)?,
-                    }
+                    };
+                    self.is_name_as_argument = false;
+                    arg
                 };
                 args.push(arg);
             }
