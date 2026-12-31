@@ -201,7 +201,7 @@ impl Build<'_> {
         r.map_err(|e| stopped(g, e))?;
         lint::start(g, o.lib);
         g.strict.put(mention::strict(g));
-        g.growing.put(g.codeless && crate::growing::occur(g));
+        g.growing.put(g.codeless && !g.broken.peek() && crate::growing::occur(g));
         self.clock.mark("sigs");
         if self.plan.in_order {
             self.threads = self.plan.threads;

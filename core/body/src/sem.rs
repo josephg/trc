@@ -743,10 +743,13 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// `lhs = rhs`
     fn assign_plain(&mut self, to: Target, place: PlaceId, rhs: Val) {
-        let Target { pl, ty, at, from, levels, .. } = to;
+        let Target { pl, first, ty, at, from, levels } = to;
         let wrote = from.inst > at.inst;
 
         let rhs = self.fit(rhs, ty, false);
+        if self.lacks_size(ty) {
+            return self.error(Wrong::TraitNotThere, first);
+        }
         let mut op = self.use_val(rhs);
         let drops = self.sol.drops(ty) != Tri::No;
         let mut held = None;
