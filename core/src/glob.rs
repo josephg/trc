@@ -458,14 +458,14 @@ pub struct Func {
 
     pub home: HomeBits,
     pub b0: BoundId,
-    pub nb: u16, // bounds: the impl's, then its own
-    pub nig: u16,
-    pub nib: u16, // of an inherent impl: how many of the bounds are its own
+    pub nb: u32, // bounds: the impl's, then its own
+    pub nig: u32,
+    pub nib: u32, // of an inherent impl: how many of the bounds are its own
     /// Parameters: of the impl, in total. In each of the two lists the lifetimes come first, behind the `Self` of a
     /// trait. Those that a call chooses are not among them.
-    pub np: u16,
-    pub nil: u16, // lifetimes: of the impl, in total
-    pub nl: u16,
+    pub np: u32,
+    pub nil: u32, // lifetimes: of the impl, in total
+    pub nl: u32,
     pub has_self: bool,
     pub sized: bool, // `where Self: Sized`
     pub cabi: bool,  // `extern "C"`
@@ -523,9 +523,9 @@ impl Func {
     }
     /// Is parameter `n` a lifetime?
     pub fn is_lifetime(&self, n: u32) -> bool {
-        let (n, outer) = (n as u16, self.nig);
+        let outer = self.nig;
         if n < outer {
-            let first = self.home.as_trait().is_some() as u16;
+            let first = u32::from(self.home.as_trait().is_some());
             (first..first + self.nil).contains(&n)
         } else {
             n - outer < self.nl - self.nil
@@ -533,7 +533,7 @@ impl Func {
     }
     /// Its parameters as arguments of itself.
     pub fn own_params(&self) -> Vec<Ty> {
-        (0..self.np as u32).map(|n| if self.is_lifetime(n) { t::ERASED } else { Ty::param(n) }).collect()
+        (0..self.np).map(|n| if self.is_lifetime(n) { t::ERASED } else { Ty::param(n) }).collect()
     }
     /// Is it in no impl for a type, but free or in a trait?
     pub fn has_no_type(&self) -> bool {

@@ -271,7 +271,7 @@ impl<'w, I: Items> Asker<'w, I> {
             if !self.terms.has(form, Flags::VAR) || is_new && form == g.goal {
                 seen.push(form);
             }
-            found.push((Candidate::by_fact(Source::Declared { place: place as u16, own }, fact), own));
+            found.push((Candidate::by_fact(Source::Declared { place: place as u32, own }, fact), own));
         }
         found
     }
@@ -302,7 +302,7 @@ impl<'w, I: Items> Asker<'w, I> {
             seen.push(as_written);
             let is_local = self.terms.has(clause.written, Flags::PARAM.or(Flags::NAMED))
                 || matches!(self.terms.kind(clause.written), Kind::ForAll(_));
-            let candidate = Candidate::by_fact(Source::Env(place as u16), fact);
+            let candidate = Candidate::by_fact(Source::Env(place as u32), fact);
             if is_local {
                 found.local.push(candidate);
             } else {
@@ -342,7 +342,7 @@ impl<'w, I: Items> Asker<'w, I> {
                     a.unify_children(fact, g.goal)
                 });
                 if fits {
-                    found.push(Candidate::by_fact(Source::Object(place as u16), above));
+                    found.push(Candidate::by_fact(Source::Object(place as u32), above));
                 }
             }
         }

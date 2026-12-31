@@ -1,5 +1,6 @@
 //! Writing instructions, one function for each kind. In code that is never reached nothing is written.
 
+use crate::problem::Missing;
 use crate::check::Check;
 use crate::code::open::Inst;
 use crate::code::*;
@@ -64,6 +65,13 @@ impl<W: Door> Check<'_, '_, W> {
         Operand::result(self.emit(inst))
     }
 
+    /// A number that an instruction has 16 bits for. Else the body gives no code.
+    fn counted(&mut self, count: u32, too_many: Missing) -> u16 {
+        u16::try_from(count).unwrap_or_else(|_| {
+            self.error(too_many, self.at);
+            0
+        })
+    }
     /// Reads an operand now.
     pub fn emit_use(&mut self, ty: Ty, op: Operand) -> Operand {
         self.emit_value(Inst { a: op.bits(), ..Inst::of(Op::Use, ty) })
@@ -80,7 +88,8 @@ impl<W: Door> Check<'_, '_, W> {
         self.emit(Inst { flags: kind as u8, a: place.0, ..Inst::of(Op::Borrow, ty) })
     }
     pub fn emit_call(&mut self, ret: Ty, callee: CalleeId, args: ListAt, count: u32) -> Option<InstId> {
-        self.emit(Inst { n: count as u16, a: args.0, b: callee.0, ..Inst::of(Op::Call, ret) })
+        let n = self.counted(count, Missing::TooManyArguments);
+        self.emit(Inst { n, a: args.0, b: callee.0, ..Inst::of(Op::Call, ret) })
     }
     pub fn emit_bin(&mut self, op: BinOp, ty: Ty, lhs: Operand, rhs: Operand) -> Operand {
         self.emit_value(Inst { flags: op as u8, a: lhs.bits(), b: rhs.bits(), ..Inst::of(Op::Bin, ty) })
@@ -98,7 +107,11 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// A tuple, array, struct or enum, of its parts.
     pub fn emit_make(&mut self, ty: Ty, variant: u32, parts: ListAt, count: u32) -> Operand {
-        self.emit_value(Inst { n: variant as u16, a: parts.0, b: count, ..Inst::of(Op::Make, ty) })
+        let make = Inst::making(ty, variant).unwrap_or_else(|| {
+            self.error(Missing::TooManyVariants, self.at);
+            Inst::of(Op::Make, ty)
+        });
+        self.emit_value(Inst { a: parts.0, b: count, ..make })
     }
     pub fn emit_repeat(&mut self, ty: Ty, op: Operand, count: u32) -> Operand {
         self.emit_value(Inst { a: op.bits(), b: count, ..Inst::of(Op::Repeat, ty) })
@@ -126,7 +139,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
     pub fn emit_format(&mut self, ty: Ty, args: ListAt, count: usize, text: Symbol, room: FormatRoom) -> Operand {
         let flags = room as u8;
-        self.emit_value(Inst { flags, n: count as u16, a: args.0, b: text.0, ..Inst::of(Op::Format, ty) })
+        let n = self.counted(count as u32, Missing::TooManyArguments);
+        self.emit_value(Inst { flags, n, a: args.0, b: text.0, ..Inst::of(Op::Format, ty) })
     }
     pub fn emit_unreachable(&mut self) {
         let never = self.sol.ty.plain.never;

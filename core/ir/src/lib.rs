@@ -155,7 +155,7 @@ impl Mode {
     }
     /// For a `DSET`: what the flags become.
     pub fn flag(on: bool) -> Mode {
-        Mode(on as u16)
+        Mode(on.into())
     }
 }
 impl From<Note> for Mode {
@@ -363,14 +363,15 @@ impl Inst {
         }
     }
     pub fn set_goes(&mut self, to: Goes) {
+        let small = |n: u32, below: u16| u16::try_from(n).ok().filter(|n| *n < below);
         debug_assert!(!self.has_own_x(), "op {:?} gives no value", self.op());
         self.x = Mode(match to {
             Goes::Open => 0,
             Goes::Branch => goes::BRANCH,
-            Goes::Arg(n) => goes::ARG + n as u16,
-            Goes::Near(l) => goes::NEAR + l as u16,
-            Goes::Local(l) if l < goes::MOST as u32 => goes::LOCAL | l as u16,
-            Goes::Local(_) | Goes::FarLocal => goes::LOCAL | goes::MOST,
+            Goes::Arg(n) => goes::ARG + small(n, goes::NEAR - goes::ARG).expect("no register for that argument"),
+            Goes::Near(l) => goes::NEAR + small(l, goes::MOST - goes::NEAR).expect("`can_go_near` says no"),
+            Goes::Local(l) => goes::LOCAL | small(l, goes::MOST).unwrap_or(goes::MOST),
+            Goes::FarLocal => goes::LOCAL | goes::MOST,
         });
     }
     /// Can `Goes::Near` name local `l`?

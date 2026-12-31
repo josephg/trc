@@ -66,7 +66,7 @@ impl<I: Items> Asker<'_, I> {
         }
         let mut places: FxHashMap<Term, Vec<Side>> = FxHashMap::default();
         for (i, &end) in ends.iter().enumerate() {
-            places.entry(end).or_default().push(Side::At(i as u16));
+            places.entry(end).or_default().push(Side::At(i as u32));
             // The same lifetime at two places is related even if nothing else speaks of it.
             relations.push(Relation::equal(end, end));
         }

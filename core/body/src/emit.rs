@@ -1478,10 +1478,14 @@ impl<'w, W: Door> Check<'w, '_, W> {
         if !self.s.f.live {
             return;
         }
-        let from = self.s.out.cases.len() as u32;
-        self.s.out.cases.extend_from_slice(cases);
         let unit = self.sol.ty.plain.unit;
-        self.emit(Inst { n: cases.len() as u16, a: op.bits(), b: from, ..Inst::of(Op::Switch, unit) });
+        // If none of the first fits, it goes on to the next ones.
+        for cases in cases.chunks(u16::MAX.into()) {
+            let from = self.s.out.cases.len() as u32;
+            self.s.out.cases.extend_from_slice(cases);
+            let n = u16::try_from(cases.len()).expect("so long is a chunk");
+            self.emit(Inst { n, a: op.bits(), b: from, ..Inst::of(Op::Switch, unit) });
+        }
         for (_, label) in cases {
             self.edge(*label)
         }

@@ -568,7 +568,7 @@ impl<'a, T: Target> Pass<'a, T> {
                     && matches!(back.op, Op::Return | Op::Yield)
                     && Operand::of_bits(back.a).inst() == Some(InstId::new(made as usize))
                     && self.s.rows.row(row).form == Form::Enum
-                    && let Spot::At(at, offset) = self.field(Place { spot: Spot::At(at, 0), row }, x.n.into(), 0)?.spot
+                    && let Spot::At(at, offset) = self.field(Place { spot: Spot::At(at, 0), row }, x.variant(), 0)?.spot
                 {
                     return Ok((at, offset));
                 }
@@ -821,7 +821,7 @@ impl<'a, T: Target> Pass<'a, T> {
     fn make(&mut self, x: Inst) -> Res<()> {
         let id = self.row_of(x.ty.term())?;
         let row = *self.s.rows.row(id);
-        let (list, variant) = (&self.code.lists[x.a as usize..][..x.b as usize], x.n as u32);
+        let (list, variant) = (&self.code.lists[x.a as usize..][..x.b as usize], x.variant());
         match row.class {
             Class::Memory => {}
             Class::Unit => {

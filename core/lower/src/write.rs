@@ -91,7 +91,7 @@ impl<'a> Writer<'a> {
             call_e: calls,
             last_mod: 0,
             loopid: 0,
-            depth: self.around.len() as u8,
+            depth: depth_of(self.around.len()),
             flags,
             starts: Starts::UNASKED,
             held: 0,
@@ -162,12 +162,13 @@ impl<'a> Writer<'a> {
         let depth = self.around.iter().take_while(|l| self.b.loops[**l as usize].start <= n).count();
         self.b.change_local(local, |x| {
             (x.start, x.call_s) = (n, u32::MAX);
-            (x.depth, x.weight) = (depth as u8, 1 << (3 * depth.min(5)));
+            (x.depth, x.weight) = (depth_of(depth), 1 << (3 * depth.min(5)));
         });
         self.b.unsorted = true;
+        let near = u16::try_from(local).ok().filter(|near| *near < goes::MOST);
         self.b
-            .change(n, |inst| inst.x = Mode::of_bits(goes::LOCAL | local.min(goes::MOST as u32) as u16));
-        if local >= goes::MOST as u32 {
+            .change(n, |inst| inst.x = Mode::of_bits(goes::LOCAL | near.unwrap_or(goes::MOST)));
+        if near.is_none() {
             let at = self.b.far.partition_point(|far| far.0 < n);
             self.b.far.insert(at, (n, local));
         }
@@ -306,7 +307,7 @@ impl<'a> Writer<'a> {
         };
         self.uses(at);
         self.uses(value);
-        self.raw(Op::STORE, offset as u16, ty, at.0, value.0);
+        self.raw(Op::STORE, Mode::at_offset(offset).bits(), ty, at.0, value.0);
     }
     pub fn copy(&mut self, ty: Ty, to: Ref, to_offset: u32, from: Ref, offset: u32) {
         if (to, to_offset) == (from, offset) {
@@ -348,10 +349,13 @@ impl<'a> Writer<'a> {
         set.next().is_none().then_some(Ref(first.b))
     }
     pub fn set(&mut self, n: u32, value: Ref) -> bool {
-        if value.kind() == Kind::Result && value.n() + 1 == self.position() && n < (goes::MOST - goes::NEAR) as u32 {
+        let near = u16::try_from(n).ok().filter(|near| *near < goes::MOST - goes::NEAR);
+        if let (Kind::Result, Some(near)) = (value.kind(), near)
+            && value.n() + 1 == self.position()
+        {
             self.b.change(value.n(), |inst| {
                 if inst.uses == 0 && inst.x.bits() < goes::BRANCH && inst.op() != Op::RET2 {
-                    inst.x = Mode::of_bits(goes::NEAR + n as u16);
+                    inst.x = Mode::of_bits(goes::NEAR + near);
                 }
             });
         }
@@ -464,4 +468,8 @@ impl<'a> Writer<'a> {
         let inst = self.raw_panics(Op::DROP, x, ty, at.0, b);
         self.called(inst);
     }
+}
+/// Of so many loops around a local it knows these. If there are more, it stays to the end of a larger one than it has to.
+fn depth_of(loops: usize) -> u8 {
+    u8::try_from(loops).unwrap_or(u8::MAX)
 }

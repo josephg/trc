@@ -296,7 +296,8 @@ impl<'w, I: Items> Asker<'w, I> {
         // All members of a cycle have one height, the highest they lead to outside of it and their number: so it does
         // not matter where one came in.
         if lowest == Lowest(Some(at)) {
-            let members = self.search.provisional.values().filter(|x| !x.lowest.is_below(at)).count() as u16;
+            let members = self.search.provisional.values().filter(|x| !x.lowest.is_below(at)).count();
+            let members = u16::try_from(members).unwrap_or(u16::MAX);
             height = height.saturating_add(members);
             if members > 0 {
                 self.search.height = self.search.height.max(height.saturating_add(1));

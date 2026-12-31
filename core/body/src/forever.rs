@@ -244,7 +244,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
                 of: self.constant_of(operand, spent)?,
             },
             Op::Repeat => Const::Repeat(self.constant_of(operand, spent)?),
-            Op::Make => Const::Tree { variant: inst.n.into(), parts: self.constants_of(inst.a, inst.b, spent)? },
+            Op::Make => Const::Tree { variant: inst.variant(), parts: self.constants_of(inst.a, inst.b, spent)? },
             Op::Closure if self.takes_nothing(inst.ty) => Const::Empty,
             // The number of a variant, for `A::B as u8`: the cast takes the enum itself.
             Op::Variant => {
