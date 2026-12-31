@@ -1120,7 +1120,10 @@ impl Door for G {
             let once = self.lang_trait(La::ASYNC_ONCE).expect("all three stand in core");
             return ids::AssocId(self.traits[once].t0.nth(1).bits());
         }
-        ids::AssocId(OUTPUT.bits())
+        // `A(u8) -> u8` for any trait names the item of that.
+        let x = &self.traits[TraitId::at(of.0)];
+        let own = x.t0.run(x.nt).find(|it| self.atys[*it].name == s::OUTPUT);
+        ids::AssocId(own.unwrap_or(OUTPUT).bits())
     }
     fn own_assoc_named(&self, of: ids::TraitId, name: Symbol) -> Option<ids::AssocId> {
         let name = tokens::old(name)?;
