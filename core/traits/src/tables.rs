@@ -593,7 +593,7 @@ impl Tables {
         }
         let mut seen = vec![Has::Unknown; self.terms.end() as usize];
         let mut changed = vec![];
-        for (term, node) in self.terms.iter() {
+        for (term, _) in self.terms.iter() {
             if self.notes.marks(term).load(Relaxed) != 0 && look(&self.terms, term, &is_changed, &mut seen) {
                 self.notes.marks(term).store(0, Relaxed);
                 changed.push(Read::mark(term));

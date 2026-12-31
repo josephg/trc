@@ -588,7 +588,7 @@ impl G {
         // By the text, as this may be asked before the rows of the items are there.
         let told = im.written.get().filter(|_| !im.shown).and_then(|id| {
             if self.atys[it].name == s::IMPL {
-                self.value_of_unnamed(i, id, it)
+                self.value_of_unnamed(i, it)
             } else {
                 self.value_in_impl(id, self.atys[it].name)
             }

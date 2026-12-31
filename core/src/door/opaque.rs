@@ -6,7 +6,7 @@ use derust_traits::solve::Pending;
 impl G {
     /// A body whose item has the parameters `kinds` has been read and says what is behind these. An opaque type gets
     /// the parameters of its fn without the lifetimes.
-    pub fn tell_hidden(&self, found: &[(ids::OpaqueId, Term)], kinds: &[ParamKind]) {
+    pub fn tell_hidden(&self, found: &[(ids::OpaqueId, Term)]) {
         for (id, ty) in found {
             self.answers().hidden.get(id.0, || same(*ty));
         }
