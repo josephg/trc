@@ -165,7 +165,11 @@ fn head(g: &G, fx: &mut Fx, c: ConstId) {
     if g.tok(fx.p) != k::COLON {
         fail(fx.p, "expected `:`");
     }
-    let ty = crate::door::rows::Rows::new(g).const_type(c);
+    let mut ty = crate::door::rows::Rows::new(g).const_type(c);
+    if !k.is_generic() {
+        // `const C: <u8 as Trait>::Name`
+        ty = g.subst(ty, &[]);
+    }
     if k.import.is_none() && g.lacking(ty) {
         fail(fx.p + 1, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty)));
     }

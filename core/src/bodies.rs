@@ -55,6 +55,9 @@ pub struct Bodies<'a, C> {
     errs: &'a Errors,
     /// There is no program to write.
     pub only_check: bool,
+    /// rustc makes the code of all fns of a library that have no parameters. Here a program does that which needs them,
+    /// but what is wrong then is to be told now.
+    is_library: bool,
     /// See `instances::seen`.
     seen: bool,
     /// So many threads have nothing to do while a single batch is compiled.
@@ -112,6 +115,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             g,
             errs,
             only_check,
+            is_library: !o.rlib.is_empty(),
             seen,
             spare: match batches.len() {
                 1 if free => 8,
@@ -270,6 +274,9 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         let (g, errs) = (self.g, self.errs);
         let (generic, opaque) = (g.fns[f].is_generic(), g.fns[f].opaques.is_some());
         let place = |place| self.places.set(f, place);
+        if self.only_check && self.is_library && !generic && !opaque {
+            self.can_be_called(f);
+        }
         if self.only_check && g.win.no != 0 {
             return self.for_all(w, f, opaque);
         }
@@ -296,16 +303,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if generic {
             return self.keep(w, f, |_| ());
         }
-        let callable = guard(|| self.callable(f)).unwrap_or_else(|mut e| {
-            // Whether they hold has no end. A program that does not call it is right, as rustc makes only what it needs
-            // of one; of a library it makes all.
-            if g.main.peek().is_none() {
-                e.tok = if e.tok == 0 { g.fns[f].sig } else { e.tok };
-                errs.add(g, e);
-            }
-            false
-        });
-        if idle || !callable {
+        if idle || !self.can_be_called(f) {
             place(FnPlace::UNMADE);
             return self.keep(w, f, |fx| mention::values(g, &fx.b.ir()));
         }
@@ -338,6 +336,17 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         }
     }
 
+    /// `callable`, where it may have no end whether they hold. A program that does not call `f` is right then, as rustc
+    /// makes only what it needs of one.
+    fn can_be_called(&self, f: FnId) -> bool {
+        guard(|| self.callable(f)).unwrap_or_else(|mut error| {
+            if self.g.main.peek().is_none() {
+                error.tok = if error.tok == 0 { self.g.fns[f].sig } else { error.tok };
+                self.errs.add(self.g, error);
+            }
+            false
+        })
+    }
     /// Do the bounds of fn `f`, which has no parameters, hold? With `for<'a> u8: Tr` they need not: rustc leaves that
     /// to the caller, and derives use it. Then nobody can call the fn, and it has no code.
     fn callable(&self, f: FnId) -> bool {

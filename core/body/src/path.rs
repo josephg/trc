@@ -744,6 +744,7 @@ impl<W: Door> Check<'_, '_, W> {
             Path0::Def(Def::ConstParam(n), _) => {
                 let generics = &self.sol.door.body(self.body).generics;
                 let ty = generics.const_type(*n as usize).unwrap_or(self.sol.ty.plain.error);
+                let ty = self.sol.normal(ty);
                 let param = self.sol.ty.mk(TermKind::Param(*n), &[]);
                 let op = self.constant(ty, Const::Param(param));
                 return self.val(ty, Is::Op(op));
