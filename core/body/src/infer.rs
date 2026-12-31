@@ -422,6 +422,10 @@ impl<'w, W: Items> Infer<'w, W> {
         self.a.may_fit(pattern, ty)
     }
 
+    /// Has the body no number whose type is not written, and nothing that only a `!` came to?
+    pub fn falls_back_nowhere(&self) -> bool {
+        self.numbers.is_empty() && self.nevers.is_empty()
+    }
     /// Numbers of which nothing was told are `i32` and `f64`; then what only a `!` came to is `!`, or `()` by the
     /// edition.
     pub fn fall_back(&mut self) {
