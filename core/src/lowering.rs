@@ -15,6 +15,7 @@ use derust_lower::{
     Tail, Target, Tells, Unary, Unsized, Variant, Wanted,
 };
 use derust_traits::items::{CoroutineKind, ParamKind};
+use derust_traits::term::Settled;
 use derust_traits::{
     ids,
     term::{Kind, Term},
@@ -74,8 +75,6 @@ pub enum NotTaken {
     Lacks(Missing, u32),
     /// `core/lower` can't write it; if it has one, the name of the fn that it is about.
     Refused(Refused, String),
-    /// It names something with this error.
-    Names(String),
     /// It has errors.
     Wrong(Vec<lc::Error>),
     /// What the borrow checker says, each with its token.
@@ -99,7 +98,6 @@ impl NotTaken {
             NotTaken::Lacks(what, _) => of(format!("{what:?}")),
             NotTaken::Refused(what, detail) if detail.is_empty() => of(format!("{what:?}")),
             NotTaken::Refused(what, detail) => format!("{} ({detail})", of(format!("{what:?}"))),
-            NotTaken::Names(error) => format!("something it names: {error}"),
             NotTaken::Wrong(errors) => errors
                 .first()
                 .map_or(String::new(), |error| format!("called wrong: {}", error.wrong.words())),
@@ -431,7 +429,7 @@ impl<'g> Fx<'g> {
         let faults = derust_borrows::check_at(g, of_loans, &core.checked.code, rules, |n| core.reader.place(n));
         if !faults.is_empty() {
             let words =
-                |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g, params }, &core.checked.code, fault);
+                |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g }, &core.checked.code, fault);
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
             return Err(NotTaken::Borrows(told.collect()));
         }
@@ -587,9 +585,9 @@ impl<'g> Fx<'g> {
             let makes_object = |inst: &lc::Inst| inst.op == lc::Op::Coerce && inst.flags == lc::Coercion::Unsize as u8;
             // `[u8; usize::MAX]`: nothing has asked for its size yet.
             let terms = derust_traits::items::Items::terms(g);
-            let is_huge = |ty: Term| {
-                let is_array = !ty.is_local() && terms.kind(ty) == Kind::Array;
-                is_array && terms.length_of(terms.children(ty)[1]).is_some_and(|n| n >= 1 << 28)
+            let is_huge = |ty: Settled| {
+                let is_array = terms.kind(ty.term()) == Kind::Array;
+                is_array && terms.length_of(terms.children(ty.term())[1]).is_some_and(|n| n >= 1 << 28)
             };
             let types = code.tys.iter().chain(code.locals.iter().map(|local| &local.ty));
             g.bigs.load(Relaxed)
@@ -613,7 +611,7 @@ impl<'g> Fx<'g> {
             let is_shared = matches!(kind, Some(lc::Borrow::Shared | lc::Borrow::RawConst));
             !is_shared
                 || types
-                    .of(ty, &mut |ty| self.with_items(ty))
+                    .of(ty.term(), &mut |ty| self.with_items(ty))
                     .is_ok_and(|ty| mods(ty) != 0 && self.g.cells(self.g.deref(ty).1))
         })
     }

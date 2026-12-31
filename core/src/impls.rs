@@ -6,7 +6,7 @@ use crate::{
     decls::has_init,
     door::rows::{Asked, Rows},
     fail::Written,
-    glob::{self, *},
+    glob::*,
     inside, lex, lint, load, mac,
     overlaps::twice_at,
 };
@@ -250,7 +250,6 @@ pub fn trait_impl(g: &G, rows: &mut Rows, im: &Impl) {
     g.timpls.set(
         im.id,
         TImpl {
-            shown: false,
             tr: tr,
             args,
             np,
@@ -586,31 +585,6 @@ fn plain_head(g: &G, im: &Impl, args: Ty) {
     if new {
         x.head = HEAD | g.head(ty);
         link_impl(g, im);
-    }
-}
-
-/// An impl for the opaque type of an alias is one for the type behind it, too: instances know only that. So there is a
-/// copy of it for that type, which only this crate sees, and only while it makes code: each crate makes its own, also
-/// of the impls of others, as these may not have theirs yet. See `G::sees_impl`.
-pub fn reveal_impls(g: &G) {
-    let others = g.oimpls.lock().unwrap().clone();
-    for i in others.into_iter().chain(g.own_timpls()) {
-        let x = g.timpls[i];
-        if !g.hasj(x.args) || x.neg || x.part || x.shown {
-            continue;
-        }
-        let old = glob::show(true);
-        let a = guard(|| g.subst(x.args, &params(t::NPARAM)));
-        glob::show(old);
-        let a = a.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
-        // Others are found as they are.
-        let head = |a: &Ty| g.head(g.trargs(x.tr, a)[0]);
-        if head(&a) == head(&x.args) {
-            continue;
-        }
-        let id = g.timpls.push(TImpl { args: a, shown: true, ..x });
-        g.reveals.store(true, std::sync::atomic::Ordering::Relaxed);
-        g.list_impl(x.tr, HEAD | g.head(g.trargs(x.tr, &a)[0]), id);
     }
 }
 

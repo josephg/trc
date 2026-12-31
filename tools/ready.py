@@ -3,7 +3,8 @@
 
     tools/ready.py COMPILER [--update]
 
-Our own programs (tests/lowering.py) beside the projects and crates of tests/ready.txt, all with the borrow checker on.
+Our own programs (tests/lowering.py) beside the projects and crates of tests/ready.txt, all with the borrow checker on;
+and tests/borrowck.py: valid programs that it must accept, wrong ones that it must not.
 Each line of tests/ready.txt says what passes on main: `project NAME TARGETS TESTS` by tools/apps.py, and `crate NAME`
 by tools/cratetests.py, whose own list has the number.
 Less than that is a no. What passes though the lists say that it does not is told and does no harm. --update writes the list anew."""
@@ -87,12 +88,19 @@ def main():
             wrong.append(f"crates: {said[-1500:]}")
         return wrong
 
+    def of_borrowck(said, _):
+        wrong = [f"borrowck: {line}" for line in re.findall(r"^NEW: (.*)", said, re.M)]
+        if not re.search(r"^borrowck: rejects ", said, re.M):
+            wrong.append(f"borrowck: {said[-1500:]}")
+        return wrong
+
     os.makedirs(APPS, exist_ok=True)
     with open(f"{APPS}/ready.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # another tree's run
         started = time.time()
         steps = [
             Step("our programs", ["python3", "tests/lowering.py", compiler], own, CORES="3"),
+            Step("borrow checker", ["python3", "tests/borrowck.py", compiler], of_borrowck, CORES="2"),
             Step("projects", ["python3", "tools/apps.py", "run", compiler, *projects, "--again", "-j", "2"], of_projects, APPS=APPS),
             Step("crates", ["python3", "tools/cratetests.py", compiler, *crates, "-j", "2"], of_crates, CARGO_HOME=os.environ.get("CARGO_HOME", os.path.expanduser("~/.cargo"))),
         ]

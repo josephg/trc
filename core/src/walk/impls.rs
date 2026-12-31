@@ -485,8 +485,8 @@ impl Collect<'_> {
         self.skip_to_semi();
         (name, it.def())
     }
-    /// Each `impl` in the result at `q` of a fn of trait `id` stands for an associated type without a name
-    /// (`Fx::opaque_ret`), and so does the future of an `async fn`, by the place of its parameters.
+    /// Each `impl` in the result at `q` of a fn of trait `id` stands for an associated type without a name,
+    /// and so does the future of an `async fn`, by the place of its parameters.
     fn types_in_result(&mut self, mut q: u32, id: TraitId) {
         loop {
             let t = self.g.tok(q);

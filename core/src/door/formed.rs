@@ -345,7 +345,7 @@ impl<'g> Judge<'g> {
     pub fn derive_fits(&mut self, id: TImplId) {
         let g = self.g;
         let im = &g.timpls[id];
-        if im.written.get().is_some() || im.shown || im.neg {
+        if im.written.get().is_some() || im.neg {
             return;
         }
         let Some(a) = crate::impls::adt_no(g, g.trargs(im.tr, &im.args)[0]) else { return };

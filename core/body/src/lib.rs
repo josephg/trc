@@ -1,7 +1,5 @@
 //! Reads the bodies of functions, constants and closures in one pass: names, types, calls and drops, and writes their
-//! instructions. No part of the compiler uses it yet; `designs/CORE.md` says what it is for.
-//!
-//! It began as the lab of `designs/joined-tuned`. `lab/judge.py` compares it with rustc and with that lab.
+//! instructions. What it has to know of the project it asks through the trait `Door`.
 #![forbid(unsafe_code)]
 
 /// A number that names one thing of one kind.

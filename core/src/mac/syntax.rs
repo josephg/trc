@@ -46,7 +46,7 @@ fn give_up() -> ! {
 /// The first error of syntax in the files of this crate.
 #[cold]
 pub fn first(g: &G) -> Option<CompileError> {
-    cuts_of_program(g).into_iter().find_map(|c| look_through(g, c, None).1)
+    cuts_of_program(g).into_iter().find_map(|c| look_through(g, c))
 }
 
 /// Where the statements of a block are.
@@ -58,20 +58,7 @@ struct Statements {
     end: u32,
 }
 
-/// The rest of a block that is not Rust. rustc tells that and goes on behind the block.
-pub struct Broken {
-    pub error: CompileError,
-    /// From the start of the statement to the `}`.
-    pub from: u32,
-    pub to: u32,
-}
-
-/// Does `e` have the text of those that end what is being read? Others know what was meant.
-pub fn ends_reading(e: &CompileError) -> bool {
-    e.code().is_none() && is_of_syntax(&e.msg)
-}
-
-/// The same of the text of an error without a code.
+/// Does this error, without a code, have the text of those that end what is being read? Others know what was meant.
 pub fn is_of_syntax(msg: &str) -> bool {
     let begins = ["expected ", "unexpected "].iter().any(|begins| msg.starts_with(begins));
     // What `use<..>` names is looked up, as all names are.
@@ -91,15 +78,14 @@ fn cuts_of_program(g: &G) -> Vec<&crate::load::Cut> {
     cuts
 }
 
-/// The error that ends the reading of one file, and those before it if `broken` is a list to keep them.
-fn look_through(g: &G, c: &crate::load::Cut, broken: Option<Vec<Broken>>) -> (Vec<Broken>, Option<CompileError>) {
+/// The error that ends the reading of one file.
+fn look_through(g: &G, c: &crate::load::Cut) -> Option<CompileError> {
     let (start, end) = (c.base, c.base + c.n);
     let end = (start..end).find(|q| g.tok(*q).kind() == k::EOF).unwrap_or(end);
-    let mut x = Skim::<true> { broken, ..Skim::new(g) };
-    let last = guard(|| x.items(start, end, Around::Module))
+    let mut x = Skim::<true>::new(g);
+    guard(|| x.items(start, end, Around::Module))
         .err()
-        .filter(|e| e.tok != 0 && !e.msg.starts_with("internal"));
-    (x.broken.unwrap_or_default(), last)
+        .filter(|e| e.tok != 0 && !e.msg.starts_with("internal"))
 }
 
 impl G {
@@ -701,24 +687,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 q += 1;
                 continue;
             }
-            if self.broken.is_none() {
-                q = self.one_of_block(q, &block);
-                continue;
-            }
-            let known = self.broken.as_ref().map_or(0, Vec::len);
-            match guard(|| self.one_of_block(q, &block)) {
-                Ok(next) => q = next,
-                Err(e) if e.tok == 0 => e.raise(),
-                Err(error) => {
-                    let broken = self.broken.get_or_insert_default();
-                    broken.truncate(known);
-                    if ends_reading(&error) {
-                        broken.push(Broken { error, from: q, to: end });
-                    }
-                    (self.used, self.is_in_shl, self.lets) = (Used::Nothing, false, false);
-                    return;
-                }
-            }
+            q = self.one_of_block(q, &block);
         }
     }
     /// One statement at `from` with its `;`, in the block `a..end` whose first one is at `start`: where the next

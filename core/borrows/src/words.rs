@@ -340,9 +340,9 @@ impl<W: Door> Speaker<'_, W> {
         // Only fns of these traits are sure to have one.
         let of = || self.code.tys[at as usize];
         if is_of(lang.deref) || is_of(lang.deref_mut) {
-            Some(Source::Deref(of()))
+            Some(Source::Deref(of().term()))
         } else if is_of(lang.index) || is_of(lang.index_mut) {
-            Some(Source::Index(of()))
+            Some(Source::Index(of().term()))
         } else {
             None
         }
@@ -350,7 +350,7 @@ impl<W: Door> Speaker<'_, W> {
     /// The type of the variable, then one behind each step of the way. Associated types in fields stay as they are:
     /// behind them nothing has a name.
     fn way(&mut self, place: Place) -> Option<Vec<Ty>> {
-        let mut ty = self.code.locals[place.local.index()].ty;
+        let mut ty = self.code.locals[place.local.index()].ty.term();
         let mut all = vec![ty];
         for proj in self.projs(place).to_vec() {
             ty = match (kind(&self.types.terms, ty), proj) {

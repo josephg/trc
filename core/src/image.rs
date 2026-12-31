@@ -149,7 +149,7 @@ struct Head {
     iparts: [u64; 16],
     // `G::report`
     report: u64,
-    // `G::uws`
+    // `G::unwind_fns`
     unwind_fns: [u64; 4],
     patches: (u64, u64),
     // number in the row
@@ -200,8 +200,6 @@ struct Info {
     ctors: &'static [(u32, u32)],
     // `G::kdefs`
     kdefs: &'static [(u32, u32)],
-    // `G::oimpls` of this crate, with 0
-    oimpls: &'static [(u32, u32)],
     // `Old::leads`
     leads: &'static [(u32, u32)],
     // `Old::decls` and `named`
@@ -348,7 +346,7 @@ impl Info {
             o.raw(l);
         }
         o.raw(self.renamed);
-        for l in [self.ctors, self.decls, self.named, self.leads, self.kdefs, self.oimpls] {
+        for l in [self.ctors, self.decls, self.named, self.leads, self.kdefs] {
             o.raw(l);
         }
         o.0
@@ -396,7 +394,6 @@ impl Info {
             named: i.raw()?,
             leads: i.raw()?,
             kdefs: i.raw()?,
-            oimpls: i.raw()?,
             lang,
         })
     }
@@ -574,17 +571,6 @@ fn forget_opaques(g: &G) {
         g.atys[i].hid.set(None);
     }
 }
-/// The impls of this crate for an opaque type.
-fn opaque_impls(g: &G) -> Vec<(u32, u32)> {
-    if !g.aliased.load(std::sync::atomic::Ordering::Relaxed) {
-        return vec![];
-    }
-    let is_opaque = |i: &TImplId| {
-        let x = &g.timpls[*i];
-        g.hasj(x.args) && matches!(g.kind(g.trargs(x.tr, &x.args)[0]), Tk::Proj(it, _) if g.opaque(it))
-    };
-    g.own_timpls().filter(is_opaque).map(|i| (i.bits(), 0)).collect()
-}
 /// Makes the crate just read into what others see of it: its constants, but for numbers, get their value where they are
 /// used, and what is visible in all of it is private.
 fn close(g: &G) {
@@ -679,8 +665,6 @@ pub fn leave(g: &G, id: u64) {
     }
     g.lib_impls.extend(g.impls.all());
     let own = |q: u32| g.mine(q);
-    let opaque = opaque_impls(g);
-    g.oimpls.lock().unwrap().extend(opaque.iter().map(|x| TImplId::at(x.0)));
     let log: &'static [(u32, u32)] = g.mac.log.iter().filter(|x| own(x.0)).copied().collect::<Vec<_>>().leak();
     g.mac.logs.get_mut().push(log.split_at(log.partition_point(|x| x.0 < X0)));
     let (mut files, mut cuts, mut paths): (Vec<(&'static File, [u64; 4])>, Vec<[u64; 5]>, String) = Default::default();
@@ -748,10 +732,10 @@ fn no_holes(g: &G) {
         Impl { said module gt lt ty_tok for_tok items n id neg part uns konst written }
         Clo { tok st caps inner at ty real kind params ret kept konst up asy within sibling whole lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np nl b0 nb vis import tls imp }
-        Alias { said module tok ty state gt lt np bad dy }
+        Alias { said module tok ty state gt lt np bad }
         Trait { said lang name module gt lt tok np nl f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
         AType { said name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
-        TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown written }
+        TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par written }
         KInst { c args scalar over holds val obj }
         MDef { name open defined_in depth exported inner items path native }
     }
@@ -1005,7 +989,6 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 .map(|x| (x.0.bits(), x.1.bits()))
                 .collect::<Vec<_>>()
                 .leak(),
-            oimpls: opaque_impls(g).leak(),
             decls: if whole {
                 g.old.found.lock().unwrap()[0].clone().leak()
             } else {
@@ -1975,10 +1958,6 @@ impl Image {
                 g.old.get_mut().leads = i.leads.to_vec();
             }
             ctors.extend(i.ctors.iter().map(|x| (Def::of_bits(x.0), FnId::at(x.1))));
-            if !i.oimpls.is_empty() {
-                g.oimpls.lock().unwrap().extend(i.oimpls.iter().map(|x| TImplId::at(x.0)));
-                g.aliased.store(true, Relaxed);
-            }
             if !i.kdefs.is_empty() {
                 g.kdefs
                     .lock()

@@ -1,7 +1,7 @@
 //! Names with `::`, and what they are as values.
 
 use crate::check::*;
-use crate::code::Const;
+use crate::code::open::Const;
 use crate::code::*;
 use crate::coerce::{Round, Source};
 use crate::door::{Defaults, Door, Scopes};

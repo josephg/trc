@@ -583,7 +583,7 @@ impl Finder<'_> {
         };
         let kept = (0..self.all.len()).filter(|n| is_kept(*n)).map(|n| {
             let what = self.all[n];
-            Kept { what, ty: ty(what), only_in: only_in[n] }
+            Kept { what, ty: ty(what).term(), only_in: only_in[n] }
         });
         Resting { kept: kept.collect(), in_captures }
     }

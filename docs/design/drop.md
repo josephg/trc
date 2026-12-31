@@ -66,9 +66,6 @@ the instance knows. Parts of one variable are ordered by field, variables by fir
 ## Constants
 Their drops go through the same machinery and are checked by the interpreter: reaching one that would do something is an error (E0493).
 
-## Shared data
-`G::nds` and `G::dtarget`: see the table in traits.md.
-
 ## Reported errors
 E0040 explicit `drop`; E0120, E0366, E0367 impls for other types, for some arguments only, or with more bounds; E0184 and E0204 `Copy`; E0509 move out of a type with
 `Drop`; E0493. Use of a moved or uninitialised value falls out of the dataflow, but only partly: when a value that needs drop, of a type known not to be `Copy`,

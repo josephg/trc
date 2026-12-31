@@ -48,9 +48,10 @@
 //! - in constants and statics every `const fn` that surely runs. Here its result is a temporary of the constant, and
 //!   those stay as long as the value: see `FnCx::forever`, and `publish.rs` of the evaluator
 
+use crate::code::open::{Const, Inst};
 use crate::{
     check::{Check, LateBorrow},
-    code::{BinOp, Borrow, Callee, Coercion, Const, ConstIx, Inst, LocalId, Op, Operand, Place, PlaceId, Proj, View},
+    code::{BinOp, Borrow, Callee, Coercion, ConstIx, LocalId, Op, Operand, Place, PlaceId, Proj, View},
     door::Door,
     emit::Pl,
     items::{Container, Qualities, Value},

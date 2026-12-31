@@ -50,7 +50,7 @@ pub fn sections(g: &G) -> Vec<Section> {
         }
     }
     sections.sort_by(|a, b| a.name.cmp(&b.name));
-    // As a linker has them, see `Fx::before_main`.
+    // As a linker has them.
     for s in &mut sections {
         s.members
             .sort_by_key(|&c| (std::cmp::Reverse(g.crate_of(g.consts[c].module)), c));

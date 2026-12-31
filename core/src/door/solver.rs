@@ -446,7 +446,7 @@ impl si::Items for G {
             let terms = Terms::new(&self.terms);
             let mut l = vec![];
             // Those for `*const T is !null` are among those for `*const T`.
-            for list in old {
+            if let Some(list) = old {
                 let mut next = self.first_impl(tr, list & !HEAD);
                 while let Some(i) = next {
                     if is_listed(self, &self.timpls[i]) {
@@ -594,7 +594,7 @@ impl G {
         };
         let is_final = !im.dfl || self.iitems[(at + tr.nf + tr.nc + tr.nt) as usize] != ImplItem::DEFAULT;
         // By the text, as this may be asked before the rows of the items are there.
-        let told = im.written.get().filter(|_| !im.shown).and_then(|id| {
+        let told = im.written.get().and_then(|id| {
             if self.atys[it].name == s::IMPL {
                 self.value_of_unnamed(i, it)
             } else {

@@ -17,6 +17,7 @@ use derust_body::code::{
 };
 use derust_body::types::{Ty as Term, Tys};
 use derust_traits::items::ParamKind;
+use derust_traits::term::Settled;
 
 pub type Res<T> = Result<T, Refused>;
 
@@ -149,7 +150,7 @@ impl Lowerer {
             }
             if is_block(&n) {
                 let ty = *wanted.code.fns[n].signature.last().ok_or(Refused::NotAType)?;
-                let row = self.s.rows.of(target, ty)?;
+                let row = self.s.rows.of(target, ty.term())?;
                 let ty = self.s.rows.row(row).ty;
                 self.s.blocks[n] = Some(target.evaluate(ty, &mut self.bodies[n])?);
             }
@@ -240,7 +241,13 @@ impl Lowerer {
     ) -> Res<Changed> {
         let fun = &wanted.code.fns[n];
         let mut pass = self.pass(target, wanted, n, careful);
-        let ret = fun.signature.last().copied().or(wanted.ret).ok_or(Refused::NotAType)?;
+        let ret = fun
+            .signature
+            .last()
+            .copied()
+            .map(Settled::term)
+            .or(wanted.ret)
+            .ok_or(Refused::NotAType)?;
         pass.run(ret, if n == 0 { wanted.is_initializer } else { fun.is_constant })?;
         let changed = pass.changed;
         self.resting[n].1 = self.s.states.flags.len() as u32;
@@ -418,7 +425,7 @@ impl<'a, T: Target> Pass<'a, T> {
     }
     /// `mut args: ...`, a `VaList`.
     fn rest_param(&mut self, n: usize) -> Res<()> {
-        let id = self.row_of(self.code.locals[n].ty)?;
+        let id = self.row_of(self.code.locals[n].ty.term())?;
         let list = self.w.new_memory(self.s.rows.row(id).ty);
         let word = self.k.usize_;
         if self.rest == Rest::InRegisters {
@@ -444,7 +451,7 @@ impl<'a, T: Target> Pass<'a, T> {
         Ok(())
     }
     fn param(&mut self, n: usize) -> Res<()> {
-        let id = self.row_of(self.code.locals[n].ty)?;
+        let id = self.row_of(self.code.locals[n].ty.term())?;
         let row = *self.s.rows.row(id);
         let w = &mut self.w;
         let is_foreign = self.convention != Convention::Rust;
@@ -498,7 +505,7 @@ impl<'a, T: Target> Pass<'a, T> {
     }
 
     /// Type arguments of a callee or constant.
-    pub fn types_of(&self, list: Tys) -> &'a [Term] {
+    pub fn types_of(&self, list: Tys) -> &'a [Settled] {
         self.code.types(list)
     }
     pub fn row_of(&mut self, term: Term) -> Res<RowId> {
@@ -556,7 +563,7 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             // The value of a coroutine: it is made where the `Poll` around it goes.
             Some((made, x)) if x.op == Op::Make && x.b == 1 && self.is_this(self.code.lists[x.a as usize]) => {
-                let row = self.row_of(x.ty)?;
+                let row = self.row_of(x.ty.term())?;
                 if let (Some(at), Some(back)) = (self.ret_at, self.after_next())
                     && matches!(back.op, Op::Return | Op::Yield)
                     && Operand::of_bits(back.a).inst() == Some(InstId::new(made as usize))
@@ -594,7 +601,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 let row = value.row()?;
                 match self.s.rows.row(row).form {
                     Form::Wide { signed } => {
-                        let way = self.unary_wide(x.flags == Inst::NOT, value, signed)?;
+                        let way = self.unary_wide(x.flags == <Inst>::NOT, value, signed)?;
                         self.gives(way, row);
                         return Ok(());
                     }
@@ -607,7 +614,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 }
                 let r = self.one(value)?;
                 let ty = self.s.rows.row(row).ty;
-                let r = if x.flags == Inst::NOT {
+                let r = if x.flags == <Inst>::NOT {
                     if ty == self.k.bool_ {
                         self.not(r)
                     } else {
@@ -624,13 +631,13 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             Op::Cast => {
                 let value = self.operand(a)?;
-                let to = self.row_of(x.ty)?;
+                let to = self.row_of(x.ty.term())?;
                 let way = self.cast(value, to)?;
                 self.gives(way, to);
             }
             Op::Coerce => {
                 let value = self.operand(a)?;
-                let to = self.row_of(x.ty)?;
+                let to = self.row_of(x.ty.term())?;
                 let coercion = Coercion::of_byte(x.flags).ok_or(Refused::NoSuchKind)?;
                 let way = self.coerced(coercion, value, to)?;
                 let way = match coercion {
@@ -645,7 +652,7 @@ impl<'a, T: Target> Pass<'a, T> {
                     Borrow::RawConst | Borrow::RawMut => Access::Named,
                 };
                 let place = self.place_for(PlaceId(x.a), access)?;
-                let row = self.row_of(x.ty)?;
+                let row = self.row_of(x.ty.term())?;
                 let way = match place.spot {
                     Spot::At(at, offset) => Way::One(self.w.address(at, offset)),
                     Spot::Long(at, length) => Way::Two(at, length),
@@ -673,7 +680,7 @@ impl<'a, T: Target> Pass<'a, T> {
             Op::Variant => self.variant(x)?,
             Op::Len => {
                 let place = self.place(PlaceId(x.a))?;
-                let row = self.row_of(x.ty)?;
+                let row = self.row_of(x.ty.term())?;
                 let length = self.length(place)?;
                 self.gives(Way::One(length), row);
             }
@@ -812,7 +819,7 @@ impl<'a, T: Target> Pass<'a, T> {
     // Values that consist of others.
 
     fn make(&mut self, x: Inst) -> Res<()> {
-        let id = self.row_of(x.ty)?;
+        let id = self.row_of(x.ty.term())?;
         let row = *self.s.rows.row(id);
         let (list, variant) = (&self.code.lists[x.a as usize..][..x.b as usize], x.n as u32);
         match row.class {
@@ -865,7 +872,7 @@ impl<'a, T: Target> Pass<'a, T> {
         self.write(place, value)
     }
     fn repeat(&mut self, x: Inst, a: Operand) -> Res<()> {
-        let id = self.row_of(x.ty)?;
+        let id = self.row_of(x.ty.term())?;
         let row = *self.s.rows.row(id);
         let value = self.operand(a)?;
         if row.class == Class::Unit {
@@ -946,7 +953,7 @@ impl<'a, T: Target> Pass<'a, T> {
     fn binary(&mut self, x: Inst, a: Operand, b: Operand) -> Res<()> {
         let op = operator_of(BinOp::of_byte(x.flags).ok_or(Refused::NoSuchKind)?);
         let left = self.operand(a)?;
-        let id = self.row_of(x.ty)?;
+        let id = self.row_of(x.ty.term())?;
         if let Way::Variant(r) = left.way {
             // Which variant is there: seen by its scalar, without the number.
             let right = self.operand(b)?;
