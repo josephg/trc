@@ -1077,6 +1077,12 @@ impl Door for G {
     fn is_auto_trait(&self, id: ids::TraitId) -> bool {
         self.traits[TraitId::at(id.0)].auto && !self.traits[TraitId::at(id.0)].is(La::FNPTR)
     }
+    fn told_by_bounds(&self, of: ids::TraitId, item: ids::AssocId) -> Option<Term> {
+        if self.trait_with(item) == Some(of) {
+            return None;
+        }
+        self.items_of_object(of).1.iter().find(|told| told.0 == item).map(|told| told.1)
+    }
     fn output_of_fn(&self, of: ids::TraitId) -> ids::AssocId {
         let lang = self.traits[TraitId::at(of.0)].lang.get();
         if matches!(lang, Some(La::ASYNC_FN | La::ASYNC_MUT | La::ASYNC_ONCE)) {

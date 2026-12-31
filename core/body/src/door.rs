@@ -105,6 +105,10 @@ pub trait Door: Items {
     fn is_auto_trait(&self, id: TraitId) -> bool {
         Items::trait_(self, id).is_some_and(|its_trait| its_trait.is_auto)
     }
+    /// What the bounds of trait `of` say of this item of a trait above it: `trait Of: Above<Item = u8>`.
+    fn told_by_bounds(&self, _of: TraitId, _item: AssocId) -> Option<Ty> {
+        None
+    }
     /// `FnOnce::Output`
     fn output_of_fn(&self, _of: TraitId) -> AssocId {
         Door::trait_(self, Door::lang(self).fn_once).assocs[0].1
@@ -546,6 +550,10 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn is_auto(&mut self, id: TraitId) -> bool {
         self.note(Question::Trait(id));
         self.door.is_auto_trait(id)
+    }
+    pub fn told_by_bounds(&mut self, of: TraitId, item: AssocId) -> Option<Ty> {
+        self.note(Question::Trait(of));
+        self.door.told_by_bounds(of, item)
     }
     /// The parameters of an associated type: those of its trait, then its own.
     pub fn assoc_generics(&mut self, id: AssocId, outer: usize) -> Generics {
