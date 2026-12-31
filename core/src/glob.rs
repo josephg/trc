@@ -442,6 +442,13 @@ pub struct Variant {
     pub dflt: bool, // that of `derive(Default)`
     pub open: bool, // `#[non_exhaustive]`
 }
+/// Whether this crate names certain words anywhere, as `G::wrote` has found.
+#[derive(Default)]
+pub struct Wrote {
+    /// How many files there were then. One that comes later may have what the others don't.
+    pub files: usize,
+    pub by_symbol: HashMap<u32, bool>,
+}
 #[derive(Clone, Copy)]
 pub struct Func {
     /// In an image: where `G::declarations` has what its declaration says, see door/kept.rs. Else 0.
@@ -1479,6 +1486,7 @@ pub struct G {
     pub nakeds: Mutex<Vec<u32>>,
     /// `#[rustc_dump_layout(..)]`: the attribute, the item.
     pub dumps: Mutex<Vec<(u32, u32)>>,
+    pub wrote: Mutex<Wrote>,
     /// By the token of a `global_asm!`.
     pub asm_labels: Mutex<HashMap<u32, Arc<std::sync::OnceLock<Option<crate::fx::lowering::assembly::Labels>>>>>,
     /// The statics that assembly defines, in sections of its own: their names, and the objects.

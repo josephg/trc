@@ -237,6 +237,10 @@ impl G {
     pub fn literal_for_body(&self, sym: Symbol) -> Option<LiteralRead<'_>> {
         let token = sym.token()?;
         let n = token.payload();
+        // Files of megabytes may be among them, by `include_bytes!`, and each is looked at several times.
+        if matches!(token.kind(), k::STR | k::BSTR) && !lex::is_cstr(self.lit(n)) {
+            return Some(LiteralRead::Kept(self.string_of(sym, token)));
+        }
         Some(LiteralRead::Made(match token.kind() {
             k::INT => Literal::Int(n as u128, None),
             k::INTBIG => {
@@ -257,11 +261,30 @@ impl G {
             }
             k::CHAR => Literal::Char(char::from_u32(n)?),
             k::BYTE => Literal::Byte(n as u8),
-            k::STR => Literal::Str(String::from_utf8(lex::str_bytes(self.lit(n), 0)).ok()?.into()),
-            k::BSTR if lex::is_cstr(self.lit(n)) => Literal::CStr,
-            k::BSTR => Literal::ByteStr(lex::str_bytes(self.lit(n), 0).into()),
+            k::STR | k::BSTR => Literal::CStr,
             _ => return None,
         }))
+    }
+    /// What a string or byte string is, whose token this is.
+    fn string_of(&self, sym: Symbol, token: u32) -> &Literal {
+        self.answers().strings.get(sym, || {
+            let bytes = lex::str_bytes(self.lit(token.payload()), 0);
+            match token.kind() {
+                k::STR => String::from_utf8(bytes).map_or(Literal::Bad, |text| Literal::Str(text.into())),
+                _ => Literal::ByteStr(bytes.into()),
+            }
+        })
+    }
+    /// The bytes of the string or byte string with this payload, if the reader has looked at it.
+    pub fn bytes_read(&self, n: u32) -> Option<&[u8]> {
+        let answers = self.has_door().then(|| self.answers())?;
+        // Whoever asks has the payload alone, and not which of the two it is.
+        let read = [k::STR, k::BSTR].map(|kind| answers.strings.there(&Symbol::literal(lex::tok(kind, n))));
+        match read.into_iter().flatten().next()? {
+            Literal::Str(text) => Some(text.as_bytes()),
+            Literal::ByteStr(bytes) => Some(bytes),
+            _ => None,
+        }
     }
     /// The object of a text, as today's reader has it: which token it is.
     pub fn text_token(sym: Symbol) -> Option<u32> {

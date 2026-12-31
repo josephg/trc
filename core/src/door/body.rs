@@ -611,7 +611,7 @@ impl Door for G {
             return Some(own.2);
         }
         // The same names stand in the bodies of a module again and again, and may come from far by `use a::*;`.
-        let named = self.answers().names.get((scope.module, ns as u32, sym), || {
+        let named = self.answers().names.get((scope.module, space, name), || {
             let x = self.first(scope.module, sym, ns);
             // Within blocks and up to the module, the innermost that has the name counts, and all its globs have to
             // agree.
