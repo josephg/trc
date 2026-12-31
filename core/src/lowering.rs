@@ -467,6 +467,12 @@ impl<'g> Fx<'g> {
                 place => g.callpos(place),
             };
         }
+        if self.wants_no_instructions(&core.code, &core.assemblies) {
+            g.ask_later(&later);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
+            self.dead = true;
+            return Ok(());
+        }
         let done = self
             .lower(lowerer, &core.code, row, &core.assemblies)
             .map_err(|(why, detail)| NotTaken::Refused(why, detail));
@@ -521,6 +527,28 @@ impl<'g> Fx<'g> {
                 crate::fx::denied::found(g, at, l::bindings_with_variant_name, msg)
             }
         }
+    }
+    /// A `const { .. }` gets its value as the instructions are written, which may fail, a fn with opaque types tells
+    /// what its closures are, and a coroutine what it keeps while it rests. `DERUST_STRICT` has all written: so the tests see what can't be, whoever uses it.
+    ///
+    /// Of a fn without parameters rustc makes the code in the library, and tells what goes wrong only then: a constant
+    /// for certain arguments that has no value, a type that is too large, and much that takes an unstable feature. So
+    /// such a fn is written if it has any of these.
+    fn wants_no_instructions(&self, code: &lc::Code, assemblies: &[assembly::Assembly]) -> bool {
+        let g = self.g;
+        let Some(fun) = self.cur.filter(|_| self.checks_alone && !g.watched).map(|f| &g.fns[f]) else {
+            return false;
+        };
+        let may_fail_later = || {
+            let is_for_arguments = |(_, value): &(_, lc::Const)| matches!(value, lc::Const::Item(_, args) if args.len > 0);
+            g.bigs.load(Relaxed)
+                || !assemblies.is_empty()
+                || !g.mac.named.lock().unwrap().is_empty()
+                || code.consts.iter().any(is_for_arguments)
+        };
+        fun.opaques.is_none()
+            && !code.fns.iter().any(|f| f.is_constant || f.coroutine.is_some())
+            && (fun.np != 0 || !may_fail_later())
     }
     /// Does the body make a `&mut`, or a `&` to something with a cell in it?
     fn lends_changeable(&mut self, code: &lc::Code, params: &[ParamKind]) -> bool {
