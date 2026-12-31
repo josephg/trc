@@ -22,6 +22,9 @@ pub enum NoType {
     Binder,
 }
 
+/// Few items have more types than fit in a table for so many.
+const FEW: usize = 14;
+
 /// The types of one body. It keeps what terms came to.
 pub struct Types<'g> {
     g: &'g G,
@@ -39,7 +42,7 @@ impl<'g> Types<'g> {
         Types {
             g,
             closures: FxHashMap::default(),
-            known: FxHashMap::default(),
+            known: FxHashMap::with_capacity_and_hasher(FEW, Default::default()),
             is_within_marked: false,
             params: params.into(),
         }

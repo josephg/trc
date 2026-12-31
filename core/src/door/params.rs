@@ -323,8 +323,16 @@ impl G {
         if fun.derived() {
             return said;
         }
-        let (relaxed, sized) = self.relaxed_read(fun);
-        (said | relaxed) & !sized
+        // The text says it, which is read once all is there.
+        let read = || {
+            let (relaxed, sized) = self.relaxed_read(fun);
+            (said | relaxed) & !sized
+        };
+        if self.sigs.peek() && (fun.igt | fun.gt) & !GC != 0 {
+            *self.answers().relaxed.get(f.bits(), read)
+        } else {
+            read()
+        }
     }
     pub(super) fn relaxed_type(&self, a: AdtId) -> u64 {
         let x = &self.adts[a];

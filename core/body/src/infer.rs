@@ -33,10 +33,10 @@ impl Plain {
             bool: global.primitive(Primitive::Bool),
             char: global.primitive(Primitive::Char),
             str,
-            str_ref: global.make(TermKind::Ref(mutability(false)), &[global.erased(), str]),
+            str_ref: global.str_ref(),
             never: global.primitive(Primitive::Never),
             erased: global.erased(),
-            error: global.make(TermKind::Error, &[]),
+            error: global.error(),
             rust_fn: safe("Rust"),
             closure_fn: safe("rust-call"),
         }

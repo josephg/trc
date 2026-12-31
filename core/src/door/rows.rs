@@ -5,8 +5,6 @@ use derust_body::ty_parse::Demands;
 use super::types::Types;
 use super::*;
 use std::cell::Cell;
-use std::collections::HashMap;
-use std::rc::Rc;
 
 thread_local! {
     static CONSTANTS: Cell<Constants> = const { Cell::new(Constants::Told) };
@@ -89,13 +87,11 @@ pub struct TraitRow {
 pub struct Rows<'g> {
     g: &'g G,
     reader: Reader<'g>,
-    traits: HashMap<TraitId, Rc<Header>>,
-    impls: HashMap<u32, Rc<Header>>,
 }
 impl<'g> Rows<'g> {
     pub fn new(g: &'g G) -> Self {
         assert!(g.has_door(), "a crate without core has no declarations");
-        Rows { g, reader: Reader::new(g), traits: HashMap::new(), impls: HashMap::new() }
+        Rows { g, reader: Reader::new(g) }
     }
 
     // ---- parts
@@ -186,21 +182,8 @@ impl<'g> Rows<'g> {
 
     // ---- headers
 
-    fn header_of_trait(&mut self, tr: TraitId) -> Rc<Header> {
-        if let Some(header) = self.traits.get(&tr) {
-            return header.clone();
-        }
-        let header = Rc::new(read_or_fail(self.reader.of_trait(tr)));
-        self.traits.insert(tr, header.clone());
-        header
-    }
-    fn header_of_impl(&mut self, im: &Impl) -> Rc<Header> {
-        if let Some(header) = self.impls.get(&im.ty_tok) {
-            return header.clone();
-        }
-        let header = Rc::new(read_or_fail(self.reader.of_impl(im)));
-        self.impls.insert(im.ty_tok, header.clone());
-        header
+    fn header_of_impl(&self, im: &Impl) -> &'g Header {
+        self.g.header_of_impl(im.written.get().expect("it has a text"))
     }
 
     // ---- rows
@@ -208,7 +191,7 @@ impl<'g> Rows<'g> {
     pub fn trait_(&mut self, tr: TraitId) -> TraitRow {
         let g = self.g;
         let x = &g.traits[tr];
-        let header = self.header_of_trait(tr);
+        let header = g.header_of_trait(tr);
         let w = &g.answers().terms;
         let me = header.me.expect("a trait has one");
         let kinds = &header.kinds;
@@ -284,14 +267,14 @@ impl<'g> Rows<'g> {
     }
     /// An associated type in the trait that declares it.
     pub fn item(&mut self, it: ATyId) -> ItemRow {
-        let around = self.header_of_trait(self.g.trait_of(it));
-        let read = read_or_fail(self.reader.of_item(it, &around));
+        let around = self.g.header_of_trait(self.g.trait_of(it));
+        let read = read_or_fail(self.reader.of_item(it, around));
         self.item_row(read, around.kinds.len(), self.g.atys[it].tok)
     }
     /// An associated type in an impl, behind whose name `at` is.
     pub fn value(&mut self, im: &Impl, at: u32) -> ItemRow {
         let around = self.header_of_impl(im);
-        let read = read_or_fail(self.reader.of_value(im, at, &around));
+        let read = read_or_fail(self.reader.of_value(im, at, around));
         self.enter_said(&read.of_opaques, &around.clauses, &read.header.kinds, at);
         self.item_row(read, around.kinds.len(), at)
     }
@@ -306,16 +289,16 @@ impl<'g> Rows<'g> {
             of,
             me: self.ty(header.me.expect("an impl is for a type"), &header.kinds, im.ty_tok),
             np: header.kinds.iter().filter(|kind| **kind != ParamKind::Lifetime).count() as u32,
-            asked: self.asked(&header, &header.clauses, im.ty_tok),
+            asked: self.asked(header, &header.clauses, im.ty_tok),
         }
     }
     pub fn bounds_of_type(&mut self, a: AdtId) -> Vec<Bound> {
-        let header = read_or_fail(self.reader.head_of_type(a));
+        let header = self.g.head_of_type(a);
         self.bounds(&header.clauses, &header.kinds, self.g.adts[a].tok)
     }
     /// For the fields of a type, which `type_at` reads. Only the names of its parameters count there.
-    pub fn header_of_type(&mut self, a: AdtId) -> Header {
-        read_or_fail(self.reader.head_of_type(a))
+    pub fn header_of_type(&mut self, a: AdtId) -> &'g Header {
+        self.g.head_of_type(a)
     }
     pub fn type_at(&mut self, header: &Header, module: ModId, at: u32) -> Ty {
         let term = read_or_fail(self.reader.type_at(header, module, at));

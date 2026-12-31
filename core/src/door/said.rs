@@ -6,22 +6,27 @@ use crate::keys::WrittenId;
 use crate::lex::{tok, Token as _};
 use rustc_hash::FxHashSet;
 
-/// The declarations that have been read.
-pub struct Said {
+/// The headers that have been read. What they say is the same at each stage of the declarations.
+pub struct Headers {
     traits: Table<Header>,
     impls: Table<Header>,
+    types: Table<Header>,
+}
+impl Headers {
+    pub fn new() -> Self {
+        Headers { traits: Table::new(), impls: Table::new(), types: Table::new() }
+    }
+}
+/// The other declarations that have been read.
+pub struct Said {
     /// With the types of all fields.
     types: Table<(Header, Vec<Term>)>,
-    heads_of_types: Table<Header>,
     fns: Table<Signature>,
 }
 impl Said {
     pub fn new() -> Self {
         Said {
-            traits: Table::new(),
-            impls: Table::new(),
             types: Table::new(),
-            heads_of_types: Table::new(),
             fns: Table::new(),
         }
     }
@@ -39,16 +44,16 @@ fn read_to_keep<T>(read: Result<T, Unread>) -> T {
 impl G {
     pub(super) fn header_of_trait(&self, tr: TraitId) -> &Header {
         let read = || read_to_keep(Reader::new(self).of_trait(tr));
-        self.answers().said.traits.get(tr.bits(), read)
+        self.answers().headers.traits.get(tr.bits(), read)
     }
     pub(super) fn header_of_impl(&self, id: WrittenId) -> &Header {
         let read = || read_to_keep(Reader::new(self).of_impl(self.impl_at(id)));
-        self.answers().said.impls.get(id.bits(), read)
+        self.answers().headers.impls.get(id.bits(), read)
     }
     /// Without the fields, whose types may ask for just that.
     pub(super) fn head_of_type(&self, a: AdtId) -> &Header {
         let read = || read_to_keep(Reader::new(self).head_of_type(a));
-        self.answers().said.heads_of_types.get(a.bits(), read)
+        self.answers().headers.types.get(a.bits(), read)
     }
     pub(super) fn header_of_type(&self, a: AdtId) -> &(Header, Vec<Term>) {
         self.fields_of_type(a)
@@ -213,6 +218,18 @@ impl G {
             Giver::Fn(f) if self.has_text(f) => self.signature_of_fn(f).captures.len(),
             _ => 0,
         }
+    }
+    /// The names of the types and constants among the parameters of fn `f`, which has a text, for its parameters as
+    /// `kinds` has them.
+    pub(super) fn names_in(&self, f: FnId, kinds: &[ParamKind]) -> Vec<(Space, Symbol, BodyDef)> {
+        let header = &self.signature_of_fn(f).header;
+        let number = |n: u32| params::number_among(kinds, params::number_in_rows(&header.kinds, n));
+        let numbered = |(space, name, is): &(Space, Symbol, BodyDef)| match is {
+            BodyDef::Param(n) => Some((*space, *name, BodyDef::Param(number(*n)))),
+            BodyDef::ConstParam(n) => Some((*space, *name, BodyDef::ConstParam(number(*n)))),
+            _ => None,
+        };
+        header.names.iter().filter_map(numbered).collect()
     }
     /// The names of the lifetimes of fn `f` for its body: those that a call chooses are numbered behind all parameters.
     pub(super) fn lifetimes_in(&self, f: FnId) -> Vec<(Space, Symbol, BodyDef)> {

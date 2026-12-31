@@ -108,6 +108,7 @@ pub struct Answers {
     special: HashSet<ids::TraitId>,
 
     heads: heads::Heads,
+    headers: Arc<said::Headers>,
     said: Arc<said::Said>,
     has_private_types: std::sync::OnceLock<bool>,
     /// Fns of libraries that need a feature.
@@ -123,6 +124,8 @@ pub struct Answers {
     numbers: Found<u32, String>,
     type_params: Table<Vec<(u32, ParamKind)>>,
     trait_params: Table<Vec<(u32, ParamKind)>>,
+    /// See `G::relaxed_params`.
+    relaxed: Table<u64>,
     /// Of traits and associated types with their lifetimes, as the new parts number them.
     trait_kinds: Table<Vec<ParamKind>>,
     assoc_kinds: Table<Vec<ParamKind>>,
@@ -214,9 +217,9 @@ fn is_listed(g: &G, im: &TImpl) -> bool {
 
 impl Answers {
     /// `None`: a crate without our core, which lacks some item that the new parts know by its path. `before`: those of
-    /// the stage before, if all types have their fields there and all traits and impls their rows. Then what the text of
-    /// a declaration says is the same from there on, and is not read again.
-    fn new(g: &G, before: Option<&Answers>) -> Option<Answers> {
+    /// the last stage in which somebody asked. What a header says is not read again. `all_declared`: there all types had
+    /// their fields and all traits and impls their rows; then no text of a declaration is.
+    fn new(g: &G, before: Option<&Answers>, all_declared: bool) -> Option<Answers> {
         let trait_id = |tr: TraitId| ids::TraitId(tr.bits());
         let body_lang = match before {
             Some(before) => before.body_lang,
@@ -260,7 +263,10 @@ impl Answers {
             features: g.mac.named.lock().unwrap().iter().copied().collect(),
             special: special.map(|im| trait_id(im.tr)).collect(),
             heads: heads::Heads::new(),
-            said: before.map_or_else(|| Arc::new(said::Said::new()), |before| before.said.clone()),
+            headers: before.map_or_else(|| Arc::new(said::Headers::new()), |before| before.headers.clone()),
+            said: before
+                .filter(|_| all_declared)
+                .map_or_else(|| Arc::new(said::Said::new()), |before| before.said.clone()),
             has_private_types: Default::default(),
             marked: Table::new(),
             deprecated: Table::new(),
@@ -271,6 +277,7 @@ impl Answers {
             numbers: Found::new(),
             type_params: Table::new(),
             trait_params: Table::new(),
+            relaxed: Table::new(),
             trait_kinds: Table::new(),
             assoc_kinds: Table::new(),
             traits: Table::new(),
@@ -362,9 +369,10 @@ impl G {
     }
     #[cold]
     fn new_answers(&self) -> Option<Box<Answers>> {
-        let before = self.doors.0.get(ALL_DECLARED..self.stage()).unwrap_or(&[]);
-        let before = before.iter().rev().find_map(|door| door.get()?.as_deref());
-        Answers::new(self, before).map(Box::new)
+        let stages = self.doors.0[..self.stage()].iter().enumerate().rev();
+        let mut before = stages.filter_map(|(stage, door)| Some((stage, door.get()?.as_deref()?)));
+        let (stage, before) = before.next().unzip();
+        Answers::new(self, before, stage >= Some(ALL_DECLARED)).map(Box::new)
     }
     /// Can the new parts work for this crate at all?
     pub fn has_door(&self) -> bool {
