@@ -201,7 +201,7 @@ impl Machine<'_> {
     pub fn load(&self, p: Value, off: u32, n: u32, signed: bool) -> Value {
         let p = match p {
             Value::Pointer(p) => p,
-            p if p.is_whole() => self.bad("invalid constant expression"),
+            p if p.is_whole() => self.bad_for_us("invalid constant expression"),
             p => self.not_whole(p),
         };
         let (at, n) = ((p.at as usize).wrapping_add(off as usize), n as usize);
@@ -276,7 +276,7 @@ impl Machine<'_> {
     fn room(&mut self, p: Value, off: u32, n: usize) -> (&mut Block, usize) {
         let p = match p {
             Value::Pointer(p) => p,
-            p if p.is_whole() => self.bad("invalid constant expression"),
+            p if p.is_whole() => self.bad_for_us("invalid constant expression"),
             p => self.not_whole(p),
         };
         if p.is_fixed {

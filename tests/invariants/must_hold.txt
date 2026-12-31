@@ -156,9 +156,9 @@ E0521 BUT ok: trait M<X>{fn m(&self,_:Option<&'static X>){}} impl<X> M<X> for W<
 ok: trait M<X>{fn m(&self,_:Option<St<X>>){}} impl<X> M<X> for W<X>{} fn f<'a:'static>(x:&'a u8) { W(x).m(None) }
 E0521 BUT ok: trait M<X>{fn m(&self,_:Option<St<X>>){}} impl<X> M<X> for W<X>{} fn f<'a>(x:&'a u8) { W(x).m(None) }
 ok: trait M<X:Long>{fn m(&self,_:Option<Tb<X>>){}} impl<X:Long> M<X> for W<X>{} fn f<'a:'static>(x:&'a u8) { W(x).m(None) }
-E0521 BUT ok: trait M<X:Long>{fn m(&self,_:Option<Tb<X>>){}} impl<X:Long> M<X> for W<X>{} fn f<'a>(x:&'a u8) { W(x).m(None) }
+E0521: trait M<X:Long>{fn m(&self,_:Option<Tb<X>>){}} impl<X:Long> M<X> for W<X>{} fn f<'a>(x:&'a u8) { W(x).m(None) }
 ok: trait M<X:Only>{fn m(&self,_:Option<On<X>>){}} impl<X:Only> M<X> for W<X>{} fn f<'a:'static>(x:&'a u8) { W(x).m(None) }
-E0521 BUT ok: trait M<X:Only>{fn m(&self,_:Option<On<X>>){}} impl<X:Only> M<X> for W<X>{} fn f<'a>(x:&'a u8) { W(x).m(None) }
+E0521: trait M<X:Only>{fn m(&self,_:Option<On<X>>){}} impl<X:Only> M<X> for W<X>{} fn f<'a>(x:&'a u8) { W(x).m(None) }
 # `impl Trait` in a result
 ok: fn f<'a:'static>(x:&'a u8)->impl Sized+'static+use<'a> { x }
 lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8)->impl Sized+'static+use<'a> { x }
@@ -227,11 +227,11 @@ ok: impl<X> W<X> where X:Only {fn m(&self){}} fn f<'a:'static>() { W::<&'a u8>::
 lifetime-may-not-live-long-enough BUT ok: impl<X> W<X> where X:Only {fn m(&self){}} fn f<'a>() { W::<&'a u8>::m; }
 # A method of a trait is called and named
 ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:'static {} fn f<'a:'static>(x:&'a u8) { W(x).m() }
-E0521 BUT ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:'static {} fn f<'a>(x:&'a u8) { W(x).m() }
+E0521: trait M{fn m(&self){}} impl<X> M for W<X> where X:'static {} fn f<'a>(x:&'a u8) { W(x).m() }
 ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Long {} fn f<'a:'static>(x:&'a u8) { W(x).m() }
-E0521 BUT ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Long {} fn f<'a>(x:&'a u8) { W(x).m() }
+E0521: trait M{fn m(&self){}} impl<X> M for W<X> where X:Long {} fn f<'a>(x:&'a u8) { W(x).m() }
 ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Only {} fn f<'a:'static>(x:&'a u8) { W(x).m() }
-E0521 BUT ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Only {} fn f<'a>(x:&'a u8) { W(x).m() }
+E0521: trait M{fn m(&self){}} impl<X> M for W<X> where X:Only {} fn f<'a>(x:&'a u8) { W(x).m() }
 ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:'static {} fn f<'a:'static>() { <W<&'a u8> as M>::m; }
 lifetime-may-not-live-long-enough BUT ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:'static {} fn f<'a>() { <W<&'a u8> as M>::m; }
 ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Long {} fn f<'a:'static>() { <W<&'a u8> as M>::m; }
@@ -265,17 +265,17 @@ lifetime-may-not-live-long-enough BUT E0521: impl<X> Add for W<X> where X:Long {
 ok: impl<X> Add for W<X> where X:Only {type Output=();fn add(self,_:Self){}} fn f<'a:'static>(x:&'a u8) { W(x)+W(x); }
 lifetime-may-not-live-long-enough BUT E0521: impl<X> Add for W<X> where X:Only {type Output=();fn add(self,_:Self){}} fn f<'a>(x:&'a u8) { W(x)+W(x); }
 ok: impl<X> AddAssign<u8> for W<X> where X:'static {fn add_assign(&mut self,_:u8){}} fn f<'a:'static>(x:&'a u8) { let mut w=W(x); w+=1; }
-lifetime-may-not-live-long-enough BUT ok: impl<X> AddAssign<u8> for W<X> where X:'static {fn add_assign(&mut self,_:u8){}} fn f<'a>(x:&'a u8) { let mut w=W(x); w+=1; }
+lifetime-may-not-live-long-enough BUT E0521: impl<X> AddAssign<u8> for W<X> where X:'static {fn add_assign(&mut self,_:u8){}} fn f<'a>(x:&'a u8) { let mut w=W(x); w+=1; }
 ok: impl<X> AddAssign<u8> for W<X> where X:Long {fn add_assign(&mut self,_:u8){}} fn f<'a:'static>(x:&'a u8) { let mut w=W(x); w+=1; }
-lifetime-may-not-live-long-enough BUT ok: impl<X> AddAssign<u8> for W<X> where X:Long {fn add_assign(&mut self,_:u8){}} fn f<'a>(x:&'a u8) { let mut w=W(x); w+=1; }
+lifetime-may-not-live-long-enough BUT E0521: impl<X> AddAssign<u8> for W<X> where X:Long {fn add_assign(&mut self,_:u8){}} fn f<'a>(x:&'a u8) { let mut w=W(x); w+=1; }
 ok: impl<X> AddAssign<u8> for W<X> where X:Only {fn add_assign(&mut self,_:u8){}} fn f<'a:'static>(x:&'a u8) { let mut w=W(x); w+=1; }
-lifetime-may-not-live-long-enough BUT ok: impl<X> AddAssign<u8> for W<X> where X:Only {fn add_assign(&mut self,_:u8){}} fn f<'a>(x:&'a u8) { let mut w=W(x); w+=1; }
+lifetime-may-not-live-long-enough BUT E0521: impl<X> AddAssign<u8> for W<X> where X:Only {fn add_assign(&mut self,_:u8){}} fn f<'a>(x:&'a u8) { let mut w=W(x); w+=1; }
 ok: impl<X> PartialEq for W<X> where X:'static {fn eq(&self,_:&Self)->bool{true}} fn f<'a:'static>(x:&'a u8) { W(x)==W(x); }
-lifetime-may-not-live-long-enough BUT ok: impl<X> PartialEq for W<X> where X:'static {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
+lifetime-may-not-live-long-enough BUT E0521: impl<X> PartialEq for W<X> where X:'static {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
 ok: impl<X> PartialEq for W<X> where X:Long {fn eq(&self,_:&Self)->bool{true}} fn f<'a:'static>(x:&'a u8) { W(x)==W(x); }
-lifetime-may-not-live-long-enough BUT ok: impl<X> PartialEq for W<X> where X:Long {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
+lifetime-may-not-live-long-enough BUT E0521: impl<X> PartialEq for W<X> where X:Long {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
 ok: impl<X> PartialEq for W<X> where X:Only {fn eq(&self,_:&Self)->bool{true}} fn f<'a:'static>(x:&'a u8) { W(x)==W(x); }
-lifetime-may-not-live-long-enough BUT ok: impl<X> PartialEq for W<X> where X:Only {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
+lifetime-may-not-live-long-enough BUT E0521: impl<X> PartialEq for W<X> where X:Only {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
 ok: impl<X> Index<u8> for W<X> where X:'static {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { W(x)[0]; }
 lifetime-may-not-live-long-enough BUT E0521: impl<X> Index<u8> for W<X> where X:'static {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a>(x:&'a u8) { W(x)[0]; }
 ok: impl<X> Index<u8> for W<X> where X:Long {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { W(x)[0]; }
@@ -290,11 +290,11 @@ ok: impl<X> Deref for W<X> where X:Only {type Target=u8;fn deref(&self)->&u8{&0}
 lifetime-may-not-live-long-enough BUT E0521: impl<X> Deref for W<X> where X:Only {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a>(x:&'a u8) { *W(x); }
 # `?`, `for`, `.await`
 ok: struct Er; impl<X> From<W<X>> for Er where X:'static {fn from(_:W<X>)->Er{Er}} fn f<'a:'static>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
-lifetime-may-not-live-long-enough BUT ok: struct Er; impl<X> From<W<X>> for Er where X:'static {fn from(_:W<X>)->Er{Er}} fn f<'a>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
+lifetime-may-not-live-long-enough BUT E0521: struct Er; impl<X> From<W<X>> for Er where X:'static {fn from(_:W<X>)->Er{Er}} fn f<'a>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
 ok: struct Er; impl<X> From<W<X>> for Er where X:Long {fn from(_:W<X>)->Er{Er}} fn f<'a:'static>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
-lifetime-may-not-live-long-enough BUT ok: struct Er; impl<X> From<W<X>> for Er where X:Long {fn from(_:W<X>)->Er{Er}} fn f<'a>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
+lifetime-may-not-live-long-enough BUT E0521: struct Er; impl<X> From<W<X>> for Er where X:Long {fn from(_:W<X>)->Er{Er}} fn f<'a>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
 ok: struct Er; impl<X> From<W<X>> for Er where X:Only {fn from(_:W<X>)->Er{Er}} fn f<'a:'static>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
-lifetime-may-not-live-long-enough BUT ok: struct Er; impl<X> From<W<X>> for Er where X:Only {fn from(_:W<X>)->Er{Er}} fn f<'a>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
+lifetime-may-not-live-long-enough BUT E0521: struct Er; impl<X> From<W<X>> for Er where X:Only {fn from(_:W<X>)->Er{Er}} fn f<'a>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
 ok: impl<X> Iterator for W<X> where X:'static {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a:'static>(x:&'a u8) { for _ in W(x) {} }
 lifetime-may-not-live-long-enough BUT E0521: impl<X> Iterator for W<X> where X:'static {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a>(x:&'a u8) { for _ in W(x) {} }
 ok: impl<X> Iterator for W<X> where X:Long {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a:'static>(x:&'a u8) { for _ in W(x) {} }

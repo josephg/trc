@@ -284,7 +284,7 @@ impl Cg<Arm64> {
             );
         }
         if !fun.has_body() {
-            fail(
+            crate::fail::unsupported(
                 fun.sig,
                 format!(
                     "unsupported: intrinsic `{}` with these operands",
@@ -596,7 +596,7 @@ impl Cg<Arm64> {
         let x = b.insts[i].b as usize;
         let (block, code) = (b.extra[x + 2], b.extra[x + 3]);
         if rk(block) != ADDR || rk(code) != OBJ {
-            fail(g.fns[FnId::at(b.insts[i].a)].sig, "unsupported: `asm!` in a coroutine");
+            crate::fail::unsupported(g.fns[FnId::at(b.insts[i].a)].sig, "unsupported: `asm!` in a coroutine");
         }
         let o = g.ob(ri(code));
         let w: Vec<u32> = o.bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
@@ -608,7 +608,7 @@ impl Cg<Arm64> {
             self.drop1(b, *r);
         }
         if o + (w[5..].len() as i32) * 16 > 32000 {
-            fail(g.fns[FnId::at(b.insts[i].a)].sig, "unsupported: `asm!` in a fn with that many variables");
+            crate::fail::unsupported(g.fns[FnId::at(b.insts[i].a)].sig, "unsupported: `asm!` in a fn with that many variables");
         }
         // Register, class, place.
         let go = |s: &mut Self, store: bool, w: u32| {

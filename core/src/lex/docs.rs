@@ -1,6 +1,6 @@
 //! Documentation comments: where they may be, and what macros see of them.
 use super::literals::lit_end;
-use super::{k, key_of, kw, s, tok, LexErr, Syms, Token};
+use super::{k, key_of, kw, s, tok, Fault, LexErr, Syms, Token};
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
 pub(super) const NOTHING: &str = "found a documentation comment that doesn't document anything";
@@ -36,12 +36,12 @@ pub(super) fn check(
 ) -> Result<Option<usize>, LexErr> {
     let src = before.src;
     if let Some(p) = (st + 3..e).find(|p| src[*p] == b'\r' && src[*p + 1] != b'\n') {
-        return Err(LexErr(p, "bare CR not allowed in doc-comment"));
+        return Err(LexErr(p, Fault::BareCr("bare CR not allowed in doc-comment")));
     }
     let inner = src[st + 2] == b'!';
     if let Some(spare) = spare {
         if before.n + 8 > st - before.begin + spare {
-            return Err(LexErr(st, "unsupported: this many documentation comments without text"));
+            return Err(LexErr(st, Fault::TooManyDocs));
         }
         let text = syms.intern(key_of(src, st, e - st) | 1 << 63, st as u32);
         return Ok(Some(before.push_attribute(inner, text)));
@@ -50,7 +50,7 @@ pub(super) fn check(
         return if before.takes_inner() {
             Ok(Some(0))
         } else {
-            Err(LexErr(st, "expected outer doc comment"))
+            Err(LexErr(st, Fault::Syntax("expected outer doc comment")))
         };
     }
     if before.takes_outer() {
@@ -59,7 +59,7 @@ pub(super) fn check(
         // There it may be behind anything, `$(..)?` for one. Docs say nothing there, so it goes.
         Ok(Some(0))
     } else {
-        Err(LexErr(st, NOTHING))
+        Err(LexErr(st, Fault::Else(NOTHING)))
     }
 }
 

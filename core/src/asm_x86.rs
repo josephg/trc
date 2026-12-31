@@ -6,7 +6,7 @@ use crate::asm_avx::{with_vex, Place};
 /// A place in memory: log2 of its size if it says so, base, index, scale, distance, and a label for one relative to the
 /// code.
 /// Where a label is, from the start of the instruction on.
-pub type To<'a> = dyn Fn(&str) -> Result<i64, String> + 'a;
+pub type To<'a> = dyn Fn(&str) -> Result<i64, crate::asm::Refused> + 'a;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct M {
@@ -66,7 +66,7 @@ fn reg(s: &str) -> Option<O> {
     };
     n.parse().ok().filter(|n| (8..16).contains(n)).map(|n| R(n, z, false))
 }
-pub fn operand(s: &str) -> Result<O, String> {
+pub fn operand(s: &str) -> Result<O, crate::asm::Refused> {
     let bad = || format!("invalid operand `{s}`");
     let l = s.to_ascii_lowercase();
     if let Some(r) = reg(&l) {
@@ -115,7 +115,7 @@ pub fn operand(s: &str) -> Result<O, String> {
                 continue;
             }
             if neg {
-                return Err(bad());
+                return Err(bad().into());
             }
             if y == "rip" {
                 continue;
@@ -125,12 +125,12 @@ pub fn operand(s: &str) -> Result<O, String> {
                     (Some(r), Some(n)) => (r, n),
                     _ => match (reg(q.trim()), num(p)) {
                         (Some(r), Some(n)) => (r, n),
-                        _ => return Err(bad()),
+                        _ => return Err(bad().into()),
                     },
                 };
-                let R(r, 3, _) = r else { return Err(bad()) };
+                let R(r, 3, _) = r else { return Err(bad().into()) };
                 if !matches!(n, 1 | 2 | 4 | 8) || m.index.is_some() || r == 4 {
-                    return Err(bad());
+                    return Err(bad().into());
                 }
                 (m.index, m.scale) = (Some(r), n.trailing_zeros());
                 continue;
@@ -141,14 +141,14 @@ pub fn operand(s: &str) -> Result<O, String> {
                 Some(R(4, 3, _)) if m.index.is_some_and(|_| m.scale == 0) => (m.index, m.base) = (m.base, Some(4)),
                 Some(R(4, 3, _)) if m.index.is_none() => (m.index, m.base) = (m.base, Some(4)),
                 None if m.to.is_none() => m.to = Some(x.to_string()),
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             }
         }
         if m.to.is_some() && (m.base.is_some() || m.index.is_some()) {
-            return Err(bad());
+            return Err(bad().into());
         }
         if m.off != m.off as i32 as i64 {
-            return Err(bad());
+            return Err(bad().into());
         }
         m.abs = m.base.is_none() && m.index.is_none() && m.to.is_none();
         return Ok(A(m));
@@ -164,7 +164,7 @@ struct E {
 }
 /// The bytes of `e` with the number `r` in the register field and `m` in the other; `tail` bytes follow. `low`: a
 /// register of 8 bits needs REX.
-fn put(e: E, r: u32, m: &O, low: bool, tail: u32, to: &To) -> Result<Vec<u8>, String> {
+fn put(e: E, r: u32, m: &O, low: bool, tail: u32, to: &To) -> Result<Vec<u8>, crate::asm::Refused> {
     let mut o = vec![];
     if e.pre != 0 {
         o.push(e.pre as u8);
@@ -189,7 +189,7 @@ fn put(e: E, r: u32, m: &O, low: bool, tail: u32, to: &To) -> Result<Vec<u8>, St
     Ok(o)
 }
 /// ModRM and what belongs to it. A distance of one byte counts in units of 2 to the `unit` bytes.
-pub fn rest(o: &mut Vec<u8>, r: u32, m: &O, tail: u32, unit: u32, to: &To) -> Result<(), String> {
+pub fn rest(o: &mut Vec<u8>, r: u32, m: &O, tail: u32, unit: u32, to: &To) -> Result<(), crate::asm::Refused> {
     let r = (r & 7) << 3;
     match m {
         R(n, ..) | X(n, _) => o.push((0xc0 | r | n & 7) as u8),
@@ -434,7 +434,7 @@ pub fn immediate(mut code: Vec<u8>, v: i64, z: u32) -> Vec<u8> {
     code.extend(&v.to_le_bytes()[..1 << z.min(2)]);
     code
 }
-pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, String> {
+pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, crate::asm::Refused> {
     // What stands before an instruction may stand before its name.
     if let Some(p) = [("lock", 0xf0), ("rep", 0xf3), ("repe", 0xf3), ("repz", 0xf3), ("repne", 0xf2), ("repnz", 0xf2)]
         .iter()
@@ -468,7 +468,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
     }
     let o: Vec<O> = l.iter().map(|x| operand(x)).collect::<Result<_, _>>()?;
     if o.iter().any(|x| matches!(x, X(16.., _) | X(_, 6))) {
-        return Err(bad());
+        return Err(bad().into());
     }
     // Jumps to labels.
     if let Some(W(s)) = o.first().filter(|_| o.len() == 1 && !n.starts_with('f')) {
@@ -476,7 +476,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
         if c.is_some() || n == "jmp" || n == "call" {
             let d = to(s)?;
             if short && n != "call" {
-                let d = i8::try_from(d - 2).map_err(|_| "far")?;
+                let d = i8::try_from(d - 2).map_err(|_| crate::asm::Refused::TooFar)?;
                 return Ok(vec![c.map_or(0xeb, |c| 0x70 + c as u8), d as u8]);
             }
             let mut o = match c {
@@ -490,7 +490,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
         if n == "jrcxz" {
             return Ok(vec![0xe3, i8::try_from(to(s)? - 2).map_err(|_| "the label is too far away")? as u8]);
         }
-        return Err(bad());
+        return Err(bad().into());
     }
     // An immediate operand may name a size of its own nowhere, so the memory gets it from the register.
     let size = o.iter().find_map(|x| match x {
@@ -575,7 +575,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
                     Ok(imm(gen(0x80, z, k, a, false, 1 << z.min(2))?, *v, z))
                 }
             }
-            _ => Err(bad()),
+            _ => Err(bad().into()),
         };
     }
     if let Some(k) = ["rol", "ror", "rcl", "rcr", "shl", "shr", "sal", "sar"]
@@ -587,14 +587,14 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
             match &o[..] {
                 [R(_, z, _), ..] => *z,
                 [A(m), ..] => m.z.ok_or_else(bad)?,
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             },
         );
         return match &o[..] {
             [a, I(1)] | [a] => gen(0xd0, z, k, a, false, 0),
             [a, I(v @ 0..256)] => Ok(imm(gen(0xc0, z, k, a, false, 1)?, *v, 0)),
             [a, R(1, 0, false)] => gen(0xd2, z, k, a, false, 0),
-            _ => Err(bad()),
+            _ => Err(bad().into()),
         };
     }
     if let (Some(k), [a]) = (["not", "neg", "mul", "imul", "div", "idiv"].iter().position(|x| *x == n), &o[..]) {
@@ -606,13 +606,13 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
                 .map(|_| ())
                 .and_then(|_| put(E { pre: 0, w: false, op: 0x0f90 + c }, 0, a, low(a), 0, to)),
             [a @ A(m)] if m.z.is_none_or(|z| z == 0) => put(E { pre: 0, w: false, op: 0x0f90 + c }, 0, a, false, 0, to),
-            _ => Err(bad()),
+            _ => Err(bad().into()),
         };
     }
     if let Some(c) = cond(n, "cmov") {
         return match &o[..] {
             [a @ R(r, z @ 1.., _), b @ (R(..) | A(_))] if same(a, b) => wide(0x0f40 + c, *z, *r, b, 0),
-            _ => Err(bad()),
+            _ => Err(bad().into()),
         };
     }
     if let Some(k) = ["bt", "bts", "btr", "btc"].iter().position(|x| *x == n) {
@@ -621,7 +621,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
         return match &o[..] {
             [a @ (R(..) | A(..)), b @ R(r, ..)] if same(a, b) => wide(0x0fa3 + 8 * k, z, *r, a, 0),
             [a, I(v @ 0..256)] => Ok(imm(wide(0x0fba, z, 4 + k, a, 1)?, *v, 0)),
-            _ => Err(bad()),
+            _ => Err(bad().into()),
         };
     }
     if let Some((op, pre)) = [
@@ -641,7 +641,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
                 o.extend(put(E { pre, w: *z == 3, op }, *r, b, false, 0, to)?);
                 Ok(o)
             }
-            _ => Err(bad()),
+            _ => Err(bad().into()),
         };
     }
     // Shifts of vectors by a constant or by what is in another one.
@@ -661,7 +661,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
                 Ok(imm(vexed(0x66, op, false, k, *d, a, *y, 1, to)?, *v, 0))
             }
             [X(d, y), X(a, z), m] if name != n && y == z && count(m) => vexed(0x66, by, false, *d, *a, m, *y, 0, to),
-            _ => Err(bad()),
+            _ => Err(bad().into()),
         };
     }
     // Past the caches: only to memory, or only from it.
@@ -674,10 +674,10 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
         _ => None,
     } {
         let (([X(r, y), m @ A(a)], true) | ([m @ A(a), X(r, y)], false)) = (&o[..], op == 0x382a) else {
-            return Err(bad());
+            return Err(bad().into());
         };
         if a.z.is_some_and(|z| z != *y) || !vex && *y != 4 {
-            return Err(bad());
+            return Err(bad().into());
         }
         if vex {
             return vexed(pre, op, false, *r, 0, m, *y, 0, to);
@@ -690,7 +690,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
         let (r, m, op) = match &o[..] {
             [X(r, 4), m] if ok(m) => (*r, m, op),
             [m @ A(_), X(r, 4)] if n.starts_with("mov") && ok(m) => (*r, m, if op == 0x6f { 0x7f } else { op + 1 }),
-            _ => return Err(bad()),
+            _ => return Err(bad().into()),
         };
         return put(E { pre, w: false, op: escaped(op) }, r, m, false, 0, to);
     }
@@ -704,7 +704,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
         })
     {
         let [X(r, y), X(v, z), a, b] = &o[..] else {
-            return Err(bad());
+            return Err(bad().into());
         };
         let fits = |m: &O| {
             matches!(m, X(_, w) if w == y) || matches!(m, A(m) if m.z.is_none_or(|k| k == if t > 1 { t } else { *y }))
@@ -712,10 +712,10 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
         let (w, m, i) = match (a, b) {
             (X(i, _), m) => (true, m, i),
             (m, X(i, _)) => (false, m, i),
-            _ => return Err(bad()),
+            _ => return Err(bad().into()),
         };
         if y != z || t > 1 && *y != 4 || !fits(a) || !fits(b) {
-            return Err(bad());
+            return Err(bad().into());
         }
         return Ok(imm(vexed(0x66, 0x3a68 + k + t, w, *r, *v, m, *y, 1, to)?, (i << 4) as i64, 0));
     }
@@ -730,14 +730,14 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
                 }
             })
         {
-            return Err(bad());
+            return Err(bad().into());
         }
     }
     match (n, &o[..]) {
         ("mov", [a, I(v)]) if matches!(a, R(..)) => {
-            let R(r, z, _) = *a else { return Err(bad()) };
+            let R(r, z, _) = *a else { return Err(bad().into()) };
             if z < 3 && !fits(*v, z) {
-                return Err(bad());
+                return Err(bad().into());
             }
             if z == 3 && *v == *v as i32 as i64 {
                 return Ok(imm(wide(0xc7, 3, 0, a, 4)?, *v, 2));
@@ -759,61 +759,61 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
         ("mov", [a @ A(_), I(v)]) => {
             let z = size.ok_or_else(bad)?;
             if !fits(*v, z) {
-                return Err(bad());
+                return Err(bad().into());
             }
             Ok(imm(gen(0xc6, z, 0, a, false, 1 << z.min(2))?, *v, z))
         }
         ("mov", [a @ (R(..) | A(_)), b @ R(..)]) if same(a, b) => {
-            let R(r, z, _) = *b else { return Err(bad()) };
+            let R(r, z, _) = *b else { return Err(bad().into()) };
             gen(0x88, z, r, a, low(b), 0)
         }
         ("mov", [a @ R(..), b @ A(_)]) if same(a, b) => {
-            let R(r, z, _) = *a else { return Err(bad()) };
+            let R(r, z, _) = *a else { return Err(bad().into()) };
             gen(0x8a, z, r, b, low(a), 0)
         }
         // Segment and control registers.
         ("mov", [a @ R(_, _, false), W(s)]) => {
-            let R(r, z, _) = *a else { return Err(bad()) };
+            let R(r, z, _) = *a else { return Err(bad().into()) };
             let s = s.to_ascii_lowercase();
             if let Some(k) = SEGS.iter().position(|x| *x == s) {
                 return if z == 0 {
-                    Err(bad())
+                    Err(bad().into())
                 } else {
                     wide(0x8c, z.max(2), k as u32, a, 0)
                 };
             }
             let (op, k) = control(&s).ok_or_else(bad)?;
             if z != 3 {
-                return Err(bad());
+                return Err(bad().into());
             }
             let _ = r;
             vec(0, false, op, k, a, 0)
         }
         ("mov", [W(s), a @ R(_, _, false)]) => {
-            let R(_, z, _) = *a else { return Err(bad()) };
+            let R(_, z, _) = *a else { return Err(bad().into()) };
             let s = s.to_ascii_lowercase();
             if let Some(k) = SEGS.iter().position(|x| *x == s) {
                 return if z == 0 {
-                    Err(bad())
+                    Err(bad().into())
                 } else {
                     wide(0x8e, z, k as u32, a, 0)
                 };
             }
             let (op, k) = control(&s).ok_or_else(bad)?;
             if z != 3 {
-                return Err(bad());
+                return Err(bad().into());
             }
             vec(0, false, op + 2, k, a, 0)
         }
         ("movzx" | "movsx", [a @ R(..), b]) => {
-            let R(r, z, _) = *a else { return Err(bad()) };
+            let R(r, z, _) = *a else { return Err(bad().into()) };
             let s = match b {
                 R(_, s, _) => *s,
                 A(m) => m.z.ok_or_else(bad)?,
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             };
             if s >= z || s > 1 {
-                return Err(bad());
+                return Err(bad().into());
             }
             put(
                 E {
@@ -847,17 +847,17 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
             match (a, b) {
                 (R(r, ..), m) => gen(0x86, z, *r, m, low(a), 0),
                 (m, R(r, ..)) => gen(0x86, z, *r, m, low(b), 0),
-                _ => Err(bad()),
+                _ => Err(bad().into()),
             }
         }
         ("test", [a @ (R(..) | A(_)), b @ R(..)]) | ("test", [b @ R(..), a @ A(_)]) if same(a, b) => {
-            let R(r, z, _) = *b else { return Err(bad()) };
+            let R(r, z, _) = *b else { return Err(bad().into()) };
             gen(0x84, z, r, a, low(b), 0)
         }
         ("test", [a, I(v)]) => {
             let z = size.ok_or_else(bad)?;
             if !fits(*v, z) {
-                return Err(bad());
+                return Err(bad().into());
             }
             if matches!(a, R(0, _, false)) {
                 let mut o = if z == 1 {
@@ -882,7 +882,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
             }
         }
         ("cmpxchg" | "xadd", [a @ (R(..) | A(_)), b @ R(..)]) if same(a, b) => {
-            let R(r, z, _) = *b else { return Err(bad()) };
+            let R(r, z, _) = *b else { return Err(bad().into()) };
             gen(if n == "xadd" { 0x0fc0 } else { 0x0fb0 }, z, r, a, low(b), 0)
         }
         ("cmpxchg8b", [a @ A(_)]) => vec(0, false, 0x0fc7, 1, a, 0),
@@ -921,7 +921,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
             match c {
                 I(v @ 0..256) => Ok(imm(wide(op, *z, *r, a, 1)?, *v, 0)),
                 R(1, 0, false) => wide(op + 1, *z, *r, a, 0),
-                _ => Err(bad()),
+                _ => Err(bad().into()),
             }
         }
         ("rdrand" | "rdseed", [a @ R(_, z @ 1.., _)]) => {
@@ -935,7 +935,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
             let s = match b {
                 R(_, s, _) => *s,
                 A(m) => m.z.ok_or_else(bad)?,
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             };
             let mut o = if s == 1 { vec![0x66] } else { vec![] };
             o.extend(put(
@@ -990,7 +990,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
         ("ltr", [a @ R(_, 1, _)]) => vec(0, false, 0x0f00, 3, a, 0),
         ("lldt", [a @ R(_, 1, _)]) => vec(0, false, 0x0f00, 2, a, 0),
         ("rdfsbase" | "rdgsbase" | "wrfsbase" | "wrgsbase", [a @ R(_, 2 | 3, _)]) => {
-            let R(_, z, _) = *a else { return Err(bad()) };
+            let R(_, z, _) = *a else { return Err(bad().into()) };
             put(
                 E { pre: 0xf3, w: z == 3, op: 0x0fae },
                 match n {
@@ -1024,7 +1024,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
             match size {
                 Some(2) => vec(0, false, 0xd9, k, a, 0),
                 Some(3) => vec(0, false, 0xdd, k, a, 0),
-                _ => Err(bad()),
+                _ => Err(bad().into()),
             }
         }
         ("fld" | "fstp" | "ffree", [W(s)]) => {
@@ -1046,7 +1046,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
             match p {
                 R(2, 1, _) => o.push(0xec | (*z > 0) as u8),
                 I(v @ 0..256) => o.extend([0xe4 | (*z > 0) as u8, *v as u8]),
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             }
             Ok(o)
         }
@@ -1055,7 +1055,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
             match p {
                 R(2, 1, _) => o.push(0xee | (*z > 0) as u8),
                 I(v @ 0..256) => o.extend([0xe6 | (*z > 0) as u8, *v as u8]),
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             }
             Ok(o)
         }
@@ -1086,13 +1086,13 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
         }
         ("pmovmskb", [R(r, 2 | 3, _), b @ X(_, 4)]) => vec(0x66, false, 0x0fd7, *r, b, 0),
         ("vpmovmskb", [R(r, 2 | 3, _), b @ X(_, _)]) => {
-            let X(_, y) = *b else { return Err(bad()) };
+            let X(_, y) = *b else { return Err(bad().into()) };
             vexed(0x66, 0xd7, false, *r, 0, b, y, 0, to)
         }
         ("cvtsi2sd" | "cvtsi2ss", [X(r, 4), b @ (R(_, 2 | 3, _) | A(_))]) => {
             let z = size.ok_or_else(bad)?;
             if z < 2 {
-                return Err(bad());
+                return Err(bad().into());
             }
             vec(if n == "cvtsi2sd" { 0xf2 } else { 0xf3 }, z == 3, 0x0f2a, *r, b, 0)
         }
@@ -1107,14 +1107,14 @@ pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, Strin
         ("vpinsrd" | "vpinsrq", [X(r, 4), X(v, 4), b @ (R(..) | A(_)), I(i @ 0..256)]) => {
             let z = if n == "vpinsrd" { 2 } else { 3 };
             if size.is_some_and(|s| s != z) {
-                return Err(bad());
+                return Err(bad().into());
             }
             Ok(imm(vexed(0x66, 0x3a22, z == 3, *r, *v, b, 4, 1, to)?, *i, 0))
         }
         ("pshufd", [X(r, 4), b @ (X(_, 4) | A(_)), I(v @ 0..256)]) => {
             Ok(imm(vec(0x66, false, 0x0f70, *r, b, 1)?, *v, 0))
         }
-        _ => Err(bad()),
+        _ => Err(bad().into()),
     }
 }
 const SEGS: [&str; 6] = ["es", "cs", "ss", "ds", "fs", "gs"];
@@ -1136,6 +1136,6 @@ fn escaped(op: u32) -> u32 {
     }
 }
 /// With VEX: `r`, `v`, `m` the operands, `y` 5 for 256 bits; `op` with 0x38 or 0x3a before it, or 0x0f if nothing.
-fn vexed(pre: u32, op: u32, w: bool, r: u32, v: u32, m: &O, y: u32, tail: u32, to: &To) -> Result<Vec<u8>, String> {
+fn vexed(pre: u32, op: u32, w: bool, r: u32, v: u32, m: &O, y: u32, tail: u32, to: &To) -> Result<Vec<u8>, crate::asm::Refused> {
     with_vex(pre, op, w, &Place { r, v, other: m, length: y, tail }, to)
 }

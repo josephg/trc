@@ -125,7 +125,7 @@ impl Collect<'_> {
     /// Skips the parameters of a fn: where their `(` is.
     pub(super) fn parameters(&mut self) -> u32 {
         if self.t().kind() != k::LP {
-            fail(self.p, "expected `(`");
+            crate::fail::syntax(self.p, "expected `(`");
         }
         let sig = self.p;
         self.skip_group();
@@ -178,14 +178,10 @@ impl Collect<'_> {
     /// A constant or static, with the cursor behind the keywords.
     pub(super) fn konst(&mut self, kind: FoundConstKind) -> ConstId {
         if self.t().kind() == k::LC {
-            fail(
-                self.p - 1,
-                if self.g.feature("const_block_items") {
-                    "unsupported: const block items"
-                } else {
-                    "const block items are experimental"
-                },
-            );
+            if self.g.feature("const_block_items") {
+                crate::fail::unsupported(self.p - 1, "unsupported: const block items");
+            }
+            fail(self.p - 1, "const block items are experimental");
         }
         let name = if kind == FoundConstKind::Const && self.eat(kw(s::UNDERSCORE)) {
             s::UNDERSCORE

@@ -11,7 +11,7 @@ use crate::{
     bodies::Bodies,
     cg::Gen,
     decls::signatures,
-    drive::{changed_by_unnamed, lacking, named, superfluous, Job, Stop, DROPS},
+    drive::{changed_by_unnamed, lacking, named, superfluous, Again, Job, Stop},
     fx,
     glob::*,
     image, inside,
@@ -185,10 +185,10 @@ impl Build<'_> {
         subt("lex");
         let r = chunks.and_then(|chunks| guard(|| declare(g, job, chunks)));
         if r.is_err() && g.renamed() {
-            return Err(Stop::Again);
+            return Err(Stop::Again(Again::default()));
         }
-        if r.is_err() && named(g) {
-            return Err(Stop::More);
+        if let Some(stop) = r.as_ref().err().and_then(|_| named(g)) {
+            return Err(stop);
         }
         r.map_err(|e| stopped(g, e))?;
         let size = Size::of(g);
@@ -196,8 +196,8 @@ impl Build<'_> {
 
         let r = guard(|| signatures(g, o.lib, self.threads));
         all_there(g)?;
-        if r.as_ref().is_err_and(|e| superfluous(g, o, std::slice::from_ref(e))) {
-            return Err(Stop::More);
+        if let Some(stop) = r.as_ref().err().and_then(|e| superfluous(g, o, std::slice::from_ref(e))) {
+            return Err(stop);
         }
         r.map_err(|e| stopped(g, e))?;
         lint::start(g, o.lib);
@@ -243,7 +243,7 @@ impl Build<'_> {
         all_there(g)?;
         if lint::late(g) {
             subt("levels of lints in bodies: again");
-            return Err(Stop::Again);
+            return Err(Stop::Again(Again::default()));
         }
         begin_again(g, o, errs)?;
         bodies.instances(first, most, size);
@@ -254,7 +254,7 @@ impl Build<'_> {
         subt("instances");
         all_there(g)?;
         if lint::late(g) {
-            return Err(Stop::Again);
+            return Err(Stop::Again(Again::default()));
         }
         let warnings = lints(g, errs);
         begin_again(g, o, errs)?;
@@ -361,10 +361,12 @@ fn image_is_all(job: &Job, lib: &mut [u8]) -> Option<Result<(), Stop>> {
 
 /// Is this go in vain, as the crate has to be read with other crates or in another way?
 fn begin_again(g: &G, o: &opts::Opts, errs: &Errors) -> Result<(), Stop> {
-    if !errs.none() && superfluous(g, o, &errs.list()) || errs.none() && !o.lib && changed_by_unnamed(g, o) {
-        return Err(Stop::More);
-    }
-    Ok(())
+    let stop = match errs.none() {
+        false => superfluous(g, o, &errs.list()),
+        true if !o.lib => changed_by_unnamed(g, o),
+        true => None,
+    };
+    stop.map_or(Ok(()), Err)
 }
 
 /// The rest of the way of a program of a project. Its fns are instances like all others, and what other programs have
@@ -563,16 +565,14 @@ fn all_there(g: &G) -> Result<(), Stop> {
     if shared::is_full(g.win.no, 0) {
         return Err(Stop::Room);
     }
-    if lacking() {
+    if let Some(stop) = lacking(g) {
         subt("lacks a crate: again");
-        return Err(Stop::More);
+        return Err(stop);
     }
-    let (drops, wanted) = (g.late_drops.load(Relaxed), std::mem::take(&mut *g.files.wanted.lock().unwrap()));
-    if drops || !wanted.is_empty() {
-        DROPS.set(drops);
-        load::WANTED.set(wanted);
+    let (drops, files) = (g.late_drops.load(Relaxed), std::mem::take(&mut *g.files.wanted.lock().unwrap()));
+    if drops || !files.is_empty() {
         subt("lacks a file or drops: again");
-        return Err(Stop::Again);
+        return Err(Stop::Again(Again { files, drops }));
     }
     Ok(())
 }

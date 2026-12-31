@@ -72,9 +72,12 @@ impl G {
         }
         // The text is wrong: who reads on in it to guess what was meant may run into an error of its own.
         let known = guard(|| crate::mistakes::known_mistake(self, &e.msg, q)).unwrap_or(None);
-        if let Some((_, at)) = known {
-            q = at;
-            e.tok = self.srcpos(at);
+        if let Some(known) = &known {
+            q = known.at;
+            e.tok = self.srcpos(q);
+            if known.is_known && e.why.is_of_syntax() {
+                e.why = Why::Ordinary;
+            }
         }
         e.spot = e.tok;
         if known.is_some() {
@@ -83,7 +86,7 @@ impl G {
         // An error that says all itself has no more words for the place either.
         let is_said = e.more.as_ref().is_some_and(|more| more.is_unlabelled);
         let found = match known {
-            Some((msg, _)) => msg,
+            Some(known) => known.text,
             None if is_said => e.msg.clone(),
             None => crate::wording::with_found(self, &e.msg, q),
         };
@@ -99,9 +102,9 @@ impl G {
     /// What finds an error knows a token of what is wrong, but it is told where that begins.
     fn move_to_beginning(&self, e: &mut CompileError) {
         if e.msg == NO_SEMI {
-            *e = CompileError::new(self.no_semi(e.tok), "expected `;`");
+            *e = CompileError::new(self.no_semi(e.tok), "expected `;`").because(Why::Syntax);
         }
-        if e.at.is_none() && e.tok < X0 && e.msg.starts_with("malformed `") {
+        if e.at.is_none() && e.tok < X0 && e.more.as_ref().is_some_and(|more| more.malformed.is_some()) {
             let name = e.tok;
             *e = guard(|| crate::malformed::explained(self, e.clone(), name)).unwrap_or_else(|_| e.clone());
         }

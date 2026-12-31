@@ -16,9 +16,15 @@ static ERRORS: AtomicBool = AtomicBool::new(false);
 static CRASHES: Mutex<Vec<String>> = Mutex::new(vec![]);
 static UNDECIDED: Mutex<Vec<String>> = Mutex::new(vec![]);
 
+/// An error of the compiler itself was told, and one of the program: the code is that of the program, if it has any.
+static OWN_TOLD: AtomicBool = AtomicBool::new(false);
+static OTHERS_TOLD: AtomicBool = AtomicBool::new(false);
+
 /// Another build begins: what the last one has found says nothing of it.
 pub fn forget() {
-    ERRORS.store(false, Relaxed);
+    for flag in [&ERRORS, &OWN_TOLD, &OTHERS_TOLD] {
+        flag.store(false, Relaxed);
+    }
     for list in [&CRASHES, &UNDECIDED] {
         list.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
@@ -26,6 +32,12 @@ pub fn forget() {
 /// From now on a crash takes the place of no error.
 pub fn errors_are_known() {
     ERRORS.store(true, Relaxed);
+}
+
+/// An error is told. `is_own`: it says that the compiler has failed.
+pub fn is_told(is_own: bool) {
+    let flag = if is_own { &OWN_TOLD } else { &OTHERS_TOLD };
+    flag.store(true, Relaxed);
 }
 
 /// What `DERUST_STRICT` asks for beside the checks of its own (`G::watched`): a crash and the command are added to a
@@ -101,9 +113,14 @@ pub fn listen() {
 /// that looks for more errors, and in another thread than the first.
 #[cold]
 pub fn try_out(place: &str) {
-    if std::env::var("DERUST_STRICT").is_ok_and(|asked| asked.strip_prefix("crash:") == Some(place)) {
+    if is_asked("crash:", place) {
         let _ = crate::fail::guard(|| panic!("as asked for, in {place}"));
     }
+}
+/// Is `DERUST_STRICT` `what` and `place`?
+#[cold]
+pub fn is_asked(what: &str, place: &str) -> bool {
+    std::env::var("DERUST_STRICT").is_ok_and(|asked| asked.strip_prefix(what) == Some(place))
 }
 /// The compiler could not find something out, and errors that are known go before that. It is told behind them. What
 /// `guard` has made of a crash is known already, with its place.
@@ -135,7 +152,7 @@ pub fn is_the_error(told: &str) {
 }
 
 /// All errors have been told, and the compiler would end with `code`. Tells the crashes, one line for each, and what
-/// was not decided; with crashes it does not end well.
+/// was not decided; with crashes it does not end well. If the compiler has failed and that is all, the code says so.
 pub fn tell(code: i32) -> i32 {
     let told = |list: &Mutex<Vec<String>>, what: &str| {
         let mut all = list.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -147,7 +164,8 @@ pub fn tell(code: i32) -> i32 {
     };
     let crashed = told(&CRASHES, "the compiler crashed while it looked for other errors");
     told(&UNDECIDED, "the compiler could not decide something while it looked for other errors");
-    if crashed && code == 0 {
+    let has_failed = OWN_TOLD.load(Relaxed) && !OTHERS_TOLD.load(Relaxed);
+    if crashed && code == 0 || has_failed && code != 0 {
         CODE
     } else {
         code

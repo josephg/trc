@@ -145,7 +145,7 @@ impl<'a, C: Gen> Program<'a, C> {
             },
         );
         if c_objects.align > PAGE {
-            fail(0, "unsupported: section of a C library with an alignment of more than a page");
+            crate::fail::unsupported(0, "unsupported: section of a C library with an alignment of more than a page");
         }
         if at.memory_end > 2 << 30 {
             fail(0, "program too large");

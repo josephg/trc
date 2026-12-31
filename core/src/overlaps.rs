@@ -196,7 +196,8 @@ fn compare(g: &G, special: bool, pairs: &mut Pairs, i: TImplId, j: TImplId) {
         // The same but for lifetimes: which one is meant cannot be told. Nor by us which ones differ.
         if a.args == b.args && a.nb == 0 && b.nb == 0 && g.head_lifes(a.tok) & g.head_lifes(b.tok) & 1 != 0 {
             let me = g.tyname(g.trargs(a.tr, &a.args)[0]);
-            fail(a.tok.min(b.tok), format!("type annotations needed: cannot satisfy `{me}: {}`", g.name(t.name)));
+            let msg = format!("type annotations needed: cannot satisfy `{me}: {}`", g.name(t.name));
+            CompileError::new(a.tok.min(b.tok), msg).with_code(283).raise();
         }
         return;
     }

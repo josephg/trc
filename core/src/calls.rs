@@ -139,13 +139,11 @@ impl G {
             _ => "",
         };
         if feature != "" {
-            fail(
-                p,
-                format!(
-                    "{}the extern \"{s}\" ABI is experimental and subject to change",
-                    if self.writes(feature) { "unsupported: " } else { "" }
-                ),
-            );
+            let msg = format!("the extern \"{s}\" ABI is experimental and subject to change");
+            if self.writes(feature) {
+                crate::fail::unsupported(p, format!("unsupported: {msg}"));
+            }
+            fail(p, msg);
         }
         if FOREIGN.contains(&&s[..]) {
             fail(p, format!("\"{s}\" is not a supported ABI for the current target"));

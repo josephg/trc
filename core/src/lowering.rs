@@ -335,7 +335,7 @@ impl<'g> Fx<'g> {
             const AT: u32 = 8;
             made.tokens(g, at.unwrap_or(AT), &mut core.text);
             if let Err(why) = self.written(core, body, WrittenBy::Derust) {
-                fail(0, format!("internal: a body that derust has made itself, `{}`: {}", made.text, why.words()))
+                crate::fail::internal(format!("a body that derust has made itself, `{}`: {}", made.text, why.words()))
             }
             self.finish()
         });
@@ -767,7 +767,7 @@ impl<'g> Fx<'g> {
         };
         match core.lowerer.glue(&mut asked, what, ty, unwinds) {
             Ok(body) => form::taken(g, &mut self.b, body),
-            Err(why) => fail(0, format!("internal: the {what:?} of `{}`: {why:?}", g.tyname(ty))),
+            Err(why) => crate::fail::internal(format!("the {what:?} of `{}`: {why:?}", g.tyname(ty))),
         }
         self.core = Some(core);
         self.ret = self.b.ret;

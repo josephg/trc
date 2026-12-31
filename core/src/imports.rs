@@ -826,7 +826,7 @@ fn all_unresolved(g: &G, mut bad: Vec<u32>) -> ! {
 fn unresolved(g: &G, im: &Import) -> ! {
     // One that a macro has written; those in the source were looked for before.
     if im.flags & XCRATE != 0 {
-        crate::realstd::want(g.name(im.sym));
+        crate::realstd::want(g, g.name(im.sym));
         fail(im.tok, format!("can't find crate for `{}`", g.name(im.sym)));
     }
     let mut steps = vec![(im.up, im.sym, im.tok)];

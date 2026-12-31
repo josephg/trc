@@ -13,15 +13,15 @@ pub struct Definition {
 pub fn rules(g: &G, p: u32) -> Definition {
     let (name, open) = (g.tok(p + 2), p + 3);
     if name.kind() != k::IDENT {
-        fail(p + 2, "expected identifier");
+        crate::fail::syntax(p + 2, "expected identifier");
     }
     if !is_bracket(g.tok(open)) {
-        fail(open, "expected one of `(`, `[`, or `{`");
+        crate::fail::syntax(open, "expected one of `(`, `[`, or `{`");
     }
     let mut after = g.behind_tree(open);
     if g.tok(open).kind() != k::LC {
         if g.tok(after) != k::SEMI {
-            fail(after, "expected `;`");
+            crate::fail::syntax(after, "expected `;`");
         }
         after += 1;
     }
@@ -32,15 +32,15 @@ pub fn rules(g: &G, p: u32) -> Definition {
 pub fn decl(g: &G, p: u32) -> Definition {
     let (name, open) = (g.tok(p + 1), p + 2);
     if name.kind() != k::IDENT {
-        fail(p + 1, "expected identifier");
+        crate::fail::syntax(p + 1, "expected identifier");
     }
     let mut after = g.behind_tree(open);
     match g.tok(open).kind() {
         k::LC => {}
         // `macro name(..) {..}`
         k::LP if g.tok(after).kind() == k::LC => after = g.behind_tree(after),
-        k::LP => fail(after, "expected `{`"),
-        _ => fail(open, "expected one of `(` or `{`"),
+        k::LP => crate::fail::syntax(after, "expected `{`"),
+        _ => crate::fail::syntax(open, "expected one of `(` or `{`"),
     }
     Definition { name: name.payload(), open, after }
 }
@@ -84,7 +84,7 @@ pub fn define(g: &G, name: u32, open: u32, defined_in: DefinedIn, depth: u32) ->
             close + 1
         } else {
             if g.tok(close + 1) != k::FATARROW {
-                fail(close + 1, "expected `=>`");
+                crate::fail::syntax(close + 1, "expected `=>`");
             }
             close + 2
         };
@@ -106,7 +106,7 @@ pub fn define(g: &G, name: u32, open: u32, defined_in: DefinedIn, depth: u32) ->
                 (k::SEMI, "expected `;` between macro rules")
             };
             if g.tok(p) != sign {
-                fail(p, error);
+                crate::fail::syntax(p, error);
             }
             p += 1;
         }
@@ -125,7 +125,7 @@ fn behind_other_rule(g: &G, mut p: u32, end: u32) -> u32 {
         .into_iter()
         .find(|x| g.tok(p).kind() == k::IDENT && g.name(g.tok(p).payload()) == x.0);
     match kind {
-        None => fail(p, "expected macro matcher"),
+        None => crate::fail::syntax(p, "expected macro matcher"),
         Some((_, feature, _)) if g.feature(feature) => {}
         Some((_, _, what)) => fail(p, format!("`macro_rules!` {what} are unstable")),
     }
@@ -197,7 +197,7 @@ impl Reader<'_> {
         }
         let second = first + g.glued(first, g.tok(first)).tokens;
         if opens(g.tok(first)) || closes(g.tok(first)) || !is_sign(g.tok(second)) {
-            fail(first, "expected one of: `*`, `+`, or `?`");
+            crate::fail::syntax(first, "expected one of: `*`, `+`, or `?`");
         }
         if g.tok(second) == odd::QUEST {
             fail(first, "the `?` macro repetition operator does not take a separator");
@@ -224,7 +224,7 @@ impl Reader<'_> {
                 self.rule.takes.push(Take::Token(g.tok(close)));
                 q = close + 1;
             } else if t == odd::SUFFIX {
-                fail(q, "unsupported: a literal with a suffix in the pattern of a macro");
+                crate::fail::unsupported(q, "unsupported: a literal with a suffix in the pattern of a macro");
             } else {
                 let Sign { is: t, tokens } = g.glued(q, t);
                 self.rule
@@ -294,7 +294,7 @@ impl Reader<'_> {
         let g = self.g;
         let name = norm(g.tok(q + 1));
         if !matches!(name.kind(), k::IDENT | k::KW) {
-            fail(q + 1, "expected identifier or `(` after `$`");
+            crate::fail::syntax(q + 1, "expected identifier or `(` after `$`");
         }
         if name == kw(s::CRATE) {
             self.rule.takes.push(Take::Token(name));
@@ -406,8 +406,8 @@ impl Reader<'_> {
             k::LC => Dollar::Expression,
             k::IDENT | k::MACID | k::KW | k::NTO => Dollar::Nothing,
             _ if !g.own(q) => Dollar::Nothing,
-            k::LB => fail(q + 1, "expected `(` or `{`, found `[`"),
-            _ => fail(q + 1, "expected an identifier behind `$`"),
+            k::LB => crate::fail::syntax(q + 1, "expected `(` or `{`, found `[`"),
+            _ => crate::fail::syntax(q + 1, "expected an identifier behind `$`"),
         }
     }
     /// The tokens `run` are copied as they are.
@@ -525,15 +525,15 @@ impl Reader<'_> {
     fn expression(&self, p: u32, end: u32, used: &mut Vec<VarId>) -> Option<Put> {
         let g = self.g;
         if g.tok(p).kind() != k::IDENT || p == end {
-            fail(p, "expected identifier");
+            crate::fail::syntax(p, "expected identifier");
         }
         let what = g.name(g.tok(p).payload());
         if g.tok(p + 1).kind() != k::LP || p + 1 == end {
-            fail(p, "expected `(`");
+            crate::fail::syntax(p, "expected `(`");
         }
         let close = p + 1 + g.tok(p + 1).payload();
         if close + 1 != end {
-            fail(close + 1, "unexpected trailing tokens");
+            crate::fail::syntax(close + 1, "unexpected trailing tokens");
         }
         let feature = if what.starts_with("concat") {
             Feature::MacroMetavarExprConcat
@@ -569,7 +569,7 @@ impl Reader<'_> {
             _ => fail(p, "unrecognized metavariable expression"),
         };
         if q != close {
-            fail(q, "unexpected trailing tokens");
+            crate::fail::syntax(q, "unexpected trailing tokens");
         }
         put
     }
@@ -610,14 +610,14 @@ impl Reader<'_> {
             } else if q < close && is_name() && !g.is_raw(q) {
                 q += 1;
             } else {
-                fail(q, "expected identifier or string literal");
+                crate::fail::syntax(q, "expected identifier or string literal");
             }
             number += 1;
             if q == close {
                 break;
             }
             if g.tok(q) != k::COMMA {
-                fail(q, "expected comma");
+                crate::fail::syntax(q, "expected comma");
             }
             q += 1;
         }

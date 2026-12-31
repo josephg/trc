@@ -96,7 +96,7 @@ impl G {
             return l;
         }
         if DEPTH.get() > 16 {
-            fail(0, "unsupported: a supertrait whose arguments depend on an associated type of the object");
+            crate::fail::unsupported(0, "unsupported: a supertrait whose arguments depend on an associated type of the object");
         }
         let level = Nest::on(&DEPTH);
         let parts = self.parts_of_object(Object::of(t));

@@ -45,7 +45,7 @@ impl Machine<'_> {
         }
         relocs.sort_unstable();
         if relocs.iter().any(|r| r.0 % g.pw != 0) {
-            fail(0, "unsupported: address in a packed field of a constant or static");
+            crate::fail::unsupported(0, "unsupported: address in a packed field of a constant or static");
         }
         let m = &mut self.memory[i];
         let bytes = std::mem::take(&mut m.bytes);

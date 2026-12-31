@@ -27,11 +27,11 @@ impl Errors {
         self.all.lock().unwrap()
     }
     pub fn add(&self, g: &G, mut e: CompileError) {
-        if e.is_echo {
+        if e.why == Why::Echo {
             return;
         }
         g.blame(&mut e);
-        if !e.is_internal() {
+        if !e.why.is_internal() {
             crate::internal::errors_are_known();
         }
         self.list().push(e);
@@ -59,7 +59,7 @@ impl Errors {
     }
     /// Adds `e`, the first error in the body of `f`: the others in it are looked for later.
     pub fn add_of_body(&self, fx: &mut Fx, f: FnId, mut e: CompileError) {
-        if e.is_echo {
+        if e.why == Why::Echo {
             return fx.anew();
         }
         if e.tok == 0 {
@@ -73,7 +73,7 @@ impl Errors {
     pub fn tell(&self, g: &G) -> Result<(), Stop> {
         let mut errs = std::mem::take(&mut *self.list());
         if g.win.no != 0 && !errs.is_empty() {
-            errs.retain(|e| e.msg != crate::instances::ELSEWHERE);
+            errs.retain(|e| e.why != Why::Elsewhere);
             if errs.is_empty() {
                 return Err(Stop::Elsewhere);
             }
@@ -150,6 +150,7 @@ pub struct Told {
     turn: (usize, Turn),
     pub code: Option<String>,
     pub msg: String,
+    pub why: Why,
     /// ` --> a.rs:1:5`
     pub place: String,
     /// The error with its lines, and what is said below. Empty if the text is not known.
@@ -247,17 +248,9 @@ fn leave_out(all: &mut Vec<Told>, doubtful: impl Fn(&Told) -> bool) {
 /// linker would find after all else.
 #[cold]
 fn leave_out_ours(all: &mut Vec<Told>) {
-    let ours = [
-        "unsupported",
-        "derust can't compile this yet",
-        "cannot find the library",
-        "cannot find type `builtin`",
-        "internal compiler error",
-        "invalid constant expression",
-    ];
-    let is_ours = |e: &Told| ours.iter().any(|begins| e.msg.starts_with(begins));
+    let is_ours = |e: &Told| e.why.is_ours();
     let remember = |l: &[Told]| {
-        let internal = l.iter().filter(|e| e.msg.starts_with(crate::fail::INTERNAL));
+        let internal = l.iter().filter(|e| e.why.is_internal());
         internal.for_each(|e| crate::internal::remember(e.msg.clone()));
     };
     if all.iter().all(is_ours) {
@@ -591,7 +584,7 @@ fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
     }
     // Who misses a `;` has read on up to the next one.
     let reads_on =
-        e.msg == crate::blame::NO_SEMI || e.msg == "free function without a body" && s.msg.starts_with("expected ");
+        e.msg == crate::blame::NO_SEMI || e.msg == "free function without a body" && s.why.is_of_syntax();
     line_of(g, e) != line_of(g, s) || e.code().is_some() || reads_on
 }
 
@@ -601,7 +594,7 @@ pub fn in_other_words(g: &G, e: &CompileError) -> Option<CompileError> {
     if e.tok == 0 || e.code().is_some() {
         return None;
     }
-    let misses = |e: &CompileError| mac::syntax::is_of_syntax(&e.msg);
+    let misses = |e: &CompileError| e.why.is_of_syntax();
     // What is known as a mistake of its own keeps its words.
     let mut blamed = e.clone();
     g.blame(&mut blamed);
@@ -657,6 +650,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         },
         code: e.code().or_else(|| code_of_lint(&e.msg)),
         msg: msg.to_string(),
+        why: e.why,
         place: format!("\n --> {}:{}:{}", path, line, column),
         parts: parts(g, &e, tok, msg),
         call: if e.at.is_some() && e.spot != tok {
@@ -1110,6 +1104,9 @@ impl Stretch {
 impl Told {
     fn tell(&self, level: &str) {
         let code = self.code.as_deref().filter(|_| level == "error");
+        if level == "error" {
+            crate::internal::is_told(self.why.is_internal());
+        }
         let parts = self.news();
         opts::tell_with(level, code, &self.msg, &self.drawn(&parts), &parts);
         self.next.iter().for_each(|next| next.tell(level));

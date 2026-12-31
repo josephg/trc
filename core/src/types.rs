@@ -125,7 +125,7 @@ impl G {
 fn how_many(types: usize) -> u16 {
     #[cold]
     fn too_many(types: usize) -> ! {
-        crate::glob::fail(0, format!("unsupported: a type or a fn with {types} types side by side"))
+        crate::fail::unsupported(0, format!("unsupported: a type or a fn with {types} types side by side"))
     }
     u16::try_from(types).unwrap_or_else(|_| too_many(types))
 }
@@ -472,7 +472,7 @@ impl G {
             Length::Type(t) => match self.len_of(res(self, lt, t)).get() {
                 Length::Number(n) => n,
                 Length::Type(_) if z == 0 => 0,
-                Length::Type(_) => fail(0, "unsupported: an array of 2^31 or more elements in memory"),
+                Length::Type(_) => crate::fail::unsupported(0, "unsupported: an array of 2^31 or more elements in memory"),
             },
         }
     }

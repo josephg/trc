@@ -3,17 +3,18 @@ use super::regions::Regions;
 use derust_body::door::Door;
 use derust_traits::heads::Head;
 use derust_traits::ids::AdtId;
-use derust_traits::term::{Kind, Term};
+use derust_traits::term::{Flags, Kind, Term};
+use rustc_hash::FxHashSet;
 
-/// As deep as anybody nests types; one that grows with each step inwards ends here.
-const DEEP: usize = 24;
+/// One that grows with each step inwards ends here. All others end by themselves, as each type is looked at once.
+const DEEP: usize = 256;
 
 impl<W: Door> Regions<'_, W> {
     /// The lifetimes themselves, and types of which nothing is known.
     pub fn needed_by_drop(&mut self, ty: Term) -> Vec<Term> {
         let mut needed = vec![];
         if self.has_lifetimes(ty) {
-            self.add_needed(ty, &mut needed, &mut vec![], 0);
+            self.add_needed(ty, &mut needed, &mut FxHashSet::default(), 0);
         }
         needed
     }
@@ -28,11 +29,10 @@ impl<W: Door> Regions<'_, W> {
             !len.is_local() && derust_body::types::length_of(self.items.terms(), len) == Some(0)
         }
     }
-    fn add_needed(&mut self, ty: Term, needed: &mut Vec<Term>, seen: &mut Vec<Term>, depth: usize) {
-        if !self.has_lifetimes(ty) || seen.contains(&ty) {
+    fn add_needed(&mut self, ty: Term, needed: &mut Vec<Term>, seen: &mut FxHashSet<Term>, depth: usize) {
+        if !self.has_lifetimes(ty) || !seen.insert(ty) {
             return;
         }
-        seen.push(ty);
         let children = self.asker.terms.children(ty).to_vec();
         match self.asker.terms.kind(ty) {
             Kind::Ref(_) | Kind::Pointer(_) | Kind::FnPointer(..) | Kind::Function(_) | Kind::Primitive(_) => {}
@@ -45,7 +45,17 @@ impl<W: Door> Regions<'_, W> {
             Kind::Coroutine(id) if self.resting.contains(&id) => needed.extend(children),
             Kind::Coroutine(_) => self.add_needed(*children.last().expect("its captures"), needed, seen, depth + 1),
             Kind::AsyncClosure(_) => self.add_needed(children[children.len() - 2], needed, seen, depth + 1),
-            Kind::Adt(id) if depth < DEEP => {
+            // All lifetimes in it, each part looked at once: such a type may have more parts than anybody can count.
+            Kind::Adt(_) if depth >= DEEP => {
+                let terms = &self.asker.terms;
+                terms.visit(ty, &mut |part| {
+                    if terms.kind(part).is_lifetime() && !needed.contains(&part) {
+                        needed.push(part)
+                    }
+                    terms.has(part, Flags::LIFETIME.or(Flags::PLACEHOLDER))
+                })
+            }
+            Kind::Adt(id) => {
                 let Some(row) = derust_traits::items::Items::adt(self.items, id) else {
                     return needed.push(ty);
                 };
@@ -68,7 +78,7 @@ impl<W: Door> Regions<'_, W> {
                 let fields: Vec<_> = row.fields.clone();
                 for field in fields {
                     let field = self.asker.written_with(field, &children);
-                    let field = self.normal(field, None, super::Why::Other);
+                    let field = self.normal_in_its_own(field);
                     self.add_needed(field, needed, seen, depth + 1)
                 }
             }

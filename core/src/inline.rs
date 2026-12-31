@@ -1498,7 +1498,7 @@ impl<'g> Inl<'g> {
             ADDR => {
                 let x = self.sub(b, w.s0, ri(r));
                 if !x.mem {
-                    fail(0, "internal: address of a value");
+                    crate::fail::internal("address of a value");
                 }
                 (x.r, x.off)
             }
@@ -1631,7 +1631,7 @@ impl<'g> Inl<'g> {
             return (x.0, x.1.wrapping_add(off), 0);
         }
         let Some(&(_, l)) = self.s.kept[w.k0..].iter().find(|k| k.0 == p) else {
-            fail(0, "internal: a panic does not find what to drop")
+            crate::fail::internal("a panic does not find what to drop")
         };
         (mk(ADDR, l), off, N_AT)
     }
@@ -1656,7 +1656,7 @@ impl<'g> Inl<'g> {
                 let (p, off, at) = if n.x & N_AT != 0 {
                     let x = self.seat(b, w, n.p, 0);
                     if x.1 != 0 || x.2 != 0 {
-                        fail(0, "internal: a panic does not find what to drop");
+                        crate::fail::internal("a panic does not find what to drop");
                     }
                     (x.0, n.off, N_AT)
                 } else {
@@ -6233,7 +6233,7 @@ impl<'g> Inl<'g> {
         let s = if sl { (x[2], x[3]) } else { self.place(x[2], x[3]) };
         let (l, o) = if dl { (ri(d.0), d.1) } else { (ri(s.0), s.1) };
         if dl && sl && d.0 == s.0 {
-            fail(0, "internal: a copy within a local");
+            crate::fail::internal("a copy within a local");
         }
         let mut p = self.s.first[l];
         while p != 0 {

@@ -89,7 +89,7 @@ pub fn report(g: &G, of_library: bool) -> String {
                 _ = writeln!(out, "core wrong: line {line}, fn {}: {:?}", G::name(g, fun.name), error.wrong);
             }
             Err(error) => {
-                if error.is_internal() {
+                if error.why.is_internal() {
                     _ = writeln!(out, "core crash: fn {}: {}", G::name(g, fun.name), error.msg);
                 } else {
                     lacks("ValidDeclarations".into());

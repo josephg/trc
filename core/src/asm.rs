@@ -2,7 +2,7 @@
 use crate::{
     cg::{Reloc, RelocTarget},
     glob::res,
-    glob::{fail, G},
+    glob::G,
     ir::{op, ri, rk, Ir, Ref, OBJ, TMP},
     target::{Arch, Target},
 };
@@ -50,8 +50,53 @@ pub fn class(t: &Target, s: &str) -> Option<Class> {
 }
 const X86: [&str; 8] = ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di"];
 /// The register that is called `s`.
-pub fn register(t: &Target, s: &str) -> Result<(Class, u32), String> {
-    let no = |m: &str| Err(format!("invalid register `{s}`: {m}"));
+/// Why text of assembly can't be turned into code.
+pub enum Refused {
+    /// The text is wrong, as this says.
+    Wrong(String),
+    /// It is right, but derust can't do it.
+    ByUs(String),
+    /// The short form of a jump doesn't lead that far.
+    TooFar,
+}
+impl Refused {
+    #[cold]
+    pub fn by_us(text: impl Into<String>) -> Refused {
+        Refused::ByUs(text.into())
+    }
+    /// The same, said of the `asm!` at `tok`.
+    #[cold]
+    pub fn raise(self, tok: u32) -> ! {
+        match self {
+            Refused::Wrong(text) => crate::glob::fail(tok, format!("in `asm!`: {text}")),
+            Refused::ByUs(text) => crate::fail::unsupported(tok, text),
+            Refused::TooFar => crate::fail::internal("a short jump in `asm!` leads too far"),
+        }
+    }
+    /// Said of the operand at `tok`, which has a register that is not there.
+    #[cold]
+    pub fn raise_plainly(self, tok: u32) -> ! {
+        match self {
+            Refused::Wrong(text) => crate::glob::fail(tok, text),
+            Refused::ByUs(_) | Refused::TooFar => self.raise(tok),
+        }
+    }
+}
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Wrong(text) | Refused::ByUs(text) => f.write_str(text),
+            Refused::TooFar => f.write_str("too far for a short jump"),
+        }
+    }
+}
+impl<T: Into<String>> From<T> for Refused {
+    fn from(text: T) -> Refused {
+        Refused::Wrong(text.into())
+    }
+}
+pub fn register(t: &Target, s: &str) -> Result<(Class, u32), crate::asm::Refused> {
+    let no = |m: &str| Err(format!("invalid register `{s}`: {m}").into());
     let n = |p: &str| {
         s.strip_prefix(p)
             .filter(|n| !n.starts_with('0') || n.len() == 1)
@@ -67,7 +112,7 @@ pub fn register(t: &Target, s: &str) -> Result<(Class, u32), String> {
             }
             "rip" | "eip" | "ip" => return no("the instruction pointer cannot be used as an operand for inline asm"),
             "k0" => return no("the k0 AVX mask register cannot be used as an operand for inline asm"),
-            "ah" | "ch" | "dh" => return Err(format!("unsupported: register `{s}` in `asm!`")),
+            "ah" | "ch" | "dh" => return Err(crate::asm::Refused::by_us(format!("unsupported: register `{s}` in `asm!`"))),
             "al" | "cl" | "dl" | "sil" | "dil" => {
                 return Ok((
                     Class::Byte,
@@ -175,7 +220,7 @@ pub fn slot(t: &Target, whole: bool) -> u32 {
     }
 }
 /// What it is called in the text, with the modifier `m`.
-pub fn regname(t: &Target, c: Class, r: u32, m: Option<char>) -> Result<String, String> {
+pub fn regname(t: &Target, c: Class, r: u32, m: Option<char>) -> Result<String, crate::asm::Refused> {
     if t.arch == Arch::X64 {
         let i = r as usize;
         let byte = if r > 7 {
@@ -351,7 +396,7 @@ struct Said {
     /// Its bytes on x86-64, if they do not depend on where it is.
     code: std::cell::OnceCell<Vec<u8>>,
 }
-fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
+fn lines(t: &Target, text: &str) -> Result<Vec<Line>, crate::asm::Refused> {
     // Between C comments, those at the end of a line; and where else a line ends.
     let mut s = String::new();
     let mut r = text;
@@ -431,7 +476,7 @@ fn unquoted(s: &str) -> std::borrow::Cow<'_, str> {
 }
 /// The same text in the syntax of Intel.
 #[cold]
-pub fn from_att(t: &Target, text: &str) -> Result<String, String> {
+pub fn from_att(t: &Target, text: &str) -> Result<String, crate::asm::Refused> {
     let mut s = String::new();
     for l in lines(t, text)? {
         for n in &l.labels {
@@ -454,7 +499,7 @@ pub fn from_att(t: &Target, text: &str) -> Result<String, String> {
 /// Takes what is between `.pushsection` and `.popsection` out of a text. Returns the rest, and the lines of each such
 /// section that is loaded with the program. The others hold notes for tools, as `usdt` writes them, which nothing in
 /// the program sees. `.ifndef` around a section says that it is there once, whoever defines what is in it.
-pub fn sections(text: &str) -> Result<(String, Vec<String>), String> {
+pub fn sections(text: &str) -> Result<(String, Vec<String>), crate::asm::Refused> {
     let (mut rest, mut loaded) = (String::new(), vec![]);
     let (mut section, mut conditions): (Option<(bool, String)>, u32) = (None, 0);
     for line in text.lines() {
@@ -478,7 +523,7 @@ pub fn sections(text: &str) -> Result<(String, Vec<String>), String> {
                 *lines += "\n";
             }
             _ if conditions != 0 && !line.is_empty() => {
-                return Err("unsupported: `.ifndef` around code".into());
+                return Err(crate::asm::Refused::by_us("unsupported: `.ifndef` around code"));
             }
             _ => {
                 rest += line;
@@ -492,11 +537,11 @@ pub fn sections(text: &str) -> Result<(String, Vec<String>), String> {
     Ok((rest, loaded))
 }
 /// The data in the lines of a section, and the name of its first label.
-pub fn data(t: &Target, text: &str) -> Result<(String, Vec<u8>, u32), String> {
+pub fn data(t: &Target, text: &str) -> Result<(String, Vec<u8>, u32), crate::asm::Refused> {
     let (mut name, mut bytes, mut align) = (None, vec![], 1);
     for line in lines(t, text)? {
         if name.is_some() && !line.labels.is_empty() {
-            return Err("unsupported: two labels in one section".into());
+            return Err(crate::asm::Refused::by_us("unsupported: two labels in one section"));
         }
         name = name.or(line.labels.into_iter().next());
         if !line.said.op.is_empty() {
@@ -544,7 +589,7 @@ pub fn mark(i: usize) -> String {
 }
 /// The code of `text`, with `value` of the marked operands that are constants.
 #[cold]
-pub fn late(t: &Target, text: &str, value: &dyn Fn(usize) -> Option<i64>) -> Result<Assembled, String> {
+pub fn late(t: &Target, text: &str, value: &dyn Fn(usize) -> Option<i64>) -> Result<Assembled, crate::asm::Refused> {
     let mut s = String::new();
     for (i, x) in text.split('\u{1}').enumerate() {
         if i % 2 == 0 {
@@ -581,26 +626,17 @@ pub fn operands(
         if addr(i).is_some() {
             None
         } else {
-            Some(constant(arg(i)).unwrap_or_else(|| fail(tk, "unsupported: this constant in `asm!`")))
+            Some(constant(arg(i)).unwrap_or_else(|| crate::fail::unsupported(tk, "unsupported: this constant in `asm!`")))
         }
     };
-    let made = late(g.target, std::str::from_utf8(text).unwrap(), &value).unwrap_or_else(|m| {
-        fail(
-            tk,
-            if m.starts_with("unsupported") {
-                m
-            } else {
-                format!("in `asm!`: {m}")
-            },
-        )
-    });
+    let made = late(g.target, std::str::from_utf8(text).unwrap(), &value).unwrap_or_else(|refused| refused.raise(tk));
     let relocs = made
         .refers
         .iter()
         .map(|&(at, i, jump)| {
             let to = match addr(i as usize).unwrap() {
                 RelocTarget::Address(code) if jump => RelocTarget::Code(code),
-                _ if jump => fail(tk, "unsupported: a jump to a static in `asm!`"),
+                _ if jump => crate::fail::unsupported(tk, "unsupported: a jump to a static in `asm!`"),
                 to => to,
             };
             Reloc { at, target: to.bits() }
@@ -608,7 +644,7 @@ pub fn operands(
         .collect();
     (made.code, relocs, made.align)
 }
-pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
+pub fn assemble(t: &Target, text: &str) -> Result<Assembled, crate::asm::Refused> {
     let l = lines(t, text)?;
     let mut long = vec![t.arch != Arch::X64; l.len()];
     let mut at = vec![0usize; l.len() + 1];
@@ -630,7 +666,7 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
         }
     }
     // Where a label is that a line names, from its own start on.
-    let find = |i: usize, s: &str, at: &[usize]| -> Result<i64, String> {
+    let find = |i: usize, s: &str, at: &[usize]| -> Result<i64, crate::asm::Refused> {
         let digits = s.trim_end_matches(['b', 'f']);
         let j = if s.len() == digits.len() + 1 && !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
             lines_with.get(digits).and_then(|l| {
@@ -645,7 +681,7 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
             lines_with.get(s).and_then(|l| l.first())
         };
         j.map(|j| at[*j] as i64 - at[i] as i64)
-            .ok_or_else(|| format!("unknown label `{s}`"))
+            .ok_or_else(|| format!("unknown label `{s}`").into())
     };
     // The first time around the distances are not known; on x86-64 jumps are as short as they can be, so again until
     // nothing moves.
@@ -683,7 +719,7 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
             };
             if t.arch == Arch::X64 {
                 match crate::asm_x86::one(&x.op, &x.args, !long[i], &to) {
-                    Err(e) if e == "far" => {
+                    Err(Refused::TooFar) => {
                         long[i] = true;
                         moved = true;
                         out.extend(crate::asm_x86::one(&x.op, &x.args, false, &to)?);
@@ -701,7 +737,7 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
                     let k = out.len();
                     let more = more as i32;
                     if k - at[i] < 5 || out[k - 4..] != (FAR as i32 + more - (k - at[i]) as i32).to_le_bytes() {
-                        return Err("unsupported: `sym` in this instruction".into());
+                        return Err(crate::asm::Refused::by_us("unsupported: `sym` in this instruction"));
                     }
                     // The linker adds the distance to what is there.
                     out[k - 4..].copy_from_slice(&more.to_le_bytes());
@@ -712,7 +748,7 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
             }
             // The page of an address, and in the next line where in it: they are one for the linker.
             if x.op == "adrp" {
-                let no = || String::from("unsupported: `adrp` without an `add` of the same `sym` in the next line");
+                let no = || Refused::by_us("unsupported: `adrp` without an `add` of the same `sym` in the next line");
                 let ([r, s], Some(next)) = (&x.args[..], l.get(i + 1)) else {
                     return Err(no());
                 };
@@ -746,7 +782,7 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
             out.extend(crate::asm_arm::one(&x.op, &args, &to)?.to_le_bytes());
             if let Some((n, more)) = named.get() {
                 if !matches!(x.op.as_str(), "b" | "bl") || more != 0 {
-                    return Err(format!("unsupported: `sym` in `{}`", x.op));
+                    return Err(crate::asm::Refused::by_us(format!("unsupported: `sym` in `{}`", x.op)));
                 }
                 rel.push((at[i] as u32, n, true));
             }
@@ -774,7 +810,7 @@ pub fn far_entry(distance: u32) -> String {
 /// For now the distance to a name of which only the linker knows where it is: too far for a short jump.
 const FAR: i64 = 1 << 20;
 /// Returns what the place of the code has to be a multiple of for it.
-fn directive(t: &Target, x: &Said, out: &mut Vec<u8>) -> Result<u32, String> {
+fn directive(t: &Target, x: &Said, out: &mut Vec<u8>) -> Result<u32, crate::asm::Refused> {
     let n = |s: &String| num(s).ok_or_else(|| format!("expected a number: `{s}`"));
     let size = match x.op.as_str() {
         ".byte" => 1,
@@ -798,7 +834,7 @@ fn directive(t: &Target, x: &Said, out: &mut Vec<u8>) -> Result<u32, String> {
             let count = n(x.args.first().ok_or("expected a number")?)?;
             let value = x.args.get(1).map_or(Ok(0), n)?;
             if !(0..1 << 24).contains(&count) {
-                return Err(format!("`{}` of {count} bytes", x.op));
+                return Err(format!("`{}` of {count} bytes", x.op).into());
             }
             out.resize(out.len() + count as usize, value as u8);
             return Ok(1);
@@ -813,7 +849,7 @@ fn directive(t: &Target, x: &Said, out: &mut Vec<u8>) -> Result<u32, String> {
                 0
             };
             if a <= 0 || a & (a - 1) != 0 || a > 64 {
-                return Err(format!("unsupported: `{}` of more than 64 bytes", x.op));
+                return Err(crate::asm::Refused::by_us(format!("unsupported: `{}` of more than 64 bytes", x.op)));
             }
             while out.len() as i64 & (a - 1) != 0 {
                 if t.arch == Arch::Arm64 && out.len() & 3 == 0 {
@@ -835,12 +871,12 @@ fn directive(t: &Target, x: &Said, out: &mut Vec<u8>) -> Result<u32, String> {
         {
             return Ok(1)
         }
-        s => return Err(format!("unsupported: directive `{s}`")),
+        s => return Err(crate::asm::Refused::by_us(format!("unsupported: directive `{s}`"))),
     };
     for a in &x.args {
         let v = n(a)?;
         if size < 8 && !(-(1i64 << (8 * size - 1))..1i64 << (8 * size)).contains(&v) {
-            return Err(format!("`{a}` is out of range"));
+            return Err(format!("`{a}` is out of range").into());
         }
         out.extend(&v.to_le_bytes()[..size]);
     }

@@ -530,7 +530,7 @@ impl<'g> Walk<'g> {
         let c = g.ob(o).own?;
         let to = g.consts[g.meant_static(c)?].obj.peek();
         if (to as usize) < self.first_own {
-            fail(g.consts[c].tok, "unsupported: a static that the library declares and has");
+            crate::fail::unsupported(g.consts[c].tok, "unsupported: a static that the library declares and has");
         }
         Some(to)
     }

@@ -408,7 +408,10 @@ impl<C: Gen> Worker<'_, C> {
             // It read bodies when it failed.
             self.fx = None;
             // A constant that ran and failed is an error only if the program needs this instance: see `G::unsure`.
-            let unsure = e.is_of_run && !g.old.making && g.main.peek().is_some() && !ins.f.is_builtin();
+            let unsure = matches!(e.why, Why::OfRun { .. })
+                && !g.old.making
+                && g.main.peek().is_some()
+                && !ins.f.is_builtin();
             if unsure && stub(g, ins, &mut self.c, &mut batch) {
                 g.blame(&mut e);
                 g.unsure.lock().unwrap().push((CodeRef::of_instance(i as u32), e));
@@ -612,7 +615,7 @@ fn wide_closure<'g>(g: &'g G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'g
         || captures(&x) != captures(&y)
         || x.at.peek() != y.at.peek() && whole(c) != whole(wide)
     {
-        fail(x.tok, "unsupported: this closure with a type that has no size");
+        crate::fail::unsupported(x.tok, "unsupported: this closure with a type that has no size");
     }
     kept
 }
@@ -679,7 +682,7 @@ pub fn wide_body<'g>(g: &'g G, f: FnId, args: Ty, fx: &mut fx::Fx<'g>) -> &'stat
     // Where a generic body passes on an associated type, the argument is only known now.
     for (i, t) in g.tuple_of(args).iter().enumerate() {
         if g.no_size(*t) && (i > 63 || g.relaxed_of(f) >> i & 1 == 0) {
-            fail(0, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(*t),));
+            crate::fail::has_no_size(0, &g.tyname(*t));
         }
     }
     wide_ir(g, f, args, false, fx)
@@ -711,15 +714,18 @@ pub fn wide_ir<'g>(g: &'g G, f: FnId, args: Ty, thunk: bool, fx: &mut fx::Fx<'g>
     )
 }
 
-/// The message of an error that somebody else tells.
-pub const ELSEWHERE: &str = "error in a dependency";
+/// Something is wrong in another crate, which that one tells.
+#[cold]
+fn elsewhere() -> ! {
+    CompileError::new(0, "error in a dependency").because(Why::Elsewhere).raise()
+}
 /// What a slot for the body of fn `f` has.
 fn filled(g: &G, f: FnId, r: Filled<ir::Kept>) -> &'static ir::Kept {
     match r {
         Filled::There(k) => k,
-        Filled::Failed => fail(0, ELSEWHERE),
+        Filled::Failed => elsewhere(),
         // Its constants or opaque types are made of themselves.
-        Filled::Circle => fail(g.fns[f].sig, fx::opaque::LATER),
+        Filled::Circle => fx::opaque::still_open(g, f),
     }
 }
 
@@ -779,7 +785,7 @@ pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept
         if let Some(owner) = g.other_owner(f) {
             // What is wrong in it is for that crate to tell.
             let read = guard(|| image::at_home(|| fx::with_kept(owner, true, |fx| dep_body(owner, f, fx))));
-            return read.unwrap_or_else(|_| fail(0, ELSEWHERE));
+            return read.unwrap_or_else(|_| elsewhere());
         }
         // One with hidden types is read as its own crate does, so that these are the same for all.
         if g.fns[f].opaques.is_some() {
@@ -859,7 +865,7 @@ impl G {
             if g.in_project() && g.win.no != 0 {
                 return there(self.ground_crate());
             }
-            fail(x.tok, "internal compiler error: a closure of the library is neither in its image nor read again");
+            CompileError::internal(x.tok, "a closure of the library is neither in its image nor read again").raise();
         };
         if let Some(owner) = g.other_owner(own) {
             return there(owner);
@@ -913,7 +919,7 @@ pub fn own_body(g: &G, f: FnId, fx: &mut fx::Fx) -> Result<(), CompileError> {
             Entry::Occupied(_) => {}
         }
         if waits::wait(what, || reader().flatten()).is_err() {
-            return guard(|| fail(g.fns[f].sig, fx::opaque::LATER));
+            return guard(|| fx::opaque::still_open(g, f));
         }
     }
     let r = guard(|| {

@@ -110,8 +110,8 @@ fn native_libs_here(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
         return Native::default();
     }
     let mut missing: Option<CompileError> = None;
-    let mut lacks = |text: String| {
-        missing.get_or_insert_with(|| CompileError::new(0, text));
+    let mut lacks = |why: Why, text: String| {
+        missing.get_or_insert_with(|| CompileError::new(0, text).because(why));
     };
 
     let mac = g.target.os == "macos";
@@ -128,7 +128,7 @@ fn native_libs_here(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
 
     for (name, kind) in wanted {
         if matches!(kind, LibKind::Archive | LibKind::Shared) && !std::path::Path::new(&name).is_file() {
-            lacks(format!("cannot find the library `{name}`"));
+            lacks(Why::OfLinker, format!("cannot find the library `{name}`"));
             continue;
         }
         if kind == LibKind::Archive {
@@ -167,7 +167,7 @@ fn native_libs_here(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
         if kind == LibKind::Static {
             match archive() {
                 Some(file) => archives.push(file),
-                None => lacks(no_static(&name)),
+                None => lacks(Why::Ordinary, no_static(&name)),
             }
             continue;
         }
@@ -189,9 +189,9 @@ fn native_libs_here(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
             Some(p) => std::fs::read(&p)
                 .ok()
                 .and_then(|f| soname(&f))
-                .unwrap_or_else(|| fail(0, format!("unsupported: `{p}` is no library for this target"))),
+                .unwrap_or_else(|| crate::fail::unsupported(0, format!("unsupported: `{p}` is no library for this target"))),
             None if !mac => {
-                lacks(format!("cannot find the library `{name}`: `{file}` is not in a directory given by `-L`"));
+                lacks(Why::OfLinker, format!("cannot find the library `{name}`: `{file}` is not in a directory given by `-L`"));
                 continue;
             }
             None if kind == LibKind::Framework => format!("/System/Library/Frameworks/{file}"),
@@ -201,7 +201,7 @@ fn native_libs_here(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
         #[cfg(target_os = "macos")]
         if mac && its_name.starts_with('/') {
             if !crate::system::is_library(&its_name) {
-                lacks(format!(
+                lacks(Why::OfLinker, format!(
                     "cannot find the library `{name}`: neither in a directory given by `-L`, nor as `{its_name}`"
                 ));
                 continue;

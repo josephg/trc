@@ -232,13 +232,16 @@ impl Writer<'_, '_> {
             } else {
                 let q = self.place_of(i);
                 let known = (g.tok(q) == odd::DOLLAR).then(|| misfit::why(g, q, kind)).flatten();
-                fail(q, known.unwrap_or_else(|| format!("cannot use a `{}` macro fragment here", g.frag_name(kind))));
+                if let Some(known) = known {
+                    crate::fail::syntax(q, known);
+                }
+                fail(q, format!("cannot use a `{}` macro fragment here", g.frag_name(kind)));
             }
         }
         let first = captured.start.at();
         let is_path = |t: u32| matches!(t.kind(), k::IDENT | k::KW | k::PATH | k::LT | k::SHL | k::NTO | k::MACID);
         if place.is_trait && !is_path(g.tok(first)) {
-            fail(self.place_of(i), "expected identifier, found metavariable");
+            crate::fail::syntax(self.place_of(i), "expected identifier, found metavariable");
         }
         if place.is_compared && kind.is_expr() {
             let mut skim = skim(g);

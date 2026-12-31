@@ -2,7 +2,7 @@
 use super::{Cut, File, Room, PAD};
 use crate::{
     glob::*,
-    lex::{self, k, LexErr, Token},
+    lex::{self, k, Fault, LexErr, Token},
 };
 use std::sync::atomic::{AtomicBool, Ordering::*};
 
@@ -56,7 +56,7 @@ fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
         if let Err(x) =
             lex::lex(&g.src[..e + PAD], s, e, &buf, &g.syms, Some(&mut vec![]), Some(&mut Default::default()))
         {
-            if x.1.starts_with("bare CR") {
+            if matches!(x.1, lex::Fault::BareCr(_)) {
                 return Err(x);
             }
         }
@@ -66,7 +66,7 @@ fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
     }
     std::str::from_utf8(t)
         .map(|_| ())
-        .map_err(|x| LexErr(s + x.valid_up_to(), "the file is not valid UTF-8"))
+        .map_err(|x| LexErr(s + x.valid_up_to(), Fault::Else("the file is not valid UTF-8")))
 }
 
 /// Is there a character in some file that changes the direction of the text around it, so that it does not look like
@@ -136,13 +136,19 @@ fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
     let e = lex::lex(&g.src[..file.e + PAD], p, file.e, &buf, &g.syms, Some(&mut vec![]), None)
         .err()
         .unwrap_or(e);
-    let is_of_brackets = e.1.ends_with(" bracket") || e.1 == "unexpected closing delimiter";
+    let (is_of_brackets, why) = match e.1 {
+        lex::Fault::Unmatched | lex::Fault::Mismatched | lex::Fault::Unclosed => (true, Why::Ordinary),
+        lex::Fault::Unexpected => (true, Why::Syntax),
+        lex::Fault::TooManyDocs => (false, Why::Unsupported),
+        lex::Fault::Syntax(_) => (false, Why::Syntax),
+        lex::Fault::BareCr(_) | lex::Fault::Else(_) => (false, Why::Ordinary),
+    };
     if let Some(error) = is_of_brackets.then(|| crate::brackets::errors(g, file, p)).flatten() {
         return error;
     }
-    if e.1 != "unclosed bracket" {
-        let (at, text) = crate::mistakes::in_text(&g.src, e.0, e.1);
-        return CompileError::at((file, at), text);
+    if e.1 != lex::Fault::Unclosed {
+        let (at, text) = crate::mistakes::in_text(&g.src, e.0, e.1.text());
+        return CompileError::at((file, at), text).because(why);
     }
     // It shows at the end of the file, but where it opens says more.
     let line = g.src[file.s..e.0].iter().filter(|c| **c == b'\n').count() + 1;

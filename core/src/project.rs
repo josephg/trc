@@ -9,7 +9,7 @@
 use crate::util::VArr;
 use crate::{
     bodies::Order,
-    drive::{self, Job, Stop},
+    drive::{self, Again, Job, OtherCrates, Stop},
     glob::*,
     image::{self, Free, Image},
     limits,
@@ -893,9 +893,8 @@ impl Project {
                     continue;
                 }
                 // Those of the goes before are needed as well. While each go finds more, it is not in vain.
-                Err(Stop::Again) => {
+                Err(Stop::Again(Again { files: wanted, .. })) => {
                     let known = assets.len();
-                    let wanted = load::WANTED.with_borrow_mut(std::mem::take);
                     if Self::says() {
                         eprintln!("files that {} finds to be needed: {wanted:?}", c.o.name);
                     }
@@ -910,11 +909,7 @@ impl Project {
                     }
                 }
                 // Impls of crates that it never names were in its way.
-                Err(Stop::More) => {
-                    let spare = drive::SPARE.take();
-                    if spare.is_empty() {
-                        return Err(Stop::More);
-                    }
+                Err(Stop::More(OtherCrates { spare, .. })) if !spare.is_empty() => {
                     libs.retain(|x| !spare.contains(&x.0));
                     own.externs.retain(|x| !spare.contains(&x.0));
                 }
@@ -929,7 +924,7 @@ impl Project {
 /// told here: the thread is one of the pool, and all wait for what it does.
 fn caught<R>(no: u16, work: impl FnOnce() -> Result<R, Stop>) -> Result<R, Stop> {
     guard(work).unwrap_or_else(|e| {
-        if e.msg == crate::instances::ELSEWHERE {
+        if e.why == Why::Elsewhere {
             return Err(Stop::Elsewhere);
         }
         if shared::is_full(no, 0) {
@@ -1040,8 +1035,8 @@ impl Project {
         }
         static BUILT: AtomicBool = AtomicBool::new(false);
         let is_first = !BUILT.swap(true, Relaxed);
-        if matches!(failed, Some((_, Stop::More))) {
-            if let Some(code) = with_more_of_std(is_first) {
+        if let Some((_, Stop::More(more))) = &failed {
+            if let Some(code) = with_more_of_std(&more.of_std, is_first) {
                 return code;
             }
         }
@@ -1524,12 +1519,12 @@ impl Project {
     /// Of several errors the first one of the plan is told.
     fn fail(&self, i: usize, e: Stop) {
         let mut f = self.failed.lock().unwrap();
-        if f.is_none_or(|f| f.0 > i) {
-            *f = Some((i, e));
-        }
         // The check that finds the error must not be among what is given up.
         if e != Stop::Elsewhere {
             par::stop();
+        }
+        if f.as_ref().is_none_or(|f| f.0 > i) {
+            *f = Some((i, e));
         }
     }
 }
@@ -1578,8 +1573,8 @@ static BEGAN: OnceLock<(&str, String, String)> = OnceLock::new();
 /// all of them: so the process begins anew with it. One that has built before says that by its code, as when its
 /// tables are full. `None` if that is not what was missing.
 #[cold]
-fn with_more_of_std(is_first: bool) -> Option<i32> {
-    let mut wanted = std::mem::take(&mut *crate::realstd::WANTED.lock().unwrap());
+fn with_more_of_std(wanted: &[&'static str], is_first: bool) -> Option<i32> {
+    let mut wanted = wanted.to_vec();
     wanted.sort_unstable();
     wanted.dedup();
     let (plan, path, had) = BEGAN.get()?;

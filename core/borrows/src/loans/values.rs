@@ -225,13 +225,17 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
     }
     /// What the path to the name of a function said of its arguments.
     fn name_arguments(&mut self, op: Operand, ty: Term) {
-        let Kind::Function(_) = self.r.asker.terms.kind(ty) else {
+        let Kind::Function(id) = self.r.asker.terms.kind(ty) else {
             return;
         };
         let args = self.r.asker.terms.children(ty).to_vec();
         let named = self.named_values.get(&op.bits()).cloned().unwrap_or_default();
         for (part, wanted) in named {
             self.name_argument(&args, part, wanted)
+        }
+        // What it demands holds wherever it is named, also if nobody calls it here.
+        if self.r.has_lifetimes(ty) {
+            self.signature(id, &args, Some(self.at));
         }
     }
     fn name_argument(&mut self, args: &[Term], part: PathPart, wanted: Term) {
@@ -539,6 +543,13 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
         let args = self.all_arguments(&said, args);
         for clause in said.clauses {
             let goal = self.r.asker.written_with(Scheme { erased: *clause, written: *clause }, &args);
+            self.r.demand(goal, at, Why::Demanded)
+        }
+        // A fn of a trait is there for whoever has the trait, with the lifetimes that it has it for.
+        if let Some(of) = said.of
+            && self.r.asker.terms.child(of, 0) == Term::param(0)
+        {
+            let goal = self.r.asker.written_with(Scheme { erased: of, written: of }, &args);
             self.r.demand(goal, at, Why::Demanded)
         }
         let pointer = Scheme { erased: said.pointer, written: said.pointer };

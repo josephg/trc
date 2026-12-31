@@ -5,11 +5,11 @@
 use derust_traits::term::Flags;
 use super::*;
 
-/// It is not known yet what an opaque type is.
-pub const LATER: &str = "cannot resolve opaque type";
-/// A body has told what its opaque types are, but has to be read again when that is known of the fns that it calls:
-/// `G::put_off`.
-pub const AGAIN: &str = "unsupported: fns whose results are opaque types without a size that call each other";
+/// It is not known yet what the opaque types of fn `f` are.
+#[cold]
+pub fn still_open(g: &G, f: FnId) -> ! {
+    CompileError::new(g.fns[f].sig, "cannot resolve opaque type").because(Why::OpenOpaque).raise()
+}
 
 /// Tells what the associated types are in impl `im` that stand for `impl Trait` in results of the trait's fns, once
 /// all signatures are known.
@@ -168,7 +168,7 @@ pub fn link(g: &G) {
                     continue;
                 }
                 if t.kind() != k::IDENT && t.kind() != k::KW {
-                    fail(p, "malformed `define_opaque` attribute input");
+                    crate::fail::malformed_attribute(p, "define_opaque");
                 }
                 cur = if cur.is_none() {
                     g.first(m, t.payload(), 0)
@@ -198,7 +198,7 @@ pub fn link(g: &G) {
                 {
                     g.all_fields(cur.ty()).iter().map(|x| x.2).collect()
                 }
-                _ => fail(start, "expected type alias or associated type with opaque types"),
+                _ => crate::fail::syntax(start, "expected type alias or associated type with opaque types"),
             };
             let mut l = vec![];
             for ty in tys {
@@ -218,7 +218,7 @@ pub fn link(g: &G) {
                 }
             }
             if p < end && g.tok(p) != k::COMMA {
-                fail(p, "expected `,`");
+                crate::fail::syntax(p, "expected `,`");
             }
             p += 1;
         }
@@ -520,7 +520,8 @@ impl<'g> Fx<'g> {
         for it in ASKED_IN_VAIN.take() {
             let Some(found) = self.hidt.iter().find(|x| x.0 == it).map(|x| x.1) else {
                 self.publish();
-                fail(g.fns[f].sig, AGAIN);
+                let msg = "unsupported: fns whose results are opaque types without a size that call each other";
+                CompileError::new(g.fns[f].sig, msg).because(Why::ReadAgain).raise();
             };
             let is_open = || matches!(g.itself(found), Some(Tk::Param(_))) || g.open_proj(found);
             let lacks_size = mods(found) == 0 && (g.tail(found) != SIZED || is_open());

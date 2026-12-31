@@ -194,7 +194,7 @@ fn from(g: &G, todo: Vec<Item>) -> Vec<CompileError> {
         // Only what a constant says is an error here: all else is found where code is made.
         if let Err(mut e) = guard(|| w.visit(i)) {
             w.fx = None;
-            if matches!(i, Item::Const(..)) && e.is_of_run {
+            if matches!(i, Item::Const(..)) && matches!(e.why, Why::OfRun { .. }) {
                 g.blame(&mut e);
                 w.errs.push(e);
             }

@@ -79,7 +79,7 @@ impl Collect<'_> {
     /// The variants of enum `id`, which is `a`, with the cursor at the `{`.
     fn variants(&mut self, h: &Head, id: AdtId, a: &mut Adt) {
         if self.t().kind() != k::LC {
-            fail(self.p, "expected `{`");
+            crate::fail::syntax(self.p, "expected `{`");
         }
         self.blocks_in_types(h.start);
         let end = self.p + self.t().payload();
@@ -153,7 +153,7 @@ impl Collect<'_> {
             self.body(tok - 1, None);
         }
         if self.p != end && self.t() != k::COMMA {
-            fail(self.p, "expected one of `,` or `}`");
+            crate::fail::syntax(self.p, "expected one of `,` or `}`");
         }
         if dflt && kind != Form::Unit {
             fail(at, "the `#[default]` attribute may only be used on unit enum variants");
@@ -208,7 +208,7 @@ impl Collect<'_> {
     /// Rejects what a struct may have and a union must not.
     fn may_be_union(&self, h: &Head, a: &Adt) {
         if self.t().kind() != k::LC {
-            fail(self.p, "expected `where`, or `{` after the name of a union");
+            crate::fail::syntax(self.p, "expected `where`, or `{` after the name of a union");
         }
         // Only `Eq` may be derived. The top bit is no derive, see `attr::OPEN`.
         let others = a.der & 0b0111_1101;

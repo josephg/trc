@@ -71,13 +71,13 @@ impl G {
             let e = *q - 1 + t.payload();
             let r = self.cfg_value(q, tell);
             if *q != e {
-                fail(*q, "expected a `cfg` predicate");
+                crate::fail::syntax(*q, "expected a `cfg` predicate");
             }
             *q += 1;
             return r;
         }
         if t.kind() != k::IDENT {
-            fail(*q - 1, "expected a `cfg` predicate");
+            crate::fail::syntax(*q - 1, "expected a `cfg` predicate");
         }
         if self.tok(*q).kind() == k::LP {
             let e = *q + self.tok(*q).payload();
@@ -93,14 +93,10 @@ impl G {
                 n += 1;
                 if *q < e {
                     if self.tok(*q) != k::COMMA {
-                        fail(
-                            *q,
-                            if self.tok(*q) == k::PATH {
-                                "malformed `cfg` attribute input: this is no name"
-                            } else {
-                                "expected `,`"
-                            },
-                        );
+                        if self.tok(*q) == k::PATH {
+                            fail(*q, "malformed `cfg` attribute input: this is no name");
+                        }
+                        crate::fail::syntax(*q, "expected `,`");
                     }
                     *q += 1;
                 }
@@ -123,7 +119,7 @@ impl G {
             }
             v = self.tok(at);
             if v.kind() != k::STR || (1..=inner).any(|i| self.tok(at + i).kind() != k::NTC) {
-                fail(at, "expected a string literal");
+                crate::fail::syntax(at, "expected a string literal");
             }
             v >>= 6;
             *q = at + 1 + inner;
@@ -161,14 +157,10 @@ impl G {
             "target" => "cfg_target_compact",
             _ => fail(q, "invalid `cfg` predicate"),
         };
-        fail(
-            q,
-            if self.feature(feature) {
-                format!("unsupported: `cfg({n}(..))`")
-            } else {
-                format!("`cfg({n}(..))` is experimental and subject to change: it needs `#![feature({feature})]`")
-            },
-        )
+        if self.feature(feature) {
+            crate::fail::unsupported(q, format!("unsupported: `cfg({n}(..))`"));
+        }
+        fail(q, format!("`cfg({n}(..))` is experimental and subject to change: it needs `#![feature({feature})]`"))
     }
     /// The parameter of `f` that is `#[rustc_splat]`, or `NONE`.
     #[cold]
@@ -248,7 +240,7 @@ impl G {
     /// Fails if there is nothing at `q` that the attributes before it could belong to.
     pub fn attributed(&self, q: u32, end: u32) {
         if q >= end || matches!(self.tok(q).kind(), k::EOF | k::RC | k::RP) {
-            fail(q - 1, "expected something after this attribute");
+            crate::fail::syntax(q - 1, "expected something after this attribute");
         }
     }
     /// Does an item start at `q`, where a statement may?
@@ -362,7 +354,7 @@ impl G {
         loop {
             let t = self.tok(q);
             match t.kind() {
-                k::EOF | k::RC => fail(q, "unexpected end of an item"),
+                k::EOF | k::RC => crate::fail::syntax(q, "unexpected end of an item"),
                 k::LT => d += 1,
                 k::SHL => d += 2,
                 k::GT => d -= 1,
@@ -370,7 +362,7 @@ impl G {
                 k::GE if d > 0 => d -= 1,
                 k::SHREQ if d > 0 => d -= 2,
                 k::KW if t == kw(s::UNSAFE) && self.tok(q + 1) == kw(s::ASYNC) => {
-                    fail(q + 1, "expected `extern` or `fn`, found `async`")
+                    crate::fail::syntax(q + 1, "expected `extern` or `fn`, found `async`")
                 }
                 k::SEMI => return q + 1,
                 // A module that ends in another chunk: only a walk in one piece can skip it.

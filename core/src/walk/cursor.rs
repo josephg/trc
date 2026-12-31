@@ -35,7 +35,7 @@ impl Collect<'_> {
     pub(super) fn ident(&mut self) -> u32 {
         let t = self.t();
         if t.kind() != k::IDENT {
-            fail(self.p, "expected identifier");
+            crate::fail::syntax(self.p, "expected identifier");
         }
         self.p += 1;
         t.payload()
@@ -46,13 +46,13 @@ impl Collect<'_> {
             if t == kw(s::FN) {
                 self.no_fn();
             }
-            fail(self.p, format!("expected {what}"));
+            crate::fail::syntax(self.p, format!("expected {what}"));
         }
     }
     /// Rejects attributes at the end of a block of items.
     pub(super) fn no_item(&self) {
         if self.t().kind() == k::RC && self.g.tok(self.p - 1) == k::RB {
-            fail(self.p - 1, "expected item after attributes");
+            crate::fail::syntax(self.p - 1, "expected item after attributes");
         }
     }
     /// Is there an `async` behind the visibility at `q`?
@@ -69,10 +69,10 @@ impl Collect<'_> {
         let g = self.g;
         let (t, next) = (self.t(), g.tok(self.p + 1));
         if self.has_async(self.p) {
-            fail(self.p, "expected `extern` or `fn`, found `async`");
+            crate::fail::syntax(self.p, "expected `extern` or `fn`, found `async`");
         }
         if t.kind() != k::IDENT {
-            fail(self.p, crate::fx::say::left_over(g, self.p, "expected `fn`"));
+            crate::fx::say::left_over(g, self.p, "expected `fn`").raise();
         }
         if g.name(t.payload()) == "async" && (next == kw(s::FN) || next == kw(s::UNSAFE)) {
             fail(self.p, "`async fn` is not permitted in Rust 2015");
@@ -80,7 +80,7 @@ impl Collect<'_> {
         if next.kind() == k::LP || next == k::LT {
             fail(self.p, "missing `fn` for function definition");
         }
-        fail(self.p + 1, "expected one of `!` or `::`")
+        crate::fail::syntax(self.p + 1, "expected one of `!` or `::`")
     }
     /// The fn with the parameters at `sig` has no body, or one that something follows as if it were a generic argument.
     #[cold]
@@ -93,7 +93,7 @@ impl Collect<'_> {
             }
             q += 1;
             if t.kind() == k::LC && self.g.tok(q) == k::COMMA {
-                fail(q, crate::fx::say::left_over(self.g, q, "expected item, found `,`"));
+                crate::fx::say::left_over(self.g, q, "expected item, found `,`").raise();
             }
         }
         let start = crate::attr::head_of(self.g, sig - 1);
@@ -172,7 +172,7 @@ impl Collect<'_> {
         if self.t() == kw(s::WHERE) {
             while !self.at_body() && self.t().kind() != k::SEMI {
                 if self.t() == k::EOF {
-                    fail(self.p, "expected `{`");
+                    crate::fail::syntax(self.p, "expected `{`");
                 }
                 if self.t().kind() == k::LC {
                     self.skip_group();

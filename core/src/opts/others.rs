@@ -99,8 +99,7 @@ pub(super) fn link_args(words: &Words) -> crate::linkargs::Args {
 /// Puts the crate on the library, or on what `--image` says. `of_std`: see `Externs`.
 pub(super) fn stand_on_library(words: &Words, o: &mut Opts, kinds: &Kinds, of_std: Vec<&'static str>) {
     if words.alone() || words.has(Name::Image) {
-        // For the loop in `drive`.
-        realstd::WANTED.lock().unwrap().extend(of_std);
+        o.parts = of_std;
         return;
     }
     let found = |r: Result<String, String>| {

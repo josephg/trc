@@ -1,6 +1,6 @@
 //! Which candidate answers a goal about a trait.
 use super::{confirm::Candidate, variables::Saved, Asker, Gap, Pending, NESTING};
-use crate::{heads::*, ids::*, items::*, known::*, term::*};
+use crate::{heads::*, ids::*, items::*, known::*, term::*, terms::Terms};
 
 pub(super) enum Selected {
     /// The one that counts, and what came of trying it if it was tried.
@@ -231,7 +231,8 @@ impl<'w, I: Items> Asker<'w, I> {
             };
             let arguments = self.children_of(of);
             for &bound in if own { bounds } else { inner_bounds } {
-                facts.push(Declared { fact: self.instantiate(bound, &arguments), own });
+                let fact = self.instantiate(bound, &arguments);
+                facts.push(Declared { fact: self.with_captures_of(of, fact), own });
             }
             if !goes_on {
                 break;
@@ -241,13 +242,34 @@ impl<'w, I: Items> Asker<'w, I> {
         }
         facts
     }
+    /// A bound names its opaque type without the lifetimes that this captures. A borrow checker asks with them: then it
+    /// means the type `of` that was asked about.
+    fn with_captures_of(&mut self, of: Term, fact: Term) -> Term {
+        let (Kind::Opaque(id), count) = (self.terms.kind(of), self.terms.children(of).len()) else {
+            return fact;
+        };
+        let is_short = |terms: &Terms, part| terms.kind(part) == Kind::Opaque(id) && terms.children(part).len() < count;
+        let mut subject = self.terms.inside_for(fact);
+        while let Some(first) = self.terms.children(subject).first().filter(|_| !is_short(&self.terms, subject)) {
+            subject = *first
+        }
+        if !is_short(&self.terms, subject) {
+            return fact;
+        }
+        self.terms.map(fact, &mut |terms, part, depth| {
+            if is_short(terms, part) {
+                return Some(terms.inwards(of, depth));
+            }
+            (!terms.has(part, Flags::OPAQUE)).then_some(part)
+        })
+    }
     /// Bounds of the type's own declaration that prove the goal, and whether each is about the type itself.
     fn by_declaration(&mut self, g: &TraitGoal, p: &Pending) -> Vec<(Candidate, bool)> {
         if !matches!(self.terms.kind(g.me), Kind::Assoc(_) | Kind::Opaque(_)) {
             return vec![];
         }
         let is_new = self.rules == Rules::New;
-        let (mut found, mut seen) = (vec![], vec![]);
+        let (mut found, mut seen, mut facts) = (vec![], vec![], vec![]);
         for (place, Declared { fact, own }) in self.declared_facts(g.me).into_iter().enumerate() {
             if !self.is_fact_about(self.terms.inside_for(fact), g) {
                 continue;
@@ -271,7 +293,13 @@ impl<'w, I: Items> Asker<'w, I> {
             if !self.terms.has(form, Flags::VAR) || is_new && form == g.goal {
                 seen.push(form);
             }
+            facts.push(self.terms.erase(fact));
             found.push((Candidate::by_fact(Source::Declared { place: place as u32, own }, fact), own));
+        }
+        // `impl Of<'a> + Of<'b>` is `Of<'c>` by either, so neither says what `'c` is.
+        if self.is_replaying() && facts.len() > 1 && facts.iter().all(|other| *other == facts[0]) {
+            found.truncate(1);
+            found[0].0 = Candidate::by_fact(found[0].0.source, g.goal)
         }
         found
     }

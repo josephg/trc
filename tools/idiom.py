@@ -32,12 +32,16 @@ KINDS = {
     "raw-pointer": (r"\*(?:mut|const) [A-Za-z\[(]", "a raw pointer type"),
     "unsafe": (r"\bunsafe\b", "`unsafe`"),
     "table-mut": (r"\.at\([^()]*(?:\([^()]*\)[^()]*)*\)\.\w+ (?:[-+|&]?=)[^=]", "a row of a shared table changed through `VArr::at`"),
+    "error-text": (r"\bmsg\s*(?:\.\w+\(\))*\s*(?:[!=]=|\.(?:starts_with|ends_with|contains|strip_prefix|strip_suffix|split_once|find)\()|\bstarts_with\(\"internal|\bmatch (?:\w+\.)*msg\b", "a question to the text of an error"),
     "zero-is-none": (r"\b(?:tk|tok|at|place|q|p|f|i|it|tr|def|body)(?:\(\))? [!=]= 0\b", "0 for `none`"),
     "token-back": (r"\b(?:q|p|i|at|t) -= 1\b", "a walk backwards by hand"),
 }
 
 # There is nothing better to write yet: the first goes as each table gets a key of its own, the other with a type for types.
 NOT_YET = ("index-cast", "flag-in-number")
+
+# These may not even grow where a branch has less of all together.
+ONLY_LESS = ("error-text",)
 
 
 def numbers(text):
@@ -79,7 +83,7 @@ def new(base, commit=None):
     counted = {kind: n for kind, n in more.items() if kind not in NOT_YET}
     # Who takes out more than they bring may still have to ask an old field in the old way.
     if sum(counted.values()) < 0:
-        return {}
+        counted = {kind: n for kind, n in counted.items() if kind in ONLY_LESS}
     return {kind: (n, lines[kind]) for kind, n in counted.items() if n > 0}
 
 

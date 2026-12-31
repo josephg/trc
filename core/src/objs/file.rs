@@ -74,7 +74,7 @@ pub(super) fn text(b: &'static [u8], at: usize) -> Name {
     std::str::from_utf8(b[at..].split(|c| *c == 0).next().unwrap()).unwrap_or("?")
 }
 pub(super) fn no(path: &str, m: &str) -> ! {
-    fail(0, format!("unsupported: {m} in `{path}`"))
+    crate::fail::unsupported(0, format!("unsupported: {m} in `{path}`"))
 }
 
 /// The object files of a static library, by GNU's and BSD's rules for names.

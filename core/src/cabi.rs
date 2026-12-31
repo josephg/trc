@@ -128,7 +128,7 @@ fn vectors(g: &G, t: Ty, l: Layout) -> bool {
 }
 #[cold]
 fn no_vectors(g: &G, t: Ty) -> ! {
-    fail(
+    crate::fail::unsupported(
         g.adt(t).map_or(0, |a| a.tok),
         format!("unsupported: type `{}` with this `repr` in a call from or to C", g.tyname(t)),
     )
@@ -475,7 +475,7 @@ fn no_soft(g: &G, at: u32, l: &[Ty], ret: Ty) {
                 }
     }
     if let Some(t) = l.iter().chain([&ret]).find(|t| **t != Ty::NONE && soft(g, **t, 0)) {
-        fail(at, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t)));
+        crate::fail::unsupported(at, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t)));
     }
 }
 /// Rejects C fns with parameters that C does not have.

@@ -73,7 +73,7 @@ fn add_those_of_c<C: Gen>(p: &Program<C>, slots: &mut Vec<(usize, u64)>) {
         let at = c_objects.at(r.sec, r.at as i64) as usize;
         // The distance to the next pointer is counted in units of 4 bytes.
         if at % 4 != 0 {
-            fail(0, "unsupported: pointer in a C library that is not aligned");
+            crate::fail::unsupported(0, "unsupported: pointer in a C library that is not aligned");
         }
         let to = match &r.to {
             To::Import(i) => bind(p, *i, r.add),
@@ -87,7 +87,7 @@ fn address_of<C: Gen>(p: &Program<C>, x: &Spot) -> i64 {
     match x {
         Spot::Sec(s, o) => p.needs.c_objects.at(*s, *o),
         Spot::Own(f) => p.own_address(*f),
-        Spot::Zero => fail(0, "unsupported: symbol with a fixed address in a C library"),
+        Spot::Zero => crate::fail::unsupported(0, "unsupported: symbol with a fixed address in a C library"),
     }
 }
 
@@ -97,7 +97,7 @@ fn bind<C: Gen>(p: &Program<C>, import: usize, add: i64) -> u64 {
         return (address_of(p, x) + add) as u64;
     }
     if !(0..256).contains(&add) {
-        fail(0, "unsupported: address far inside a static from an `extern` block in a constant");
+        crate::fail::unsupported(0, "unsupported: address far inside a static from an `extern` block in a constant");
     }
     1 << 63 | (add as u64) << 24 | import as u64
 }

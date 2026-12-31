@@ -415,7 +415,7 @@ impl Tables {
                 if short {
                     let d = x.0 - l[0].0;
                     if d >> 24 != 0 {
-                        fail(0, "unsupported: this much code with unwinding");
+                        crate::fail::unsupported(0, "unsupported: this much code with unwinding");
                     }
                     w(&mut o, (d | (nth[pg * PAGE + i] as u32) << 24) as usize);
                 } else {

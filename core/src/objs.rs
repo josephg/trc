@@ -213,7 +213,7 @@ impl Objects {
                 _ if !matches!(r.to, To::At(Spot::Sec(s, _)) if self.is_in(s, ListKind::Threads))
                     && r.kind != K::TpStart =>
                 {
-                    fail(0, "unsupported: thread-local data of another library in a C library")
+                    crate::fail::unsupported(0, "unsupported: thread-local data of another library in a C library")
                 }
                 K::Tp => w(4, self.tp(s) + r.add),
                 // mov reg, [x] or add reg, [x], to one with the number itself.
@@ -222,7 +222,7 @@ impl Objects {
                     let op = match b[1] {
                         0x8b => 0xc7,
                         0x03 => 0x81,
-                        _ => fail(0, "unsupported: an access to thread-local data in a C library"),
+                        _ => crate::fail::unsupported(0, "unsupported: an access to thread-local data in a C library"),
                     };
                     img.put(q - 3, &[0x48 | b[0] >> 2 & 1, op, 0xc0 | b[2] >> 3 & 7]);
                     w(4, self.tp(s) + r.add + 4);

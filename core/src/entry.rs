@@ -24,7 +24,7 @@ pub fn check(g: &G, lib: bool) -> bool {
         && g.start.peek().is_none()
         && g.firsts.lock().unwrap().iter().any(|x| x.1 >= crate::linknames::FIRST)
     {
-        fail(0, "unsupported: code that runs before `main`, in a program without that of Rust");
+        crate::fail::unsupported(0, "unsupported: code that runs before `main`, in a program without that of Rust");
     } else if !lib && g.main.peek().is_some() && !g.feat(Feature::NoMain) {
         return main_fn(g);
     }
@@ -73,7 +73,7 @@ fn main_fn(g: &G) -> bool {
         let tr = termination(g);
         // An opaque type is looked at in the call.
         if tr.is_none_or(|tr| f.opaques.is_none() && f.ret != t::UNIT && !g.holds(tr.into(), f.ret, 0)) {
-            fail(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret)));
+            CompileError::new(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret))).with_code(277).raise();
         }
     }
     let needs_std = (!real || g.unseen.std.is_some()) && g.lang[La::VALIST as usize].peek() != 0;
@@ -124,7 +124,7 @@ fn tests(g: &G) {
             && f.ret != t::NEVER
             && !termination(g).is_some_and(|tr| g.holds(tr.into(), f.ret, 0))
         {
-            fail(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret)));
+            CompileError::new(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret))).with_code(277).raise();
         }
     }
 }

@@ -116,13 +116,13 @@ impl<'g> X<'g> {
         let mut name = p;
         while g.tok(name).kind() != k::MACID {
             if g.tok(name) != k::PATH && !matches!(g.tok(name).kind(), k::IDENT | k::KW) {
-                fail(name, "expected identifier");
+                crate::fail::syntax(name, "expected identifier");
             }
             name += 1;
         }
         let open = name + 2;
         if !is_bracket(g.tok(open)) {
-            fail(open, "expected one of `(`, `[`, or `{`");
+            crate::fail::syntax(open, "expected one of `(`, `[`, or `{`");
         }
         let found = if name != p {
             self.find_by_path(p, name)
@@ -494,7 +494,7 @@ impl<'g> X<'g> {
         let x = g.names.get(CORE, MACSYM | known).ty;
         if x.is_none() {
             if name == "quote" {
-                crate::realstd::want("<quote>");
+                crate::realstd::want(g, "<quote>");
             }
             self.no_macro(q, name);
         }
@@ -524,7 +524,7 @@ impl<'g> X<'g> {
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q).payload());
         if matches!(n, "format" | "vec" | "thread_local" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") {
-            fail(q, format!("unsupported: macro `{n}!`"));
+            crate::fail::unsupported(q, format!("unsupported: macro `{n}!`"));
         }
         if self.g.procmac.peek() {
             self.check_own_proc(q);
@@ -554,7 +554,7 @@ impl<'g> X<'g> {
             _ => "",
         };
         if feature.is_empty() || self.g.feature(feature) {
-            fail(call, format!("unsupported: macro `{name}`"));
+            crate::fail::unsupported(call, format!("unsupported: macro `{name}`"));
         }
         let why = match name {
             "log_syntax" => ": `log_syntax!` is not stable enough for use and is subject to change",

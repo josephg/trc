@@ -181,6 +181,7 @@ crate::plain! {
     Sec { region _pad at off len }
 }
 const HEAD_LEN: usize = std::mem::size_of::<Head>();
+const _: () = assert!(HEAD_LEN == 1016, "tools/sameimage.py leaves out the time at its end");
 /// Of the crate alone, but for `lang`.
 struct Info {
     // path, or nothing for our core, and `Head::sum`
@@ -1646,6 +1647,8 @@ pub fn bundle(top: &[u8], base: &Image, threads: usize) -> &'static mut [u8] {
     for m in base.row() {
         let (mut x, s) = (m.head, end);
         (x.secs, x.symtab, x.keys, x.names, x.types, x.patches) = Default::default();
+        // Only a file has a time. This would be in the sum of all, and so in each image above.
+        x.mtime = 0;
         end += HEAD_LEN;
         for r in x.pre.iter_mut().chain([&mut x.info]) {
             let b = cut(m.map, *r);

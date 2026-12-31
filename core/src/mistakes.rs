@@ -6,17 +6,33 @@ use crate::lex::{k, kw, s};
 use crate::spans::{ends_operand, in_body};
 use crate::wording::token;
 
+/// What rustc says in place of an error of syntax.
+pub struct Mistake {
+    pub text: String,
+    pub at: u32,
+    /// With words of its own, and not only what may stand there.
+    pub is_known: bool,
+}
+impl Mistake {
+    fn known(text: impl Into<String>, at: u32) -> Option<Mistake> {
+        Some(Mistake { text: text.into(), at, is_known: true })
+    }
+    fn expected(text: impl Into<String>, at: u32) -> Option<Mistake> {
+        Some(Mistake { text: text.into(), at, is_known: false })
+    }
+}
+
 /// The first line and the token for an error at token `q`, of which only `msg` is known: what was expected there.
 #[cold]
-pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
+pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<Mistake> {
     let expected = msg.strip_prefix("expected ").and_then(|what| what.split(", found ").next());
     let is_of_object =
         msg.starts_with("the size for values of type `dyn ") || msg.starts_with("the size for values of type `(dyn ");
     if is_of_object && q > 3 && q < crate::X0 && crate::helps::returning(g, q).is_some() {
-        return Some(("return type cannot be a trait object without pointer indirection".into(), q));
+        return Mistake::known("return type cannot be a trait object without pointer indirection", q);
     }
     if q > 3 && q != NONE && msg == "argument must be a string literal" && in_format(g, q) {
-        return Some(("format argument must be a string literal".into(), q));
+        return Mistake::known("format argument must be a string literal", q);
     }
     if msg.starts_with("missing generics for ") && q < crate::X0 {
         let mut end = q;
@@ -25,7 +41,7 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
         }
         // `Vec(u8)`
         if g.tok(end).kind() == k::IDENT && g.tok(end + 1).kind() == k::LP {
-            return Some(("parenthesized type parameters may only be used with a `Fn` trait".into(), q));
+            return Mistake::known("parenthesized type parameters may only be used with a `Fn` trait", q);
         }
     }
     if q < 3 || q == NONE || expected.is_none() && !msg.starts_with("right curly brace") {
@@ -33,7 +49,7 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
     }
     let (word, next, before) = (g.tok(q), g.tok(q + 1), g.tok(q - 1));
     if word == kw(s::ELSE) && before.kind() == k::RC {
-        return Some((format!("`{}...else` loops are not supported", loop_before(g, q)?), q));
+        return Mistake::known(format!("`{}...else` loops are not supported", loop_before(g, q)?), q);
     }
     let found = match expected? {
         "one of `,` or `)`" if word == k::COLON && before.kind() == k::RP && !in_body(g, q) => {
@@ -52,7 +68,7 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
                 ("Rust has no postfix decrement operator", q - 2)
             }
             _ if word == kw(s::AWAIT) => ("incorrect use of `await`", q),
-            _ if word == kw(s::LET) => ("expected expression, found `let` statement", q),
+            _ if word == kw(s::LET) => return Mistake::expected("expected expression, found `let` statement", q),
             _ => return None,
         },
         "identifier" if word == kw(s::ASYNC) && before == kw(s::CONST) => {
@@ -63,7 +79,7 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
         }
         "item" => return no_item(g, q),
         "one of `,` or `}`" if word == crate::lex::half::DOT && before == k::DOT2 => {
-            ("expected field pattern, found `...`", q - 1)
+            return Mistake::expected("expected field pattern, found `...`", q - 1)
         }
         _ if ends_operand(before) && in_body(g, q) => match word {
             k::ARROW => ("`->` is not valid syntax for field accesses and method calls", q),
@@ -79,7 +95,7 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
         },
         _ => return None,
     };
-    Some((found.0.into(), found.1))
+    Mistake::known(found.0, found.1)
 }
 
 fn is_word(g: &G, q: u32, word: &str) -> bool {
@@ -121,15 +137,15 @@ fn loop_before(g: &G, q: u32) -> Option<&'static str> {
 }
 
 /// No item begins at `q`.
-fn no_item(g: &G, mut q: u32) -> Option<(String, u32)> {
+fn no_item(g: &G, mut q: u32) -> Option<Mistake> {
     if g.tok(q) == kw(s::PUB) {
         q += 1;
     }
     if g.tok(q).kind() == k::LP && g.tok(q - 1) == kw(s::PUB) {
-        return Some(("incorrect visibility restriction".into(), q + 1));
+        return Mistake::known("incorrect visibility restriction", q + 1);
     }
     if g.tok(q) == kw(s::CONST) && g.tok(q + 1).kind() == k::LC {
-        return Some(("const block items are experimental".into(), q));
+        return Mistake::known("const block items are experimental", q);
     }
     if g.tok(q).kind() != k::IDENT {
         return None;
@@ -137,15 +153,18 @@ fn no_item(g: &G, mut q: u32) -> Option<(String, u32)> {
     let name = g.name(g.tok(q).payload());
     let keywords = ["fn", "struct", "enum", "static", "const", "mod", "use", "trait", "impl", "type", "pub", "unsafe"];
     if let Some(keyword) = keywords.iter().find(|word| name.eq_ignore_ascii_case(word)) {
-        return Some((format!("keyword `{keyword}` is written in the wrong case"), q));
+        return Mistake::known(format!("keyword `{keyword}` is written in the wrong case"), q);
     }
     let public = g.tok(q - 1) == kw(s::PUB);
     if let Some(what) = missing_word(g, q, public) {
-        return Some((format!("missing {what}"), q - public as u32));
+        return Mistake::known(format!("missing {what}"), q - public as u32);
     }
     let behind = g.tok(q + 1);
     let complete = matches!(behind, k::BANG | k::PATH) || behind.kind() == k::EOF;
-    (!complete).then(|| (format!("expected one of `!` or `::`, found {}", token(g, q + 1)), q + 1))
+    if complete {
+        return None;
+    }
+    Mistake::expected(format!("expected one of `!` or `::`, found {}", token(g, q + 1)), q + 1)
 }
 
 /// The word that is missing before the name at `q`, and before what, as what follows tells.

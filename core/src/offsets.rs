@@ -257,7 +257,7 @@ impl G {
             Some(pos),
             Some(&mut Loose { strict, ..Default::default() }),
         ) {
-            if m != UNMATCHED {
+            if m != crate::lex::Fault::Unmatched {
                 break;
             }
             pos.push(at as u32);

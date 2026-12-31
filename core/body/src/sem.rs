@@ -1842,7 +1842,7 @@ impl<W: Door> Check<'_, '_, W> {
         let op = match (self.sol.ty.kind(from), self.sol.ty.kind(to)) {
             // `r as *const _` lends on what `r` leads to: a `&mut` is not gone by it.
             (TyKind::Ref { mutable: true, .. }, TyKind::Ptr { mutable, .. } | TyKind::Ref { mutable, .. })
-                if let Is::Place(_) = val.is =>
+                if matches!(val.is, Is::Place(_) | Is::Behind(..)) =>
             {
                 let behind = self.deref(val, Fact::None, None).expect("a reference");
                 let how = if mutable { Borrow::Mut } else { Borrow::Shared };

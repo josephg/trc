@@ -32,7 +32,7 @@ pub fn need(g: &G, v: VariantId) -> i64 {
     let x = &g.variants[first];
     if x.state.peek() == DiscIs::Evaluating {
         let names = format!("{}::{}", g.name(a.name), g.name(x.name));
-        fail(x.tok.max(a.tok), format!("cycle detected when evaluating the discriminant of `{names}`"));
+        crate::fail::cycle(x.tok.max(a.tok), format!("evaluating the discriminant of `{names}`"));
     }
     if x.state.peek() == DiscIs::Unknown && x.tok != 0 {
         x.state.set(DiscIs::Evaluating);
@@ -44,7 +44,7 @@ pub fn need(g: &G, v: VariantId) -> i64 {
             error.raise()
         });
         if g.tok(p) != k::COMMA && g.tok(p).kind() != k::RC {
-            fail(p, "expected one of `,` or `}`");
+            crate::fail::syntax(p, "expected one of `,` or `}`");
         }
         give(first, value);
     }
