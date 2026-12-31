@@ -18,13 +18,7 @@ impl si::Items for G {
         *self.answers().objects.get(id.0, || {
             let tr = TraitId::at(id.0);
             self.trait_ready(tr);
-            let count = self.traits[tr].np;
-            let args = if count == 1 {
-                t::PARAM0
-            } else {
-                self.intern_tuple(&(0..count).map(|n| Ty::param(n)).collect::<Vec<_>>())
-            };
-            let mut all = vec![Bound { tr: tr.into(), args }];
+            let mut all = vec![Bound { tr: tr.into(), args: self.trait_within(tr) }];
             self.supers(&mut all);
             all.iter().filter(|b| b.tr.is_trait()).all(|b| self.no_dyn(b.tr).is_none())
         })

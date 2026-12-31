@@ -496,7 +496,7 @@ impl G {
     /// Constants and lifetimes are none.
     fn has_type_parameters(&self, a: &crate::glob::Adt) -> bool {
         let mut any = false;
-        if a.np != 0 {
+        if a.gt & !GC != 0 {
             self.generics(a.gt, |_, at| any |= self.tok(at - 1) != kw(s::CONST));
         }
         any

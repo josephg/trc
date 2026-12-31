@@ -1251,13 +1251,7 @@ impl Door for G {
         }
         let mark = self.lang_trait(La::STRUCTEQ);
         mark.is_none_or(|tr| {
-            let args = (0..self.adts[a].np).map(Ty::param).collect::<Vec<_>>();
-            let ty = if args.is_empty() {
-                self.adts[a].ty
-            } else {
-                self.intern_app(a, &args)
-            };
-            !self.is_refused(&self.within_type(a), tr, ty)
+            !self.is_refused(&self.within_type(a), tr, self.own_type(a))
         })
     }
     fn lacks_features_of(&self, body: bi::BodyId, id: ids::FnId) -> bool {

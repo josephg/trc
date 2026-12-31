@@ -53,6 +53,12 @@ impl G {
         let lifetimes = self.adt_lifes(a);
         (0..self.adts[a].np).map(|n| if n < lifetimes { t::ERASED } else { Ty::param(n) }).collect()
     }
+    /// What trait `tr` gets within itself, as a bound has it: `Self`, erased lifetimes, its other parameters.
+    pub fn trait_within(&self, tr: TraitId) -> Ty {
+        let (count, lifetimes) = (self.traits[tr].np, self.lifes_of(self.traits[tr].lt).len() as u32);
+        let of = |n: u32| if (1..=lifetimes).contains(&n) { t::ERASED } else { Ty::param(n) };
+        self.on_self(t::PARAM0, &(1..count).map(of).collect::<Vec<_>>())
+    }
     /// The type `a` within itself.
     pub fn own_type(&self, a: AdtId) -> Ty {
         self.intern_app(a, &self.args_within(a))

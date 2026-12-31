@@ -131,7 +131,7 @@ impl<'g> Fx<'g> {
             // An opaque type may hold the closure that it was made for, or drop whatever it likes. Its instance tells.
             Tk::Proj(..) | Tk::Param(_) | Tk::Dyn(..) => true,
             // A pattern type and the like have no closure in them.
-            Tk::Prim | Tk::Struct(_) | Tk::Enum(_) | Tk::Pattern(..) | Tk::Lifetime | Tk::Error => false,
+            Tk::Prim | Tk::Struct(_) | Tk::Enum(_) | Tk::Pattern(..) | Tk::Lifetime | Tk::PartOfObject | Tk::Error => false,
             Tk::Ptr(_) | Tk::FnPtr(..) | Tk::FnDef(..) | Tk::Val(..) => false,
         }
     }
@@ -208,8 +208,8 @@ impl G {
         if fun.derived() {
             // Of a tuple struct or variant as a fn: what its last field ends in has to be a value.
             let of_constructor = |a: AdtId| {
-                let tail = self.adts[a].tail.param_number();
-                let may_lack = |i: &u32| *i != tail && relaxed(self, a, *i);
+                let tail = self.adts[a].tail.term().as_param();
+                let may_lack = |i: &u32| Some(*i) != tail && relaxed(self, a, *i);
                 (0..fun.np.min(64) as u32).filter(may_lack).fold(0, |all, i| all | 1 << i)
             };
             let a = Some(fun.self_ty).filter(|ty| fun.home.is_own() && *ty != Ty::NONE);

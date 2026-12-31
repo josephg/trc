@@ -16,7 +16,7 @@ pub fn derives(g: &G) {
     let dconst = g.feat(Feature::DeriveConst) || g.core.peek().is_open();
     for i in g.own_adts() {
         let a = *g.adts.at(i);
-        if a.np != 0 && (a.der & 127 != 0 || a.derive & 3 != 0) {
+        if a.gt & !GC != 0 && (a.der & 127 != 0 || a.derive & 3 != 0) {
             g.generics(a.gt, |sym, q| {
                 if sym == a.name {
                     fail(q, format!("type arguments are not allowed on type parameter `{}`", g.name(sym)));
@@ -35,7 +35,9 @@ pub fn derives(g: &G) {
             let tr = g.lang_tr(lang);
             let x = g.traits[tr];
             let args = if x.np == 1 { ty } else { g.intern_tuple(&[ty, ty]) };
-            let mut skip = vec![];
+            // Lifetimes ask for nothing.
+            let mut skip: Vec<bool> = l.iter().map(|arg| *arg == t::ERASED).take_while(|is| *is).collect();
+            let lifetimes = skip.len();
             if a.gt & GC != 0 {
                 g.generics(a.gt, |_, q| skip.push(g.tok(q - 1) == lex::kw(lex::s::CONST)));
             }
@@ -46,7 +48,7 @@ pub fn derives(g: &G) {
                 .map(|x| x.1)
                 .map(|t| Bound { tr: tr.into(), args: if x.np == 1 { *t } else { g.intern_tuple(&[*t, *t]) } })
                 .collect();
-            for (i, _) in skip.iter().enumerate().filter(|x| *x.1) {
+            for (i, _) in skip.iter().enumerate().skip(lifetimes).filter(|x| *x.1) {
                 b.extend([COPY, CLONE].map(|tr| Bound { tr: tr.into(), args: l[i] }));
             }
             // It works on copies of the fields.

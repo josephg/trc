@@ -395,9 +395,7 @@ impl G {
     }
     /// The definition that trait fn `f` applied to `args` means, and its arguments, `NONE` if it has none.
     pub fn resolved(&self, f: FnId, args: Ty) -> (CallableBits, Ty) {
-        let Some(Tk::Tuple(a)) = self.itself(args) else {
-            unreachable!()
-        };
+        let a = self.all_of(args);
         let l = self.list(a);
         let tr = self.fns[f].home.expect_trait();
         let t = self.traits[tr];
@@ -443,9 +441,7 @@ impl G {
         if m.is_none() {
             return (f.into(), args);
         }
-        let Some(Tk::Tuple(a)) = self.itself(iargs) else {
-            unreachable!()
-        };
+        let a = self.all_of(iargs);
         if a.is_empty() && rest.is_empty() {
             return (FnId::of(m.def()).into(), Ty::NONE);
         }
@@ -465,9 +461,7 @@ impl G {
             return (c, args);
         }
         let tr = k.home.expect_trait();
-        let Some(Tk::Tuple(a)) = self.itself(args) else {
-            unreachable!()
-        };
+        let a = self.all_of(args);
         let ta = if k.np == 1 { self.list(a)[0] } else { args };
         let Some(s) = self.select(tr, ta, 0) else {
             self.unmet(Written::NOWHERE, tr, ta).raise()

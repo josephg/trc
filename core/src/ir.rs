@@ -1424,9 +1424,7 @@ impl<'a> Ir<'a> {
     /// so nothing else needs a look: codegen resolves them as it does inferred types.
     pub fn instance(&self, g: &crate::glob::G, targs: Ty, own: &'a mut Own) -> Ir<'a> {
         use crate::glob::{mods, res, Tk};
-        let Some(Tk::Tuple(a)) = g.itself(targs) else {
-            unreachable!()
-        };
+        let a = g.all_of(targs);
         let args = g.list(a);
         // Passing on all of one's own arguments is common: the other methods of an impl.
         let own_args = |t| g.canon(t) && matches!(g.itself(t), Some(Tk::Tuple(k)) if k.len() == a.len());

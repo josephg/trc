@@ -39,7 +39,8 @@ derust_rows::words! {
     Nature: AtomicU8, x => x.bits(), b => Nature::of_bits(b);
     Ty: AtomicU32, x => x.bits(), b => Ty::of_bits(b);
     CallableBits: AtomicU32, x => x.bits(), b => CallableBits::of_bits(b);
-    Layout: AtomicU64, x => x.pack(), b => Layout::unpack(b);
+    // A row that nobody has written, which is 0, says that it is not known.
+    Layout: AtomicU64, x => x.pack() ^ UNSET.pack(), b => Layout::unpack(b ^ UNSET.pack());
     // What to call, and an offset: `None` is 0.
     DropCode: AtomicU64, x => x.0.map_or(0, |(code, off)| (code.bits() as u64) << 32 | (off + 1) as u64),
         b => {

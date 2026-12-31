@@ -212,7 +212,7 @@ fn argument(value: Place, tk: u32, deep: u32) -> Ty {
         return g.val128(ty, wide_at(value));
     }
     let kind = g.layout(ty).kind;
-    if (t::BOOL..t::STR).contains(&ty) || kind != 0 && g.is_cenum(ty) {
+    if is_ordinal(ty) || kind != 0 && g.is_cenum(ty) {
         return g.val(ty, value.scalar(0, kind));
     }
     if let Some(Tk::Array(el, n)) = g.itself(ty) {
@@ -252,7 +252,7 @@ fn put_argument(g: &G, ob: &mut Obj, at: u32, ty: Ty, value: Ty) {
         return put(0, &wide_of(g, value).to_le_bytes());
     }
     let kind = if mods(ty) == 0 { g.layout(ty).kind } else { 0 };
-    if (t::BOOL..t::STR).contains(&ty) || kind != 0 && g.is_cenum(ty) {
+    if is_ordinal(ty) || kind != 0 && g.is_cenum(ty) {
         return put(0, &g.num(value).to_le_bytes()[..g.layout(ty).size as usize]);
     }
     if mods(ty) != 0 && g.deref(ty).0 != REF {

@@ -344,11 +344,7 @@ impl G {
                     (a.fields, a.nfields, a.name)
                 };
                 let ps: Vec<Ty> = self.fields.slice(fields, n as usize).iter().map(|f| f.ty).collect();
-                let ret = if a.np == 0 {
-                    a.ty
-                } else {
-                    self.intern_app(ai, &(0..a.np).map(|i| Ty::param(i)).collect::<Vec<_>>())
-                };
+                let ret = self.own_type(ai);
                 // Others may be walking over the table, up to its length: the row has to be there first. Nobody else
                 // adds rows once bodies are read, and here only one at a time does.
                 self.fns.push(Func {

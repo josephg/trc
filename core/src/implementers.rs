@@ -357,7 +357,7 @@ impl Sort {
             Tk::Closure(..) => Sort::Closure,
             Tk::Dyn(..) => Sort::Dyn,
             Tk::Pattern(of, ..) => Sort::of(g, of),
-            Tk::Lifetime | Tk::Error => Sort::Param,
+            Tk::Lifetime | Tk::PartOfObject | Tk::Error => Sort::Param,
         }
     }
 }

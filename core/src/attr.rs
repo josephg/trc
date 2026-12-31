@@ -2543,6 +2543,9 @@ pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
 #[cold]
 pub fn names_types_of(g: &G, a: &crate::glob::Adt, i: u32) -> bool {
     let mut names = vec![];
+    if a.gt & !GC == 0 {
+        return false;
+    }
     g.generics(a.gt, |n, _| names.push(n));
     let (mut p, mut angles) = (field_at(g, a, i).1, 0);
     loop {

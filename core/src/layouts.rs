@@ -473,13 +473,6 @@ impl G {
     pub fn packed_to(&self, t: Ty) -> u8 {
         self.adt(t).map_or(u8::MAX, |a| self.field_align(u8::MAX, a.repr))
     }
-    /// The layouts of these types are not known while bodies are read, as they are made of `impl Trait` of aliases.
-    #[cold]
-    pub fn unlaid(&self, l: &[Ty]) {
-        for &t in l {
-            self.set_nature(t, self.nature(t).and(Nature::UNLAID));
-        }
-    }
     /// Has a value of this (global) type no size of its own?
     #[inline]
     pub fn no_size(&self, t: Ty) -> bool {
@@ -973,6 +966,7 @@ impl G {
                 self.lay_ok(ty, size, l.lg)
             }
             Tk::FnDef(..) => Layout { size: 0, lg: 0, kind: 0 },
+            Tk::FnPtr(_) => Layout { size: self.pw, lg: self.pk & 3, kind: self.pk },
             // What only one state needs is behind the rest and shares its room with that of others.
             Tk::Closure(c, a) if self.clos[c].kind.peek().is_block() => {
                 let _in = Inside::closure(self, ty);

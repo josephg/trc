@@ -643,8 +643,8 @@ pub fn link_impl(g: &G, im: &Impl) {
 /// bounds settle: `T: Trait<Assoc = U>`.
 fn whole(g: &G, ty: Ty, np: u32, tk: u32, tr: &str) {
     if let (0, Tk::App(_, s)) = (mods(ty), g.kind(ty)) {
-        let l = g.list(s);
-        if s.len() > np || l.iter().enumerate().any(|(i, t)| !t.is_param() || l[..i].contains(t)) {
+        let l: Vec<Ty> = g.list(s).iter().copied().filter(|t| *t != t::ERASED).collect();
+        if l.len() as u32 > np || l.iter().enumerate().any(|(i, t)| !t.is_param() || l[..i].contains(t)) {
             fail(tk, format!("`{tr}` impls cannot be specialized"));
         }
     }
@@ -779,14 +779,15 @@ pub fn impl_types(g: &G, rows: &mut Rows, im: &Impl, id: TImplId) {
         let it = ATyId::of(of_trait);
         let at = g.type_at[di(x)];
         let row = rows.value(im, at);
-        if row.own != g.atys[it].np {
+        let asked = g.atys[it].np - g.own_life_count(it);
+        if row.own != asked {
             fail(
                 at - 1,
                 format!(
                     "type `{}` has {} generic parameters but its trait declaration has {}",
                     g.name(g.atys[it].name),
                     row.own,
-                    g.atys[it].np
+                    asked
                 ),
             );
         }

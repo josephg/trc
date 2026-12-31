@@ -51,7 +51,7 @@ impl G {
             kinds.extend((0..self.own_life_count(it)).map(|_| ParamKind::Lifetime));
             let own = self.listed_params(false, &[x.gt]);
             // An `impl Trait` in the result of a trait's fn has the parameters of that fn, and no list of its own.
-            let unnamed = (x.np as usize).saturating_sub(own.len());
+            let unnamed = ((x.np - self.own_life_count(it)) as usize).saturating_sub(own.len());
             kinds.extend(own.iter().map(|param| param.1));
             kinds.extend(std::iter::repeat_n(ParamKind::Type, unnamed));
             kinds
@@ -148,8 +148,16 @@ impl G {
                 .windows(2)
                 .any(|b| b[0].tr == COPY && b[1].tr == CLONE && b[0].args == Ty::param(n) && b[1].args == b[0].args)
         };
+        // That of a `derive` has the parameters of the type, lifetimes among them.
+        let of_type = match self.itself(self.trargs(im.tr, &im.args)[0]) {
+            Some(Tk::App(_, args)) if im.written.get().is_none() => self.list(args),
+            _ => &[],
+        };
         (0..im.np)
             .map(|n| {
+                if of_type.get(n as usize) == Some(&t::ERASED) {
+                    return ParamKind::Lifetime;
+                }
                 if !marked(n) {
                     return ParamKind::Type;
                 }

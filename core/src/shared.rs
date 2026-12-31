@@ -198,7 +198,7 @@ impl G {
     pub fn older_type(&self, t: Ty) -> bool {
         match self.kind(t) {
             Tk::Struct(a) | Tk::Enum(a) if self.in_project() => a < self.base.adts,
-            _ => t.bits() < self.base.tys,
+            _ => t.term().number() < self.base.tys,
         }
     }
     /// Are there other crates in the same tables? Not the same as `win.no != 0`: window 0 is a crate that is compiled

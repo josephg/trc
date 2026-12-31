@@ -17,7 +17,7 @@ fn same_sizes(g: &G, a: AdtId, im: &TImpl) {
         return;
     }
     for (i, t) in g.list(s).iter().enumerate() {
-        let j = t.param_number();
+        let Some(j) = t.term().as_param() else { continue };
         if j < 64 && im.rlx >> j & 1 == 0 && fx::relaxed(g, a, i as u32) {
             fail(
                 im.tok,
@@ -182,7 +182,8 @@ pub fn occur(g: &G) {
     if g.own_adts().all(|i| g.adts[i].np == 0) {
         return;
     }
-    let mut seen = vec![0u64; g.adts.len() - b];
+    // Its lifetimes are looked at elsewhere.
+    let mut seen: Vec<u64> = (b..g.adts.len()).map(|a| (1u64 << g.adt_lifes(AdtId::new(a)).min(63)) - 1).collect();
     if let Some(x) = seen.get_mut((g.lang[La::PHANTOM as usize].peek() as usize).wrapping_sub(b)) {
         *x = !0;
     }
@@ -206,7 +207,7 @@ pub fn occur(g: &G) {
                 .filter(|i| seen[d.behind(g.base.adts) as usize] >> i & 1 != 0)
                 .fold(0, |m, i| m | of(g, seen, g.list(a)[i as usize], false)),
             Tk::App(_, a) | Tk::Tuple(a) => all(a, inv),
-            Tk::Array(e, _) | Tk::Slice(e) => of(g, seen, e, inv),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Pattern(e, ..) => of(g, seen, e, inv),
             Tk::FnPtr(sig) => all(sig.types, inv),
             Tk::FnDef(_, a) => all(a, inv),
             Tk::Proj(_, a) => all(a, true),
@@ -250,7 +251,8 @@ pub fn occur(g: &G) {
                 }
             }
         }
-        let mut n = 0;
+        // Behind its lifetimes.
+        let mut n = g.adt_lifes(AdtId::new(i));
         g.generics(a.gt, |sym, q| {
             if seen[i - b] >> n & 1 == 0 && g.tok(q - 1) != lex::kw(lex::s::CONST) {
                 let msg = format!("type parameter `{}` is never used", g.name(sym));

@@ -84,7 +84,8 @@ impl G {
     pub fn children(&self, t: Ty) -> &[Ty] {
         rows_in(bytes(self.terms.children(t.0)))
     }
-    fn all_of(&self, t: Ty) -> List {
+    /// All children of `t`: of a tuple what is in it.
+    pub fn all_of(&self, t: Ty) -> List {
         List { of: t, from: 0, n: self.terms.children(t.0).len() as u16 }
     }
     /// A tuple of these, as a list.
@@ -282,6 +283,8 @@ pub enum Tk {
     Dyn(Object),
     /// Of numbers that a pattern restricts: the type, the least and the greatest.
     Pattern(Ty, u128, u128),
+    /// No type, but a part of one: what an object says of a trait or an associated type.
+    PartOfObject,
     /// No type, but what stands for a lifetime among arguments.
     Lifetime,
     Error,
@@ -327,6 +330,7 @@ impl G {
                 Tk::Pattern(kids()[0], end(1), end(2))
             }
             Kind::Dyn => Tk::Dyn(Object::of(t)),
+            Kind::DynTrait(..) | Kind::DynAssoc(..) | Kind::DynAuto(_) => Tk::PartOfObject,
             Kind::Error => Tk::Error,
             kind if kind.is_lifetime() => Tk::Lifetime,
             kind => unreachable!("no type of the project is a {kind:?}"),
@@ -444,6 +448,11 @@ pub fn is_ptr(t: Ty) -> bool {
 pub fn is_int(t: Ty) -> bool {
     t.0.as_primitive().is_some_and(|p| p.is_integer())
 }
+/// Any number without a fraction, `bool` or `char`.
+#[inline]
+pub fn is_ordinal(t: Ty) -> bool {
+    is_int(t) || matches!(t, t::BOOL | t::CHAR)
+}
 #[inline]
 pub fn is_float(t: Ty) -> bool {
     t.0.as_primitive().is_some_and(|p| p.is_float())
@@ -488,8 +497,6 @@ impl Nature {
     pub const LOOKED: Nature = Nature(1 << 3);
     /// A struct or enum is in it that is not visible in the whole crate.
     pub const HIDDEN: Nature = Nature(1 << 4);
-    /// Its layout is not known while bodies are read, as it is made of the `impl Trait` of an alias.
-    pub const UNLAID: Nature = Nature(1 << 5);
     #[inline(always)]
     pub const fn and(self, more: Nature) -> Nature {
         Nature(self.0 | more.0)
@@ -635,15 +642,15 @@ impl G {
     pub fn has(&self, t: Ty, flags: Flags) -> bool {
         self.terms.has(t.0, flags)
     }
-    /// Does a generic parameter occur in this (global) type?
+    /// Does a generic parameter occur in this (global) type, or an opaque type? In bodies that is as open as one.
     #[inline]
     pub fn hasp(&self, t: Ty) -> bool {
-        self.has(t, Flags::PARAM)
+        self.has(t, Flags::PARAM.or(Flags::OPAQUE))
     }
     /// Neither a parameter nor a closure occurs in it: the layout can be computed while bodies are checked.
     #[inline]
     pub fn plain(&self, t: Ty) -> bool {
-        !self.hasp(t) && !self.hasc(t) && !self.has(t, Flags::OPAQUE)
+        !self.hasp(t) && !self.hasc(t)
     }
     /// Does an associated or opaque type occur in this (global) type?
     #[inline]
@@ -900,6 +907,7 @@ impl G {
             Tk::Prim => t.0.as_primitive().map_or("()", |p| p.name()).into(),
             Tk::Lifetime => "'_".into(),
             Tk::Error => "{type error}".into(),
+            Tk::PartOfObject => "dyn".into(),
             Tk::Pattern(of, ..) => self.tyname(of),
             Tk::Tuple(a) if a.is_empty() => "()".into(),
             Tk::Struct(a) | Tk::Enum(a) => self.name_of_adt(a, &[]),

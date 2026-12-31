@@ -177,7 +177,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     if t.is_alias() {
         let x = *x;
         let rlx = row.relaxed & !1 | !x.sized as u64;
-        let me = g.on_self(t::PARAM0, &params(t.np)[1..]);
+        let me = g.trait_within(i);
         let id = g.timpls.push(TImpl {
             shown: false,
             tr: i,
@@ -785,9 +785,6 @@ fn layouts(g: &G) {
             }
         };
         placed(a.tok, lay);
-    }
-    if g.aliased.load(Relaxed) {
-        g.unlaid(&g.later.lock().unwrap());
     }
     subt("layouts");
 }

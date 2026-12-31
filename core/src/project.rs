@@ -1819,7 +1819,7 @@ fn memory(g: &G) {
     let all: usize = l.iter().map(|x| x.2).sum();
     let mut out: Vec<(usize, String)> = vec![];
     macro_rules! tables { ($($f:ident)*) => { $(out.push((kb(g.$f.memory(g.$f.cap())), stringify!($f).into()));)* } }
-    tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls tys
+    tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls
     impl_links item_links    natures lay found offs lxi lxs clos states tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
     out.push((kb(g.arena.memory(g.arena.len())), "arena (bodies)".into()));
     let toks = g.toks.memory();

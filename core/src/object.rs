@@ -389,15 +389,7 @@ impl G {
         if let Some(Tk::Proj(it, a)) = self.itself(t) {
             // Of an opaque type only what it is applied to can be `Self`.
             if let (true, Some(of)) = (projs, self.atys[it].of.peek().as_trait()) {
-                let np = self.traits[tr].np;
-                let mut l = vec![Bound {
-                    tr: tr.into(),
-                    args: if np == 1 {
-                        t::PARAM0
-                    } else {
-                        self.intern_tuple(&(0..np).map(|i| Ty::param(i)).collect::<Vec<_>>())
-                    },
-                }];
+                let mut l = vec![Bound { tr: tr.into(), args: self.trait_within(tr) }];
                 self.supers(&mut l);
                 if l.contains(&Bound { tr: of.into(), args: self.trait_args_in(it, a) }) {
                     return false;

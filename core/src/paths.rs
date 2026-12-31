@@ -6,8 +6,10 @@ impl G {
     pub fn relaxed_read(&self, fun: &Func) -> (u64, u64) {
         let g = self;
         let (mut r, mut l) = (0, vec![]);
-        if fun.of_trait().is_some() {
+        if let Some(tr) = fun.of_trait() {
             l.push(s::SELFTY);
+            // The lifetimes of the trait are counted, and no name of these lists is one.
+            l.extend(g.lifes_of(g.traits[tr].lt).map(|_| u32::MAX));
         }
         for q in [fun.igt, fun.gt] {
             if q != 0 {
@@ -44,9 +46,9 @@ impl G {
         };
         let own = fun.of_trait().map_or(0, |t| g.traits[t].tok);
         // `Self` is a parameter as well in `impl<T: ?Sized> Tr for T`.
-        let (n, me) = (l.len(), fun.self_ty.param_number());
-        let alias = fun.of_trait().is_none() && (me as usize) < n && n < 64;
-        if alias {
+        let n = l.len();
+        let me = fun.self_ty.term().as_param().filter(|me| fun.of_trait().is_none() && (*me as usize) < n && n < 64);
+        if me.is_some() {
             l.push(s::SELFTY);
         }
         self.relaxed_in(
@@ -55,7 +57,7 @@ impl G {
             &mut r,
             &mut szd,
         );
-        if alias {
+        if let Some(me) = me {
             szd = szd & !(1 << n) | (szd >> n & 1) << me;
         }
         if fun.anon {

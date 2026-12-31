@@ -1237,7 +1237,7 @@ impl<'g> Inl<'g> {
     #[inline(never)]
     fn of_const1(&mut self, a: Ref, o: u32, t: Ty) -> Option<Ref> {
         let (g, k) = (self.g, kind(self.g, t));
-        if mods(t) != 0 || k == 0 || k & FL != 0 || !(t::BOOL..t::STR).contains(&t) {
+        if mods(t) != 0 || k == 0 || k & FL != 0 || !is_ordinal(t) {
             return None;
         }
         let ob = if rk(a) == OBJ {
@@ -8050,7 +8050,7 @@ impl State {
             || c.goes() != Goes::Open
             || d.goes() != Goes::Open
             || rk(c.b) != IMM
-            || !(t::I8..=t::USIZE).contains(&c.ty) && c.ty != t::CHAR
+            || !(is_int(c.ty) && !matches!(c.ty, t::I128 | t::U128)) && c.ty != t::CHAR
         {
             return;
         }

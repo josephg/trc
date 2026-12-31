@@ -975,7 +975,7 @@ mod tests {
 
     /// Types as these tests need them: all primitive, but for pairs of two words, `PAIR_TY`.
     struct Plain;
-    const PAIR_TY: Ty = Ty::at(1000);
+    const PAIR_TY: Ty = Ty::of_bits(1000);
     impl Types for Plain {
         fn resolved(&self, t: Ty) -> Ty {
             t

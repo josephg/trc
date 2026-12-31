@@ -762,7 +762,7 @@ fn one(
     if !o.status.success() {
         let said = String::from_utf8_lossy(&o.stderr)
             .lines()
-            .take(8)
+            .take(120)
             .collect::<Vec<_>>()
             .join("\n");
         // Killed, by a limit of memory for instance.
