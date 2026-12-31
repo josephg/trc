@@ -7,6 +7,7 @@ use derust_tokens::{Token, k, tok};
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Group {
+    close: u32,
     /// The last `;`, `,` and `=` that stand directly in the group; 0 if there is none.
     pub last_semi: u32,
     pub last_comma: u32,
@@ -71,9 +72,13 @@ impl Tape {
     pub fn group(&self, open: u32) -> Group {
         self.groups[self.group[open as usize] as usize]
     }
-    /// The bracket that closes the one at `open`.
+    /// The bracket that closes the one at `open`. The end of the body if none opens there, as in text that is no Rust:
+    /// what is behind it says nothing any more.
     pub fn close(&self, open: u32) -> u32 {
-        open + self.toks.token(open as usize).map_or(0, |token| token.payload())
+        match self.toks.token(open as usize) {
+            Some(token) if Kind::of(token).is_open() => open + token.payload(),
+            _ => self.groups.first().map_or(0, |all| all.close),
+        }
     }
 
     /// Indexes the tokens from `from` on, and puts an end behind them. Brackets are balanced: the tables were filled.
@@ -95,7 +100,7 @@ impl Tape {
                 }
                 _ if kind.is_close() => {
                     if let (Some((open, group)), Some(around)) = (self.open.pop(), self.outer.pop()) {
-                        self.groups[group as usize] = now;
+                        self.groups[group as usize] = Group { close: i as u32, ..now };
                         now = around;
                         let bracket = self.toks.token(open as usize).expect("it was there");
                         self.toks.put(open as usize, tok(bracket.kind(), i as u32 - open));
