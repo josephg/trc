@@ -189,10 +189,14 @@ impl<'a, 'w, W: Door> Walk<'a, 'w, W> {
             let start = Some(Point(0));
             let said = self.said_from_outside();
             if let Some(Said { me: Some(me), .. }) = self.said {
+                self.is_formed(me);
+                let me = self.normal_by_caller(me);
                 self.is_formed(me)
             }
             if let Some(Said { of: Some(of), .. }) = self.said {
                 for arg in self.r.asker.terms.children(of).to_vec() {
+                    self.is_formed(arg);
+                    let arg = self.normal_by_caller(arg);
                     self.is_formed(arg)
                 }
             }
