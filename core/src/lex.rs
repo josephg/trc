@@ -18,8 +18,38 @@ use std::sync::atomic::{AtomicU32, Ordering::*};
 /// Largest token position + 1, source and expansions together: `Def` has 28 bits for one. So far behind each token is
 /// its `side` word, see side.rs.
 pub const XMAX: usize = 1 << 30;
-pub const UNMATCHED: &str = "unmatched closing bracket";
-pub struct LexErr(pub usize, pub &'static str);
+/// What is wrong in the text, and where.
+pub struct LexErr(pub usize, pub Fault);
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fault {
+    /// Nothing in this chunk opens it.
+    Unmatched,
+    /// Nothing in the file opens it.
+    Unexpected,
+    /// `(}`
+    Mismatched,
+    /// `(` up to the end.
+    Unclosed,
+    /// `\r` without `\n` where there may be none.
+    BareCr(&'static str),
+    /// Right, but more than derust can count.
+    TooManyDocs,
+    /// Here stands what can't go on with the text before it, as this says.
+    Syntax(&'static str),
+    Else(&'static str),
+}
+impl Fault {
+    pub fn text(self) -> &'static str {
+        match self {
+            Fault::Unmatched => "unmatched closing bracket",
+            Fault::Unexpected => "unexpected closing delimiter",
+            Fault::Mismatched => "mismatched closing bracket",
+            Fault::Unclosed => "unclosed bracket",
+            Fault::TooManyDocs => "unsupported: this many documentation comments without text",
+            Fault::Syntax(text) | Fault::BareCr(text) | Fault::Else(text) => text,
+        }
+    }
+}
 
 /// `}` and `{` tokens (local indices) whose partner is in another chunk.
 #[derive(Default)]

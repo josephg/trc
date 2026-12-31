@@ -94,7 +94,7 @@ impl<'g> Judge<'g> {
         };
         if let Some(unnamed) = patterns.iter().find(must_be_named) {
             let msg = "expected one of `:`, `@`, or `|` behind the name of a parameter";
-            self.tell(CompileError::new(unnamed.start, msg));
+            self.tell(CompileError::new(unnamed.start, msg).because(Why::Syntax));
         }
         if fun.vari && !fun.cabi && !fun.has_body() {
             let at = g.fn_word(fun).unwrap_or(fun.sig);

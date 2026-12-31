@@ -294,7 +294,9 @@ impl G {
     #[cold]
     pub fn too_deep(&self, tr: TraitId, args: Ty) -> ! {
         self.check_dyns();
-        fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr.into(), args)))
+        CompileError::new(0, format!("overflow evaluating the requirement `{}`", self.brname(tr.into(), args)))
+            .with_code(275)
+            .raise()
     }
     pub fn brname(&self, tr: Asks, args: Ty) -> String {
         if !tr.is_trait() {

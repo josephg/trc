@@ -8,17 +8,113 @@ pub struct CompileError {
     pub tok: u32,
     pub msg: String,
     pub at: Option<FilePlace>,
-    /// A constant has failed while it ran: only what needs its value fails, too.
-    pub is_of_run: bool,
-    /// Nothing is wrong: it stands for something that derust can't compile yet.
-    pub is_not_yet: bool,
-    /// It only follows from another one, which is known: it is not told.
-    pub is_echo: bool,
+    pub why: Why,
     /// `G::blame` has found the place to be told.
     pub placed: bool,
     /// The token there, or 0 if there is none.
     pub spot: u32,
     pub more: Option<Box<More>>,
+}
+/// What the compiler has to do with an error beside telling it. Who raises one says so: nobody finds it out from the text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Why {
+    /// The program is wrong.
+    #[default]
+    Ordinary,
+    /// A constant has failed while it ran: only what needs its value fails, too. `is_ours`: it does what derust can't.
+    OfRun { is_ours: bool },
+    /// Nothing is wrong: it stands for something that derust can't compile yet.
+    NotYet,
+    /// The same, or a limit of ours, in words that begin with `unsupported`.
+    Unsupported,
+    /// Of a library that nobody has. rustc leaves it to the linker, which comes after all else.
+    OfLinker,
+    /// It only follows from another one, which is known: it is not told.
+    Echo,
+    /// The compiler has failed.
+    Internal,
+    /// The size of a type was asked for that has none here, see `G::has_no_layout`. An error of the program is behind
+    /// it, or it is one of ours.
+    NoLayout,
+    /// A value too large for the target, for rustc as well; or only for us.
+    TooLarge,
+    TooLargeForUs,
+    /// A body has told what its opaque types are, but has to be read again when that is known of the fns that it calls:
+    /// `G::put_off`.
+    ReadAgain,
+    /// It is not known yet what an opaque type is.
+    OpenOpaque,
+    /// Something in another crate is wrong, which that crate tells.
+    Elsewhere,
+    /// Here stands what can't go on with the text before it: `expected ..`. Another parser may know better what was meant.
+    Syntax,
+    /// The same, where an item had to begin.
+    NoItem,
+    /// An item stands within an `enum`. All is said that helps.
+    WithinEnum,
+}
+impl Why {
+    /// Is it not the program that is wrong, but what derust can do? Such a one is only told alone.
+    pub fn is_ours(self) -> bool {
+        match self {
+            Why::OfRun { is_ours } => is_ours,
+            Why::NotYet
+            | Why::Unsupported
+            | Why::OfLinker
+            | Why::Internal
+            | Why::NoLayout
+            | Why::TooLargeForUs
+            | Why::ReadAgain => true,
+            Why::Ordinary
+            | Why::Echo
+            | Why::TooLarge
+            | Why::OpenOpaque
+            | Why::Elsewhere
+            | Why::Syntax
+            | Why::NoItem
+            | Why::WithinEnum => false,
+        }
+    }
+    /// Does it end the reading of the text?
+    pub fn is_of_syntax(self) -> bool {
+        match self {
+            Why::Syntax | Why::NoItem => true,
+            Why::Ordinary
+            | Why::OfRun { .. }
+            | Why::NotYet
+            | Why::Unsupported
+            | Why::OfLinker
+            | Why::Echo
+            | Why::Internal
+            | Why::NoLayout
+            | Why::TooLarge
+            | Why::TooLargeForUs
+            | Why::ReadAgain
+            | Why::OpenOpaque
+            | Why::Elsewhere
+            | Why::WithinEnum => false,
+        }
+    }
+    /// Has the compiler failed? Then it ends with the code for that, if this is what it tells.
+    pub fn is_internal(self) -> bool {
+        match self {
+            Why::Internal | Why::NoLayout => true,
+            Why::Ordinary
+            | Why::OfRun { .. }
+            | Why::NotYet
+            | Why::Unsupported
+            | Why::OfLinker
+            | Why::Echo
+            | Why::TooLarge
+            | Why::TooLargeForUs
+            | Why::ReadAgain
+            | Why::OpenOpaque
+            | Why::Elsewhere
+            | Why::Syntax
+            | Why::NoItem
+            | Why::WithinEnum => false,
+        }
+    }
 }
 pub type FilePlace = (&'static crate::load::File, usize);
 /// What few errors have beside that.
@@ -26,6 +122,8 @@ pub type FilePlace = (&'static crate::load::File, usize);
 pub struct More {
     /// 308 for `E0308`, where the text does not tell it, see `codes.rs`.
     pub code: u16,
+    /// Of an attribute without the form that it has to have: its name.
+    pub malformed: Option<String>,
     /// What rustc writes beside the place.
     pub label: String,
     pub is_unlabelled: bool,
@@ -189,9 +287,7 @@ impl CompileError {
             tok,
             msg,
             at: None,
-            is_of_run: false,
-            is_not_yet: false,
-            is_echo: false,
+            why: Why::Ordinary,
             placed: false,
             spot: 0,
             more: None,
@@ -203,15 +299,26 @@ impl CompileError {
     #[cold]
     /// `what` is right, as far as we know, but derust can't compile it yet.
     pub fn not_yet(tok: u32, what: &str) -> CompileError {
-        CompileError {
-            is_not_yet: true,
-            ..CompileError::new(tok, format!("derust can't compile this yet: {what}"))
-        }
+        CompileError::new(tok, format!("derust can't compile this yet: {what}")).because(Why::NotYet)
+    }
+    /// The compiler itself has failed.
+    #[cold]
+    pub fn internal(tok: u32, what: impl std::fmt::Display) -> CompileError {
+        CompileError::new(tok, format!("{INTERNAL}: {what}")).because(Why::Internal)
+    }
+    #[cold]
+    pub fn malformed(tok: u32, name: &str) -> CompileError {
+        let mut error = CompileError::new(tok, format!("malformed `{name}` attribute input"));
+        error.more.get_or_insert_default().malformed = Some(name.into());
+        error
+    }
+    pub fn because(self, why: Why) -> CompileError {
+        CompileError { why, ..self }
     }
     /// Of who needs something that has an error itself.
     #[cold]
     pub fn echo() -> CompileError {
-        CompileError { is_echo: true, ..CompileError::new(0, "it follows from another error") }
+        CompileError::new(0, "it follows from another error").because(Why::Echo)
     }
     pub fn with_code(mut self, code: u16) -> CompileError {
         self.more.get_or_insert_default().code = code;
@@ -281,13 +388,9 @@ impl CompileError {
         first.more.get_or_insert_default().next.extend(errors);
         Some(first)
     }
-    /// The size of a type was asked for that has none here: see `G::has_no_layout`.
-    pub fn has_no_layout(&self) -> bool {
-        self.msg.starts_with(NO_LAYOUT)
-    }
-    /// Is it no error of the program, but something that the compiler could not do?
-    pub fn is_internal(&self) -> bool {
-        self.msg.starts_with(INTERNAL)
+    /// rustc's number for it, as far as whoever raised it has said that. What the compiler does hangs on nothing else.
+    pub fn number(&self) -> u16 {
+        self.more.as_ref().map_or(0, |more| more.code)
     }
     /// `E0308`
     pub fn code(&self) -> Option<String> {
@@ -304,16 +407,48 @@ impl CompileError {
 pub fn fail(tok: u32, msg: impl Into<String>) -> ! {
     CompileError::new(tok, msg).raise()
 }
+/// Something that derust can't do, or not for a program as large as this. `msg` says so, from `unsupported` on.
+#[cold]
+pub fn unsupported(tok: u32, msg: impl Into<String>) -> ! {
+    CompileError::new(tok, msg).because(Why::Unsupported).raise()
+}
+/// What stands at `tok` can't go on with the text before it. `msg` says so, from `expected` or `unexpected` on.
+#[cold]
+pub fn syntax(tok: u32, msg: impl Into<String>) -> ! {
+    CompileError::new(tok, msg).because(Why::Syntax).raise()
+}
+/// A value of a type without a size is where one with a size has to be. `name`: of the type.
+#[cold]
+pub fn has_no_size(tok: u32, name: &str) -> ! {
+    CompileError::new(tok, format!("the size for values of type `{name}` cannot be known at compilation time"))
+        .with_code(277)
+        .raise()
+}
+/// To know something of the program one has to know it already. `when`: what the compiler was about to do.
+#[cold]
+pub fn cycle(tok: u32, when: impl std::fmt::Display) -> ! {
+    CompileError::new(tok, format!("cycle detected when {when}")).with_code(391).raise()
+}
+/// The compiler itself has failed.
+#[cold]
+pub fn internal(what: impl std::fmt::Display) -> ! {
+    CompileError::internal(0, what).raise()
+}
+/// The attribute `name` at `tok` has not the form that it has to have.
+#[cold]
+pub fn malformed_attribute(tok: u32, name: &str) -> ! {
+    CompileError::malformed(tok, name).raise()
+}
 /// `label`: which types.
 #[cold]
 pub fn mismatched(tok: u32, label: impl Into<String>) -> ! {
-    CompileError::new(tok, "mismatched types").label(label).raise()
+    CompileError::new(tok, "mismatched types").with_code(308).label(label).raise()
 }
 
 /// `f()`; what it says of token `from`, or the one before it, is said of `to()`. A wrong type has its place already.
 pub fn moved<R>(from: u32, to: impl FnOnce() -> u32, f: impl FnOnce() -> R) -> R {
     guard(f).unwrap_or_else(|mut e| {
-        if (e.tok == from || e.tok + 1 == from) && e.msg != "mismatched types" {
+        if (e.tok == from || e.tok + 1 == from) && e.number() != 308 {
             e.tok = to();
         }
         std::panic::resume_unwind(Box::new(e))
@@ -324,8 +459,8 @@ pub fn gather(g: &crate::glob::G, f: impl FnOnce()) {
     if let Err(error) = guard(f) {
         // What leads back to itself would be followed without end by whoever comes behind. And nothing is wrong yet
         // where only a constant is still to come.
-        let has_no_end = || ["E0391", "E0072", "E0275"].iter().any(|code| error.has_code(code));
-        if error.is_internal() || crate::door::rows::has_put_off() || has_no_end() {
+        let has_no_end = || [391, 72, 275].contains(&error.number());
+        if error.why == Why::Internal || crate::door::rows::has_put_off() || has_no_end() {
             error.raise();
         }
         g.note_wrong(error);
@@ -343,7 +478,7 @@ impl crate::glob::G {
     /// Something is wrong with a declaration. Whoever comes behind goes on as if that part of it were right.
     #[cold]
     pub fn note_wrong(&self, error: CompileError) {
-        if !error.is_echo {
+        if error.why != Why::Echo {
             self.broken.put(true);
             self.note_in_body(error);
         }
@@ -351,7 +486,7 @@ impl crate::glob::G {
     /// The same within a body, which leaves the others as they are.
     #[cold]
     pub fn note_in_body(&self, mut error: CompileError) {
-        if error.is_echo {
+        if error.why == Why::Echo {
             return;
         }
         self.blame(&mut error);
@@ -361,14 +496,6 @@ impl crate::glob::G {
         }
     }
 }
-/// Is this the error of a type without a layout, because of its size?
-#[cold]
-pub fn too_big(msg: &str) -> bool {
-    msg.starts_with("values of t") && msg.contains("too big for the target")
-        || msg.starts_with("unsupported: `") && msg.ends_with("a type of 2 GiB or more")
-}
-/// How the text of an error begins that has met a type without a layout.
-pub const NO_LAYOUT: &str = "internal: the size of";
 /// How the text of an error begins that is the compiler's own.
 pub const INTERNAL: &str = "internal compiler error";
 /// Runs `f`; an error comes back as one. A crash comes back only beside errors that are known, and then it has been
@@ -382,7 +509,7 @@ pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
                 .cloned()
                 .or(e.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
-            CompileError::new(0, format!("{INTERNAL}: {m}"))
+            CompileError::internal(0, m)
         }
     })
 }

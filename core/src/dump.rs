@@ -2,7 +2,7 @@
 //! alignment of a type; for the others only the place and the arguments are checked, and the error says that they are
 //! not supported.
 use crate::attr::{malformed, placed, refuse, stays, ADTS, CONST, FNS, IMPL, STATIC, TRAIT, TYPE};
-use crate::glob::{fail, guard, show, CompileError, Feature, Ty, G};
+use crate::glob::{guard, show, CompileError, Feature, Ty, G};
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
 
@@ -60,7 +60,7 @@ pub fn attribute(g: &G, p: u32, end: u32, name: &str) {
     }
     // `needs` tells it otherwise.
     if g.feature("rustc_attrs") && stays(g, end, p) {
-        fail(if at == Item { item(g, end) } else { p }, format!("unsupported attribute `rustc_dump_{name}`"));
+        crate::fail::unsupported(if at == Item { item(g, end) } else { p }, format!("unsupported attribute `rustc_dump_{name}`"));
     }
 }
 fn layout_attribute(g: &G, p: u32, end: u32) {
@@ -116,10 +116,10 @@ pub fn layouts(g: &G) -> Vec<CompileError> {
 /// What `#[rustc_dump_layout(what)]` says of the item at `q`.
 fn layout(g: &G, q: u32, what: &str) -> String {
     let Some((ty, generic)) = type_of(g, q) else {
-        return "unsupported: the layout of this type".into();
+        crate::fail::unsupported(q, "unsupported: the layout of this type");
     };
     if generic && !ty.is_param() {
-        return "unsupported: the layout of a type with parameters".into();
+        crate::fail::unsupported(q, "unsupported: the layout of a type with parameters");
     }
     if generic {
         return format!("the type `{}` does not have a fixed layout", g.tyname(ty));
@@ -131,7 +131,7 @@ fn layout(g: &G, q: u32, what: &str) -> String {
         "size" => size,
         "align" => align,
         "debug" => format!("layout_of({}) = Layout {{ {size}, {align}, .. }}", g.tyname(ty)),
-        _ => format!("unsupported: `{what}` of a layout"),
+        _ => crate::fail::unsupported(q, format!("unsupported: `{what}` of a layout")),
     }
 }
 /// The type that the item at `q` defines or stands for, and if it has parameters.

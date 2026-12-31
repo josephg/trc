@@ -100,12 +100,12 @@ where
             ADDR => return Seat { r: NONE, off: vec![self.home[ri(p)].in_frame() + off] },
             LOC => ri(p),
             TMP => cross(b, ri(p)),
-            _ => fail(0, "internal: a panic does not find what to drop"),
+            _ => crate::fail::internal("a panic does not find what to drop"),
         };
         match self.home[l].get() {
             Lives::Frame(at) => Seat { r: NONE, off: vec![at, off] },
             Lives::Register(r) if Self::CALLEE >> r & 1 != 0 => Seat { r, off: vec![off] },
-            _ => fail(0, "internal: a panic does not find what to drop"),
+            _ => crate::fail::internal("a panic does not find what to drop"),
         }
     }
     /// Where the value of a node is.

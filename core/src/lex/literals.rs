@@ -1,7 +1,7 @@
 //! Literals: strings, characters and numbers.
 use super::blocks::{digit, starts_name, word};
 use super::names::named;
-use super::{k, s, LexErr, PRE};
+use super::{k, s, Fault, LexErr, PRE};
 use crate::{glob::fail, unicode};
 
 const NOEND: &str = "unterminated string";
@@ -46,7 +46,7 @@ pub(super) fn skip_str(src: &[u8], st: usize, open: usize, end: usize) -> Result
                 odd = true;
                 p += 1
             }
-            0 if p >= end => return Err(LexErr(st, NOEND)),
+            0 if p >= end => return Err(LexErr(st, Fault::Else(NOEND))),
             _ => p += 1,
         }
     }
@@ -62,16 +62,16 @@ pub(super) fn skip_raw(src: &[u8], st: usize, mut p: usize, end: usize) -> Resul
     let h = src[p..].iter().take_while(|c| **c == b'#').count();
     p += h;
     if src[p] != b'"' {
-        return Err(LexErr(p, "found invalid character; only `#` is allowed in raw string delimitation"));
+        return Err(LexErr(p, Fault::Else("found invalid character; only `#` is allowed in raw string delimitation")));
     }
     if h > 255 {
-        return Err(LexErr(st, "too many `#` symbols: raw strings may be delimited by up to 255 `#` symbols"));
+        return Err(LexErr(st, Fault::Else("too many `#` symbols: raw strings may be delimited by up to 255 `#` symbols")));
     }
     let s = p + 1;
     loop {
         p += 1;
         if p >= end {
-            return Err(LexErr(st, "unterminated raw string"));
+            return Err(LexErr(st, Fault::Else("unterminated raw string")));
         }
         if src[p] == b'"' && src[p + 1..].iter().take(h).take_while(|c| **c == b'#').count() == h {
             break;
@@ -85,9 +85,9 @@ pub(super) fn skip_raw(src: &[u8], st: usize, mut p: usize, end: usize) -> Resul
 fn plain(src: &[u8], s: usize, e: usize, kind: Lit) -> Result<(), LexErr> {
     for p in s..e {
         match src[p] {
-            b'\r' if src[p + 1] != b'\n' => return Err(LexErr(p, CR)),
-            0 if kind == Lit::C => return Err(LexErr(p, "null characters in C string literals are not supported")),
-            128.. if kind == Lit::Byte => return Err(LexErr(p, NONASCII)),
+            b'\r' if src[p + 1] != b'\n' => return Err(LexErr(p, Fault::BareCr(CR))),
+            0 if kind == Lit::C => return Err(LexErr(p, Fault::Else("null characters in C string literals are not supported"))),
+            128.. if kind == Lit::Byte => return Err(LexErr(p, Fault::Else(NONASCII))),
             _ => {}
         }
     }
@@ -96,7 +96,7 @@ fn plain(src: &[u8], s: usize, e: usize, kind: Lit) -> Result<(), LexErr> {
 
 /// The escape at `p`: its value, if that is a byte and not a character, and what follows it.
 fn escape(src: &[u8], p: usize, kind: Lit) -> Result<(u32, bool, usize), LexErr> {
-    let hex = |q: usize, m| (src[q] as char).to_digit(16).ok_or(LexErr(q, m));
+    let hex = |q: usize, m| (src[q] as char).to_digit(16).ok_or(LexErr(q, Fault::Else(m)));
     Ok(match src[p + 1] {
         b'n' => (10, false, p + 2),
         b'r' => (13, false, p + 2),
@@ -109,19 +109,19 @@ fn escape(src: &[u8], p: usize, kind: Lit) -> Result<(u32, bool, usize), LexErr>
             const M: &str = "invalid character in numeric character escape, or it is too short";
             let v = hex(p + 2, M)? * 16 + hex(p + 3, M)?;
             if kind == Lit::Str && v > 127 {
-                return Err(LexErr(p, "out of range hex escape"));
+                return Err(LexErr(p, Fault::Else("out of range hex escape")));
             }
             if kind == Lit::C && v == 0 {
-                return Err(LexErr(p, "null characters in C string literals are not supported"));
+                return Err(LexErr(p, Fault::Else("null characters in C string literals are not supported")));
             }
             (v, kind != Lit::Str, p + 4)
         }
-        b'0' => return Err(LexErr(p, "null characters in C string literals are not supported")),
-        b'u' if kind == Lit::Byte => return Err(LexErr(p, "unicode escape in byte string")),
+        b'0' => return Err(LexErr(p, Fault::Else("null characters in C string literals are not supported"))),
+        b'u' if kind == Lit::Byte => return Err(LexErr(p, Fault::Else("unicode escape in byte string"))),
         b'u' => {
             const M: &str = "incorrect unicode escape sequence";
             if src[p + 2] != b'{' || src[p + 3] == b'_' {
-                return Err(LexErr(p, M));
+                return Err(LexErr(p, Fault::Else(M)));
             }
             let (mut v, mut q, mut n) = (0, p + 3, 0);
             while src[q] != b'}' {
@@ -129,24 +129,24 @@ fn escape(src: &[u8], p: usize, kind: Lit) -> Result<(u32, bool, usize), LexErr>
                     let d = hex(q, M)?;
                     n += 1;
                     if n > 6 {
-                        return Err(LexErr(p, "overlong unicode escape"));
+                        return Err(LexErr(p, Fault::Else("overlong unicode escape")));
                     }
                     v = v << 4 | d;
                 }
                 q += 1;
             }
             if n == 0 {
-                return Err(LexErr(p, "empty unicode escape"));
+                return Err(LexErr(p, Fault::Else("empty unicode escape")));
             }
             if char::from_u32(v).is_none() {
-                return Err(LexErr(p, "invalid unicode character escape"));
+                return Err(LexErr(p, Fault::Else("invalid unicode character escape")));
             }
             if v == 0 && kind == Lit::C {
-                return Err(LexErr(p, "null characters in C string literals are not supported"));
+                return Err(LexErr(p, Fault::Else("null characters in C string literals are not supported")));
             }
             (v, false, q + 1)
         }
-        _ => return Err(LexErr(p, "unknown character escape")),
+        _ => return Err(LexErr(p, Fault::Else("unknown character escape"))),
     })
 }
 
@@ -185,8 +185,8 @@ fn unescape(src: &[u8], mut p: usize, e: usize, kind: Lit, f: &mut dyn FnMut(u32
 pub(super) fn quoted(src: &[u8], st: usize, q: usize) -> Result<(u32, usize), LexErr> {
     let (byte, p) = (q != st, q + 1);
     let (v, e) = match src[p] {
-        b'\'' => return Err(LexErr(st, "empty character literal")),
-        b'\n' | b'\r' | b'\t' => return Err(LexErr(p, "character constant must be escaped")),
+        b'\'' => return Err(LexErr(st, Fault::Else("empty character literal"))),
+        b'\n' | b'\r' | b'\t' => return Err(LexErr(p, Fault::Else("character constant must be escaped"))),
         b'\\' => {
             let (v, _, e) = escape(src, p, if byte { Lit::Byte } else { Lit::Str })?;
             (v, e)
@@ -194,10 +194,10 @@ pub(super) fn quoted(src: &[u8], st: usize, q: usize) -> Result<(u32, usize), Le
         c if c < 128 => (c as u32, p + 1),
         _ => {
             let Some((c, n)) = unicode::first(&src[p..]) else {
-                return Err(LexErr(p, "invalid UTF-8"));
+                return Err(LexErr(p, Fault::Else("invalid UTF-8")));
             };
             if byte {
-                return Err(LexErr(p, NONASCII));
+                return Err(LexErr(p, Fault::Else(NONASCII)));
             }
             (c as u32, p + n)
         }
@@ -206,9 +206,9 @@ pub(super) fn quoted(src: &[u8], st: usize, q: usize) -> Result<(u32, usize), Le
         return Err(LexErr(
             st,
             if src[e..].iter().take_while(|c| **c != b'\n' && **c != 0).any(|c| *c == b'\'') {
-                ONE
+                Fault::Else(ONE)
             } else {
-                "unterminated character literal"
+                Fault::Else("unterminated character literal")
             },
         ));
     }
@@ -360,7 +360,7 @@ pub fn str_bytes(src: &[u8], off: usize) -> Vec<u8> {
         }
     });
     if let Err(e) = r {
-        fail(0, e.1);
+        fail(0, e.1.text());
     }
     v
 }
@@ -384,7 +384,7 @@ pub(super) fn number(src: &[u8], st: usize) -> Result<(usize, u32), LexErr> {
             .iter()
             .all(|c| *c == b'_' || if hex { c.is_ascii_hexdigit() } else { c.is_ascii_digit() });
         return if bare && dot(e) {
-            Err(LexErr(st, "only decimal float literals are supported"))
+            Err(LexErr(st, Fault::Else("only decimal float literals are supported")))
         } else {
             Ok((e, k::INTBIG))
         };
@@ -404,7 +404,7 @@ pub(super) fn number(src: &[u8], st: usize) -> Result<(usize, u32), LexErr> {
         let q = p + 1 + matches!(src[p + 1], b'+' | b'-') as usize;
         p = run(q, digit);
         if !src[q..p].iter().any(|c| *c != b'_') {
-            return Err(LexErr(st, "expected at least one digit in exponent"));
+            return Err(LexErr(st, Fault::Syntax("expected at least one digit in exponent")));
         }
     }
     let e = run(p, word);
@@ -434,9 +434,9 @@ fn digits(src: &[u8], st: usize, e: usize) -> Result<(), LexErr> {
         if c.to_digit(radix).is_some() {
             any = true;
         } else if c.is_ascii_digit() {
-            return Err(LexErr(p, "invalid digit for this base"));
+            return Err(LexErr(p, Fault::Else("invalid digit for this base")));
         } else if radix < 16 && c.eq_ignore_ascii_case(&'e') {
-            return Err(LexErr(st, "only decimal float literals are supported"));
+            return Err(LexErr(st, Fault::Else("only decimal float literals are supported")));
         } else {
             break;
         }
@@ -444,7 +444,7 @@ fn digits(src: &[u8], st: usize, e: usize) -> Result<(), LexErr> {
     if any {
         Ok(())
     } else {
-        Err(LexErr(st, "no valid digits found for number"))
+        Err(LexErr(st, Fault::Else("no valid digits found for number")))
     }
 }
 

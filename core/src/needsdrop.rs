@@ -28,10 +28,9 @@ impl G {
             if let Some(Tk::Closure(..)) = self.itself(t) {
                 endless_closure(self, &[t]);
             }
-            fail(
-                self.adt(t).map_or(0, |a| crate::attr::head_of(self, a.tok - 1)),
-                format!("recursive type `{}` has infinite size", self.tyname(t)),
-            );
+            let at = self.adt(t).map_or(0, |a| crate::attr::head_of(self, a.tok - 1));
+            let msg = format!("recursive type `{}` has infinite size", self.tyname(t));
+            CompileError::new(at, msg).with_code(72).raise();
         }
         let level = Nest::on(&DEPTH);
         let r = if !self.dr.peek() {
@@ -272,7 +271,7 @@ impl G {
             return target;
         }
         if self.no_size(t) {
-            fail(0, format!("unsupported: dropping a value of type `{}` in place", self.tyname(t)));
+            crate::fail::unsupported(0, format!("unsupported: dropping a value of type `{}` in place", self.tyname(t)));
         }
         let (mut u, mut off) = (t, 0);
         let r = loop {

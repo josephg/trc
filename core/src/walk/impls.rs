@@ -36,7 +36,7 @@ impl Collect<'_> {
     pub(super) fn block(&mut self, first: u32, f: impl FnOnce(&mut Self, u32) -> bool) -> bool {
         if self.t().kind() != k::LC {
             let suffix = (self.p.saturating_sub(2)..self.p + 3).find(|q| self.g.tok(*q) == odd::SUFFIX);
-            fail(suffix.unwrap_or(self.p), "expected `{`");
+            crate::fail::syntax(suffix.unwrap_or(self.p), "expected `{`");
         }
         let end = self.p + self.t().payload();
         let (bodies, before) = (self.bodies.len(), self.found.lengths());
@@ -134,7 +134,7 @@ impl Collect<'_> {
         let mut at = None;
         while !self.at_body() {
             if self.t() == k::EOF {
-                fail(self.p, "expected `{`");
+                crate::fail::syntax(self.p, "expected `{`");
             }
             if matches!(self.t().kind(), k::LC | k::LP | k::LB) {
                 self.skip_group();
@@ -296,7 +296,7 @@ impl Collect<'_> {
         }
         while !self.at_body() {
             if self.t() == k::EOF {
-                fail(self.p, "expected `{`");
+                crate::fail::syntax(self.p, "expected `{`");
             }
             if self.t().kind() == k::LC {
                 self.skip_group();
@@ -482,7 +482,7 @@ impl Collect<'_> {
         self.found.atys.push(AType { name, gt, np, ..unnamed_type(id, self.p) });
         let is_glued = matches!(self.t(), k::GE | k::SHREQ) && self.g.ends_in_eq(end, self.p);
         if !is_glued && !matches!(self.t(), k::COLON | k::SEMI | k::EQ) && self.t() != kw(s::WHERE) {
-            fail(self.p, "expected `:` or `;`");
+            crate::fail::syntax(self.p, "expected `:` or `;`");
         }
         self.skip_to_semi();
         (name, it.def())

@@ -142,19 +142,20 @@ const WORDS: [&str; 9] = [
 /// `error` about the attribute whose name is at `name`, with the place in it that is at fault.
 #[cold]
 pub fn explained(g: &G, error: CompileError, name: u32) -> CompileError {
-    let Some(rest) = error.msg.strip_prefix("malformed `") else {
+    let Some(of) = error.more.as_ref().and_then(|more| more.malformed.clone()) else {
         return error;
     };
-    if error.code().is_some_and(|code| code != "E0539") || !rest.ends_with("` attribute input") {
+    if !matches!(error.number(), 0 | 539) {
         return error;
     }
-    let of = rest.split('`').next().unwrap_or("").to_string();
     // The literal in `repr("C")`.
     if matches!(g.tok(name).kind(), k::INT..=k::BSTR) {
         let whole = CompileError { tok: crate::around::opener(g, name) - 1, ..error };
-        return whole
-            .with_code(565)
-            .beside(name, Extent::Token, "expected a valid identifier here");
+        return if of == "doc" {
+            whole.with_code(539).beside(name, Extent::Token, "expected a string literal here")
+        } else {
+            whole.with_code(565).beside(name, Extent::Token, "expected a valid identifier here")
+        };
     }
     let next = g.tok(name + 1);
     let list = (next.kind() == k::LP).then(|| name + 1);

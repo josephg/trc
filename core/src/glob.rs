@@ -1221,6 +1221,8 @@ pub struct G {
     pub changed_objs: Changed,
     /// See `Job::drops`: found too late.
     pub late_drops: AtomicBool,
+    /// Of `realstd::NAMED`: what is not there, but needed.
+    pub lacks: Mutex<Vec<&'static str>>,
     pub files: crate::load::Files,
     /// If the crate is read from an image and not from files: their text.
     pub given: Option<std::collections::HashMap<String, &'static [u8]>>,
@@ -1456,7 +1458,7 @@ pub struct G {
     pub kdefs: Mutex<Vec<(ConstId, ATyId)>>,
     /// The bodies that define opaque types, with the thread that reads each now (`waits::me`), or none once it is read.
     pub reading: crate::shared::One<Mutex<HashMap<FnId, Option<u32>>>>,
-    /// Bodies to be read once more when all others are read, see `opaque::AGAIN`.
+    /// Bodies to be read once more when all others are read, see `Why::ReadAgain`.
     pub put_off: Mutex<Vec<FnId>>,
 
     // ---- Noted while the items are read, for checks that come later.

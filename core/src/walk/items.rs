@@ -118,7 +118,7 @@ impl Collect<'_> {
                     return self.mac(&h.attributes, true, &mut |c, e| c.items(e));
                 }
                 if self.has_async(h.start) {
-                    fail(h.start, "expected `extern` or `fn`, found `async`");
+                    crate::fail::syntax(h.start, "expected `extern` or `fn`, found `async`");
                 }
                 crate::fx::say::no_item(self.g, h.start)
             }
@@ -242,7 +242,7 @@ impl Collect<'_> {
             self.eat_gen();
             t = self.t();
             if !matches!(t.payload(), s::FN | s::UNSAFE | s::EXTERN) {
-                fail(self.p, "expected `fn`");
+                crate::fail::syntax(self.p, "expected `fn`");
             }
         }
         self.p += 1;
@@ -267,7 +267,7 @@ impl Collect<'_> {
             && next != kw(s::TRAIT)
             && !(t == kw(s::UNSAFE) && next == tok(k::IDENT, s::AUTO))
         {
-            fail(self.p, "expected `trait`");
+            crate::fail::syntax(self.p, "expected `trait`");
         }
     }
     /// Is the `impl` here, with a `(` behind it, one of `impl(crate) trait`, and not that of a tuple?

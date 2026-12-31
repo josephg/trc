@@ -125,7 +125,10 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
     let list = t.kind() == k::LP;
     if list && n == "deprecated" {
         if let Some(q) = (p + 2..end).find(|q| g.tok(*q).kind() == k::MACID && g.tok(*q - 1) == k::EQ) {
-            return refuse(g, end, q, "expected a literal here, found a macro call");
+            if stays(g, end, q) {
+                crate::fail::syntax(q, "expected a literal here, found a macro call");
+            }
+            return;
         }
     }
     if (p + 1..end).any(|q| matches!(g.tok(q).kind(), k::NTO | k::MACID)) {
@@ -424,9 +427,9 @@ fn start(g: &G, p: u32, f: FnId) {
     }
     let has: Vec<String> = g.list(x.params).iter().chain([&x.ret]).map(|t| g.tyname(*t)).collect();
     if has != ["fn() -> \u{E000}0\u{E001}", "isize", "*const *const u8", "u8", "isize"] {
-        fail(x.sig, "lang item `start` function has wrong type");
+        CompileError::new(x.sig, "lang item `start` function has wrong type").with_code(308).raise();
     }
-    fail(p, "unsupported: a `start` lang item of a program");
+    crate::fail::unsupported(p, "unsupported: a `start` lang item of a program");
 }
 /// Does this crate say `#![no_core]`?
 #[cold]
@@ -474,7 +477,7 @@ fn no_core(g: &G) {
         .map(|x| String::from_utf8_lossy(x))
         .find(|x| matches!(&x[..], "drop" | "exchange_malloc" | "termination") || x.starts_with("panic"))
     {
-        fail(first.unwrap_or(from), format!("unsupported: a lang item `{n}` of a program"));
+        crate::fail::unsupported(first.unwrap_or(from), format!("unsupported: a lang item `{n}` of a program"));
     }
 }
 /// The module with its name at `at` hides a tool of that name from the attributes beside it.
@@ -897,16 +900,13 @@ pub fn doc(g: &G, p: u32, end: u32) {
                 }
                 let one = |v: u32| {
                     if !is_str(g, v) {
-                        return refuse(
-                            g,
-                            end,
-                            v,
-                            if matches!(g.tok(v).kind(), k::IDENT | k::NTO) {
-                                "expected a literal (`1u8`, `1.0f32`, `\"string\"`, etc.) here"
-                            } else {
-                                "malformed `doc` attribute input"
-                            },
-                        );
+                        if !stays(g, end, v) {
+                            return;
+                        }
+                        if matches!(g.tok(v).kind(), k::IDENT | k::NTO) {
+                            crate::fail::syntax(v, "expected a literal (`1u8`, `1.0f32`, `\"string\"`, etc.) here");
+                        }
+                        crate::fail::malformed_attribute(v, "doc");
                     }
                     let l = text(g, v);
                     if l.is_empty() {
@@ -1103,7 +1103,7 @@ pub fn doc_macros(g: &G) {
             }
             if g.name(n) == "concat" {
                 if let Some(x) = l.iter().find(|x| !is_piece(g, x)) {
-                    fail(x.start, "expected a literal");
+                    crate::fail::syntax(x.start, "expected a literal");
                 }
             }
         }
@@ -1272,7 +1272,7 @@ pub fn later(g: &G, lib: bool) {
                 if let Some(f) = fn_behind(g, end).and_then(|q| fn_at(g, q)) {
                     handler(g, p, end, f);
                     if !lib && g.lang[crate::glob::La::VALIST as usize].peek() == 0 {
-                        fail(p, "unsupported attribute `panic_handler` without the core of Rust");
+                        crate::fail::unsupported(p, "unsupported attribute `panic_handler` without the core of Rust");
                     }
                 }
             }
@@ -1422,7 +1422,7 @@ fn oom_handler(g: &G, end: u32) -> bool {
 #[cold]
 fn accessible(g: &G, p: u32, end: u32) {
     if g.tok(p + 1).kind() != k::LP {
-        fail(p, "malformed `cfg_accessible` attribute input");
+        crate::fail::malformed_attribute(p, "cfg_accessible");
     }
     let what = match () {
         _ if p + 3 == end => "is not specified",

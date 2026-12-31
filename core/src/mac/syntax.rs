@@ -58,13 +58,6 @@ struct Statements {
     end: u32,
 }
 
-/// Does this error, without a code, have the text of those that end what is being read? Others know what was meant.
-pub fn is_of_syntax(msg: &str) -> bool {
-    let begins = ["expected ", "unexpected "].iter().any(|begins| msg.starts_with(begins));
-    // What `use<..>` names is looked up, as all names are.
-    begins && !msg.starts_with("expected lifetime parameter in ")
-}
-
 fn cuts_of_program(g: &G) -> Vec<&crate::load::Cut> {
     let mut cuts: Vec<_> = g
         .files
@@ -85,7 +78,7 @@ fn look_through(g: &G, c: &crate::load::Cut) -> Option<CompileError> {
     let mut x = Skim::<true>::new(g);
     guard(|| x.items(start, end, Around::Module))
         .err()
-        .filter(|e| e.tok != 0 && !e.msg.starts_with("internal"))
+        .filter(|e| e.tok != 0 && !e.why.is_internal())
 }
 
 impl G {
@@ -164,7 +157,7 @@ const UNREAD: [&str; 13] = [
 /// Without the errors that say that something is not known here.
 fn known<T>(g: &G, f: impl FnOnce() -> T) {
     if let Err(e) = guard(f) {
-        if e.tok != 0 && !e.msg.starts_with("internal") && !UNREAD.iter().any(|name| g.feature(name)) {
+        if e.tok != 0 && !e.why.is_internal() && !UNREAD.iter().any(|name| g.feature(name)) {
             std::panic::resume_unwind(Box::new(e));
         }
     }
@@ -202,8 +195,16 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     pub fn wrong(&self, q: u32, what: &str) -> ! {
         match follow::found(self.g, q) {
             // The texts are not together yet. What is found is added when the error is told.
-            found if found == "``" => fail(q, format!("expected {what}")),
-            found => fail(q, format!("expected {what}, found {found}")),
+            found if found == "``" => crate::fail::syntax(q, format!("expected {what}")),
+            found => crate::fail::syntax(q, format!("expected {what}, found {found}")),
+        }
+    }
+    /// No item can begin with the token at `q`.
+    #[cold]
+    fn not_an_item(&self, q: u32) -> ! {
+        match follow::found(self.g, q) {
+            found if found == "``" => crate::fail::syntax(q, "expected item"),
+            found => CompileError::new(q, format!("expected item, found {found}")).because(Why::NoItem).raise(),
         }
     }
     /// At `q` is none of `ends`, nor what goes on with the thing that ends there. If that is on the line before, what
@@ -357,7 +358,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     ) -> ! {
         let mut ends = vec!["`,`", close];
         if kind == Ended::Whole {
-            CompileError::new(q, "expected `,`")
+            CompileError::new(q, "expected `,`").because(Why::Syntax)
                 .unlabelled()
                 .beside(open - 1, Extent::Path, "while parsing the fields for this pattern")
                 .raise();
@@ -424,7 +425,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(p).kind() == k::NTO {
             let (of, behind) = (self.nt(p), self.group(p));
             if of == Fragment::Meta && close == "`)`" {
-                fail(p, "expected identifier, found metavariable");
+                crate::fail::syntax(p, "expected identifier, found metavariable");
             }
             if of == Fragment::Meta && behind != end {
                 self.wrong(behind, close);
@@ -581,7 +582,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
         let is_arm = guard(|| self.pat(e, true)).is_ok_and(|behind| self.t(behind) == k::FATARROW);
         if is_arm || self.new_line(e) {
-            CompileError::new(e - 1, "expected `,` following `match` arm")
+            CompileError::new(e - 1, "expected `,` following `match` arm").because(Why::Syntax)
                 .marking(Extent::Behind)
                 .remark(Remark {
                     level: "help",
@@ -771,6 +772,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
         if begins && self.new_line(q) && !ends.contains(&"`,`") {
             return CompileError::new(q - 1, format!("expected `;`, found {}", follow::found(self.g, q)))
+                .because(Why::Syntax)
                 .marking(Extent::Behind)
                 .label("help: add `;` here")
                 .beside(q, Extent::Token, "unexpected token");
@@ -805,7 +807,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     fn statement(&mut self, from: u32, end: u32) -> (u32, bool) {
         let q = self.attrs(from);
         if q == end {
-            fail(from, "expected statement after outer attribute");
+            crate::fail::syntax(from, "expected statement after outer attribute");
         }
         let q = q + (self.is(q, s::SUPER) && self.is(q + 1, s::LET)) as u32;
         if self.is(q, s::LET) {
@@ -916,18 +918,18 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             let from = q;
             q = self.attrs(q);
             if q == end {
-                fail(from, "expected item after attributes");
+                crate::fail::syntax(from, "expected item after attributes");
             }
             let start = q;
             q = guard(|| self.one_item(q, around)).unwrap_or_else(|e| match open {
-                None if e.tok == start && e.msg.starts_with("expected item, found") => e
+                None if e.tok == start && e.why == Why::NoItem => e
                     .note(
                         "for a full list of items that can appear in modules, see \
                          <https://doc.rust-lang.org/reference/items.html>",
                     )
                     .raise(),
                 None => e.raise(),
-                Some(open) if e.tok == start && e.msg.starts_with("expected item, found") => {
+                Some(open) if e.tok == start && e.why == Why::NoItem => {
                     definitions::non_item(self.g, open, start).raise()
                 }
                 _ => self.in_list(start, end, e).raise(),
@@ -947,7 +949,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         while q < e.tok {
             q = if opens(self.t(q)) { self.group(q) } else { q + 1 };
         }
-        if is_behind || q != e.tok || !e.msg.starts_with("expected ") || e.msg.starts_with("expected item") {
+        if is_behind || q != e.tok || e.why != Why::Syntax {
             return e;
         }
         let mut open = end;
@@ -1009,7 +1011,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
         let t = self.t(q);
         if t.kind() != k::KW && t != UNI {
-            self.wrong(q, if q > start { "`fn`" } else { "item" });
+            if q == start {
+                self.not_an_item(q);
+            }
+            self.wrong(q, "`fn`");
         }
         let end = match t.payload() {
             s::FN => self.function(q + 1, around),
@@ -1034,7 +1039,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
                 self.group(q)
             }
-            _ => self.wrong(q, "item"),
+            _ => self.not_an_item(q),
         };
         // The rest of it has to be right first.
         self.belongs(q, t.payload(), around);
@@ -1124,7 +1129,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             give_up();
         }
         if t.kind() != k::IDENT {
-            self.wrong(q, "item");
+            self.not_an_item(q);
         }
         if u.kind() == k::LP {
             fail(q, "missing `fn` for function definition");
@@ -1139,6 +1144,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             return;
         }
         CompileError::new(q, "expected `!` after `macro_rules`")
+            .because(Why::Syntax)
             .unlabelled()
             .remark(Remark {
                 level: "help",
@@ -1633,7 +1639,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             self.diff_marker(q);
             q = self.attrs(q);
             if q == end {
-                fail(q - 1, "expected identifier, found `}`");
+                crate::fail::syntax(q - 1, "expected identifier, found `}`");
             }
             q = match guard(|| self.field_type(kind, q)) {
                 Ok(q) => q,
@@ -1650,6 +1656,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             if self.t(q) != k::COMMA {
                 CompileError::new(q - 1, format!("expected `,`, or `}}`, found {}", follow::found(self.g, q)))
+                    .because(Why::Syntax)
                     .marking(Extent::Behind)
                     .label("help: try adding a comma: `,`")
                     .raise();
@@ -1792,7 +1799,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         q = self.ty(q, true);
         if self.is(q, s::FOR) {
             if self.t(first) == odd::QUEST {
-                fail(first, "expected a trait, found type");
+                crate::fail::syntax(first, "expected a trait, found type");
             }
             // `impl Trait for ..`, which was the syntax of `auto trait`.
             q = if self.t(q + 1) == k::DOT2 {

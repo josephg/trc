@@ -63,7 +63,7 @@ impl Reader<'_> {
             let mut is_first = true;
             loop {
                 let Some(&last) = self.open.last() else {
-                    let is_round = |error: &CompileError| !error.msg.ends_with("`}`");
+                    let is_round = |error: &CompileError| self.closing_of(error) != b'}';
                     let (round, mut errors): (Vec<_>, Vec<_>) = errors.into_iter().partition(is_round);
                     errors.push(self.without_opening(*token, &round));
                     return errors;
@@ -118,6 +118,11 @@ impl Reader<'_> {
         self.error(open.at, text, "unclosed delimiter", marks)
     }
 
+    /// The closing bracket that `error`, one of `unlike`, is about.
+    fn closing_of(&self, error: &CompileError) -> u8 {
+        self.text[error.more.as_ref().expect("`unlike` marks the bracket").in_text[0].start]
+    }
+
     /// A closing bracket that nothing opens. `round`: the errors for `)` and `]` before it. They may be what is
     /// wrong, so they are told as a part of this one.
     fn without_opening(&self, close: Token, round: &[CompileError]) -> CompileError {
@@ -125,7 +130,7 @@ impl Reader<'_> {
         let mut marks = vec![];
         for error in round {
             let of = &error.more.as_ref().unwrap().in_text[0];
-            let opening = if error.msg.ends_with("`)`") { '(' } else { '[' };
+            let opening = if self.closing_of(error) == b')' { '(' } else { '[' };
             marks.push(beside(error.at.unwrap().1, 1, "the nearest open delimiter"));
             marks.push(beside(of.start, 0, &format!("missing open `{opening}` for this delimiter")));
         }

@@ -234,7 +234,7 @@ struct Marks {
     copies: u32,
 }
 /// Takes the marks from the end of `s`.
-fn marked(s: &str) -> Result<(&str, Marks), String> {
+fn marked(s: &str) -> Result<(&str, Marks), crate::asm::Refused> {
     let (mut s, mut marks) = (s.trim(), Marks::default());
     while let Some((before, mark)) = s.strip_suffix('}').and_then(|s| s.rsplit_once('{')) {
         let mark = mark.trim().to_ascii_lowercase();
@@ -245,7 +245,7 @@ fn marked(s: &str) -> Result<(&str, Marks), String> {
         } else if let Some(copies) = mark.strip_prefix("1to").and_then(|n| n.parse().ok()) {
             marks.copies = copies;
         } else {
-            return Err(format!("unsupported: `{{{mark}}}` in an instruction"));
+            return Err(crate::asm::Refused::by_us(format!("unsupported: `{{{mark}}}` in an instruction")));
         }
         s = before.trim();
     }
@@ -256,7 +256,7 @@ fn mask_register(s: &str) -> Option<u32> {
 }
 
 /// The code of the instruction `n` with the operands `l`; `None` if it is not of this module.
-pub fn one(n: &str, l: &[String], to: &To) -> Result<Option<Vec<u8>>, String> {
+pub fn one(n: &str, l: &[String], to: &To) -> Result<Option<Vec<u8>>, crate::asm::Refused> {
     if n.starts_with('k') {
         return masks(n, l, to);
     }
@@ -266,7 +266,7 @@ pub fn one(n: &str, l: &[String], to: &To) -> Result<Option<Vec<u8>>, String> {
         let (s, m) = marked(s)?;
         operands.push(operand(s)?);
         if (m.mask != 0 || m.zero) && i != 0 || m.zero && m.mask == 0 {
-            return Err(format!("a mask in the wrong place of `{n}`"));
+            return Err(format!("a mask in the wrong place of `{n}`").into());
         }
         marks.mask |= m.mask;
         marks.zero |= m.zero;
@@ -276,7 +276,7 @@ pub fn one(n: &str, l: &[String], to: &To) -> Result<Option<Vec<u8>>, String> {
     let no_copies = n.starts_with("vp") && n.ends_with(['b', 'w']) || n.ends_with("dup");
     let too_long = n == "vaesimc" && operands.iter().any(|o| matches!(o, X(_, 5)));
     if marks.copies != 0 && no_copies || marks.mask != 0 && n.starts_with("vucom") || too_long {
-        return Err(format!("invalid operands for instruction `{n}`"));
+        return Err(format!("invalid operands for instruction `{n}`").into());
     }
     // Those that `asm_x86` knows, with a register more than here.
     if n.starts_with("vf") && l.len() == 4 {
@@ -292,10 +292,10 @@ pub fn one(n: &str, l: &[String], to: &To) -> Result<Option<Vec<u8>>, String> {
             None => break,
         }
     }
-    Err(format!("invalid operands for instruction `{n}`, or it is not known here"))
+    Err(format!("invalid operands for instruction `{n}`, or it is not known here").into())
 }
 /// `None` if the operands do not fit.
-fn encode(i: &Instruction, operands: &[O], marks: &Marks, to: &To) -> Result<Option<Vec<u8>>, String> {
+fn encode(i: &Instruction, operands: &[O], marks: &Marks, to: &To) -> Result<Option<Vec<u8>>, crate::asm::Refused> {
     let none = O::X(0, 4);
     // Register, register between, register or memory, constant; is it the opcode that stores?
     let (reg, between, other, constant, stores) = match (i.form, operands) {
@@ -393,7 +393,7 @@ pub struct Place<'a> {
     pub tail: u32,
 }
 /// The registers that the bits X and B extend: index and base, or the upper half of the number of a register.
-fn index_and_base(other: &O) -> Result<(u32, u32), String> {
+fn index_and_base(other: &O) -> Result<(u32, u32), crate::asm::Refused> {
     match other {
         R(n, ..) | X(n, _) => Ok((n >> 1 & 8, *n & 15)),
         A(m) => Ok((m.index.unwrap_or(0), m.base.unwrap_or(0))),
@@ -412,7 +412,7 @@ fn prefix_and_map(prefix: u32, opcode: u32) -> (u32, u32) {
     };
     (prefix, map)
 }
-pub fn with_vex(prefix: u32, opcode: u32, long: bool, p: &Place, to: &To) -> Result<Vec<u8>, String> {
+pub fn with_vex(prefix: u32, opcode: u32, long: bool, p: &Place, to: &To) -> Result<Vec<u8>, crate::asm::Refused> {
     let (x, b) = index_and_base(p.other)?;
     let (prefix, map) = prefix_and_map(prefix, opcode);
     let last = (!p.v & 15) << 3 | (p.length == 5) as u32 * 4 | prefix;
@@ -427,7 +427,7 @@ pub fn with_vex(prefix: u32, opcode: u32, long: bool, p: &Place, to: &To) -> Res
     Ok(code)
 }
 /// `size`: log2 of the bytes in memory. A distance of one byte counts in units of that.
-fn with_evex(i: &Instruction, opcode: u32, p: &Place, marks: &Marks, size: u32, to: &To) -> Result<Vec<u8>, String> {
+fn with_evex(i: &Instruction, opcode: u32, p: &Place, marks: &Marks, size: u32, to: &To) -> Result<Vec<u8>, crate::asm::Refused> {
     let (x, b) = index_and_base(p.other)?;
     let (prefix, map) = prefix_and_map(i.prefix, opcode);
     let clear = |bit: u32, on: bool| (!on as u32) << bit;
@@ -441,11 +441,11 @@ fn with_evex(i: &Instruction, opcode: u32, p: &Place, marks: &Marks, size: u32, 
 }
 
 /// The instructions with masks: `kmovw k2, [rdx]`, `kandb k1, k2, k3`.
-fn masks(n: &str, l: &[String], to: &To) -> Result<Option<Vec<u8>>, String> {
+fn masks(n: &str, l: &[String], to: &To) -> Result<Option<Vec<u8>>, crate::asm::Refused> {
     let bad = || format!("invalid operands for instruction `{n}`, or it is not known here");
     let (name, size) = n.split_at(n.len() - 1);
     let Some(size) = "bwdq".find(size) else {
-        return Err(bad());
+        return Err(bad().into());
     };
     let mask = |s: &String| mask_register(&s.trim().to_ascii_lowercase());
     let vex = |prefix: u32, opcode: u32, long: bool, r: u32, v: u32, other: &O, length: u32, tail: u32| {
@@ -454,7 +454,7 @@ fn masks(n: &str, l: &[String], to: &To) -> Result<Option<Vec<u8>>, String> {
     // Prefix and W together say which size.
     let (prefix, long) = [(0x66, false), (0, false), (0x66, true), (0, true)][size];
     if name == "kmov" {
-        let [a, b] = l else { return Err(bad()) };
+        let [a, b] = l else { return Err(bad().into()) };
         // Between a mask and a register: these have other prefixes.
         let (general, general_long) = [(0x66, false), (0, false), (0xf2, false), (0xf2, true)][size];
         let fits = |o: &O| match o {
@@ -467,20 +467,20 @@ fn masks(n: &str, l: &[String], to: &To) -> Result<Option<Vec<u8>>, String> {
             (Some(k), None) => match operand(b)? {
                 o @ A(_) if fits(&o) => vex(prefix, 0x90, long, k, 0, &o, 4, 0)?,
                 o @ R(..) if fits(&o) => vex(general, 0x92, general_long, k, 0, &o, 4, 0)?,
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             },
             (None, Some(k)) => match operand(a)? {
                 o @ A(_) if fits(&o) => vex(prefix, 0x91, long, k, 0, &o, 4, 0)?,
                 O::R(r, z, high) if fits(&R(r, z, high)) => vex(general, 0x93, general_long, r, 0, &X(k, 4), 4, 0)?,
-                _ => return Err(bad()),
+                _ => return Err(bad().into()),
             },
-            _ => return Err(bad()),
+            _ => return Err(bad().into()),
         }));
     }
     if let Some(right) = ["kshiftl", "kshiftr"].iter().position(|x| *x == name) {
-        let [a, b, by] = l else { return Err(bad()) };
+        let [a, b, by] = l else { return Err(bad().into()) };
         let (Some(a), Some(b), Some(by @ 0..256)) = (mask(a), mask(b), crate::asm::num(by)) else {
-            return Err(bad());
+            return Err(bad().into());
         };
         let opcode = 0x3a32 - 2 * right as u32 + (size > 1) as u32;
         return vex(0x66, opcode, size & 1 != 0, a, 0, &X(b, 4), 4, 1).map(|code| Some(immediate(code, by, 0)));
@@ -493,6 +493,6 @@ fn masks(n: &str, l: &[String], to: &To) -> Result<Option<Vec<u8>>, String> {
     match masks.as_deref() {
         Some([a, b, c]) => vex(prefix, opcode(&THREE)?, long, *a, *b, &X(*c, 4), 5, 0).map(Some),
         Some([a, b]) => vex(prefix, opcode(&TWO)?, long, *a, 0, &X(*b, 4), 4, 0).map(Some),
-        _ => Err(bad()),
+        _ => Err(bad().into()),
     }
 }

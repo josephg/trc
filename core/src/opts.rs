@@ -76,6 +76,8 @@ pub fn lint_named(g: &crate::glob::G, name: &str) -> bool {
 #[derive(Clone)]
 pub struct Opts {
     pub given: std::sync::Arc<Given>,
+    /// Of `realstd::NAMED`: what the command line names, for `drive` to put below the crate.
+    pub parts: Vec<&'static str>,
     pub input: String,
     pub target: &'static Target,
     pub threads: usize,
@@ -233,6 +235,7 @@ pub fn parse(args: &[String]) -> Opts {
     let tables = Tables::new(&words);
     let mut o = Opts {
         given: Default::default(),
+        parts: vec![],
         features,
         pre: !words.has(Name::NoPrecompiled) && (opt.lib || as_library(opt.own)),
         bare: words.has(Name::NoChecks),

@@ -1,7 +1,7 @@
 //! Names that are more than ASCII letters, and what stands right before a literal or a `#`.
 use super::blocks::{starts_name, word};
 use super::literals::ONE;
-use super::{k, key_of, kw, raw_bit, s, tok, LexErr, Syms, NKW, PREFIX};
+use super::{k, key_of, kw, raw_bit, s, tok, Fault, LexErr, Syms, NKW, PREFIX};
 use crate::unicode;
 use std::sync::atomic::Ordering::*;
 
@@ -38,7 +38,7 @@ pub(super) fn named(src: &[u8], p: usize) -> bool {
 pub(super) fn suffix(src: &[u8], p: usize) -> Result<usize, LexErr> {
     let e = if named(src, p) { p + unicode::more(&src[p..]) } else { p };
     if e == p + 1 && src[p] == b'_' {
-        return Err(LexErr(p, "underscore literal suffix is not allowed"));
+        return Err(LexErr(p, Fault::Else("underscore literal suffix is not allowed")));
     }
     Ok(e)
 }
@@ -67,7 +67,7 @@ pub(super) fn wide(
     strict: bool,
 ) -> Result<(u32, u32, usize, usize), LexErr> {
     let Some((c, n)) = unicode::first(&src[st..]) else {
-        return Err(LexErr(st, "the file is not valid UTF-8"));
+        return Err(LexErr(st, Fault::Else("the file is not valid UTF-8")));
     };
     if matches!(c, '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}') {
         return Ok((k::EOF, 0, st, st + n));
@@ -77,18 +77,18 @@ pub(super) fn wide(
         s -= 1;
     }
     if s == st && !unicode::starts(c) || !unicode::continues(c) {
-        return Err(LexErr(st, "unknown start of token"));
+        return Err(LexErr(st, Fault::Else("unknown start of token")));
     }
     if s < st && src[s] <= b'9' {
-        return Err(LexErr(st, "invalid suffix for number literal"));
+        return Err(LexErr(st, Fault::Else("invalid suffix for number literal")));
     }
     let (sym, e) = wide_name(src, s, syms);
     let life = s < st && s > begin && src[s - 1] == b'\'';
     if strict && (src[e] == b'#' || !life && matches!(src[e], b'"' | b'\'')) {
-        return Err(LexErr(s, PREFIX));
+        return Err(LexErr(s, Fault::Else(PREFIX)));
     }
     if life && src[e] == b'\'' {
-        return Err(LexErr(s, ONE));
+        return Err(LexErr(s, Fault::Else(ONE)));
     }
     Ok((if life { k::LIFE } else { k::IDENT }, sym, s, e))
 }
@@ -106,7 +106,7 @@ pub(super) fn forced(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize), 
         return Ok((tok(k::HASH, sym), e));
     }
     if !src.windows(15).any(|w| w == b"forced_keywords") {
-        return Err(LexErr(p - 2, "forced keywords are experimental"));
+        return Err(LexErr(p - 2, Fault::Else("forced keywords are experimental")));
     }
     let (sym, e) = wide_name(src, p, syms);
     let weak = matches!(&src[p..e], b"auto" | b"default" | b"macro_rules" | b"raw" | b"safe" | b"union");
@@ -128,7 +128,7 @@ pub(super) fn raw_name(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize)
     let (sym, e) = wide_name(src, p, syms);
     syms.raws.fetch_or(raw_bit(sym), Relaxed);
     if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::SELFTY | s::UNDERSCORE) {
-        return Err(LexErr(p, "this cannot be a raw identifier"));
+        return Err(LexErr(p, Fault::Else("this cannot be a raw identifier")));
     }
     Ok((sym, e))
 }

@@ -37,13 +37,13 @@ pub fn arguments(g: &G, mut q: u32, e: u32) -> Vec<std::ops::Range<u32>> {
     let mut found = vec![];
     while q < e {
         if g.tok(q) == k::COMMA {
-            fail(q, "expected expression, found `,`");
+            crate::fail::syntax(q, "expected expression, found `,`");
         }
         // `type = x` names an argument, though `type` is no expression.
         let is_named = g.tok(q).kind() == k::KW && g.tok(q + 1) == k::EQ;
         let to = skim(g).frag(Fragment::Expr, if is_named { q + 2 } else { q });
         if to < e && g.tok(to) != k::COMMA {
-            fail(to, "expected token: `,`");
+            crate::fail::syntax(to, "expected token: `,`");
         }
         found.push(q..to);
         q = to + 1;
@@ -100,7 +100,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     pub(super) fn want(&self, q: u32, t: u32, what: &str) -> u32 {
         if self.t(q) != t {
-            fail(q, format!("expected {what}"));
+            crate::fail::syntax(q, format!("expected {what}"));
         }
         q + 1
     }
@@ -110,7 +110,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 let end = begins_expr(self.t(q)).then(|| guard(|| self.expr(q, false)).ok()).flatten();
                 crate::follow::no_block(self.g, q, end).raise();
             }
-            fail(q, "expected `{`");
+            crate::fail::syntax(q, "expected `{`");
         }
         self.within(q, In::Block)
     }
@@ -211,7 +211,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                         && !self.is(q, s::YIELD)
                         && !(DEEP && path_kw(self.t(q)))
                     {
-                        fail(q, format!("unexpected token: {}", crate::wording::token(self.g, q)));
+                        crate::fail::syntax(q, format!("unexpected token: {}", crate::wording::token(self.g, q)));
                     }
                     // In `x.0. name` and `x.0. 1` the first number has taken the second dot.
                     let has_dot = self.t(q).kind() == k::FLOAT && self.g.tok_text(self.t(q)).ends_with('.');
@@ -236,7 +236,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if t.kind() == k::LIFE {
             q = self.want(q + 1, k::COLON, "`:`");
             if !blocklike(self.t(q)) {
-                fail(q, "expected `while`, `for`, `loop` or `{` after a label");
+                crate::fail::syntax(q, "expected `while`, `for`, `loop` or `{` after a label");
             }
             return self.block_like(q);
         }
@@ -392,9 +392,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     self.lets = chain;
                     self.expr(q, ns)
                 }
-                _ => fail(q, "expected expression"),
+                _ => crate::fail::syntax(q, "expected expression"),
             },
-            _ => fail(q, "expected expression"),
+            _ => crate::fail::syntax(q, "expected expression"),
         }
     }
     fn path_expr(&mut self, q: u32, ns: bool) -> u32 {
@@ -464,7 +464,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 return self.group(q);
             }
             if !matches!(t.kind(), k::IDENT | k::MACID) && !path_kw(t) {
-                fail(q, "expected identifier");
+                crate::fail::syntax(q, "expected identifier");
             }
             q += 1;
             if ty && matches!(self.t(q), k::LT | k::SHL) {
@@ -489,7 +489,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 self.is_in_shl = !self.is_in_shl;
                 q + !self.is_in_shl as u32
             }
-            _ => fail(q, "expected `<`"),
+            _ => crate::fail::syntax(q, "expected `<`"),
         }
     }
     pub(super) fn gt(&mut self, q: u32) -> u32 {
@@ -507,7 +507,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 self.used = Used::Nothing;
                 q + 1
             }
-            _ => fail(q, "expected `>`"),
+            _ => crate::fail::syntax(q, "expected `>`"),
         }
     }
     /// Is there a `=`? Then it is used up.
@@ -560,7 +560,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if self.t(q) == k::COMMA {
                 q += 1;
             } else if !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) {
-                fail(q, "expected `,` or `>`");
+                crate::fail::syntax(q, "expected `,` or `>`");
             }
         }
         self.gt(q)
@@ -643,7 +643,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             k::STAR => {
                 if !self.is(q + 1, s::CONST) && !self.is(q + 1, s::MUT) {
-                    fail(q + 1, "expected `mut` or `const` keyword in raw pointer type");
+                    crate::fail::syntax(q + 1, "expected `mut` or `const` keyword in raw pointer type");
                 }
                 self.ty(q + 2, false)
             }
@@ -666,7 +666,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     q + 1
                 }
             }
-            _ => fail(q, "expected type"),
+            _ => crate::fail::syntax(q, "expected type"),
         }
     }
     /// Behind the bounds at `q`, after `dyn` or `impl`: also where there are none, as these are names in edition 2015.
@@ -713,7 +713,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             return self.bounds(q);
         }
         if self.t(q + 1).kind() != k::LP {
-            fail(q + 1, "expected `(`");
+            crate::fail::syntax(q + 1, "expected `(`");
         }
         self.parameters(q + 1)
     }
@@ -777,7 +777,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     q += 1;
                 }
                 if self.t(q).kind() != k::IDENT && !self.is(q, s::SELF) {
-                    fail(q, "expected identifier");
+                    crate::fail::syntax(q, "expected identifier");
                 }
                 return if self.t(q + 1) == k::AT {
                     self.pat1(q + 2)
@@ -842,8 +842,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 self.call(q)
             }
             // Any other could be meant as a name.
-            k::KW if t != kw(s::IN) => fail(q, "expected identifier"),
-            _ => fail(q, "expected pattern"),
+            k::KW if t != kw(s::IN) => crate::fail::syntax(q, "expected identifier"),
+            _ => crate::fail::syntax(q, "expected pattern"),
         }
     }
     pub(super) fn attrs(&mut self, mut q: u32) -> u32 {
@@ -854,7 +854,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             q = self.group(q + 1);
         }
         if DEEP && self.t(q) == k::HASH && self.t(q + 1).kind() != k::BANG {
-            fail(q + 1, "expected `[`");
+            crate::fail::syntax(q + 1, "expected `[`");
         }
         q
     }
@@ -904,7 +904,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     q += 1;
                 }
                 if !opens(self.t(q)) {
-                    fail(q, "expected one of `(`, `[`, or `{`");
+                    crate::fail::syntax(q, "expected one of `(`, `[`, or `{`");
                 }
                 let b = self.t(q).kind() == k::LC;
                 q = self.group(q);
@@ -956,7 +956,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 k::SHR => angles -= 2,
                 k::GE if angles > 0 => angles -= 1,
                 k::SHREQ if angles > 0 => angles -= 2,
-                k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"),
+                k::EOF | k::RP | k::RB | k::RC => crate::fail::syntax(q, "unexpected end of an item"),
                 _ => {}
             }
             q = self.g.behind_tree(q);
@@ -1017,7 +1017,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let a = q;
         let q = self.path(q, false);
         if (a..q).any(|q| matches!(self.g.tok(q), k::LT | k::SHL)) {
-            fail(a, "unexpected generic arguments in path");
+            crate::fail::syntax(a, "unexpected generic arguments in path");
         }
         match self.t(q).kind() {
             k::LP | k::LB | k::LC => self.group(q),
@@ -1087,7 +1087,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     pub(super) fn frag(&mut self, kind: Fragment, q: u32) -> u32 {
         let t = self.t(q);
         if t.kind() == k::NTO && self.fits(kind, q) == Fits::Fails {
-            fail(q, format!("expected {}, found a matched fragment", self.g.frag_name(kind)));
+            crate::fail::syntax(q, format!("expected {}, found a matched fragment", self.g.frag_name(kind)));
         }
         match kind {
             Fragment::Tt => {
@@ -1115,7 +1115,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
                 let q = q + (t == k::MINUS) as u32;
                 if !literal(self.t(q)) {
-                    fail(q, "unexpected token: expected a literal");
+                    crate::fail::syntax(q, "unexpected token: expected a literal");
                 }
                 self.behind(q, self.t(q))
             }
@@ -1130,7 +1130,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     self.stmt(q)
                 }
             }
-            Fragment::Item => self.item(q).unwrap_or_else(|| fail(q, "expected an item keyword")),
+            Fragment::Item => self.item(q).unwrap_or_else(|| crate::fail::syntax(q, "expected an item keyword")),
             Fragment::Ty => self.ty(q, true),
             _ => self.vis(q),
         }
@@ -1172,7 +1172,7 @@ impl G {
         }
         if !matches!(self.tok((q..e).rev().find(|x| self.tok(*x).kind() != k::NTC).unwrap_or(q)) & 63, k::RC | k::SEMI)
         {
-            fail(e, "expected `;` or `}`");
+            crate::fail::syntax(e, "expected `;` or `}`");
         }
         e
     }
@@ -1253,7 +1253,7 @@ impl G {
         if e < end && self.tok(e) == k::COMMA {
             e + 1
         } else if e < end && !block && !closes(self.tok(e)) {
-            fail(e, "expected `,` or `}`")
+            crate::fail::syntax(e, "expected `,` or `}`")
         } else {
             e
         }

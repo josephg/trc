@@ -81,7 +81,7 @@ impl<'g> Collect<'g> {
         let name = (p..).find(|q| g.tok(*q).kind() == k::MACID).unwrap();
         let open = name + 2;
         if !matches!(g.tok(open).kind(), k::LP | k::LB | k::LC) {
-            fail(open, "expected one of `(`, `[`, or `{`");
+            crate::fail::syntax(open, "expected one of `(`, `[`, or `{`");
         }
         let after = open + g.tok(open).payload() + 1;
         let end = if g.tok(open).kind() == k::LC {
@@ -170,7 +170,7 @@ impl<'g> Collect<'g> {
             return;
         }
         unknown(self.g, self.p, false);
-        fail(self.p, "expected item")
+        crate::fail::syntax(self.p, "expected item")
     }
     /// Reads an expansion with `f`; what comes then is at `after`.
     pub(super) fn read(&mut self, made: std::ops::Range<u32>, after: u32, f: &mut dyn FnMut(&mut Self, u32)) {

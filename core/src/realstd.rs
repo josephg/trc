@@ -109,15 +109,17 @@ pub fn base_with(name: &str) -> Option<Result<String, String>> {
 }
 /// Of these a program may name.
 pub const NAMED: &[&str] = &["test", "proc_macro", "<quote>"];
-/// How `image` was called, and those of `NAMED` that turned out to be needed.
+/// How `image` was called.
 static FROM: OnceLock<(&'static Target, Option<String>, bool)> = OnceLock::new();
-pub static WANTED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(vec![]);
 /// Is `name` one that is not there yet, but can be? Then another go has it.
 #[cold]
-pub fn want(name: &str) -> bool {
+pub fn want(g: &crate::glob::G, name: &str) -> bool {
     FROM.get().is_some()
         && NAMED.iter().find(|n| **n == name).is_some_and(|n| {
-            WANTED.lock().unwrap().push(n);
+            let mut lacks = g.lacks.lock().unwrap();
+            if !lacks.contains(n) {
+                lacks.push(n);
+            }
             true
         })
 }

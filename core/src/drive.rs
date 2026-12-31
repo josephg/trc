@@ -6,7 +6,7 @@ use crate::{
     arm64, cg, compile,
     glob::{self, *},
     image::{self, Crate, Image},
-    inside, lex, load, memory, opts, pm, realstd, subt, system, target, wasm, x64, INSIDE,
+    inside, lex, memory, opts, pm, realstd, subt, system, target, wasm, x64, INSIDE,
 };
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::sync::Arc;
@@ -71,24 +71,23 @@ pub fn drive(o: &opts::Opts) -> i32 {
                 only_lib: false,
             })
         });
-        let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
-        let spare = SPARE.take();
-        if !spare.is_empty() {
-            let o = o.to_mut();
-            o.externs.retain(|e| !spare.contains(&e.0));
-            std::sync::Arc::make_mut(&mut o.given).left_out.extend(spare);
-        }
         let r = r.and_then(|r| {
-            for n in l.into_iter().filter(|_| r == Err(Stop::More)) {
-                o.to_mut().externs.push((n.into(), realstd::more(n)?));
-                if let Some(b) = realstd::base_with(n) {
-                    o.to_mut().base = Some(b?);
+            if let Err(Stop::More(OtherCrates { of_std, spare })) = &r {
+                let o = o.to_mut();
+                o.externs.retain(|e| !spare.contains(&e.0));
+                std::sync::Arc::make_mut(&mut o.given).left_out.extend(spare.iter().cloned());
+                o.parts.clear();
+                for n in of_std {
+                    o.externs.push(((*n).into(), realstd::more(n)?));
+                    if let Some(b) = realstd::base_with(n) {
+                        o.base = Some(b?);
+                    }
                 }
             }
             Ok(r)
         });
         match r {
-            Ok(Err(Stop::More)) => {}
+            Ok(Err(Stop::More(_))) => {}
             Ok(r) => return r.is_err() as i32,
             Err(e) => {
                 if !e.is_empty() {
@@ -102,22 +101,16 @@ pub fn drive(o: &opts::Opts) -> i32 {
 
 fn run(mut j: Job) -> Result<(), Stop> {
     loop {
-        let r = once(j.clone());
-        let l = load::WANTED.with_borrow_mut(std::mem::take);
         // Each go knows more, so there is an end.
-        match r {
-            Err(Stop::Again) => {}
-            _ => return r.map(|_| ()),
+        match once(j.clone()) {
+            Err(Stop::Again(Again { files, drops })) => {
+                j.drops |= drops;
+                j.assets.extend(files);
+            }
+            r => return r.map(|_| ()),
         }
-        j.drops |= DROPS.replace(false);
-        j.assets.extend(l);
     }
 }
-
-thread_local!(
-    /// Did a body turn out to need `Job::drops`?
-    pub static DROPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }
-);
 
 /// `extern crate test` needs the feature.
 #[cold]
@@ -140,7 +133,7 @@ pub fn test_named(g: &G) {
 /// Is there an `extern crate` for a crate of the library that is not there yet? Then another go has it, and any error
 /// may be for want of it.
 #[cold]
-pub fn named(g: &G) -> bool {
+pub fn named(g: &G) -> Option<Stop> {
     use lex::{k, kw, s};
     for c in g.files.own() {
         let l: Vec<u32> = g.toks_at(c.base, c.base + c.n).collect();
@@ -150,43 +143,39 @@ pub fn named(g: &G) -> bool {
                 && w[2].kind() == k::IDENT
                 && g.krate(g.root.peek(), w[2].payload()).is_none()
             {
-                realstd::want(g.name(w[2].payload()));
+                realstd::want(g, g.name(w[2].payload()));
             }
         }
     }
-    lacking()
+    lacking(g)
 }
-
-thread_local!(
-    /// The crates of `--extern` that the program which this thread compiles does not need, see `superfluous`.
-    pub static SPARE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) }
-);
 
 /// Is the type at `errs` perhaps only open because of an impl in a crate that the program never names, as those of
 /// cargo's `[dev-dependencies]`? rustc does not even load such a crate. Then another go is without these. `<test>` and
 /// the like are for what the compiler adds.
 #[cold]
-pub fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
-    // An open type may also have become one that a literal has by default, which then lacks a trait.
-    let open =
-        |e: &CompileError| e.msg.contains("type annotations needed") || e.code().is_some_and(|code| code == "E0277");
-    if !errs.iter().any(open) {
-        return false;
+pub fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> Option<Stop> {
+    // `type annotations needed`; and an open type may also have become one that a literal has by default, which then
+    // lacks a trait.
+    if !errs.iter().any(|e| matches!(e.number(), 282..=284 | 277)) {
+        return None;
     }
     // The search for errors may have ended before all was looked up: what the text has may be named, too.
     let spare = without_mention(g, unnamed(g, o));
-    let some = !spare.is_empty();
-    SPARE.set(spare);
-    some
+    without(spare)
+}
+/// Another go is without the crates `spare`, if there are any.
+fn without(spare: Vec<String>) -> Option<Stop> {
+    (!spare.is_empty()).then(|| Stop::More(OtherCrates { spare, ..OtherCrates::default() }))
 }
 
 /// Would the program be another one without the crates that it never names? They would bring a library with them, fns
 /// that run before `main`, names for the linker or an allocator. Then another go is without these, too.
 #[cold]
-pub fn changed_by_unnamed(g: &G, o: &opts::Opts) -> bool {
+pub fn changed_by_unnamed(g: &G, o: &opts::Opts) -> Option<Stop> {
     let spare = unnamed(g, o);
     if spare.is_empty() {
-        return false;
+        return None;
     }
     let own = g.crates.last().unwrap();
     // All that a named one stands on is there, whoever else has it.
@@ -210,10 +199,7 @@ pub fn changed_by_unnamed(g: &G, o: &opts::Opts) -> bool {
     let matters = gone.iter().any(|c| !c.libs.is_empty())
         || g.exports.lock().unwrap().iter().any(|x| is_gone(module_of(&x.0)))
         || g.firsts.lock().unwrap().iter().any(|x| is_gone(g.consts[x.0].module));
-    if matters {
-        SPARE.set(spare);
-    }
-    matters
+    without(if matters { spare } else { vec![] })
 }
 
 /// The names of the crates that were given to this one and that it has not looked for. If all of it has been read, it
@@ -254,25 +240,41 @@ fn without_mention(g: &G, names: Vec<String>) -> Vec<String> {
     open.into_iter().map(|x| x.1).collect()
 }
 
-pub fn lacking() -> bool {
-    !realstd::WANTED.lock().unwrap().is_empty()
+/// Has `g` asked for parts of the library that are not there?
+pub fn lacking(g: &G) -> Option<Stop> {
+    let of_std = g.lacks.lock().unwrap().clone();
+    (!of_std.is_empty()).then(|| Stop::More(OtherCrates { of_std, ..OtherCrates::default() }))
 }
 
 /// Why `compile` has written nothing.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Stop {
     /// There are errors, and they have been told.
     Failed,
-    /// Bodies needed files that were not read before, `load::WANTED`, or `DROPS`: the next go begins with them.
-    Again,
+    /// It has to be read once more, knowing more from the beginning.
+    Again(Again),
     /// In a project: a body of another crate is wrong. That crate tells it, when it is checked.
     Elsewhere,
     /// In a project: it has more rows than it was given. The next go has more.
     Room,
     /// In a project: a table that all crates share is full, `limits.rs`.
     Full,
-    /// It needs crates of the library that are not there, `realstd::WANTED`, or is to go without some, `SPARE`.
-    More,
+    /// It has to be read with other crates.
+    More(OtherCrates),
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Again {
+    /// Names of assets, see `G::assets`, that were only found to be needed when it was too late.
+    pub files: Vec<String>,
+    /// A body turned out to need `Job::drops`.
+    pub drops: bool,
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OtherCrates {
+    /// Of `realstd::NAMED`: what is not there, but needed.
+    pub of_std: Vec<&'static str>,
+    /// Those of `--extern` that the program does not need and has to go without, see `superfluous`.
+    pub spare: Vec<String>,
 }
 
 /// The crate, for those of a project that stand on it.
@@ -631,7 +633,7 @@ pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, 
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
             // A large program does this for a hundred crates.
             memory::give_back(maps);
-            if r == Err(Stop::Failed) {
+            if matches!(r, Err(Stop::Failed)) {
                 return Err(String::new());
             }
             if r.is_ok() {

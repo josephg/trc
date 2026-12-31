@@ -52,6 +52,8 @@ def main():
         # The tree is tested as it lies there, so what came into it while this waited would be tested, but not pushed.
         if git("diff", "--quiet", "HEAD")[0]:
             sys.exit("ready.sh: there are changes that are not committed")
+        if subprocess.run([sys.executable, f"{ROOT}/tools/idiom.py", "--new", "origin/main", "HEAD"]).returncode:
+            sys.exit("ready.sh: nothing was pushed: there is more of what instructions/RUST.md wants less of (a commit can say why, see tools/idiom.py)")
         tested = git("rev-parse", "HEAD")[1]
         if subprocess.run([f"{ROOT}/tools/ready.sh"]).returncode:
             sys.exit("ready.sh: nothing was pushed")

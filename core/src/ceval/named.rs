@@ -79,7 +79,7 @@ pub fn all(g: &G) {
 /// Evaluates const `c` of an impl. If it fails when it runs, only what uses it fails too.
 fn eval_of_impl<'g>(g: &'g G, c: ConstId, kept: &mut Option<Evaluator<'g>>) {
     if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eval_in(g, c, kept))) {
-        if !e.downcast_ref::<CompileError>().is_some_and(|e| e.is_of_run) {
+        if !e.downcast_ref::<CompileError>().is_some_and(|e| matches!(e.why, Why::OfRun { .. })) {
             std::panic::resume_unwind(e);
         }
     }
@@ -91,7 +91,7 @@ fn unless_of_std(g: &G, read: impl FnOnce()) {
         return;
     };
     match e.downcast_ref::<CompileError>() {
-        Some(error) if g.old.making && !error.is_internal() => {
+        Some(error) if g.old.making && !error.why.is_internal() => {
             if g.core_tells == crate::opts::CoreTells::Counts {
                 let (line, _) = g.place(error.tok);
                 eprintln!("core: std constant in line {line}: {}", error.msg.lines().next().unwrap_or_default());
@@ -136,7 +136,7 @@ fn eval_in<'g>(g: &'g G, c: ConstId, kept: &mut Option<Evaluator<'g>>) {
         crate::glob::moved(0, || k.tok - 1, || g.layout(ty));
     }
     if g.tok(fx.p) != k::SEMI {
-        fail(fx.p, "expected `;`");
+        crate::fail::syntax(fx.p, "expected `;`");
     }
     fx.finish();
     fx.publish();
@@ -159,7 +159,7 @@ fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
         reserve(g, c);
     }
     if !behind_sign(g, fx) {
-        fail(fx.p, "expected `=`");
+        crate::fail::syntax(fx.p, "expected `=`");
     }
     (fx.cmode, fx.kctx) = (true, true);
     fx.const_init(k.ty.peek(), false)
@@ -169,7 +169,7 @@ fn head(g: &G, fx: &mut Fx, c: ConstId) {
     let k = &g.consts[c];
     fx.enter_const(c);
     if g.tok(fx.p) != k::COLON {
-        fail(fx.p, "expected `:`");
+        crate::fail::syntax(fx.p, "expected `:`");
     }
     let mut ty = crate::door::rows::Rows::new(g).const_type(c);
     if !g.hasp(ty) {
@@ -177,7 +177,7 @@ fn head(g: &G, fx: &mut Fx, c: ConstId) {
         ty = g.subst(ty, &[]);
     }
     if k.import.is_none() && g.lacking(ty) {
-        fail(fx.p + 1, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty)));
+        crate::fail::has_no_size(fx.p + 1, &g.tyname(ty));
     }
     k.ty.set(ty);
     fx.p = g.end_of_type(fx.p + 1);
@@ -199,10 +199,11 @@ fn external(g: &G, c: ConstId, p: u32) {
         fail(k.tok - 1, "incorrect `static` inside `extern` block");
     }
     if g.no_size(ty) {
-        fail(k.tok + 1, "the size for values of the type of this static cannot be known at compilation time");
+        let msg = "the size for values of the type of this static cannot be known at compilation time";
+        CompileError::new(k.tok + 1, msg).with_code(277).raise();
     }
     if let Err(e) = crate::glob::guard(|| g.layout(ty)) {
-        if crate::glob::too_big(&e.msg) && !e.msg.starts_with("unsupported") {
+        if e.why == Why::TooLarge {
             fail(crate::attr::head_of(g, k.tok - 1), "extern static is too large for the target architecture");
         }
     }
@@ -326,13 +327,13 @@ fn build_in<'g>(g: &'g G, c: ConstId, kept: &mut Option<Evaluator<'g>>) {
     }
     if has_value {
         if g.tok(fx.p) != k::SEMI {
-            fail(fx.p, "expected `;`");
+            crate::fail::syntax(fx.p, "expected `;`");
         }
         fx.finish();
         k.holds.set(fx.has);
         g.kbodies.row(c).set(fx.b.keep(g));
     } else if k.home.as_trait().is_none() || g.tok(fx.p) != k::SEMI {
-        fail(fx.p, "expected `=`");
+        crate::fail::syntax(fx.p, "expected `=`");
     }
     k.state.set(ValueIs::Known);
     *kept = Some(fx);

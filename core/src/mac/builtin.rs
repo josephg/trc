@@ -90,7 +90,7 @@ impl<'g> X<'g> {
         let mut text = vec![];
         for argument in arguments(self.g, args.start, args.end) {
             if self.piece(argument.start, true, &mut text) != argument.end {
-                fail(argument.start, "expected a literal");
+                crate::fail::syntax(argument.start, "expected a literal");
             }
         }
         self.depth -= 1;
@@ -105,7 +105,7 @@ impl<'g> X<'g> {
         while q < args.end {
             q = self.bytes(q, false, &mut bytes);
             if q < args.end && g.tok(q) != k::COMMA {
-                fail(q, "expected `,`");
+                crate::fail::syntax(q, "expected `,`");
             }
             q += 1;
         }
@@ -119,7 +119,7 @@ impl<'g> X<'g> {
             q += 1;
         }
         if q != args.end {
-            fail(q, "expected `)`");
+            crate::fail::syntax(q, "expected `)`");
         }
         holds
     }
@@ -211,7 +211,7 @@ impl<'g> X<'g> {
         let close = q + t.payload();
         let whole = |end: u32, e: u32| {
             if end != e {
-                fail(end, "expected a byte literal")
+                crate::fail::syntax(end, "expected a byte literal")
             }
         };
         match t.kind() {
@@ -252,7 +252,7 @@ impl<'g> X<'g> {
             k::FLOAT => fail(q, "cannot concatenate float literals"),
             k::CHAR => fail(q, "cannot concatenate character literals"),
             k::KW if t == kw(s::TRUE) || t == kw(s::FALSE) => fail(q, "cannot concatenate boolean literals"),
-            _ => fail(q, "expected a byte literal"),
+            _ => crate::fail::syntax(q, "expected a byte literal"),
         }
         q + 1
     }
@@ -276,7 +276,7 @@ impl<'g> X<'g> {
             };
             let mut b = vec![];
             if self.bytes(q, true, &mut b) != semi {
-                fail(q, "expected a byte literal");
+                crate::fail::syntax(q, "expected a byte literal");
             }
             out.extend(b.repeat(times));
             return;
@@ -284,7 +284,7 @@ impl<'g> X<'g> {
         while q < end {
             q = self.bytes(q, true, out);
             if q < end && g.tok(q) != k::COMMA {
-                fail(q, "expected `,`");
+                crate::fail::syntax(q, "expected `,`");
             }
             q += 1;
         }
@@ -299,7 +299,7 @@ impl<'g> X<'g> {
         let (first, mut end) = (file.base, file.base + file.n);
         if !has_items {
             if first == end || !begins_expr(g.tok(first)) {
-                fail(first, "expected expression");
+                crate::fail::syntax(first, "expected expression");
             }
             let behind = skim(g).frag(Fragment::Expr, first);
             // A lint; what follows counts for nothing.
@@ -322,11 +322,11 @@ impl<'g> X<'g> {
                 g.cfg(&mut q)
             };
             if q >= args.end || g.tok(q) != k::FATARROW {
-                fail(q, "expected `=>`");
+                crate::fail::syntax(q, "expected `=>`");
             }
             q += 1;
             if q >= args.end {
-                fail(q, "expected expression, found the end of the macro call");
+                crate::fail::syntax(q, "expected expression, found the end of the macro call");
             }
             let open = q;
             let has_braces = g.tok(open).kind() == k::LC;
@@ -340,7 +340,7 @@ impl<'g> X<'g> {
             if q < args.end && g.tok(q) == k::COMMA {
                 q += 1;
             } else if q < args.end && !has_braces && !blocklike(g.tok(open)) {
-                fail(q, "expected `,`");
+                crate::fail::syntax(q, "expected `,`");
             }
             if holds && chosen.is_none() {
                 chosen = Some(branch);
@@ -361,7 +361,7 @@ impl<'g> X<'g> {
         if t.kind() == k::NTO {
             let e = q + t.payload();
             if self.piece(q + 1, any, out) != e {
-                fail(q, "expected a literal");
+                crate::fail::syntax(q, "expected a literal");
             }
             return e + 1;
         }
@@ -369,7 +369,7 @@ impl<'g> X<'g> {
             let Expansion { first: s, end: e, after } = self.call(q);
             self.depth += 1;
             if self.piece(s, any, out) != e {
-                fail(q, "expected a literal");
+                crate::fail::syntax(q, "expected a literal");
             }
             self.depth -= 1;
             return after;
@@ -403,7 +403,7 @@ impl<'g> X<'g> {
             }
             k::CHAR if !neg => out.extend(char::from_u32(t.payload()).unwrap_or('?').to_string().as_bytes()),
             k::KW if !neg && (t == kw(s::TRUE) || t == kw(s::FALSE)) => out.extend(g.name(t.payload()).as_bytes()),
-            _ => fail(q, "expected a literal"),
+            _ => crate::fail::syntax(q, "expected a literal"),
         }
         q + 1
     }
@@ -414,7 +414,7 @@ impl<'g> X<'g> {
 pub fn lex_prelude(src: crate::atoms::Text, end: usize, out: &[AtomicU32], syms: &Syms) -> usize {
     src.put(end, PRELUDE.as_bytes());
     let all = &src[..end + PRELUDE.len() + 128];
-    let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None).unwrap_or_else(|e| panic!("prelude: {}", e.1));
+    let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None).unwrap_or_else(|e| panic!("prelude: {}", e.1.text()));
     assert!(n < PTOKS);
     for t in &out[..n] {
         if t.load(Relaxed) == odd::TILDE {

@@ -88,7 +88,7 @@ impl G {
                 k::LP | k::LB | k::LC => q += t.payload(),
                 k::EOF | k::SEMI | k::RC => {
                     crate::mac::syntax::unclosed_params(self, open);
-                    fail(open, "expected `>`")
+                    crate::fail::syntax(open, "expected `>`")
                 }
                 _ => {}
             }
@@ -157,7 +157,7 @@ impl G {
             q += 1;
         }
         if !matches!(self.tok(q), k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ) {
-            fail(q, "expected one of `,`, `>`, or lifetime");
+            crate::fail::syntax(q, "expected one of `,`, `>`, or lifetime");
         }
     }
     /// Behind the name of a `type`, whose last token is before `q`, the lexer has read `>=` or `>>=` at `end`. Are all
@@ -209,7 +209,7 @@ impl G {
                     }
                     self.lifetime(q0, q);
                     if matches!(self.tok(q + 1).kind(), k::IDENT | k::LIFE | k::HASH) {
-                        fail(q + 1, "expected one of `,`, `:`, or `>`");
+                        crate::fail::syntax(q + 1, "expected one of `,`, `:`, or `>`");
                     }
                 }
                 k::LT => d += 1,
@@ -219,7 +219,7 @@ impl G {
                 k::LP | k::LB | k::LC => q += t.payload(),
                 k::COMMA if d == 1 => {
                     if head {
-                        fail(q, "expected a generic parameter, found `,`");
+                        crate::fail::syntax(q, "expected a generic parameter, found `,`");
                     }
                     head = true;
                     q += 1;
@@ -235,16 +235,16 @@ impl G {
                     f(t.payload(), q);
                     n += 1;
                     if !matches!(self.tok(q + 1), k::COLON | k::COMMA | k::EQ | k::GT | k::GE | k::SHR | k::SHREQ) {
-                        fail(q + 1, "expected one of `,`, `:`, `=`, or `>`");
+                        crate::fail::syntax(q + 1, "expected one of `,`, `:`, `=`, or `>`");
                     }
                 }
-                _ if head && t != kw(s::CONST) => fail(q, "expected one of `#`, `>`, `const`, identifier, or lifetime"),
+                _ if head && t != kw(s::CONST) => crate::fail::syntax(q, "expected one of `#`, `>`, `const`, identifier, or lifetime"),
                 _ => {}
             }
             match t {
                 k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => {
                     if n == 0 && self.tok(q - 1).kind() == k::LIFE {
-                        fail(q, "unexpected default lifetime parameter");
+                        crate::fail::syntax(q, "unexpected default lifetime parameter");
                     }
                     if (self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN))
                         && !self.writes("invalid_type_param_default")
@@ -262,7 +262,7 @@ impl G {
             q += 1;
         }
         if d < 0 {
-            fail(end - 1, "expected one of `:`, `=`, `where`, or `{`, found `>`");
+            crate::fail::syntax(end - 1, "expected one of `:`, `=`, `where`, or `{`, found `>`");
         }
         if miss != 0 {
             fail(miss, "generic parameters with a default must be trailing");

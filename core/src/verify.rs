@@ -183,6 +183,9 @@ impl Faults {
 pub fn verify(g: &G, b: &Ir, step: Step, sized: bool) {
     let is_optimised = matches!(step, Step::Walk(_) | Step::Optimised);
     let is_concrete = is_optimised || step == Step::Given;
+    if crate::internal::is_asked("wrong:", "a body") {
+        crate::fail::internal(format!("a body is wrong {step}: as asked for"));
+    }
     let wrong = faults(&Of { g, types: b.ltres, is_concrete }, b, step, sized);
     if !wrong.is_empty() {
         tell(wrong, step, |wrong| b.dump(g, wrong));
@@ -227,7 +230,7 @@ fn tell(mut wrong: Vec<Fault>, step: Step, dump: impl Fn(&str)) {
     if asked == "2" {
         dump(&wrong);
     }
-    fail(0, format!("internal: {wrong}"));
+    crate::fail::internal(wrong);
 }
 
 /// Where the code of a body goes: its blocks, and for each the one before it that all ways lead through.

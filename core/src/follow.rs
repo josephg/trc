@@ -1,6 +1,6 @@
 //! What may go on with a type, a value or a pattern that has just ended: `rustc` lists all that it has looked for in
 //! "expected one of ..", and that depends on how the thing before it ends.
-use crate::fail::{Applicability, CompileError, Edit, InText, Labelled, Remark};
+use crate::fail::{Applicability, CompileError, Edit, InText, Labelled, Remark, Why};
 use crate::glob::G;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
@@ -180,7 +180,7 @@ pub fn missing(g: &G, q: u32, ended: Ended, ends: &[&'static str]) -> CompileErr
     } else {
         format!(", found {found}")
     };
-    let e = CompileError::new(q, format!("expected {}{found}", listed(&may)));
+    let e = CompileError::new(q, format!("expected {}{found}", listed(&may))).because(Why::Syntax);
     if g.place(q - 1).0 != g.place(q).0 {
         e.label("unexpected token").beside(q - 1, Extent::Behind, label(&may))
     } else {
@@ -193,6 +193,7 @@ pub fn missing(g: &G, q: u32, ended: Ended, ends: &[&'static str]) -> CompileErr
 pub fn three_dots(q: u32) -> CompileError {
     let edit = Edit { from: q, to: q + 2, is_behind: false, with: "..".into() };
     CompileError::new(q, "unexpected `...`")
+        .because(Why::Syntax)
         .label("not a valid pattern")
         .marking(Extent::UpTo(q + 2))
         .remark(Remark {
@@ -221,7 +222,7 @@ pub fn call_without_semicolon(g: &G, open: u32) -> CompileError {
 /// There is no `{` at `q`, but perhaps a statement that ends before `end`, which was meant to be in a block.
 #[cold]
 pub fn no_block(g: &G, q: u32, end: Option<u32>) -> CompileError {
-    let e = CompileError::new(q, "expected `{`");
+    let e = CompileError::new(q, "expected `{`").because(Why::Syntax);
     let way = |text: &str, way| Remark { level: "help", text: text.into(), ways: vec![way], ..Remark::default() };
     if g.tok(q).kind() == k::IDENT && g.tok(q + 1).kind() == k::LC {
         let dot = Edit { from: q, to: q, is_behind: true, with: ".".into() };

@@ -102,6 +102,13 @@ fn endless(g: &G, a: &Adt, circle: &[Ty]) -> ! {
     recursive_types(g, circle.iter().filter_map(id).collect(), a)
 }
 /// The structs and enums `circle` hold each other in this order, `a` among them; those of other crates do not count.
+/// No target has values as large as those of `t`.
+#[cold]
+fn too_large(g: &G, t: Ty) -> ! {
+    CompileError::new(0, format!("values of the type `{}` are too big for the target architecture", g.tyname(t)))
+        .because(Why::TooLarge)
+        .raise()
+}
 #[cold]
 pub fn recursive_types(g: &G, mut circle: Vec<AdtId>, a: &Adt) -> ! {
     circle.retain(|i| *i >= g.base.adts);
@@ -118,7 +125,7 @@ pub fn recursive_types(g: &G, mut circle: Vec<AdtId>, a: &Adt) -> ! {
         n => format!("recursive types {} and {} have infinite size", names[..n - 1].join(", "), names[n - 1]),
     };
     let first = circle.first().filter(|_| names.len() > 1).map_or(a.tok, |i| g.adts[*i].tok);
-    fail(crate::attr::head_of(g, first - 1), msg)
+    CompileError::new(crate::attr::head_of(g, first - 1), msg).with_code(72).raise()
 }
 /// A type whose layout this thread is computing.
 struct Inside;
@@ -439,7 +446,9 @@ impl G {
         if self.hasp(ty) && crate::ceval::busy() {
             fail(0, "constant expression depends on a generic parameter");
         }
-        fail(0, format!("{} `{}` is asked for", crate::fail::NO_LAYOUT, self.tyname(ty)))
+        CompileError::internal(0, format!("the size of `{}` is asked for", self.tyname(ty)))
+            .because(Why::NoLayout)
+            .raise()
     }
     /// The size of array `t`, which may be too big for `Layout`: then only its size may be asked for.
     #[cold]
@@ -448,7 +457,7 @@ impl G {
             Tk::Array(e, n) if mods(t) == 0 => {
                 let z = self.big_size(e).saturating_mul(self.count(n));
                 if z >= (if self.pw == 8 { 1 << 61 } else { 1 << 31 }) {
-                    fail(0, format!("values of the type `{}` are too big for the target architecture", self.tyname(t)));
+                    too_large(self, t);
                 }
                 z
             }
@@ -475,13 +484,15 @@ impl G {
                 _ => g.layout(t).size as u64,
             };
             if n >= (if g.pw == 8 { 1 << 61 } else { 1 << 31 }) {
-                fail(0, format!("values of the type `{}` are too big for the target architecture", g.tyname(t)));
+                too_large(g, t);
             }
             known.insert(t, n);
             n
         }
         size(self, t, &mut HashMap::default());
-        fail(0, format!("unsupported: `{}`, a type of 2 GiB or more", self.tyname(t)))
+        CompileError::new(0, format!("unsupported: `{}`, a type of 2 GiB or more", self.tyname(t)))
+            .because(Why::TooLargeForUs)
+            .raise()
     }
     /// What is in a union is never dropped or looked at.
     pub fn is_union(&self, t: Ty) -> bool {
@@ -618,7 +629,7 @@ impl G {
                 return Some(end);
             }
             // Any other error is told where that body is read.
-            let waits = |e: &CompileError| [crate::fx::opaque::LATER, crate::fx::opaque::AGAIN].contains(&&e.msg[..]);
+            let waits = |e: &CompileError| matches!(e.why, Why::OpenOpaque | Why::ReadAgain);
             if found.is_err_and(|e| !waits(&e)) {
                 return None;
             }
@@ -626,7 +637,7 @@ impl G {
         // Such a pointer is never taken for thin on a guess: the length would be lost, and with that memory is read
         // that is not its own. A body that asked in vain is read again.
         if !IN_BODY.get() {
-            fail(self.atys[it].tok, "internal compiler error: the size of an opaque type is not known yet");
+            CompileError::internal(self.atys[it].tok, "the size of an opaque type is not known yet").raise();
         }
         ASKED_IN_VAIN.with_borrow_mut(|all| all.push(it));
         None
@@ -643,7 +654,7 @@ impl G {
                 Tk::Dyn(..) | Tk::Param(_) | Tk::Proj(..) => return t,
                 _ if t == t::STR => return t,
                 Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state != FieldsAre::Read => {
-                    fail(self.adts[a].tok, "internal compiler error: the end of a struct is not known yet")
+                    CompileError::internal(self.adts[a].tok, "the end of a struct is not known yet").raise()
                 }
                 _ => t = self.tail_type(t),
             }
@@ -1275,7 +1286,7 @@ impl G {
             );
         }
         if size > 128 && !crate::inside() && self.own(ad.tok) {
-            fail(ad.tok, format!("unsupported: `{}`, a vector of more than 128 bytes", name()));
+            crate::fail::unsupported(ad.tok, format!("unsupported: `{}`, a vector of more than 128 bytes", name()));
         }
     }
     /// A struct or enum with these fields, those of all variants one after the other.

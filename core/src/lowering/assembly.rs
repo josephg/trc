@@ -130,14 +130,6 @@ fn bank(class: Class) -> u32 {
         Class::Mask => 4,
     }
 }
-fn in_assembly(message: String) -> String {
-    if message.starts_with("unsupported") {
-        message
-    } else {
-        format!("in `asm!`: {message}")
-    }
-}
-
 /// Where the values of the operands are in the text of the program.
 #[derive(Default)]
 struct Parts {
@@ -170,7 +162,7 @@ impl Unfolder<'_, '_> {
             _ => Whose::Body,
         };
         if !matches!(g.target.arch, Arch::Arm64 | Arch::X64) {
-            fail(q, "unsupported: `asm!` for this target");
+            crate::fail::unsupported(q, "unsupported: `asm!` for this target");
         }
         let (assembly, options, parts) = match self.further_entry(q, q + 2..after - 1, kind) {
             Some(entry) => entry,
@@ -289,12 +281,12 @@ impl Unfolder<'_, '_> {
                 }
                 "label" => {
                     if g.tok(value.start).kind() != k::LC {
-                        fail(value.start, "expected `{`");
+                        crate::fail::syntax(value.start, "expected `{`");
                     }
                     operands.push(Operand::new(at, name, Kind::Label(parts.labels.len()), Class::Label));
                     parts.labels.push(value);
                 }
-                _ => fail(
+                _ => crate::fail::syntax(
                     first,
                     "expected one of `clobber_abi`, `const`, `in`, `inlateout`, `inout`, `label`, `lateout`, \
                     `options`, `out`, or `sym`",
@@ -377,7 +369,7 @@ impl Unfolder<'_, '_> {
             q = self.x.piece(g.behind_attributes(q), false, &mut text);
             if q < of.end {
                 if g.tok(q) != k::COMMA {
-                    fail(q, "expected `,`");
+                    crate::fail::syntax(q, "expected `,`");
                 }
                 q += 1;
             }
@@ -404,7 +396,7 @@ impl Unfolder<'_, '_> {
                 _ => "",
             };
             let Some(bit) = OPTIONS.iter().position(|option| *option == name) else {
-                fail(
+                crate::fail::syntax(
                     q,
                     "expected one of `att_syntax`, `may_unwind`, `nomem`, `noreturn`, `nostack`, `preserves_flags`, \
                     `pure`, `raw`, or `readonly`",
@@ -440,7 +432,7 @@ impl Unfolder<'_, '_> {
     fn assembly_register(&mut self, of: Range<u32>, operand: &mut Operand) -> Range<u32> {
         let g = self.g;
         if g.tok(of.start).kind() != k::LP {
-            fail(of.start, "expected `(`");
+            crate::fail::syntax(of.start, "expected `(`");
         }
         let q = of.start + 1;
         if matches!(g.tok(q).kind(), k::IDENT) {
@@ -454,7 +446,7 @@ impl Unfolder<'_, '_> {
             let mut name = vec![];
             self.x.piece(q, false, &mut name);
             let register = crate::asm::register(g.target, &String::from_utf8_lossy(&name));
-            let (class, register) = register.unwrap_or_else(|message| fail(q, message));
+            let (class, register) = register.unwrap_or_else(|refused| refused.raise_plainly(q));
             (operand.class, operand.register, operand.is_named) = (class, Some(register), true);
         }
         g.behind_tree(of.start)..of.end
@@ -478,7 +470,6 @@ impl Unfolder<'_, '_> {
                 "using both label and output operands for inline assembly is unstable",
             ),
             (has(UNWIND) && !self.g.feature("asm_unwind"), "the `may_unwind` option is unstable"),
-            (has(UNWIND), "unsupported: `may_unwind` in `asm!`"),
             (
                 has_abi && operands.iter().any(|operand| operand.is_out && operand.register.is_none()),
                 "asm with `clobber_abi` must specify explicit registers for outputs",
@@ -486,6 +477,9 @@ impl Unfolder<'_, '_> {
         ];
         if let Some((_, message)) = wrong.iter().find(|(is_wrong, _)| *is_wrong) {
             fail(at, *message);
+        }
+        if has(UNWIND) {
+            crate::fail::unsupported(at, "unsupported: `may_unwind` in `asm!`");
         }
     }
 
@@ -565,7 +559,7 @@ impl Parts {
     /// The value or place of an operand in a register, and for `inout` with two of them both.
     fn take(&mut self, g: &G, value: Range<u32>, goes_in: bool, operand: &mut Operand) {
         if value.is_empty() {
-            fail(value.start, "expected expression, found end of macro arguments");
+            crate::fail::syntax(value.start, "expected expression, found end of macro arguments");
         }
         let is_nothing = |of: &Range<u32>| of.len() == 1 && g.tok(of.start) == kw(s::UNDERSCORE);
         let mut arrow = value.start;
@@ -624,7 +618,7 @@ impl Assembly {
                     continue;
                 }
                 let name = crate::asm::regname(t, other.class, other.register.expect("seen"), None);
-                let name = name.unwrap_or_else(|message| fail(one.at, message));
+                let name = name.unwrap_or_else(|refused| refused.raise_plainly(one.at));
                 fail(one.at, format!("register `{name}` conflicts with register `{name}`"));
             }
         }
@@ -660,7 +654,7 @@ impl Assembly {
         if options & RAW == 0 {
             self.text = self.with_operands(g, is_att);
         }
-        let wrong = |message| fail(self.at, in_assembly(message));
+        let wrong = |refused: crate::asm::Refused| refused.raise(self.at);
         if is_att {
             self.text = crate::asm::from_att(g.target, &self.text).unwrap_or_else(wrong);
         }
@@ -755,7 +749,7 @@ impl Assembly {
                     if is_att {
                         out.push('%');
                     }
-                    out += &name.unwrap_or_else(|message| bad(&message));
+                    out += &name.unwrap_or_else(|refused| refused.raise_plainly(at));
                 }
             }
         }
@@ -763,10 +757,10 @@ impl Assembly {
     }
     /// Makes objects of the sections in the text that are loaded, and returns the rest.
     fn without_sections(&self, g: &G) -> String {
-        let wrong = |message| fail(self.at, in_assembly(message));
+        let wrong = |refused: crate::asm::Refused| refused.raise(self.at);
         let (rest, loaded) = crate::asm::sections(&self.text).unwrap_or_else(wrong);
         for section in loaded {
-            let wrong = |message| fail(self.at, in_assembly(message));
+            let wrong = |refused: crate::asm::Refused| refused.raise(self.at);
             let (name, bytes, align) = crate::asm::data(g.target, &section).unwrap_or_else(wrong);
             g.objs.has_room();
             let mut statics = g.asm_statics.lock().unwrap();
@@ -780,7 +774,7 @@ impl Assembly {
     fn add_ways(&mut self, g: &G, register: u32, labels: usize) {
         let is_x86 = g.target.arch == Arch::X64;
         let name = crate::asm::regname(g.target, Class::Reg, register, Some(if is_x86 { 'e' } else { 'w' }));
-        let name = name.unwrap_or_else(|message| fail(self.at, message));
+        let name = name.unwrap_or_else(|refused| refused.raise_plainly(self.at));
         let (jump, sign) = if is_x86 { ("jmp", "") } else { ("b", "#") };
         for n in 0..=labels {
             if n != 0 {
@@ -897,7 +891,7 @@ impl Assembly {
             let made = crate::asm::late(g.target, &self.text, &known);
             made.map(|made| Assembled { code: self.text.clone().into_bytes(), ..made })
         };
-        let made = made.unwrap_or_else(|message| fail(self.at, in_assembly(message)));
+        let made = made.unwrap_or_else(|refused: crate::asm::Refused| refused.raise(self.at));
         let head = [if late.is_empty() { 0 } else { self.at }, made.align];
         let counts = lists.iter().map(|list| list.len() as u32);
         let words = counts.chain(head).chain(lists.iter().flatten().copied());
@@ -948,7 +942,7 @@ fn arguments(g: &G, mut q: u32, end: u32) -> Vec<Range<u32>> {
         all.push(start..end);
     }
     if let Some(empty) = all.iter().find(|one| one.is_empty()) {
-        fail(empty.start, "expected expression, found `,`");
+        crate::fail::syntax(empty.start, "expected expression, found `,`");
     }
     all
 }

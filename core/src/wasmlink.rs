@@ -45,7 +45,7 @@ pub fn link(
     threads: usize,
 ) -> Stretch {
     if let Some(f) = native_libs(g, &|_| None).archives.first() {
-        fail(0, format!("unsupported: linking the static library `{f}` for wasm"));
+        crate::fail::unsupported(0, format!("unsupported: linking the static library `{f}` for wasm"));
     }
     let stack = g.orders.link.stack;
     let stack = stack.map_or(STACK, |n| (n as usize).next_multiple_of(4096));

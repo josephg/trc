@@ -292,7 +292,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 Ok(()) if generic => {}
                 Ok(()) if idle => place(FnPlace::UNMADE),
                 Ok(()) => place(self.instance_of(f)),
-                Err(e) if e.msg == fx::opaque::AGAIN => self.put_off(&mut w.fx, f),
+                Err(e) if e.why == Why::ReadAgain => self.put_off(&mut w.fx, f),
                 Err(e) => errs.add_of_body(&mut w.fx, f, e),
             }
             return;
@@ -318,7 +318,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if opaque {
             match own_body(g, f, &mut w.fx) {
                 Ok(()) => {}
-                Err(e) if e.msg == fx::opaque::AGAIN => self.put_off(&mut w.fx, f),
+                Err(e) if e.why == Why::ReadAgain => self.put_off(&mut w.fx, f),
                 Err(e) => errs.add_of_body(&mut w.fx, f, e),
             }
             return;
@@ -385,7 +385,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 .and_then(|x| glob::showing(self.seen, || x.top(f.into(), &fx.b.ir())))
         }) {
             // What it calls has a constant without a value: that is for the instance to say.
-            Err(e) if e.is_of_run && g.main.peek().is_some() && !g.old.making => {
+            Err(e) if matches!(e.why, Why::OfRun { .. }) && g.main.peek().is_some() && !g.old.making => {
                 *inl = None;
                 None
             }
@@ -582,7 +582,7 @@ fn read_definers(g: &G, places: &VArr<FnPlace, FnId>, errs: &Errors) -> Vec<FnId
         match own_body(g, f, &mut fx) {
             Ok(()) if !g.fns[f].is_generic() => places.set(f, instance_of(g, f)),
             Ok(()) => {}
-            Err(e) if e.msg == fx::opaque::AGAIN => {
+            Err(e) if e.why == Why::ReadAgain => {
                 fx.anew();
                 g.put_off.lock().unwrap().push(f);
             }

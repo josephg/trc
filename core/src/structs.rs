@@ -3,7 +3,7 @@ use crate::door::checks::Within;
 use crate::lex::Token;
 use crate::{
     attr, fx,
-    glob::{self, *},
+    glob::*,
     lex,
 };
 use std::sync::atomic::Ordering::*;
@@ -387,17 +387,14 @@ pub fn packed_tail(g: &G, a: &Adt) {
     }
     drops |= matches!(g.itself(t), Some(Tk::Param(_) | Tk::Proj(..)));
     if drops {
-        fail(
-            attr::field_at(g, a, a.nf - 1).0,
-            format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(t)),
-        );
+        crate::fail::has_no_size(attr::field_at(g, a, a.nf - 1).0, &g.tyname(t));
     }
 }
 
 /// Lays type `t` out. If it is too big, that is an error only where a value of it is needed.
 pub fn laid(g: &G, t: Ty) {
     if let Err(e) = guard(|| g.layout(t)) {
-        if !glob::too_big(&e.msg) {
+        if !matches!(e.why, Why::TooLarge | Why::TooLargeForUs) {
             std::panic::resume_unwind(Box::new(e));
         }
         g.bigs.store(true, Relaxed);
@@ -500,7 +497,7 @@ fn wide_discs(g: &G, a: &Adt) {
             return;
         }
         if w[0].0 == w[1].0 {
-            fail(a.tok - 1, "unsupported: these discriminants of 128 bits, two of which look the same to us");
+            crate::fail::unsupported(a.tok - 1, "unsupported: these discriminants of 128 bits, two of which look the same to us");
         }
     }
 }

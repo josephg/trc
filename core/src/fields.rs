@@ -115,7 +115,7 @@ impl Reader<'_> {
                     fail(p, "default values on fields are experimental");
                 }
                 if g.tok(p) != k::COMMA {
-                    fail(p, "expected `,`");
+                    crate::fail::syntax(p, "expected `,`");
                 }
                 p += 1;
             }
@@ -136,7 +136,7 @@ impl Reader<'_> {
         };
         let name = if kind == Form::Named {
             if g.tok(p).kind() != k::IDENT || g.tok(p + 1) != k::COLON {
-                fail(p, "expected field");
+                crate::fail::syntax(p, "expected field");
             }
             p += 2;
             g.tok(p - 2).payload()
@@ -186,7 +186,7 @@ impl Reader<'_> {
 
 #[cold]
 fn lacks_size(g: &G, ty: Ty, at: u32) -> ! {
-    fail(at, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty)))
+    crate::fail::has_no_size(at, &g.tyname(ty))
 }
 /// What a struct ends in whose last field has type `t`: see `Adt::tail`.
 fn tail(g: &G, a: &Adt, adt: AdtId, mut t: Ty) -> Ty {
@@ -226,9 +226,9 @@ fn cyclic(g: &G, a: &Adt) -> ! {
             in_brackets = q + t.payload();
         }
         if q < in_brackets && t.payload() == a.name && t.kind() == k::IDENT {
-            fail(q, "cycle detected when evaluating type-level constant");
+            crate::fail::cycle(q, "evaluating type-level constant");
         }
         q += 1;
     }
-    fail(a.tok, format!("cycle detected when computing the fields of `{}`", g.name(a.name)))
+    crate::fail::cycle(a.tok, format!("computing the fields of `{}`", g.name(a.name)))
 }
