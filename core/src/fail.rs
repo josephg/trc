@@ -386,6 +386,13 @@ pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
         }
     })
 }
+/// The same for who leaves the error to somebody else, who will meet it too. A crash goes on.
+pub fn or_error<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|error| match error.downcast::<CompileError>() {
+        Ok(error) => *error,
+        Err(crash) => std::panic::resume_unwind(crash),
+    })
+}
 /// The value of `f`. If the program is wrong there, `explain` gets the error on its way to whoever tells it. A crash
 /// goes on as it is.
 pub fn explained<R>(f: impl FnOnce() -> R, explain: impl FnOnce(CompileError) -> CompileError) -> R {

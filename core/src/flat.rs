@@ -382,7 +382,7 @@ impl Flat {
         depth: u8,
     ) -> Option<(Ref, Ref)> {
         let g = inl.g;
-        if c < NBF.into()
+        if c.is_builtin()
             || c.is_closure()
             || self.stack.len() > DEEP
             || self.stack.contains(&c)

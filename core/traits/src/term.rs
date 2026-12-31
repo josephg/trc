@@ -10,7 +10,7 @@ use std::hash::BuildHasher;
 mod table;
 pub use table::{Global, Notes};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct Term {
     bits: u32,
@@ -29,7 +29,7 @@ impl std::fmt::Debug for Term {
 }
 /// A term of the project, whose number means the same wherever it is read. What leaves a body holds these: of one that
 /// belongs to the body, another one would make whatever has its number there.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(transparent)]
 pub struct Settled(Term);
 impl Settled {

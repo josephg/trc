@@ -95,7 +95,7 @@ impl Machine<'_> {
         }
         let code = Rc::new(if f.is_closure() {
             self.code_of_closure(f.expect_closure(), args)
-        } else if f < NBF.into() {
+        } else if f.is_builtin() {
             self.code_made(f.expect_fn(), args)
         } else {
             match self.code_of_fn(f.expect_fn(), args) {

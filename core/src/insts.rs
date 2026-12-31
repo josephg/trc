@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering::*;
 ///
 /// So it is not a number of a fn, and neither one of an instance: `as_fn` and `as_instance` ask which it is. In a
 /// relocation it is there with a mark for how it is meant, see `RelocTarget`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(transparent)]
 pub struct CodeRef(u32);
 
@@ -181,7 +181,7 @@ impl G {
             (at..at + n)
                 .filter(|i| self.insts[*i].depth.get() != 0)
                 .map(|i| self.inst(i))
-                .filter(|x| x.f >= NBF.into())
+                .filter(|x| !x.f.is_builtin())
         };
         let mut by: HashMap<CallableBits, usize, Bh> = Default::default();
         for x in all() {
@@ -204,7 +204,7 @@ impl G {
             r
         }
         let mut by: Vec<_> = by.into_iter().filter(|x| x.1 >= n / 16).map(|x| x.0).collect();
-        by.sort_unstable();
+        by.sort_by_key(|f| self.ftok(*f));
         for f in by {
             let l: Vec<Ty> = all().filter(|x| x.f == f).map(|x| x.args).collect();
             let on: HashSet<Ty> = l

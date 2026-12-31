@@ -1,5 +1,6 @@
 //! What an answer says about lifetimes. `Asker::rules_of` works it out.
 use crate::{
+    ordered::Ordered,
     solve::{Relation, RelationKind},
     tables::Held,
     term::*,
@@ -9,7 +10,7 @@ use derust_holding::holds;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// A side of a relation between lifetimes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Side {
     /// The n-th lifetime of the question, counted by place, then of the value.
     At(u32),
@@ -34,23 +35,25 @@ impl Side {
 }
 
 /// The first lives at least as long as the second.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Rule(pub Side, pub Side);
 holds! { impl<T: From<Held>> Holds<T> for struct Rule(longer, shorter) }
 
-/// Everything that follows between the sides that `sides` names, from relations over any lifetimes.
+/// Everything that follows between the sides that `sides` names, from relations over any lifetimes. In the order in
+/// which it is found, as numbers of terms differ from run to run.
 pub fn rules_from(relations: &[Relation], sides: impl Fn(Term) -> Vec<Side>) -> Box<[Rule]> {
     let mut shorter: FxHashMap<Term, Vec<Term>> = FxHashMap::default();
-    let mut nodes: FxHashSet<Term> = FxHashSet::default();
+    let mut nodes = Ordered::default();
     for &Relation { kind, sides: [a, b] } in relations {
-        nodes.extend([a, b]);
+        nodes.add(a);
+        nodes.add(b);
         shorter.entry(a).or_default().push(b);
         if kind == RelationKind::Equal {
             shorter.entry(b).or_default().push(a);
         }
     }
-    let mut rules = FxHashSet::default();
-    for &node in &nodes {
+    let mut rules = Ordered::default();
+    for &node in &nodes.list {
         let from = sides(node);
         if from.is_empty() {
             continue;
@@ -64,15 +67,14 @@ pub fn rules_from(relations: &[Relation], sides: impl Fn(Term) -> Vec<Side>) -> 
             for side in sides(next) {
                 // What outlives 'static outlives all.
                 if side == Side::Static {
-                    todo.extend(&nodes);
+                    todo.extend(&nodes.list);
                 }
-                let new = from.iter().filter(|&&f| f != side && f != Side::Static);
-                rules.extend(new.map(|&f| Rule(f, side)));
+                for &longer in from.iter().filter(|&&f| f != side && f != Side::Static) {
+                    rules.add(Rule(longer, side));
+                }
             }
             todo.extend(shorter.get(&next).into_iter().flatten());
         }
     }
-    let mut rules: Vec<Rule> = rules.into_iter().collect();
-    rules.sort();
-    rules.into()
+    rules.list.into()
 }

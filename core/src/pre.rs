@@ -484,7 +484,7 @@ impl G {
     fn is_for_users(&self, f: CallableBits) -> bool {
         match self.fn_behind(f) {
             Some(x) => x.is_generic() || x.inl & crate::inline::HINT_ != 0,
-            None => f < FRT.into(),
+            None => f.is_fn_before(FRT),
         }
     }
     /// How the checks in `f` differ from those of the program, if code of the kind `user` needs it. As in rustc, the
@@ -567,7 +567,7 @@ impl G {
         let n = self.insts.len();
         let on = |i: usize| {
             let x = self.inst(i);
-            x.f >= NBF.into()
+            !x.f.is_builtin()
                 && if x.f.is_closure() {
                     x.args != t::UNIT && !self.tuple_of(x.args).is_empty()
                 } else {

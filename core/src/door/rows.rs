@@ -2,6 +2,7 @@
 //! in which lifetimes are erased. Layouts and instances need them.
 use super::declared::{read_or_fail, Header, OfItem, Reader};
 use derust_body::ty_parse::Demands;
+use derust_traits::ordered::each_once;
 use super::erased::{Eraser, NoType};
 use super::*;
 use params::lifetimes_among;
@@ -325,10 +326,8 @@ impl<'g> Rows<'g> {
             }
             about
         };
-        let mut all: Vec<Term> = said.clauses.iter().map(about).chain(said.relaxed.iter().copied()).collect();
-        all.sort();
-        all.dedup();
-        for term in all {
+        let all = said.clauses.iter().map(about).chain(said.relaxed.iter().copied());
+        for term in each_once(all) {
             let Kind::Opaque(id) = w.kind(term) else { continue };
             let clauses: Vec<Term> = said.clauses.iter().filter(|clause| about(clause) == term).copied().collect();
             let (bounds, needs) = (self.bounds(&clauses, at), self.bounds(needs, at));
@@ -443,8 +442,7 @@ impl<'g> Rows<'g> {
         // Those that the signature names: opaque types of the fn, or associated types of its trait.
         let mut named: Vec<Term> = clauses.iter().map(|clause| about(*clause)).collect();
         named.extend(read.of_opaques.relaxed.iter().copied());
-        named.sort();
-        named.dedup();
+        let named = each_once(named);
         let row_of = |term: Term| match w.kind(term) {
             Kind::Opaque(id) => Some(ATyId::at(id.0)),
             Kind::Assoc(id) => Some(ATyId::at(id.0)),

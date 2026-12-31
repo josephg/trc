@@ -336,9 +336,14 @@ pub struct Ready {
     steps: &'static [u32],
     calls: &'static [u32],
     files: &'static [u32],
+    /// In the order of `by_number`.
     fns: &'static [(CallableBits, Ty)],
     ends: &'static [u32],
     names: &'static [u8],
+}
+/// Only to find something quickly: numbers of closures and types differ from run to run.
+fn by_number(f: CallableBits, ty: Ty) -> (u32, u32) {
+    (f.bits(), ty.bits())
 }
 impl Ready {
     fn of(b: &'static [u8]) -> Ready {
@@ -369,7 +374,7 @@ impl Ready {
         &self.names[if i == 0 { 0 } else { self.ends[i - 1] as usize }..self.ends[i] as usize]
     }
     fn find(&self, f: CallableBits, ty: Ty) -> Option<usize> {
-        self.fns.binary_search(&(f, ty)).ok()
+        self.fns.binary_search_by_key(&by_number(f, ty), |x| by_number(x.0, x.1)).ok()
     }
     /// Of the code `cg`, which has the instances from `from` on.
     #[cold]
@@ -416,7 +421,10 @@ impl Ready {
             }
         }
         let mut order: Vec<u32> = (0..share.fns.all.len() as u32).collect();
-        order.sort_unstable_by_key(|i| share.fns.all[*i as usize]);
+        order.sort_unstable_by_key(|i| {
+            let (f, ty) = share.fns.all[*i as usize];
+            by_number(f, ty)
+        });
         let mut place = vec![0u32; order.len()];
         for (i, o) in order.iter().enumerate() {
             place[*o as usize] = i as u32;

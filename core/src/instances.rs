@@ -398,7 +398,7 @@ impl<C: Gen> Worker<'_, C> {
         let mut batch = link::Batch { worker: (number + g.old.parts.len()) as u32, ..Default::default() };
         batch.begin(&self.c);
         let made = guard(|| {
-            if ins.f < NBF.into() {
+            if ins.f.is_builtin() {
                 self.builtin(ins);
             } else {
                 self.body(i as u32, ins);
@@ -408,7 +408,7 @@ impl<C: Gen> Worker<'_, C> {
             // It read bodies when it failed.
             self.fx = None;
             // A constant that ran and failed is an error only if the program needs this instance: see `G::unsure`.
-            let unsure = e.is_of_run && !g.old.making && g.main.peek().is_some() && ins.f >= NBF.into();
+            let unsure = e.is_of_run && !g.old.making && g.main.peek().is_some() && !ins.f.is_builtin();
             if unsure && stub(g, ins, &mut self.c, &mut batch) {
                 g.blame(&mut e);
                 g.unsure.lock().unwrap().push((CodeRef::of_instance(i as u32), e));

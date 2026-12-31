@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicU32;
 /// A type as layouts, instances and instructions know it: a term of the project without variables whose free lifetimes
 /// are erased. In the instructions of a generic body a number may stand for one that is another
 /// for each instance: `local`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Ty(Term);
 impl std::fmt::Debug for Ty {

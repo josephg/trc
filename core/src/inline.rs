@@ -12,6 +12,7 @@ use crate::{
     ir::*,
     lines::{Into, Line, Spot},
 };
+use derust_traits::ordered::each_once;
 use std::sync::atomic::Ordering::*;
 #[path = "large.rs"]
 mod large;
@@ -809,7 +810,7 @@ impl<'g> Inl<'g> {
             return self.there(r);
         }
         let k = self.there(e.2)?;
-        if f < self.g.base.fns.into()
+        if f.is_fn_before(self.g.base.fns)
             && self.own_fn(f)
             && self.alone != Some((f, t))
             && !self.at_home()
@@ -957,18 +958,31 @@ impl<'g> Inl<'g> {
                     .unwrap_or(k)
             };
             let args = if t == t::UNIT { self.empty } else { t };
-            let mut b = k.instance(g, args, &mut own);
-            // `flat` keeps nothing of what is dropped when.
-            if !std::ptr::eq(k0, k) && busy(g, &b) {
-                b = k0.instance(g, args, &mut own);
-            }
-            let ok = !self.skips(&b);
-            if ok {
-                if b.deadb {
-                    b.required(g);
+            let made = or_error(|| {
+                let mut b = k.instance(g, args, &mut own);
+                // `flat` keeps nothing of what is dropped when.
+                if !std::ptr::eq(k0, k) && busy(g, &b) {
+                    b = k0.instance(g, args, &mut own);
                 }
-                self.run(&b);
-            }
+                let ok = !self.skips(&b);
+                if ok {
+                    if b.deadb {
+                        b.required(g);
+                    }
+                    self.run(&b);
+                }
+                ok
+            });
+            // The error belongs to `f`: who calls it leaves the call, and the code of `f` tells it. If it went on, the
+            // first who wants to take `f` in would have no code, and all others would.
+            let ok = made.unwrap_or_else(|error| {
+                if g.halt.load(Relaxed) {
+                    error.raise()
+                }
+                tell_dropped("a callee", &error);
+                g.done[self.sort].given_up.lock().unwrap().push(f);
+                false
+            });
             let (_, _, low, hit) = self.path.pop().unwrap();
             if low < me {
                 r = Finished::Ring;
@@ -1049,7 +1063,7 @@ impl<'g> Inl<'g> {
             let c = f.expect_closure();
             c < self.g.base.clos || self.g.fn_of(f).is_some_and(|f| f < end)
         } else {
-            f < end.into()
+            f.is_fn_before(end)
         }
     }
     /// May the pass gain more by body `f` of the library, an instance of which the program needs, than it takes? With a
@@ -2486,7 +2500,7 @@ impl<'g> Inl<'g> {
                 }
                 // Nothing in it needs that.
                 Some((f, t)) if f == FDROPM && !g.needs_drop(g.tuple_of(t)[0]) => return (none, none),
-                Some((f, _)) if f < NBF.into() && f != FCLONE => None,
+                Some((f, _)) if f.is_builtin() && f != FCLONE => None,
                 Some((f, t)) => match self.target(f, t) {
                     None if g.fns[f.expect_fn()].home.as_trait() == Some(CLONE) => {
                         // `clone`
@@ -2538,7 +2552,7 @@ impl<'g> Inl<'g> {
                         told.is_some() && !gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM),
                     ) {
                         self.s.frame += k.frame;
-                        if g.old.making && t != t::UNIT && f >= NBF.into() && !f.is_closure() {
+                        if g.old.making && t != t::UNIT && !f.is_builtin() && !f.is_closure() {
                             self.keep_code(f, t);
                         }
                         let was = if g.lines { self.s.shim(g, gc) } else { None };
@@ -6539,7 +6553,7 @@ impl<'g> Inl<'g> {
                 .is_some_and(|k| k.cost as usize <= self.limit(FnId::at(i.a).into())),
             op::CALL | op::CALLG if i.a & GENF != 0 => {
                 let f = b.gcalls[(i.a & !GENF) as usize].0;
-                f == FCALL || f == FCLONE || f >= NBF.into()
+                f == FCALL || f == FCLONE || !f.is_builtin()
             }
             _ => false,
         })
@@ -6576,7 +6590,7 @@ impl<'g> Inl<'g> {
                             Tk::FnDef(f, a) => self.target(f.into(), g.as_tuple(a)),
                             _ => None,
                         }
-                    } else if f < NBF.into() {
+                    } else if f.is_builtin() {
                         None
                     } else {
                         self.target(f, t)
@@ -6597,9 +6611,8 @@ impl<'g> Inl<'g> {
                 l.push(x);
             }
         }
-        l.sort_unstable();
-        l.dedup();
-        l
+        // Not in the order of their numbers, which differ from run to run.
+        each_once(l)
     }
     /// The body of `f` for `t` is made, for others to find.
     pub fn ahead_of(&mut self, f: CallableBits, t: Ty) {

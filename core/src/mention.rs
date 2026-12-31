@@ -334,7 +334,7 @@ impl Walk<'_> {
     }
     fn fun(&mut self, f: CallableBits, a: Ty) {
         let g = self.g;
-        if !f.is_closure() && f < NBF.into() && f != FCLONE {
+        if f.is_builtin() && f != FCLONE {
             if a != t::UNIT {
                 self.made(f.expect_fn(), a);
             }

@@ -1015,7 +1015,8 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         }
     };
     // Regions: what, where in it, content.
-    g.terms.clean(g.base.tys);
+    // The first image has those that every project has, too.
+    g.terms.clean(if base.is_some() { g.base.tys } else { 0 });
     let tables = tables(g, nsym);
     let sources = [g.src.memory(), g.toks.memory(), g.side.memory(), Stretch::of_atoms(g.syms.blocks)];
     let mut l: Vec<(u32, usize, &[u8])> = tables

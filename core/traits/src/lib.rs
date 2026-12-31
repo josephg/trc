@@ -16,6 +16,7 @@ pub mod lifetimes;
 pub mod open;
 pub mod overlap;
 mod readers;
+pub mod ordered;
 pub mod reads;
 pub mod shared;
 mod show;

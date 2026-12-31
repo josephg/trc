@@ -1,6 +1,7 @@
 //! The lints about how a signature writes its lifetimes: `mismatched_lifetime_syntaxes` and `elided_lifetimes_in_paths`.
 use crate::glob::*;
 use derust_body::ty_parse::{Spot, Way};
+use derust_traits::ordered::each_once;
 
 /// The fns of this crate that have a text, with how each writes its lifetimes. What is wrong in one is told elsewhere.
 fn spots(g: &G) -> impl Iterator<Item = (&Func, &[Spot])> {
@@ -19,9 +20,7 @@ pub fn hidden(g: &G) -> Vec<u32> {
 pub fn mismatched(g: &G) -> Vec<(u32, String)> {
     let mut found = vec![];
     for (fun, spots) in spots(g) {
-        let mut of_result: Vec<_> = spots.iter().filter(|spot| spot.in_result).map(|spot| spot.is).collect();
-        of_result.sort();
-        of_result.dedup();
+        let of_result = each_once(spots.iter().filter(|spot| spot.in_result).map(|spot| spot.is));
         for lifetime in of_result.into_iter().filter(|is| *is != g.terms.erased()) {
             let all: Vec<&Spot> = spots.iter().filter(|spot| spot.is == lifetime).collect();
             if all.iter().all(|spot| spot.in_result) {

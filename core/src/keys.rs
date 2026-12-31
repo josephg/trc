@@ -832,7 +832,7 @@ pub enum Callable {
     Closure(CloId),
 }
 /// `Callable` in 4 bytes.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct CallableBits(u32);
 impl CallableBits {
@@ -879,6 +879,16 @@ impl CallableBits {
     #[inline(always)]
     pub fn is_closure(self) -> bool {
         self.0 & Self::CLOSURE != 0
+    }
+    /// Is it a fn that the compiler makes, as `FDROP`?
+    #[inline(always)]
+    pub fn is_builtin(self) -> bool {
+        self.is_fn_before(crate::glob::NBF)
+    }
+    /// Is it a fn whose row is before that of `end`?
+    #[inline(always)]
+    pub fn is_fn_before(self, end: FnId) -> bool {
+        self.as_fn().is_some_and(|f| f < end)
     }
 }
 impl From<FnId> for CallableBits {
