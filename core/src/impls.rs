@@ -197,16 +197,16 @@ pub fn trait_impl(g: &G, rows: &mut Rows, im: &Impl) {
     let (Some((tr, args)), ty, np) = (head.of, head.me, head.np) else {
         unreachable!("it is one of a trait")
     };
-    only_by_compiler(g, im, tr);
+    gather(g, || only_by_compiler(g, im, tr));
     if !g.hasj(args) {
-        orphan(g, tr, args, im);
+        gather(g, || orphan(g, tr, args, im));
     }
     let Asked { mut bounds, relaxed } = head.asked;
     if let Some(i) = g.unsettled(args, np, &bounds) {
-        unconstrained(g, im.gt, i);
+        gather(g, || unconstrained(g, im.gt, i));
     }
     let t = g.traits[tr];
-    qualifiers(g, im, tr, &t);
+    gather(g, || qualifiers(g, im, tr, &t));
     if im.part {
         if g.is_auto(tr) {
             fail(im.ty_tok, "impls of auto traits cannot be default");
@@ -224,7 +224,7 @@ pub fn trait_impl(g: &G, rows: &mut Rows, im: &Impl) {
     // In a crate with specialization `inherit` asks what is missing.
     let special = g.feat(Feature::MinSpecialization);
     if !im.neg && !special {
-        nothing_missing(g, im, tr, &t, &items);
+        gather(g, || nothing_missing(g, im, tr, &t, &items));
     }
     if !im.neg && !im.part && tr < g.base.traits && g.staged.peek() > g.old.modules {
         if let Some(l) = collect::one_of(g, tr) {
@@ -361,9 +361,15 @@ fn item_at(g: &G, x: Def) -> u32 {
 /// Puts the items of an impl in the order of the trait: fns, constants, types; `NONE` where there is none. They learn
 /// here what they belong to.
 fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
-    let &Header { im, tr, ty, np, b0, nb } = own;
     let mut items = vec![Def::NONE; (t.nf + t.nc + t.nt) as usize];
-    for &(name, x, _) in g.items(im) {
+    for &(name, x, _) in g.items(own.im) {
+        gather(g, || match_item(g, own, t, (name, x), &mut items));
+    }
+    items
+}
+fn match_item(g: &G, own: &Header, t: &Trait, (name, x): (u32, Def), items: &mut [Def]) {
+    let &Header { im, tr, ty, np, b0, nb } = own;
+    {
         let e = g.names.get(Owner::of_trait(tr), name);
         let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
         let at = || item_at(g, x);
@@ -427,7 +433,6 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
         }
         *slot = x;
     }
-    items
 }
 
 /// Fails if an item of trait `t` has no default and is not in `items` either.
@@ -507,6 +512,11 @@ fn default_marks(g: &G, items: &[Def]) -> Option<Vec<ImplItem>> {
     marks.contains(&ImplItem::DEFAULT).then_some(marks)
 }
 
+/// Whether impl `im` of a trait could be read as far as that it has its row in `G::timpls`.
+pub fn has_row(g: &G, im: &Impl) -> bool {
+    g.timpls[im.id].tok != 0
+}
+
 /// Is trait impl `im` for an associated type? What that is has to be known before anything can find the impl.
 pub fn for_proj(g: &G, im: &Impl) -> bool {
     let x = &g.timpls[im.id];
@@ -519,7 +529,7 @@ pub fn for_proj(g: &G, im: &Impl) -> bool {
 pub fn plain_heads(g: &G, impls: &[Impl]) {
     let mut todo: Vec<(&Impl, Ty)> = impls
         .iter()
-        .filter(|im| im.for_tok != 0)
+        .filter(|im| im.for_tok != 0 && has_row(g, im))
         .map(|im| (im, g.timpls[im.id].args))
         .filter(|x| g.hasj(x.1))
         .collect();
@@ -781,10 +791,10 @@ pub fn impl_types(g: &G, rows: &mut Rows, im: &Impl, id: TImplId) {
             );
         }
         let Some(ty) = row.value else { fail(at, "expected `=`") };
+        g.iitems.set((ti.items + g.iitem(of_trait, ti.tr)) as usize, ImplItem::of_ty(ty));
         if g.lacking(ty) && !g.atys[it].rlx {
             fail(at, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty)));
         }
-        g.iitems.set((ti.items + g.iitem(of_trait, ti.tr)) as usize, ImplItem::of_ty(ty));
     }
 }
 
@@ -940,7 +950,7 @@ pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32
         fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
     }
     if let Some(i) = g.unsettled(ty, np, &l) {
-        unconstrained(g, im.gt, i);
+        gather(g, || unconstrained(g, im.gt, i));
     }
     let owner = g.owner(ty);
     if np == 0 && g.hasj(ty) {
@@ -959,7 +969,8 @@ pub fn inherent_impl(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32
             c.vis.set(vis);
             g.mark(n, 1);
         } else {
-            fail(g.type_at[di(x)], "associated types are only allowed in impls of traits");
+            gather(g, || fail(g.type_at[di(x)], "associated types are only allowed in impls of traits"));
+            continue;
         }
         let y = if dk(x) == d::FN && g.in_traits(n) {
             mkdef(d::CANDS, g.cands.extend(&[Cand { def: x, next: 0 }]))

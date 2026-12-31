@@ -119,7 +119,8 @@ pub fn occur_lifetimes(g: &G) {
                     && !told_by_bounds(g, t, behind.clone(), projects)
                     && !other()
                 {
-                    fail(q, format!("lifetime parameter `'{}` is never used", g.name(t.payload())));
+                    let msg = format!("lifetime parameter `'{}` is never used", g.name(t.payload()));
+                    crate::fail::gather(g, || fail(q, msg));
                 }
             }
             first = t == k::COMMA || t.kind() == k::RB;
@@ -229,7 +230,8 @@ pub fn occur(g: &G) {
     }
     for i in b..g.adts.len() {
         let a = &g.adts[AdtId::new(i)];
-        if a.np == 0 || seen[i - b].count_ones() >= a.np {
+        // One of the fields that can't be read may have it.
+        if a.np == 0 || seen[i - b].count_ones() >= a.np || g.is_spoiled(AdtId::new(i)) {
             continue;
         }
         // `F: Fn() -> T` says what `T` is, if there is an `F`.
@@ -247,7 +249,8 @@ pub fn occur(g: &G) {
         let mut n = 0;
         g.generics(a.gt, |sym, q| {
             if seen[i - b] >> n & 1 == 0 && g.tok(q - 1) != lex::kw(lex::s::CONST) {
-                fail(q, format!("type parameter `{}` is never used", g.name(sym)));
+                let msg = format!("type parameter `{}` is never used", g.name(sym));
+                crate::fail::gather(g, || fail(q, msg));
             }
             n += 1;
         });

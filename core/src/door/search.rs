@@ -72,6 +72,8 @@ impl G {
             match types.of(own, &mut |ty| ty) {
                 Ok(ty) => ty,
                 // Code for it would be wrong.
+                // The impl may be one that is wrong, which was told.
+                Err(types::NoType::Open) if bounds && self.broken.peek() => CompileError::echo().raise(),
                 Err(types::NoType::Open) if bounds => panic!("the bounds of an impl do not tell an argument of it"),
                 Err(_) => Ty::NONE,
             }

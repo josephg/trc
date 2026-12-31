@@ -12,6 +12,8 @@ pub struct CompileError {
     pub is_of_run: bool,
     /// Nothing is wrong: it stands for something that derust can't compile yet.
     pub is_not_yet: bool,
+    /// It only follows from another one, which is known: it is not told.
+    pub is_echo: bool,
     /// `G::blame` has found the place to be told.
     pub placed: bool,
     /// The token there, or 0 if there is none.
@@ -189,6 +191,7 @@ impl CompileError {
             at: None,
             is_of_run: false,
             is_not_yet: false,
+            is_echo: false,
             placed: false,
             spot: 0,
             more: None,
@@ -204,6 +207,11 @@ impl CompileError {
             is_not_yet: true,
             ..CompileError::new(tok, format!("derust can't compile this yet: {what}"))
         }
+    }
+    /// Of who needs something that has an error itself.
+    #[cold]
+    pub fn echo() -> CompileError {
+        CompileError { is_echo: true, ..CompileError::new(0, "it follows from another error") }
     }
     pub fn with_code(mut self, code: u16) -> CompileError {
         self.more.get_or_insert_default().code = code;
@@ -303,10 +311,36 @@ pub fn moved<R>(from: u32, to: impl FnOnce() -> u32, f: impl FnOnce() -> R) -> R
 /// Runs `f`, which looks at one declaration. An error in it is told with all others: what comes behind it can go on.
 pub fn gather(g: &crate::glob::G, f: impl FnOnce()) {
     if let Err(error) = guard(f) {
-        if error.is_internal() {
+        // What leads back to itself would be followed without end by whoever comes behind. And nothing is wrong yet
+        // where only a constant is still to come.
+        let has_no_end = || ["E0391", "E0072", "E0275"].iter().any(|code| error.has_code(code));
+        if error.is_internal() || crate::door::rows::has_put_off() || has_no_end() {
             error.raise();
         }
-        g.wrong.lock().unwrap().push(error);
+        g.note_wrong(error);
+    }
+}
+impl crate::glob::G {
+    /// Could a field of this type not be read?
+    pub fn is_spoiled(&self, a: AdtId) -> bool {
+        self.broken.peek() && self.spoiled.lock().unwrap().contains(&a)
+    }
+    /// Was something wrong found in this text? What else could be said of it may only follow from that.
+    pub fn is_wrong_within(&self, text: std::ops::Range<u32>) -> bool {
+        self.broken.peek() && self.wrong.lock().unwrap().iter().any(|wrong| text.contains(&wrong.tok))
+    }
+    /// Something is wrong with a declaration. Whoever comes behind goes on as if that part of it were right.
+    #[cold]
+    pub fn note_wrong(&self, mut error: CompileError) {
+        if error.is_echo {
+            return;
+        }
+        self.blame(&mut error);
+        self.broken.put(true);
+        let mut all = self.wrong.lock().unwrap();
+        if !all.iter().any(|known| (known.tok, known.spot, &known.msg) == (error.tok, error.spot, &error.msg)) {
+            all.push(error)
+        }
     }
 }
 /// Is this the error of a type without a layout, because of its size?

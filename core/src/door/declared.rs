@@ -122,12 +122,28 @@ impl<'g> Reader<'g> {
     }
     fn read<T>(
         &mut self,
-        (header, scope): (&Header, bi::ScopeId),
+        around: (&Header, bi::ScopeId),
         at: usize,
         read: impl FnOnce(&mut TyParser<'_, 'g, G>) -> Result<T, Problem>,
     ) -> Result<T, Unread> {
+        self.read_on(around, at, true, read)
+    }
+    /// `goes_on`: what is wrong with a part is told, and the rest read. Else the first thing that is wrong comes back.
+    fn read_on<T>(
+        &mut self,
+        (header, scope): (&Header, bi::ScopeId),
+        at: usize,
+        goes_on: bool,
+        read: impl FnOnce(&mut TyParser<'_, 'g, G>) -> Result<T, Problem>,
+    ) -> Result<T, Unread> {
         let around = Around { scope, own_trait: header.of, known: &header.clauses };
-        self.reader.read(&around, at, read)
+        let read = self.reader.read(&around, at, goes_on, read);
+        let wrong = self.reader.take_wrong();
+        // Without a constant that is still to come, something may seem not to be there: all is read again with it.
+        if !super::rows::has_put_off() {
+            wrong.into_iter().for_each(|wrong| self.g.note_wrong(error_of(wrong)));
+        }
+        read
     }
     /// What the item demands in the text that has begun: `list` and `where_` are tokens of ours, or 0.
     fn add_demands(&mut self, header: &mut Header, scope: bi::ScopeId, list: u32, where_: u32) -> Result<(), Unread> {
@@ -204,22 +220,23 @@ impl<'g> Reader<'g> {
     pub(super) fn bound_above(&mut self, tr: TraitId, n: usize) -> Result<Vec<Term>, Unread> {
         // The other bounds count only for a path like `T::Name` in this one. They may name what stands above `tr`:
         // `trait A: B where Self::Name: C`.
-        match self.bound_above_with(tr, n, vec![]) {
+        match self.bound_above_with(tr, n, vec![], false) {
             Err((Problem::Wrong(derust_body::problem::Wrong::NoSuchAssocType), _)) => {
                 let g = self.g;
                 let others = g.bounds_around_items(tr, || Reader::new(g).params_of_trait(tr));
-                self.bound_above_with(tr, n, others)
+                self.bound_above_with(tr, n, others, true)
             }
+            Err((Problem::Wrong(_), _)) => self.bound_above_with(tr, n, vec![], true),
             read => read,
         }
     }
-    fn bound_above_with(&mut self, tr: TraitId, n: usize, others: Vec<Term>) -> Result<Vec<Term>, Unread> {
+    fn bound_above_with(&mut self, tr: TraitId, n: usize, others: Vec<Term>, goes_on: bool) -> Result<Vec<Term>, Unread> {
         let mut header = self.head_of_trait(tr)?;
         header.clauses = others;
         let scope = self.scope(&header, self.g.traits[tr].module, vec![]);
         let [supers, _, where_] = self.begin_trait(tr)?;
         let me = header.me.expect("a trait has one");
-        self.read((&header, scope), 0, |p| p.bound_above(me, supers, where_, n))
+        self.read_on((&header, scope), 0, goes_on, |p| p.bound_above(me, supers, where_, n))
     }
     /// A trait with the bounds on its parameters that can be told without those on `Self`.
     fn params_of_trait(&mut self, tr: TraitId) -> Result<Header, Unread> {
@@ -458,7 +475,7 @@ impl<'g> Reader<'g> {
         let names_self = |tok: &Tok| tok.kind == derust_body::token::Kind::SelfType;
         let scope = if im.for_tok != 0 && self.reader.tape().toks[at..me_at].iter().any(names_self) {
             let w = &g.answers().terms;
-            match self.read((&header, scope), me_at, |p| p.header_type()) {
+            match self.read_on((&header, scope), me_at, false, |p| p.header_type()) {
                 Ok((me, count)) => {
                     let me = Terms::new(w).open(me, &vec![w.erased(); count as usize]);
                     header.me = Some(me);
@@ -474,7 +491,7 @@ impl<'g> Reader<'g> {
         };
         let from = if im.for_tok == 0 { at } else { me_at };
         let (list_at, where_at) = (list, g.where_of_header(im.ty_tok));
-        let (mut both, of, left_out) = match self.read((&header, scope), from, read) {
+        let (mut both, of, left_out) = match self.read_on((&header, scope), from, false, read) {
             // The header names an associated type by a bound that comes with it: `impl<F: A> B<F::C> for D`.
             Err((Problem::Wrong(derust_body::problem::Wrong::NoSuchAssocType), _)) => {
                 let place = |at: u32| (at != 0).then(|| self.reader.place_of(at));
@@ -484,6 +501,7 @@ impl<'g> Reader<'g> {
                 header.clauses.clear();
                 both
             }
+            Err((Problem::Wrong(_), _)) => self.read((&header, scope), from, read)?,
             read => read?,
         };
         let left_out = u32::from(left_out);
@@ -1213,17 +1231,19 @@ impl G {
 
 /// Of something that must be there for whoever asks. An error in a declaration leaves by a panic, as all such do.
 pub fn read_or_fail<T>(read: Result<T, Unread>) -> T {
-    read.unwrap_or_else(|(why, at)| match why {
+    read.unwrap_or_else(|unread| error_of(unread).raise())
+}
+fn error_of((why, at): Unread) -> CompileError {
+    match why {
         Problem::Wrong(wrong) => {
             let error = CompileError::new(at, wrong.words());
             match wrong.code() {
                 Some(code) => error.with_code(code),
                 None => error,
             }
-            .raise()
         }
-        Problem::Missing(missing) => CompileError::not_yet(at, &format!("{missing:?} in a declaration")).raise(),
-    })
+        Problem::Missing(missing) => CompileError::not_yet(at, &format!("{missing:?} in a declaration")),
+    }
 }
 impl G {
     /// A term of a declaration, as it is written, also with its lifetimes erased.

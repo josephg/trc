@@ -25,6 +25,8 @@ pub(super) enum Part {
     Value(TImplId, ATyId),
     /// The types of the constant parameters.
     Consts(Defaults),
+    HeaderOfTrait(TraitId),
+    Signature(FnId),
 }
 pub(super) struct Entered;
 impl Drop for Entered {
@@ -78,6 +80,16 @@ pub(super) fn while_reading_alias<T>(g: &G, a: AliasId, read: impl FnOnce() -> T
         CompileError::new(x.tok, format!("cycle detected when expanding a type alias in `{name}`, line {line}"))
             .with_code(391)
             .raise()
+    };
+    read()
+}
+
+/// Reads the declaration of `name`, which stands at `at`. That a constant in it asks for all of it again is an error here, and
+/// no wait without end.
+pub(super) fn while_reading<T>(g: &G, part: Part, (name, at): (u32, u32), read: impl FnOnce() -> T) -> T {
+    let Some(_entered) = enter(part) else {
+        let msg = format!("cycle detected when reading the declaration of `{}`", g.name(name));
+        CompileError::new(at, msg).with_code(391).raise()
     };
     read()
 }

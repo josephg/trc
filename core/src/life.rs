@@ -1027,7 +1027,7 @@ impl W<'_> {
         self.enter(im);
         let e = self.ext(im.ty_tok, u32::MAX, true);
         self.scan(im.ty_tok, e, M::Head);
-        if im.for_tok != 0 {
+        if im.for_tok != 0 && crate::impls::has_row(g, im) {
             let t = &g.timpls[im.id];
             if t.nb > 1 && self.repeats(t.b0, t.nb) {
                 self.unclear(im.lt.max(im.gt & !GC), e, u32::MAX);

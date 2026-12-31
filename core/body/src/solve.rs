@@ -806,6 +806,7 @@ impl<'w, W: Door> Solver<'w, W> {
             let wrong = match verdict {
                 Verdict::Yes => continue,
                 Verdict::No if kind == TermKind::Subtype => Wrong::Mismatch,
+                Verdict::No if kind == TermKind::Equal => Wrong::AssocMismatch,
                 Verdict::No => Wrong::TraitNotThere,
                 Verdict::TooDeep => Wrong::Endless,
                 Verdict::Maybe if !is_whole => continue,
@@ -818,7 +819,12 @@ impl<'w, W: Door> Solver<'w, W> {
                         self.s.later.push(AskLater { goal, env: self.env, at: tok });
                         continue;
                     }
-                    Wrong::ImplNotKnown
+                    match kind {
+                        TermKind::Equal => Wrong::AssocNotKnown,
+                        // That every parameter has.
+                        TermKind::Trait(of) if of == self.lang.sized => Wrong::TypeNotKnown,
+                        _ => Wrong::ImplNotKnown,
+                    }
                 }
             };
             self.error(wrong, tok)

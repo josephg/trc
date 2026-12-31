@@ -92,6 +92,8 @@ impl<'g> Types<'g> {
                 }
                 Ty::param(number)
             }
+            // The rows have no type for that. Nobody makes anything of them then.
+            Kind::Error if g.broken.peek() => t::NEVER,
             // `()` is a type of its own. An empty list of arguments is not that.
             Kind::Tuple if kids.is_empty() => t::UNIT,
             Kind::Tuple => g.intern_tuple(&self.all(kids, settle)?),

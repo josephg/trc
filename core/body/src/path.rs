@@ -16,6 +16,18 @@ use crate::types::{Ty, TyKind, Tys};
 use crate::write::ListAt;
 use derust_traits::term::Kind as TermKind;
 
+/// Why a path means nothing, and the token of the name with which that begins.
+#[derive(Clone, Copy, Debug)]
+pub struct NoName {
+    pub why: Wrong,
+    pub at: u32,
+}
+impl Default for NoName {
+    fn default() -> Self {
+        NoName { why: Wrong::NoSuchName, at: 0 }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Path0 {
     /// Said before.
@@ -95,6 +107,40 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
+    #[cold]
+    fn why_unnamed(&mut self, within: Within, space: Space, name: Tok) -> Wrong {
+        match within {
+            Within::Crates => Wrong::NoSuchName,
+            Within::Scope => {
+                let scope = self.scope_id();
+                self.sol.door.why_unnamed(Some(scope), None, name, space)
+            }
+            Within::Module(module) => {
+                let from = self.s.tape.scope_of(name.mark);
+                self.sol.door.why_unnamed(from, Some(module), name, space)
+            }
+        }
+    }
+    /// Of a path that has come out as `Path0::Missing`, which begins at `start`.
+    pub fn tell_unnamed(&mut self, start: u32) {
+        let NoName { why, at } = self.s.unnamed;
+        // What is there is another thing: that is the whole path.
+        let is_other = matches!(why, Wrong::OnlyType | Wrong::OnlyValue);
+        self.error(why, if is_other { start } else { at.max(start) })
+    }
+    /// The same where a struct or a pattern is asked for. `else_`: what it is if there is nothing of that name.
+    pub fn error_of_unnamed(&mut self, else_: Wrong, start: u32) {
+        let why = std::mem::take(&mut self.s.unnamed).why;
+        let is_known = matches!(why, Wrong::AmbiguousName | Wrong::PrivateItem | Wrong::OuterGeneric);
+        self.error(if is_known { why } else { else_ }, start)
+    }
+    /// Notes why `name`, at the token `at`, is no value.
+    #[cold]
+    pub fn note_unnamed(&mut self, name: Tok, at: u32) {
+        let why = self.why_unnamed(Within::Scope, Space::Values, name);
+        self.s.unnamed = NoName { why, at };
+    }
+
     pub fn read_path(&mut self) -> Path0 {
         let start = self.at;
         self.s.path_types.clear();
@@ -127,6 +173,11 @@ impl<W: Door> Check<'_, '_, W> {
             // A unit struct or variant before a block, or a name of a struct where a pattern stands.
             if def.is_none() && last {
                 def = self.lookup(within, if types { Space::Values } else { Space::Types }, tok)
+            }
+            if def.is_none() {
+                let space = if types { Space::Types } else { Space::Values };
+                let why = self.why_unnamed(within, space, tok);
+                self.s.unnamed = NoName { why, at: self.at - 1 };
             }
             if last {
                 return self.last_of_path(def, start);
@@ -276,7 +327,11 @@ impl<W: Door> Check<'_, '_, W> {
                 return self.path_after(ty);
             }
             _ => {
-                self.error(Wrong::NoSuchPath, start);
+                match self.s.unnamed {
+                    NoName { why: Wrong::NoSuchName, at } if def.is_none() => self.error(Wrong::NoSuchPath, at),
+                    NoName { why, at } if def.is_none() => self.error(why, at),
+                    _ => self.error(Wrong::NoSuchPath, start),
+                }
                 while self.eat(Kind::PathSep) {
                     if matches!(self.peek(), Kind::Lt | Kind::Shl) {
                         self.jump(self.s.tape.angle_end(self.at))
@@ -291,6 +346,8 @@ impl<W: Door> Check<'_, '_, W> {
     fn adt_def(&mut self, ty: Ty) -> Path0 {
         let ty = self.sol.ty.shallow(ty);
         let TyKind::Adt(adt, args) = self.sol.ty.kind(ty) else {
+            // `Self` or an alias of something that is no struct.
+            self.s.unnamed = NoName { why: Wrong::NotAValue, at: 0 };
             return Path0::Missing;
         };
         self.flush();
@@ -405,10 +462,49 @@ impl<W: Door> Check<'_, '_, W> {
                 Some(found)
             }
             Err(wrong) => {
-                self.error(wrong, at);
+                let is_private = wrong == Wrong::NoSuchMember && self.has_private_member(ty, name.sym);
+                self.error(if is_private { Wrong::PrivateMember } else { wrong }, at);
                 None
             }
         }
+    }
+    /// Has the type, or what it leads to by dereferences, an item of this name that can't be seen from here?
+    #[cold]
+    pub fn has_private_member(&mut self, ty: Ty, name: Symbol) -> bool {
+        self.any_behind(ty, |this, ty| {
+            let Some(head) = Head::of(&this.sol.ty.a.terms, ty) else { return false };
+            this.sol.door.inherent(head, name).iter().any(|member| {
+                let within = match *member {
+                    Member::Fn(id) => this.sol.func(id).within,
+                    Member::Const(id) => this.sol.const_(id).within,
+                };
+                !this.sol.door.is_visible(within)
+            })
+        })
+    }
+    /// The same of a field.
+    #[cold]
+    pub fn has_private_field(&mut self, ty: Ty, name: Symbol) -> bool {
+        self.any_behind(ty, |this, ty| match this.sol.ty.kind(ty) {
+            TyKind::Adt(adt, _) if !this.sol.adt(adt).is_enum => {
+                this.sol.adt(adt).variants[0].fields.iter().any(|field| field.name == name)
+            }
+            _ => false,
+        })
+    }
+    /// Does `is` hold for the type or for one that it leads to by dereferences?
+    fn any_behind(&mut self, mut ty: Ty, mut is: impl FnMut(&mut Self, Ty) -> bool) -> bool {
+        const MOST: usize = 32;
+        for _ in 0..MOST {
+            ty = self.sol.ty.shallow(ty);
+            if is(self, ty) {
+                return true;
+            }
+            let Some((next, _)) = self.sol.deref(ty) else { break };
+            ty = next
+        }
+        self.sol.s.fresh.clear();
+        false
     }
     fn member_of(&mut self, ty: Ty, name: Tok, round: &mut Round) -> Result<(Member, Source, Option<Ty>), Wrong> {
         // `<_>::default()`: only a trait in scope can have it.
@@ -640,7 +736,7 @@ impl<W: Door> Check<'_, '_, W> {
         match &path {
             Path0::Error => return self.error_val(),
             Path0::Missing => {
-                self.error(Wrong::NoSuchName, at);
+                self.tell_unnamed(at);
                 return Val { place: true, ..self.error_val() };
             }
             Path0::Local(local) => return Val { place: true, ..self.local_val(*local) },
