@@ -1,10 +1,11 @@
-"""Do the tests of rustc have the borrow checker on? Not yet: tools/upstream.py, apps.py and cratetests.py leave out loans and lifetimes, by
-`DERUST_BORROWCK=no`, until what is refused wrongly there is mended. All other tests have it on, and tests/borrowck.py is about the borrow checker itself."""
+"""Do the tests have the borrow checker on? Yes, since 1 January 2027, all of them. `DERUST_BORROWCK=no` leaves out loans and lifetimes, for comparisons, and tests/borrowck.py
+is about the borrow checker itself."""
 
+import os
 import re
 import sys
 
-ON = False
+ON = os.environ.get("DERUST_BORROWCK") != "no"
 # What only the borrow checker tells.
 CODES = set("E0373 E0381 E0382 E0384 E0499 E0501 E0502 E0503 E0505 E0506 E0507 E0508 E0509 E0515 E0521 E0594 E0596 E0597 E0713 E0716".split())
 

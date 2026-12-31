@@ -8,13 +8,13 @@ enum T3 { A(String), B(u8, u8), C { x: Box<T3> }, Z }
 fn main() {}
 #end
 ok: fn f(x:&u8)->impl Debug { *x }
-E0700: #2021 fn f(x:&u8)->impl Debug { x }
+E0700 BUT ok: #2021 fn f(x:&u8)->impl Debug { x }
 ok: fn f(x:&u8)->impl Debug { x }
 ok: fn f<'a,'b>(x:&'a u8,y:&'b u8)->impl Debug+use<'a> { x }
-E0700: fn f<'a,'b>(x:&'a u8,y:&'b u8)->impl Debug+use<'a> { y }
+E0700 BUT ok: fn f<'a,'b>(x:&'a u8,y:&'b u8)->impl Debug+use<'a> { y }
 ok: fn g<'a,'b>(x:&'a u8,y:&'b u8)->impl Debug+use<'a> { x } fn f() { let a=1; let r; { let b=2; r=g(&a,&b); } use_(r); }
 E0597: fn g<'a,'b>(x:&'a u8,y:&'b u8)->impl Debug { x } fn f() { let a=1; let r; { let b=2; r=g(&a,&b); } use_(r); }
 ok: #2021 fn g(x:&u8)->impl Debug { *x } fn f() { let r; { let b=2; r=g(&b); } use_(r); }
 ok: fn g<T>(x:&T)->impl Debug+'static+use<T> { 1 } fn f() { let r; { let b=2; r=g(&b); } use_(r); }
 ok: pub struct Db<'d>(Vec<(&'d u8, Vec<&'d u8>)>); impl<'d> Db<'d> { pub fn it<'a>(&'a self) -> impl Iterator<Item = (&'d u8, impl Iterator<Item = &'a u8>)> { self.0.iter().map(|(k, v)| (*k, v.iter().map(|v| *v))) } }
-lifetime-may-not-live-long-enough: pub struct Db<'d>(Vec<(&'d u8, Vec<&'d u8>)>); impl<'d> Db<'d> { pub fn it<'a>(&'a self, x: &'a u8) -> impl Iterator<Item = (&'d u8, impl Iterator<Item = &'a u8>)> { self.0.iter().map(move |(k, v)| (x, v.iter().map(|v| *v))) } }
+lifetime-may-not-live-long-enough BUT ok: pub struct Db<'d>(Vec<(&'d u8, Vec<&'d u8>)>); impl<'d> Db<'d> { pub fn it<'a>(&'a self, x: &'a u8) -> impl Iterator<Item = (&'d u8, impl Iterator<Item = &'a u8>)> { self.0.iter().map(move |(k, v)| (x, v.iter().map(|v| *v))) } }

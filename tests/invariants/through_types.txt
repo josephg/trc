@@ -4,17 +4,17 @@ use std::ops::Add; trait Lf<A> { type I; fn n(&self, a: A) -> Self::I; } trait L
 fn main() {}
 #end
 ok: fn f<'a,L:Lf<&'a u8>>(l:&L,x:&'a u8)->L::I { l.n(x) }
-lifetime-may-not-live-long-enough BUT E0521: fn f<'a,'b,L:Lf<&'a u8>>(l:&L,x:&'b u8)->L::I { l.n(x) }
+lifetime-may-not-live-long-enough: fn f<'a,'b,L:Lf<&'a u8>>(l:&L,x:&'b u8)->L::I { l.n(x) }
 ok: fn f<L:for<'a> Lf<&'a u8>>(l:&L) { let r; { let x=1; r=l.n(&x); drop(r); } }
 E0597: fn f<L:for<'a> Lf<&'a u8>>(l:&L) { let r; { let x=1; r=Some(l.n(&x)); } drop(r); }
 ok: fn f<L:for<'a> Lf<&'a u8,I=u8>>(l:&L) { let r; { let x=1; r=Some(l.n(&x)); } drop(r); }
 ok: fn f<L:Lf<u8>>(l:&L)->L::I { let x=1; l.n(x) }
 ok: fn f<'a,L:Lf<&'a u8>>(l:&L,x:&'a u8)-><L as Lf<&'a u8>>::I { l.n(x) }
 lifetime-may-not-live-long-enough: fn f<'a,'b,L:for<'x> Lf<&'x u8>>(l:&L,x:&'a u8)-><L as Lf<&'b u8>>::I { l.n(x) }
-E0212: fn f<T>(a:T,b:&T)->T::Output where T:for<'a> Add<&'a T> { a+b }
-E0212: fn f<T>(a:T,b:T)->T::Output where T:for<'a> Add<&'a T> { a+&b }
+E0212 BUT ok: fn f<T>(a:T,b:&T)->T::Output where T:for<'a> Add<&'a T> { a+b }
+E0212 BUT E0515: fn f<T>(a:T,b:T)->T::Output where T:for<'a> Add<&'a T> { a+&b }
 ok: fn f<'a,T>(a:T,b:&'a T)->T::Output where T:Add<&'a T> { a+b }
-E0597 BUT E0310: fn f<'a,T>(a:T,b:T)->T::Output where T:Add<&'a T> { a+&b }
+E0597 BUT E0515: fn f<'a,T>(a:T,b:T)->T::Output where T:Add<&'a T> { a+&b }
 ok: fn f<T:Clone>(a:&T,b:&T)->T where T:for<'a> Add<&'a T,Output=T> { a.clone()+b }
 ok: fn f<T>(a:T,b:T)->T where T:for<'a> Add<&'a T,Output=T> { let c=a+&b; drop(b); c }
 E0505: fn f<T>(a:T,b:T) where T:for<'a> Add<&'a T> { let c=a+&b; drop(b); drop(c); }
@@ -23,7 +23,7 @@ ok: fn f<T>(a:T,b:T) where for<'a> &'a T:Add<&'a T,Output=T> { let c=&a+&b; drop
 ok: fn f<'a,T:Copy>(a:&'a T,b:&'a T)-><&'a T as Add<&'a T>>::Output where &'a T:Add<&'a T> { a+b }
 ok: struct A<'a,L:Lf<&'a u8>>{i:L::I,l:L} fn f<'a,L:Lf<&'a u8>>(l:L,x:&'a u8)->A<'a,L> { A{i:l.n(x),l} }
 lifetime-may-not-live-long-enough BUT E0521: struct A<'a,L:Lf<&'a u8>>{i:Option<L::I>,l:&'a L} fn f<'a,'b,L:Lf<&'a u8>>(l:&'a L,x:&'b u8)->A<'a,L> { A{i:Some(l.n(x)),l} }
-E0310,E0310,E0597 BUT E0310: struct A<T:Le>{i:T::I<'static>} fn f<T:Le>(t:T)->A<T> { A{i:t.g()} }
+E0310,E0310,E0597 BUT E0597: struct A<T:Le>{i:T::I<'static>} fn f<T:Le>(t:T)->A<T> { A{i:t.g()} }
 E0505: struct A<'x,T:Le+'x>{i:Option<T::I<'x>>} fn f<T:Le>(t:T) { let mut a:A<T>=A{i:None}; a.i=Some(t.g()); drop(t); }
 ok: struct A<'x,T:Le+'x>{i:Option<T::I<'x>>} fn f<T:Le>(t:T) { let mut a:A<T>=A{i:None}; a.i=Some(t.g()); drop(a); drop(t); }
 E0505: struct A<'x,T:Le+'x>{i:Option<T::I<'x>>} struct B<'x,T:Le+'x>(A<'x,T>); fn f<T:Le>(t:T) { let mut a:B<T>=B(A{i:None}); a.0.i=Some(t.g()); drop(t); }

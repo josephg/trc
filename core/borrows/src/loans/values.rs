@@ -1,7 +1,7 @@
 //! What an instruction does with the types of its operands: each value goes somewhere, and its type has to fit there
 //! but for what may vary. rustc: `type_check`.
 use super::conflicts::{Lent, Loan};
-use super::regions::{Point, VarId, Why};
+use super::regions::{Point, Region, VarId, Why};
 use super::walk::{Leaves, Walk};
 use super::{behind, Need};
 use crate::steps::Spot;
@@ -9,9 +9,10 @@ use derust_body::code::*;
 use derust_body::door::Door;
 use derust_body::items::{ParamKind, Said};
 use derust_body::told::PathPart;
-use derust_traits::ids::FnId;
+use derust_traits::ids::{AsyncClosureId, FnId};
 use derust_traits::items::{CoroutineKind, Items, Scheme, Variance};
-use derust_traits::term::{Kind, Term};
+use derust_traits::term::{Kind, Mutability, Term};
+use derust_traits::terms::Terms;
 
 impl<'w, W: Door> Walk<'_, 'w, W> {
     /// `at`: the point at which it runs. What it does with places comes with its steps.
@@ -446,14 +447,79 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
             self.r.flows(*from, *to, now, Why::Called)
         }
         let callee = given.first().map(|of| behind(&self.r.asker.terms, *of).unwrap_or(*of));
-        if !callee.is_some_and(|of| matches!(self.r.asker.terms.kind(of), Kind::AsyncClosure(_))) {
+        let Some((callee, Kind::AsyncClosure(item))) = callee.map(|of| (of, self.r.asker.terms.kind(of))) else {
             return self.r.flows(*gives, result, now, Why::Moved);
-        }
-        // The future refers to all that the closure and the arguments do, but not the other way.
+        };
+        // The future refers to all that the arguments do and to what it takes of the closure, but not the other way.
+        let of_closure = self.lent_to_future(callee, item).unwrap_or_else(|| self.r.regions_in(given[0]));
+        let of_arguments = given[1..].iter().flat_map(|ty| self.r.regions_in(*ty));
+        let from: Vec<_> = of_closure.into_iter().chain(of_arguments).collect();
         let to = self.r.regions_in(result);
-        for from in given.into_iter().flat_map(|ty| self.r.regions_in(ty)).collect::<Vec<_>>() {
+        for from in from {
             to.iter().for_each(|to| self.r.edge(from, *to, now, Why::Called))
         }
+    }
+    /// The lifetimes that the future of an `async` closure of this type depends on, if it needs nothing that lies in
+    /// the closure itself. What it reaches through a `&` is there as long as that, whatever holds the `&`.
+    fn lent_to_future(&mut self, closure: Term, item: AsyncClosureId) -> Option<Vec<Region>> {
+        let code = self.code;
+        let f = code
+            .fns
+            .iter()
+            .find(|f| f.whole.is_some() && f.closure.is_some_and(|of| of.0 == item.0))?;
+        if f.whole.is_some_and(|whole| whole.lends) {
+            return None;
+        }
+        let made = f
+            .insts
+            .iter()
+            .filter(|inst| inst.op == Op::Closure)
+            .map(|inst| &code.fns[inst.a as usize]);
+        let future = made.last().filter(|of| of.coroutine.is_some())?;
+        let held = self.capture_types(closure);
+        let way = |place: Place| &code.projs[place.from as usize..][..place.len as usize];
+        let mut found = vec![];
+        for capture in &future.captures {
+            let place = code.places[capture.place.index()];
+            let is_part = |holds: &Capture| {
+                let holds = code.places[holds.place.index()];
+                holds.local == place.local && way(place).starts_with(way(holds))
+            };
+            // Else it is of a parameter.
+            let Some(n) = f.captures.iter().position(is_part) else {
+                continue;
+            };
+            let mut ty = *held.get(n)?;
+            // Those of the references on the way, behind the last `&`.
+            let mut through = vec![];
+            let mut passes = |terms: &Terms, ty: Term| {
+                if let Kind::Ref(mutability) = terms.kind(ty) {
+                    if mutability == Mutability::Not {
+                        through.clear()
+                    }
+                    through.push(terms.child(ty, 0))
+                }
+            };
+            if f.captures[n].by != By::Move {
+                passes(&self.r.asker.terms, ty);
+                ty = behind(&self.r.asker.terms, ty)?
+            }
+            for step in &way(place)[code.places[f.captures[n].place.index()].len as usize..] {
+                ty = match *step {
+                    Proj::Deref => {
+                        passes(&self.r.asker.terms, ty);
+                        behind(&self.r.asker.terms, ty)?
+                    }
+                    Proj::Field { variant, field } => self.field_type(ty, variant, field)?,
+                    _ => return None,
+                }
+            }
+            found.extend(self.r.regions_in(ty));
+            if capture.by != By::Move {
+                found.extend(through.into_iter().filter_map(|lifetime| self.r.region(lifetime)))
+            }
+        }
+        Some(found)
     }
     /// What a function takes and gives with these arguments, and all that it demands of them.
     fn signature(&mut self, id: FnId, args: &[Term], at: Option<Point>) -> Option<Vec<Term>> {

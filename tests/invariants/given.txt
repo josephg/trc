@@ -19,7 +19,7 @@ ok: fn f<'a>(q:&'a Q<'static>)->&'static u8 { let r=Q{b:2,..*q}; r.a }
 E0506: fn f() { let mut v=1u8; let q=M{a:&mut v,b:1}; let r=M{b:2,..q}; v=2; use_(r.a); }
 ok: fn f() { let x; { let a=1u8; x=Q{a:&0,..Q{a:&a,b:1}}; } use_(x.a); }
 ok: fn f() { let x; { let a=1u8; x=Q{a:&0,..mk(&a)}; } use_(x.b); }
-E0597 BUT E0597,E0597: fn f() { let x; { let a=1u8; x=Q{b:2,..(if a==1 { mk(&a) } else { mk(&a) })}; } use_(x.a); }
+E0597: fn f() { let x; { let a=1u8; x=Q{b:2,..(if a==1 { mk(&a) } else { mk(&a) })}; } use_(x.a); }
 E0597: fn f() { let mut x=&0u8; { let a=1u8; T2(x,_)=T2(&a,1); } use_(&x); }
 E0597: fn f() { let mut x=&0u8; { let a=1u8; Q{a:x,..}=mk(&a); } use_(&x); }
 E0597: fn f() { let mut x=&0u8; { let a=1u8; ((x,_),_)=((&a,1),2); } use_(&x); }

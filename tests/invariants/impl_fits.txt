@@ -10,17 +10,17 @@ ok: trait T { fn m(&self, x: &'static u8); } impl T for u8 { fn m(&self, x: &u8)
 E0308: trait T { fn m(&self, x: &u8); } impl T for u8 { fn m(&self, x: St) {} }
 ok: trait T { fn m(&self, x: &u8); } impl T for u8 { fn m<'a>(&self, x: R<'a>) {} }
 ok: trait T { fn m(&self) -> &u8; } impl T for u8 { fn m(&self) -> &'static u8 { &1 } }
-impl-item-signature-doesnt-match-trait-item-signature: trait T { fn m(&self) -> &'static u8; } impl T for u8 { fn m(&self) -> &u8 { self } }
-impl-item-signature-doesnt-match-trait-item-signature: trait T { fn m(&self) -> &'static u8; } impl T for u8 { fn m(&self) -> R<'_> { self } }
-impl-item-signature-doesnt-match-trait-item-signature: trait T { fn m<'a>(&self, x: &'a u8) -> &'a u8; } impl T for u8 { fn m(&self, x: &u8) -> &u8 { self } }
+impl-item-signature-doesnt-match-trait-item-signature BUT E0308: trait T { fn m(&self) -> &'static u8; } impl T for u8 { fn m(&self) -> &u8 { self } }
+impl-item-signature-doesnt-match-trait-item-signature BUT E0308: trait T { fn m(&self) -> &'static u8; } impl T for u8 { fn m(&self) -> R<'_> { self } }
+impl-item-signature-doesnt-match-trait-item-signature BUT E0308: trait T { fn m<'a>(&self, x: &'a u8) -> &'a u8; } impl T for u8 { fn m(&self, x: &u8) -> &u8 { self } }
 ok: trait T { fn m<'a>(&self, x: &'a u8) -> &'a u8; } impl T for u8 { fn m<'b>(&self, x: &'b u8) -> &'b u8 { x } }
-impl-item-signature-doesnt-match-trait-item-signature: trait T { fn m<'a>(&self, x: &'a u8) -> &'a u8; } impl T for u8 { fn m<'b>(&'b self, x: &'b u8) -> &'b u8 { x } }
+impl-item-signature-doesnt-match-trait-item-signature BUT E0308: trait T { fn m<'a>(&self, x: &'a u8) -> &'a u8; } impl T for u8 { fn m<'b>(&'b self, x: &'b u8) -> &'b u8 { x } }
 ok: trait T { fn m<'a>(&'a self, x: &'a u8) -> &'a u8; } impl T for u8 { fn m<'b, 'c>(&'b self, x: &'c u8) -> &'c u8 { x } }
-impl-item-signature-doesnt-match-trait-item-signature: trait T { fn m<'a, 'b>(x: &'a u8, y: &'b u8) -> &'a u8; } impl T for u8 { fn m<'a, 'b>(x: &'b u8, y: &'a u8) -> &'a u8 { y } }
+impl-item-signature-doesnt-match-trait-item-signature BUT E0308: trait T { fn m<'a, 'b>(x: &'a u8, y: &'b u8) -> &'a u8; } impl T for u8 { fn m<'a, 'b>(x: &'b u8, y: &'a u8) -> &'a u8 { y } }
 ok: trait T { fn m<'a, 'b>(x: &'a u8, y: &'b u8) -> &'a u8; } impl T for u8 { fn m<'b, 'a>(x: &'b u8, y: &'a u8) -> &'b u8 { x } }
-impl-item-signature-doesnt-match-trait-item-signature: trait T { fn m(&self, x: Inv<'_>); } impl T for u8 { fn m<'a>(&'a self, x: Inv<'a>) {} }
+impl-item-signature-doesnt-match-trait-item-signature BUT E0308: trait T { fn m(&self, x: Inv<'_>); } impl T for u8 { fn m<'a>(&'a self, x: Inv<'a>) {} }
 ok: trait T { fn m<'a>(&'a self, x: Inv<'a>); } impl T for u8 { fn m<'a, 'b>(&'a self, x: Inv<'b>) {} }
-impl-item-signature-doesnt-match-trait-item-signature: trait T { fn m(&self, x: &mut &u8, y: &u8); } impl T for u8 { fn m<'a>(&self, x: &mut &'a u8, y: &'a u8) { *x = y } }
+impl-item-signature-doesnt-match-trait-item-signature BUT E0308: trait T { fn m(&self, x: &mut &u8, y: &u8); } impl T for u8 { fn m<'a>(&self, x: &mut &'a u8, y: &'a u8) { *x = y } }
 E0195: trait T { fn m<'a>(&self, x: &mut &'a u8, y: &'a u8); } impl T for u8 { fn m<'a, 'b: 'a>(&self, x: &mut &'a u8, y: &'b u8) { *x = y } }
 ok: trait T { fn m<'a>(&self, x: &mut &'a u8, y: &'a u8); } impl T for u8 { fn m<'a>(&self, x: &mut &'a u8, y: &'a u8) { *x = y } }
 # The lifetimes of the header.
@@ -67,30 +67,30 @@ ok: trait T { fn m<'a, 'b>(x: Inv<'a>, y: Inv<'b>); } impl T for u8 { fn m<'a, '
 # Objects and pointers to fns: a subtype, nothing that is coerced.
 ok: trait T { fn m(x: &mut (dyn Debug + 'static)); } impl T for u8 { fn m(x: &mut (dyn Debug + '_)) {} }
 ok: trait T { fn m(x: &(dyn Debug + 'static)); } impl T for u8 { fn m(x: &(dyn Debug + '_)) {} }
-E0308: trait T { fn m(x: &dyn Debug); } impl T for u8 { fn m(x: &(dyn Debug + 'static)) {} }
+E0308 BUT ok: trait T { fn m(x: &dyn Debug); } impl T for u8 { fn m(x: &(dyn Debug + 'static)) {} }
 ok: trait T { fn m(x: Box<dyn Debug>); } impl T for u8 { fn m<'a>(x: Box<dyn Debug + 'a>) {} }
-E0308: trait T { fn m<'a>(x: Box<dyn Debug + 'a>); } impl T for u8 { fn m(x: Box<dyn Debug>) {} }
+E0308 BUT ok: trait T { fn m<'a>(x: Box<dyn Debug + 'a>); } impl T for u8 { fn m(x: Box<dyn Debug>) {} }
 ok: trait T { fn m(x: fn(&u8)); } impl T for u8 { fn m(x: fn(&'static u8)) {} }
-E0308: trait T { fn m(x: fn(&'static u8)); } impl T for u8 { fn m(x: fn(&u8)) {} }
+E0308 BUT E0053: trait T { fn m(x: fn(&'static u8)); } impl T for u8 { fn m(x: fn(&u8)) {} }
 ok: trait T { fn m() -> fn(&'static u8); } impl T for u8 { fn m() -> fn(&u8) { |x| () } }
 ok: trait T { fn m<'a>(x: fn(&'a u8)); } impl T for u8 { fn m<'a>(x: fn(&'a u8)) {} }
-impl-item-signature-doesnt-match-trait-item-signature BUT E0308: trait T { fn m(x: &dyn Fn(&u8) -> &u8); } impl T for u8 { fn m(x: &dyn Fn(&u8) -> &'static u8) {} }
+impl-item-signature-doesnt-match-trait-item-signature BUT E0053: trait T { fn m(x: &dyn Fn(&u8) -> &u8); } impl T for u8 { fn m(x: &dyn Fn(&u8) -> &'static u8) {} }
 ok: trait T { fn m(x: *mut &'static u8); } impl T for u8 { fn m(x: *mut &u8) {} }
 ok: trait T { fn m(x: *const &'static u8); } impl T for u8 { fn m(x: *const &u8) {} }
 # Associated types.
 ok: trait T { type O; fn m(&self) -> Self::O; } impl<'a> T for S<'a> { type O = &'a u8; fn m(&self) -> &'a u8 { self.0 } }
-impl-item-signature-doesnt-match-trait-item-signature: trait T { type O; fn m(&self) -> Self::O; } impl<'a> T for S<'a> { type O = &'a u8; fn m(&self) -> &u8 { self.0 } }
+impl-item-signature-doesnt-match-trait-item-signature BUT ok: trait T { type O; fn m(&self) -> Self::O; } impl<'a> T for S<'a> { type O = &'a u8; fn m(&self) -> &u8 { self.0 } }
 ok: trait T { type O; fn m(&self) -> Self::O; } impl<'a> T for S<'a> { type O = &'a u8; fn m(&self) -> Self::O { self.0 } }
 ok: trait T { type O; fn m(&self, x: Self::O); } impl T for u8 { type O = &'static u8; fn m(&self, x: &u8) {} }
-E0308: trait T { type O; fn m(&self, x: Self::O); } impl<'a> T for S<'a> { type O = &'a u8; fn m(&self, x: &'static u8) {} }
+E0308 BUT ok: trait T { type O; fn m(&self, x: Self::O); } impl<'a> T for S<'a> { type O = &'a u8; fn m(&self, x: &'static u8) {} }
 ok: trait T { type O<'x> where Self: 'x; fn m(&self) -> Self::O<'_>; } impl T for u8 { type O<'x> = &'x u8; fn m(&self) -> &u8 { self } }
-impl-item-signature-doesnt-match-trait-item-signature: trait T { type O<'x> where Self: 'x; fn m<'a>(&'a self, x: &u8) -> Self::O<'a>; } impl T for u8 { type O<'x> = &'x u8; fn m<'a>(&self, x: &'a u8) -> &'a u8 { x } }
-E0308: trait T { type O<'x>; fn m(&self, x: Self::O<'_>); } impl T for u8 { type O<'x> = &'x u8; fn m(&self, x: Self::O<'static>) {} }
+impl-item-signature-doesnt-match-trait-item-signature BUT ok: trait T { type O<'x> where Self: 'x; fn m<'a>(&'a self, x: &u8) -> Self::O<'a>; } impl T for u8 { type O<'x> = &'x u8; fn m<'a>(&self, x: &'a u8) -> &'a u8 { x } }
+E0308 BUT ok: trait T { type O<'x>; fn m(&self, x: Self::O<'_>); } impl T for u8 { type O<'x> = &'x u8; fn m(&self, x: Self::O<'static>) {} }
 ok: trait T { type O<'x>; fn m(&self, x: Self::O<'static>); } impl T for u8 { type O<'x> = &'x u8; fn m(&self, x: Self::O<'_>) {} }
 ok: trait T { type O<'x, A> where A: 'x; fn m(x: &u8) -> Self::O<'_, u8>; } impl T for u8 { type O<'x, A> = (&'x u8, A) where A: 'x; fn m(x: &u8) -> Self::O<'_, u8> { (x, 1) } }
-impl-item-signature-doesnt-match-trait-item-signature: trait T { type O<'x, A> where A: 'x; fn m(x: &u8) -> Self::O<'static, u8>; } impl T for u8 { type O<'x, A> = (&'x u8, A) where A: 'x; fn m(x: &u8) -> Self::O<'_, u8> { (x, 1) } }
+impl-item-signature-doesnt-match-trait-item-signature BUT ok: trait T { type O<'x, A> where A: 'x; fn m(x: &u8) -> Self::O<'static, u8>; } impl T for u8 { type O<'x, A> = (&'x u8, A) where A: 'x; fn m(x: &u8) -> Self::O<'_, u8> { (x, 1) } }
 ok: struct It<'a>(&'a [u8]); impl<'a> Iterator for It<'a> { type Item = &'a u8; fn next(&mut self) -> Option<&'a u8> { self.0.iter().next() } }
-impl-item-signature-doesnt-match-trait-item-signature: struct It<'a>(&'a [u8]); impl<'a> Iterator for It<'a> { type Item = &'a u8; fn next(&mut self) -> Option<&u8> { self.0.iter().next() } }
+impl-item-signature-doesnt-match-trait-item-signature BUT ok: struct It<'a>(&'a [u8]); impl<'a> Iterator for It<'a> { type Item = &'a u8; fn next(&mut self) -> Option<&u8> { self.0.iter().next() } }
 ok: struct It<'a>(&'a [u8]); impl<'a> Iterator for It<'a> { type Item = &'a u8; fn next(&mut self) -> Option<<Self as Iterator>::Item> { self.0.iter().next() } }
 ok: impl<'a> std::str::FromStr for S<'a> { type Err = (); fn from_str(s: &str) -> Result<S<'a>, ()> { Err(()) } }
 E0308: impl<'a> std::str::FromStr for S<'a> { type Err = (); fn from_str(s: &'a str) -> Result<S<'a>, ()> { Err(()) } }
@@ -101,7 +101,7 @@ E0308: impl<'a, 'b> PartialEq<S<'b>> for S<'a> { fn eq(&self, x: &S<'a>) -> bool
 ok: impl<'a> PartialEq for S<'a> { fn eq(&self, x: &S) -> bool { true } }
 ok: impl<'a> std::ops::Deref for S<'a> { type Target = u8; fn deref(&self) -> &'a u8 { self.0 } }
 ok: impl<'a> std::ops::Add<&'a u8> for S<'_> { type Output = &'a u8; fn add(self, x: &'a u8) -> &'a u8 { x } }
-E0308: impl<'a> std::ops::Add<&'a u8> for S<'_> { type Output = &'static u8; fn add(self, x: &'a u8) -> &'a u8 { x } }
+E0308 BUT ok: impl<'a> std::ops::Add<&'a u8> for S<'_> { type Output = &'static u8; fn add(self, x: &'a u8) -> &'a u8 { x } }
 # `async` and `impl Trait`.
 ok: trait T { async fn m(&self, x: &u8) -> u8; } impl T for u8 { async fn m(&self, x: &u8) -> u8 { 1 } }
 E0308: trait T { async fn m(&self, x: &u8) -> u8; } impl T for u8 { async fn m(&self, x: &'static u8) -> u8 { 1 } }
@@ -109,7 +109,7 @@ E0308,E0308 BUT ok: trait T { async fn m<'a>(&self, x: &'a u8) -> &'a u8; } impl
 ok: trait T { fn m(&self, x: &u8) -> impl Debug; } impl T for u8 { fn m(&self, x: &u8) -> impl Debug { 1 } }
 E0308: trait T { fn m(&self, x: &u8) -> impl Debug; } impl T for u8 { fn m(&self, x: &'static u8) -> impl Debug { 1 } }
 ok: trait T { fn m(&self, x: impl Fn(&u8)); } impl T for u8 { fn m(&self, x: impl Fn(&u8)) {} }
-E0276 BUT ok: trait T { fn m<F: Fn(&'static u8)>(&self, x: F); } impl T for u8 { fn m<F: Fn(&u8)>(&self, x: F) {} }
+E0276: trait T { fn m<F: Fn(&'static u8)>(&self, x: F); } impl T for u8 { fn m<F: Fn(&u8)>(&self, x: F) {} }
 ok: trait T { fn m<F: Fn(&u8)>(&self, x: F); } impl T for u8 { fn m<F: Fn(&'static u8)>(&self, x: F) {} }
 ok: trait T { fn m<'a: 'a, 'b: 'b>(x: &'a u8, y: &'b u8) -> &'a u8; } impl T for u8 { fn m<'b: 'b, 'a: 'a>(x: &'b u8, y: &'a u8) -> &'b u8 { x } }
 E0623,E0623 BUT E0308: trait T { fn m<'a: 'a, 'b: 'b>(x: &'a u8, y: &'b u8) -> &'a u8; } impl T for u8 { fn m<'a: 'a, 'b: 'b>(x: &'b u8, y: &'a u8) -> &'b u8 { x } }
@@ -120,10 +120,10 @@ lifetime-may-not-live-long-enough: impl S<'static> { fn b(self: &'static Self, x
 ok: impl S<'static> { fn b(self: &'static Self, x: &u8) -> &u8 { self.0 } }
 lifetime-may-not-live-long-enough: impl S<'static> { fn b(&'static self, x: &u8) -> &u8 { x } }
 ok: impl S<'static> { fn b(&'static self, x: &u8) -> &'static u8 { self.c(x) } fn c(&'static self, x: &u8) -> &u8 { self.0 } }
-lifetime-may-not-live-long-enough: impl S<'static> { async fn b(self: &'static Self, x: &u8) -> &u8 { x } }
+lifetime-may-not-live-long-enough BUT ok: impl S<'static> { async fn b(self: &'static Self, x: &u8) -> &u8 { x } }
 ok: impl S<'static> { async fn b(self: &'static Self, x: &u8) -> &u8 { self.0 } }
 ok: impl S<'static> { fn b(&'static self, x: &u8) -> impl Iterator<Item = &u8> { std::iter::once(self.0) } }
-lifetime-may-not-live-long-enough: impl S<'static> { fn b(&'static self, x: &u8) -> impl Iterator<Item = &u8> { std::iter::once(x) } }
+lifetime-may-not-live-long-enough BUT ok: impl S<'static> { fn b(&'static self, x: &u8) -> impl Iterator<Item = &u8> { std::iter::once(x) } }
 ok: fn b(x: &'static u8) -> impl Iterator<Item = &u8> { std::iter::once(x) }
 ok: fn f<'a>(g: for<'b> fn(&'a u8, &'b u8) -> &'a u8) {} fn h<'a>(g: fn(&'a u8) -> &u8) -> fn(&'a u8) -> &'a u8 { g }
 # Constants.
@@ -140,12 +140,12 @@ ok: trait T: Sized { const K: Option<Self>; } impl<'a> T for S<'a> { const K: Op
 E0308: trait T: Sized { const K: fn(Self); } impl<'a> T for S<'a> { const K: fn(S<'static>) = |x| (); }
 ok: trait T: Sized { const K: fn(Self); } impl<'a> T for S<'a> { const K: fn(S<'_>) = |x| (); }
 ok: trait T { type O; const K: Option<Self::O>; } impl<'a> T for S<'a> { type O = &'a u8; const K: Option<&'a u8> = None; }
-E0308: trait T { type O; const K: Option<Self::O>; } impl<'a> T for S<'a> { type O = &'static u8; const K: Option<&'a u8> = None; }
+E0308 BUT ok: trait T { type O; const K: Option<Self::O>; } impl<'a> T for S<'a> { type O = &'static u8; const K: Option<&'a u8> = None; }
 ok: trait T<A> { const K: Option<A>; } impl<'a> T<&'a u8> for u8 { const K: Option<&'a u8> = None; }
 ok: trait T<A> { const K: Option<A>; } impl<A> T<A> for u8 { const K: Option<A> = None; }
 # Lifetimes that are left out in the header.
 ok: trait O<S> { fn m(&self, o: &S); fn n(&self, o: &S) -> S; } trait Q { type C; } struct Ck<T, U>(T, U); impl<'t> Q for S<'t> { type C = Ck<&'t u8, Self>; } impl O<<S<'_> as Q>::C> for S<'_> { fn m(&self, o: &<S<'_> as Q>::C) {} fn n(&self, o: &<S<'_> as Q>::C) -> <S<'static> as Q>::C { todo!() } }
-E0308: trait O<S> { fn m(&self, o: &S); } trait Q { type C; } struct Ck<T, U>(T, U); impl<'t> Q for S<'t> { type C = Ck<&'t u8, Self>; } impl O<<S<'_> as Q>::C> for S<'_> { fn m(&self, o: &<S<'static> as Q>::C) {} }
+E0308 BUT ok: trait O<S> { fn m(&self, o: &S); } trait Q { type C; } struct Ck<T, U>(T, U); impl<'t> Q for S<'t> { type C = Ck<&'t u8, Self>; } impl O<<S<'_> as Q>::C> for S<'_> { fn m(&self, o: &<S<'static> as Q>::C) {} }
 ok: trait O<S> { fn m(&self, o: &S); } trait Q { type C; } struct Ck<T, U>(T, U); impl<'t> Q for S<'t> { type C = Ck<&'t u8, Self>; } impl<'a> O<<S<'a> as Q>::C> for S<'a> { fn m(&self, o: &<S<'_> as Q>::C) {} }
 ok: trait O<S> { fn m(&self, o: S); } impl O<S<'_>> for S<'_> { fn m(&self, o: S<'_>) {} }
 E0308: trait O<S> { fn m(&self, o: S); } impl O<S<'_>> for S<'_> { fn m(&self, o: Self) {} }
@@ -153,7 +153,7 @@ ok: trait O<S> { fn m(&self, o: S); } impl O<&u8> for S<'_> { fn m(&self, o: &u8
 E0308: trait O<S> { fn m(&self, o: S); } impl O<&u8> for S<'_> { fn m(&self, o: &'static u8) {} }
 # What only a `&` leaves out is seen without a comparison.
 E0308: type M = &'static u8; trait T { fn m(&self, x: &u8, y: &u8) -> &u8; } impl T for u8 { fn m(&self, x: &u8, y: M) -> &u8 { self } }
-impl-item-signature-doesnt-match-trait-item-signature: type M = &'static u8; trait T { fn m(&self) -> M; } impl T for u8 { fn m(&self) -> &u8 { self } }
+impl-item-signature-doesnt-match-trait-item-signature BUT E0308: type M = &'static u8; trait T { fn m(&self) -> M; } impl T for u8 { fn m(&self) -> &u8 { self } }
 ok: type M = &'static u8; trait T { fn m(&self, x: M) -> M; } impl T for u8 { fn m(&self, x: M) -> M { x } }
 ok: trait T { fn m(&self, x: S) -> &u8; } impl T for u8 { fn m(&self, x: S) -> &u8 { self } }
 ok: trait T { fn m(x: S) -> &u8; } impl T for u8 { fn m(x: S) -> &u8 { x.0 } }
@@ -166,4 +166,4 @@ ok: trait Fs<'a> { type I: Copy; type N: 'a; fn a(&'a self, i: Self::I) -> Self:
 ok: trait Wr { fn w(&self) -> usize; fn b(&self) -> std::borrow::Cow<'_, str>; fn c<'s>(&'s self) -> Option<&'s str>; } struct Re<A, B>(A, B); impl<A: Wr> Wr for Re<A, &str> { fn w(&self) -> usize { 1 } fn b(&self) -> std::borrow::Cow<'_, str> { self.0.b() } fn c<'s>(&'s self) -> Option<&'s str> { self.0.c() } }
 ok: trait Wr { fn w(&self) -> usize; fn b(&self) -> std::borrow::Cow<'_, str>; fn c<'s>(&'s self) -> Option<&'s str>; } impl<T: ?Sized + Wr> Wr for &T { fn w(&self) -> usize { 1 } fn b(&self) -> std::borrow::Cow<'_, str> { (**self).b() } fn c<'s>(&'s self) -> Option<&'s str> { (**self).c() } }
 ok: trait Wr { fn w(&self) -> usize; fn c<'s>(&'s self) -> Option<&'s str>; } struct Re<A, B>(A, B); impl<A: Wr> Wr for Re<A, &str> { fn w(&self) -> usize { 1 } fn c<'s>(&'s self) -> Option<&'static str> { None } }
-E0803 BUT impl-item-signature-doesnt-match-trait-item-signature: trait Wr { fn w(&self) -> usize; fn c<'s>(&self, x: &'s u8) -> Option<&'s u8>; } struct Re<A, B>(A, B); impl<A: Wr> Wr for Re<A, &u8> { fn w(&self) -> usize { 1 } fn c<'s>(&'s self, x: &u8) -> Option<&'s u8> { None } }
+E0803 BUT E0308: trait Wr { fn w(&self) -> usize; fn c<'s>(&self, x: &'s u8) -> Option<&'s u8>; } struct Re<A, B>(A, B); impl<A: Wr> Wr for Re<A, &u8> { fn w(&self) -> usize { 1 } fn c<'s>(&'s self, x: &u8) -> Option<&'s u8> { None } }

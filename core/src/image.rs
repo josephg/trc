@@ -526,6 +526,8 @@ const NAMES: [&str; 42] = [
     "side",
     "natures",
 ];
+/// Large tables whose rows never change once they are there: what images below have of these is not compared again.
+const ONLY_GROW: [&str; 5] = ["terms", "children", "declarations", "syms", "pbatch"];
 /// Behind the tables: text, tokens, their side words, `Syms::blocks`.
 const TEXT: usize = 38;
 /// `Syms::names`, which the lexer adds to, and `G::patsym`, whose marks it reads.
@@ -797,9 +799,20 @@ fn news<'a>(
             if x > s {
                 new.push((r, s, &b[s - at..x - at]));
             }
-            for x in (x..y).step_by(CHUNK) {
-                let y = y.min(x + CHUNK);
-                both.push((r, x, &b[x - at..y - at], &t[x - o.at as usize..y - o.at as usize]));
+            // At its front a table has its length, and behind the end of a section there was room, which this crate may
+            // have filled.
+            let grows = r < TEXT as u32 && ONLY_GROW.contains(&NAMES[r as usize]);
+            let same = if grows { (x + ALIGN).min(y)..y.saturating_sub(ALIGN).max(x) } else { x..x };
+            let same = if same.is_empty() { x..x } else { same };
+            if cfg!(debug_assertions) {
+                let (now, then) = (&b[same.start - at..same.end - at], &t[same.start - o.at as usize..same.end - o.at as usize]);
+                assert!(now == then, "rows of another crate have changed in `{}`", NAMES[r as usize]);
+            }
+            for (x, y) in [(x, same.start), (same.end, y)] {
+                for x in (x..y).step_by(CHUNK) {
+                    let y = y.min(x + CHUNK);
+                    both.push((r, x, &b[x - at..y - at], &t[x - o.at as usize..y - o.at as usize]));
+                }
             }
             s = y;
         }

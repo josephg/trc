@@ -3,7 +3,6 @@
 
 use crate::{
     glob::{d, di, dk, mkdef, Def},
-    op::{Op, OpByte},
     types::Ty,
 };
 

@@ -418,7 +418,8 @@ impl G {
             return if f0.has_body() {
                 (f.into(), args)
             } else {
-                (FADDR.into(), f0.ret)
+                // `from_ptr` gives `Self`.
+                (FADDR.into(), self.subst(f0.ret, l))
             };
         }
         if is_fn_trait(tr) && self.callable(l[0]).is_some() {

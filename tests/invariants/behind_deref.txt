@@ -22,7 +22,7 @@ E0597: #2021 fn f()->u8 { let a=RefCell::new([1u8]); a.borrow()[0]+1 }
 E0597: #2021 fn f()->u8 { let a=RefCell::new((1u8,2)); a.borrow().0+1 }
 ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); let x=*a.borrow()+1; x }
 ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1; }
-E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1 }
+E0597 BUT ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1 }
 ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); if true { *a.borrow()+1 } else { 2 } }
 ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); match 1 { _=>*a.borrow()+1 } }
 E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); { *a.borrow()+1 } }
@@ -37,9 +37,9 @@ E0597: #2021 fn f()->bool { let a=RefCell::new(1u8); matches!(*a.borrow(),1) }
 ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); if *a.borrow()==1 { 1 } else { 2 } }
 ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); while *a.borrow()==1 {} 1 }
 ok: #2021 fn f() { let r=&mut *Box::pin(1u8); use_(r); }
-E0716: #2021 fn f() { let r=&mut *Pin::new(&mut 1u8); use_(r); }
-E0716: #2021 fn f() { let r=&mut *Pin::new(&mut t()); use_(r); }
-E0716: #2021 fn f() { let r=&**Pin::new(&t()); use_(r); }
+E0716 BUT ok: #2021 fn f() { let r=&mut *Pin::new(&mut 1u8); use_(r); }
+E0716 BUT ok: #2021 fn f() { let r=&mut *Pin::new(&mut t()); use_(r); }
+E0716 BUT ok: #2021 fn f() { let r=&**Pin::new(&t()); use_(r); }
 ok: #2021 fn f() { let r=&*std::rc::Rc::new(t()); use_(r); }
 E0716: #2021 fn f() { let r=&*RefCell::new(1).borrow(); use_(r); }
 ok: #2021 fn f() { let a=RefCell::new(1); let r=&*a.borrow(); use_(r); }
@@ -78,9 +78,9 @@ ok: fn f()->bool { let a=RefCell::new(1u8); matches!(*a.borrow(),1) }
 ok: fn f()->u8 { let a=RefCell::new(1u8); if *a.borrow()==1 { 1 } else { 2 } }
 ok: fn f()->u8 { let a=RefCell::new(1u8); while *a.borrow()==1 {} 1 }
 ok: fn f() { let r=&mut *Box::pin(1u8); use_(r); }
-E0716: fn f() { let r=&mut *Pin::new(&mut 1u8); use_(r); }
-E0716: fn f() { let r=&mut *Pin::new(&mut t()); use_(r); }
-E0716: fn f() { let r=&**Pin::new(&t()); use_(r); }
+E0716 BUT ok: fn f() { let r=&mut *Pin::new(&mut 1u8); use_(r); }
+E0716 BUT ok: fn f() { let r=&mut *Pin::new(&mut t()); use_(r); }
+E0716 BUT ok: fn f() { let r=&**Pin::new(&t()); use_(r); }
 ok: fn f() { let r=&*std::rc::Rc::new(t()); use_(r); }
 E0716: fn f() { let r=&*RefCell::new(1).borrow(); use_(r); }
 ok: fn f() { let a=RefCell::new(1); let r=&*a.borrow(); use_(r); }

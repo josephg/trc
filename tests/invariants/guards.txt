@@ -7,87 +7,87 @@ struct S { a: String, b: String } struct P<'a>(&'a u8);
 enum T3 { A(String), B(u8, u8), C { x: Box<T3> }, Z }
 fn main() {}
 #end
-E0510: fn f(mut x:Option<u8>) { match x { Some(_) if { x=None; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:Option<u8>) { match x { Some(_) if { x=None; false } => {}, _ => {} } }
 ok: fn f(mut x:Option<u8>) { match x { Some(ref y) if { use_(y); true } => { x=None; }, _ => {} } }
 E0503: fn f(mut x:(u8,Option<u8>)) { let r=&mut x; match x { (_,None) => {}, _ => {} } r.0=1; }
 ok: fn f(mut x:u8) { let r=&mut x; match x { _ => {} } *r=1; }
 E0503: fn f(mut x:u8) { let r=&mut x; match x { y => {} } *r=1; }
 ok: fn f(mut x:u8) { let r=&mut x; let _=x; *r=1; }
-E0507: fn f(x:Option<String>) { match x { Some(y) if { drop(y); true } => {}, _ => {} } }
+E0507 BUT E0382: fn f(x:Option<String>) { match x { Some(y) if { drop(y); true } => {}, _ => {} } }
 ok: fn f(x:Option<String>) { match x { Some(y) if y.len()>1 => drop(y), Some(z) => drop(z), None => {} } }
 ok: fn f() { let x:u8; match x { _ => {} } }
 ok: fn f() { let x:u8; let _=x; }
 ok: enum E1 { A(u8) } fn f(mut x:E1) { let r=&mut x; match x { E1::A(_) => {} } use_(r); }
 E0503: enum E2 { A(u8), B } fn f(mut x:E2) { let r=&mut x; match x { E2::A(_) => {}, _=>{} } use_(r); }
-E0510: fn f(mut x:Option<u8>) { match x { None if { x=None; false } => {}, Some(ref y) => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:Option<u8>) { match x { None if { x=None; false } => {}, Some(ref y) => {}, _ => {} } }
 ok: fn f(mut x:Option<u8>) { match x { _ if { x=None; false } => {}, _ => {} } }
 ok: fn f(mut x:(Option<u8>,u8)) { match x { (Some(_),_) if { x.1=2; false } => {}, _ => {} } }
 ok: fn f(mut x:(Option<u8>,u8)) { match x.0 { Some(_) if { x.1=2; false } => {}, _ => {} } }
-E0510: fn f(mut x:(Option<u8>,u8)) { match x { (Some(_),3) if { x.1=2; false } => {}, _ => {} } }
-E0510: fn f(mut x:(Option<u8>,u8)) { match x { (Some(_),_) if { x.0=None; false } => {}, _ => {} } }
-E0510: fn f(mut x:Option<u8>) { match x { Some(_) if { let r=&mut x; *r=None; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:(Option<u8>,u8)) { match x { (Some(_),3) if { x.1=2; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:(Option<u8>,u8)) { match x { (Some(_),_) if { x.0=None; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:Option<u8>) { match x { Some(_) if { let r=&mut x; *r=None; false } => {}, _ => {} } }
 ok: fn f(mut x:Option<u8>) { match x { Some(_) if { let r=&x; true } => {}, _ => {} } }
 ok: fn f(mut x:Option<u8>) { match x { Some(_) if x.is_some() => { x=None; }, _ => {} } }
-E0510: fn f(mut x:Option<u8>) { match x { Some(_) if x.take().is_some() => {}, _ => {} } }
-E0510: fn f(x:&mut Option<u8>) { match *x { Some(_) if { *x=None; false } => {}, _ => {} } }
-E0510: fn f(x:&mut Option<u8>) { match x { Some(_) if { *x=None; false } => {}, _ => {} } }
-E0510: fn f(mut x:&mut Option<u8>,y:&'static mut Option<u8>) { match *x { Some(_) if { x=y; false } => {}, _ => {} } }
-E0510: fn f(mut x:&Option<u8>) { match *x { Some(_) if { x=&None; false } => {}, _ => {} } }
-E0510: fn f(mut x:&Option<u8>) { match x { Some(_) if { x=&None; false } => {}, _ => {} } }
-E0510: fn f(mut x:Box<Option<u8>>) { match *x { Some(_) if { x=Box::new(None); false } => {}, _ => {} } }
-E0510: fn f(mut x:Option<Option<u8>>) { match x { Some(Some(_)) if { x=None; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:Option<u8>) { match x { Some(_) if x.take().is_some() => {}, _ => {} } }
+E0510 BUT ok: fn f(x:&mut Option<u8>) { match *x { Some(_) if { *x=None; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(x:&mut Option<u8>) { match x { Some(_) if { *x=None; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:&mut Option<u8>,y:&'static mut Option<u8>) { match *x { Some(_) if { x=y; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:&Option<u8>) { match *x { Some(_) if { x=&None; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:&Option<u8>) { match x { Some(_) if { x=&None; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:Box<Option<u8>>) { match *x { Some(_) if { x=Box::new(None); false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:Option<Option<u8>>) { match x { Some(Some(_)) if { x=None; false } => {}, _ => {} } }
 ok: fn f(mut x:Option<String>) { match x { Some(_) if { drop(x); false } => {}, _ => {} } }
-E0510: fn f(mut x:Option<u8>) { match x { Some(_) if (||{ x=None; false })() => {}, _ => {} } }
-E0510: fn f(mut x:u8) { match x { 1 if { x=2; false } => {}, 2 => {}, _ => {} } }
-E0506: fn f(mut x:u8) { match x { y if { x=2; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:Option<u8>) { match x { Some(_) if (||{ x=None; false })() => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:u8) { match x { 1 if { x=2; false } => {}, 2 => {}, _ => {} } }
+E0506 BUT ok: fn f(mut x:u8) { match x { y if { x=2; false } => {}, _ => {} } }
 ok: fn f(mut x:u8) { match x+1 { 1 if { x=2; false } => {}, _ => {} } }
-E0510: fn f(x:&mut [u8]) { match x { [1,..] if { x[0]=2; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(x:&mut [u8]) { match x { [1,..] if { x[0]=2; false } => {}, _ => {} } }
 ok: fn f(x:&Cell<u8>) { match x.get() { 1 if { x.set(2); false } => {}, _ => {} } }
 ok: struct S2{a:u8,b:u8} fn f(mut s:S2) { match s { S2{a:1,..} if { s.b=2; false } => {}, _ => {} } }
-E0510: struct S2{a:u8,b:u8} fn f(mut s:S2) { match s { S2{a:1,..} if { s.a=2; false } => {}, _ => {} } }
+E0510 BUT ok: struct S2{a:u8,b:u8} fn f(mut s:S2) { match s { S2{a:1,..} if { s.a=2; false } => {}, _ => {} } }
 ok: fn f(mut x:Option<u8>) { match x { Some(ref mut y) if *y==1 => { *y=2 }, _ => {} } }
 ok: fn f(mut x:Option<u8>) { match x { Some(ref mut y) if x.is_some() => {}, _ => {} } }
 ok: fn f(mut x:Option<u8>,mut n:u8) { match x { Some(y) if { n+=1; n>y } => {}, Some(y) if { n=y; true } => {}, _ => {} } }
 ok: fn f(mut v:Vec<u8>) { match v.len() { 0 if { v.push(1); true } => {}, n if v.pop()==Some(1) => {}, _ => {} } }
 ok: fn f(mut v:Vec<u8>) { match v.pop() { Some(1) if { v.push(1); true } => {}, Some(n) if v.contains(&n) => {}, _ => {} } }
-E0502: fn f(mut v:Vec<u8>) { match v.first() { Some(1) if { v.push(1); true } => {}, _ => {} } }
-E0502: fn f(mut v:Vec<u8>) { match v.first() { Some(n) if { v.push(1); true } => {}, _ => {} } }
+E0502 BUT ok: fn f(mut v:Vec<u8>) { match v.first() { Some(1) if { v.push(1); true } => {}, _ => {} } }
+E0502 BUT ok: fn f(mut v:Vec<u8>) { match v.first() { Some(n) if { v.push(1); true } => {}, _ => {} } }
 ok: fn f(mut v:Vec<u8>) { match v.first().copied() { Some(1) if { v.push(1); true } => {}, _ => {} } }
 ok: fn f(mut s:(u8,Vec<u8>)) { match s.0 { 1 if { s.1.push(1); true } => {}, _ => {} } }
 ok: fn f(mut s:(u8,Vec<u8>)) { match s { (1,_) if { s.1.push(1); true } => {}, _ => {} } }
 ok: fn f(mut s:(u8,Vec<u8>)) { match s { (1,ref v) if { s.1.push(1); true } => {}, _ => {} } }
 ok: fn f(mut s:(u8,Vec<u8>)) { match &mut s { (1,v) if { v.len()>0 } => { v.push(1) }, _ => {} } }
-E0596: fn f(mut s:(u8,Vec<u8>)) { match &mut s { (1,v) if { v.push(1); true } => {}, _ => {} } }
+E0596 BUT ok: fn f(mut s:(u8,Vec<u8>)) { match &mut s { (1,v) if { v.push(1); true } => {}, _ => {} } }
 ok: fn f(s:&mut (u8,Option<u8>)) { match s.0 { 1 if s.1.take().is_some() => {}, 2 if { s.1=None; false } => {}, _ => { s.0=1 } } }
-E0510: fn f(s:&mut (u8,Option<u8>)) { match s.0 { 1 if { s.0=3; true } => {}, _ => {} } }
+E0510 BUT ok: fn f(s:&mut (u8,Option<u8>)) { match s.0 { 1 if { s.0=3; true } => {}, _ => {} } }
 ok: fn f(mut x:T3) { match x { T3::A(ref s) if s.len()>1 => {}, T3::B(a,b) if a>b => {}, T3::C{ref x} if matches!(**x,T3::Z) => {}, _ => { x=T3::Z } } }
 ok: fn f(mut x:T3) { match x { T3::B(mut a,b) if a>b => { a=1 }, T3::A(s) if s.len()>1 => drop(s), _ => {} } }
-E0510: fn f(mut x:T3) { match x { T3::B(1,_)|T3::B(_,1) if { x=T3::Z; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:T3) { match x { T3::B(1,_)|T3::B(_,1) if { x=T3::Z; false } => {}, _ => {} } }
 ok: fn f(mut x:(u8,u8)) { match x { (1,y)|(y,1) if y>1 => { x.0=y }, _ => {} } }
-E0510: fn f(mut x:(u8,u8)) { match x { (1,y)|(y,1) if { x.0=2; y>1 } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:(u8,u8)) { match x { (1,y)|(y,1) if { x.0=2; y>1 } => {}, _ => {} } }
 ok: fn f(mut it:std::vec::IntoIter<u8>) { while let Some(n)=it.next() { match n { 1 if it.next()==Some(2) => {}, b'a'..=b'z' if it.next().is_some() => {}, _ => {} } } }
-E0499: fn f(mut it:std::iter::Peekable<std::vec::IntoIter<u8>>) { match it.peek() { Some(1) if it.next().is_some() => {}, _ => {} } }
+E0499 BUT ok: fn f(mut it:std::iter::Peekable<std::vec::IntoIter<u8>>) { match it.peek() { Some(1) if it.next().is_some() => {}, _ => {} } }
 ok: fn f(c:&Cell<Option<u8>>) { match c.take() { Some(n) if { c.set(Some(1)); n>1 } => {}, _ => {} } }
 ok: fn f(mut x:Option<u8>) { match x { Some(1) => {}, y if { let mut x=2; x+=1; x>1 } => {}, _ => {} } }
 ok: fn f(mut x:Option<u8>) { match (x,1) { (Some(1),_) if { x=None; true } => {}, _ => {} } }
 ok: fn f(mut x:Option<u8>) { match {x} { Some(1) if { x=None; true } => {}, _ => {} } }
-E0506: fn f(mut x:Option<u8>) { match &x { Some(1) if { x=None; true } => {}, _ => {} } }
+E0506 BUT ok: fn f(mut x:Option<u8>) { match &x { Some(1) if { x=None; true } => {}, _ => {} } }
 ok: fn f(mut x:u8) { match () { _ if { x=2; false } => {}, _ if x==2 => {}, _ => {} } }
-E0510: fn f(mut x:bool) { match x { true if { x=false; false } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:bool) { match x { true if { x=false; false } => {}, _ => {} } }
 ok: fn f(mut x:bool) { match true { true if { x=false; x } => {}, _ => {} } }
 ok: fn f(mut x:u8) { match x { 1 if { match x { 2 => { true } _ => false } } => {}, _ => {} } }
-E0510: fn f(mut x:u8,mut y:u8) { match x { 1 if { match y { 2 if { y=1; true } => { true } _ => false } } => {}, _ => {} } }
-E0510: fn f(mut x:u8,mut y:u8) { match x { 1 if { match y { 2 if { x=1; true } => { true } _ => false } } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:u8,mut y:u8) { match x { 1 if { match y { 2 if { y=1; true } => { true } _ => false } } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:u8,mut y:u8) { match x { 1 if { match y { 2 if { x=1; true } => { true } _ => false } } => {}, _ => {} } }
 ok: fn f(mut x:u8,mut y:u8) { match x { 1 if { match y { 2 if y>1 => { y=2; true } _ => false } } => {}, _ => {} } }
 ok: fn f(mut x:u8) { match x { 1 => { match 1 { 1 if { x=2; true } => {}, _=>{} } }, _ => {} } }
 ok: fn f(mut x:Option<u8>) { match x { Some(a) => { let Some(b)=x else { return }; x=None; }, None if x.is_none() => {}, _ => {} } }
 ok: fn f(mut x:(u8,Option<u8>)) { match x.0 { 1 => { if let Some(b)=x.1 { x.1=None; } }, 2 if { x.1=None; true } => {}, _ => {} } }
-E0510: fn f(mut x:&mut [u8]) { match x { [a,..] if { *a>1 } => { *a=1 }, [] if { x=&mut []; true } => {}, _ => {} } }
+E0510 BUT ok: fn f(mut x:&mut [u8]) { match x { [a,..] if { *a>1 } => { *a=1 }, [] if { x=&mut []; true } => {}, _ => {} } }
 ok: fn f(x:&mut [u8]) { match x { [1,rest @ ..] if { rest[0]>1 } => { rest[0]=1 }, _ => {} } }
-E0506: fn f(mut r:Rc<T3>) { match *r { T3::Z if { r=Rc::new(T3::Z); true } => {}, _ => {} } }
+E0506 BUT ok: fn f(mut r:Rc<T3>) { match *r { T3::Z if { r=Rc::new(T3::Z); true } => {}, _ => {} } }
 ok: fn f(s:&str,mut n:usize) { match s { "a" if { n+=1; true } => {}, "b" if n==1 => {}, _ => {} } }
-E0510: fn f(mut s:&str) { match s { "a" if { s="b"; true } => {}, _ => {} } }
-E0502: fn f(mut s:String) { match s.as_str() { "a" if { s.push('a'); true } => {}, _ => {} } }
-E0510: struct Pa{k:u8,v:Vec<u8>} impl Pa { fn n(&mut self)->bool{true} fn g(&mut self) { match self.k { 1 if self.n() => {}, _ => {} } } }
+E0510 BUT ok: fn f(mut s:&str) { match s { "a" if { s="b"; true } => {}, _ => {} } }
+E0502 BUT ok: fn f(mut s:String) { match s.as_str() { "a" if { s.push('a'); true } => {}, _ => {} } }
+E0510 BUT ok: struct Pa{k:u8,v:Vec<u8>} impl Pa { fn n(&mut self)->bool{true} fn g(&mut self) { match self.k { 1 if self.n() => {}, _ => {} } } }
 ok: struct Pa{k:u8,v:Vec<u8>} impl Pa { fn n(&mut self)->bool{true} fn p(&self)->Option<u8>{None} fn g(&mut self) { match self.p() { Some(1) if self.n() => {}, Some(c) if self.n() => {}, _ => {} } } }
 ok: struct Pa{k:u8,v:Vec<u8>} impl Pa { fn g(&mut self) { match self.k { 1 if { self.v.push(1); true } => {}, _ => {} } } }

@@ -33,10 +33,10 @@ E0521: #2021 fn f() { let l=std::cell::RefCell::new(vec![]); let c=su(|x|l.borro
 E0521: #2021 fn f() { let l=std::cell::RefCell::new(vec![]); let c=su(|x|{l.borrow_mut().push(x)}); }
 E0521: #2021 fn f() { let mut l=vec![]; sm(|x|l.push(x)); }
 lifetime-may-not-live-long-enough: #2021 fn f() { sm(|x|{let y:&'static u8=x;}); }
-E0597: #2021 fn f() { let c=sr(|x|x); let r={let v=1u8; c(&v)}; use_(r); }
-ok: #2021 fn f() { let c=sr(|x|x); let v=1u8; let r=c(&v); use_(r); }
-E0597 BUT ok: #2021 fn f() { let c=sr(|x|&3); let r={let v=1u8; c(&v)}; use_(r); }
-E0597: #2021 fn f() { let z=1u8; let c=sr(|x|&z); }
+E0597 BUT E0277: #2021 fn f() { let c=sr(|x|x); let r={let v=1u8; c(&v)}; use_(r); }
+ok BUT E0277: #2021 fn f() { let c=sr(|x|x); let v=1u8; let r=c(&v); use_(r); }
+E0597 BUT E0277: #2021 fn f() { let c=sr(|x|&3); let r={let v=1u8; c(&v)}; use_(r); }
+E0597 BUT E0277: #2021 fn f() { let z=1u8; let c=sr(|x|&z); }
 E0521: #2021 fn f() { let mut l=vec![]; bx(|x|l.push(x)); }
 E0521: #2021 fn f() { let mut l=vec![]; vv(|x|l.push(x.0)); }
 E0521: #2021 fn f() { let mut l=vec![]; vw(|x|l.push(x.0)); }
@@ -53,27 +53,27 @@ E0505,E0597: #2021 fn f() { let mut l:Vec<&u8>=vec![]; let s=vec![vec![1u8]]; s.
 E0521: #2021 fn f() { let mut l:Vec<&u8>=vec![]; std::thread_local!(static T:u8=1); T.with(|x|l.push(x)); }
 E0521: #2021 fn f() { let mut l:Vec<&u8>=vec![]; let m=std::sync::Mutex::new(1u8); let c=std::sync::Condvar::new(); c.wait_while(m.lock().unwrap(),|x|{l.push(x);true}); }
 ok: #2021 fn f() { sm(|x|()); let k=1u8; sm(|x|{let y=*x+k;}); sm(|x:&u8|()); }
-implementation-of-FnMut-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 fn us(x:&'static u8){} fn f() { sm(us); }
+implementation-of-FnMut-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn us(x:&'static u8){} fn f() { sm(us); }
 ok: #2021 fn ua(x:&u8){} fn f() { sm(ua); sm(ua as fn(&u8)); }
-implementation-of-FnMut-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn ua(x:&u8){} fn f() { sm(ua as fn(&'static u8)); }
+implementation-of-FnMut-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn ua(x:&u8){} fn f() { sm(ua as fn(&'static u8)); }
 ok: #2021 trait Sx{} impl<F:Fn(&u8)> Sx for F{} fn sx<F:Sx>(f:F){} fn f() { sx(|x:&u8|()); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 trait Sx{} impl<F:Fn(&u8)> Sx for F{} fn sx<F:Sx>(f:F){} fn us(x:&'static u8){} fn f() { sx(us); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT lifetime-may-not-live-long-enough: #2021 trait Sx{} impl<F:Fn(&u8)> Sx for F{} fn sx<F:Sx>(f:F){} fn f() { sx(|x:&'static u8|()); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 trait Sx{} impl<F:Fn(&u8)> Sx for F{} fn sx<F:Sx>(f:F){} fn us(x:&'static u8){} fn f() { sx(us); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 trait Sx{} impl<F:Fn(&u8)> Sx for F{} fn sx<F:Sx>(f:F){} fn f() { sx(|x:&'static u8|()); }
 E0282: #2021 trait Sy<A>{} impl<A,F:Fn(A)> Sy<A> for F{} fn sy<A,F:Sy<A>>(f:F){} fn f() { let mut l=vec![]; let r=std::cell::RefCell::new(&mut l); sy(|x:&u8|()); sy(|x:&'static u8|()); }
 E0521: #2021 fn pa<F:(Fn(&u8))>(f:F){} fn f() { let mut l=std::cell::RefCell::new(vec![]); pa(|x|l.borrow_mut().push(x)); }
 lifetime-may-not-live-long-enough: #2021 fn pa<F>(f:F) where F:(Fn(&u8))+Clone{} fn f() { pa(|x|{let y:&'static u8=x;}); }
 ok: #2021 fn pa<F>(f:F) where F:Clone+(Fn(&u8)){} fn f() { pa(|x|{let y:u8=*x;}); }
-implementation-of-Sz-is-not-general-enough: #2021 trait Sz<'a>{} impl<'a,F:Fn(&'a u8)> Sz<'a> for F{} fn sz<F:for<'a> Sz<'a>>(f:F){} fn us(x:&'static u8){} fn f() { sz(us); }
+implementation-of-Sz-is-not-general-enough BUT E0277: #2021 trait Sz<'a>{} impl<'a,F:Fn(&'a u8)> Sz<'a> for F{} fn sz<F:for<'a> Sz<'a>>(f:F){} fn us(x:&'static u8){} fn f() { sz(us); }
 ok: #2021 trait Sz<'a>{} impl<'a,F:Fn(&'a u8)> Sz<'a> for F{} fn sz<F:for<'a> Sz<'a>>(f:F){} fn us(x:&u8){} fn f() { sz(us); sz(|x:&u8|()); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 trait Sx{} impl<F:Fn(&u8)> Sx for F{} fn sx<F:Sx>(f:F){} fn us(x:&'static u8){} fn f() { sx(us as fn(_)); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 trait Sx{} impl<F:Fn(&u8)> Sx for F{} fn sx<F:Sx>(f:F){} fn us(x:&'static u8){} fn f() { sx(&us); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 trait Sx{} impl<F:Fn(&u8)> Sx for Vec<F>{} fn sx<F:Sx>(f:F){} fn us(x:&'static u8){} fn f() { sx(vec![us]); }
-E0599 BUT implementation-of-Fn-is-not-general-enough: #2021 trait Sx{fn go(self);} impl<F:Fn(&u8)> Sx for F{fn go(self){}} fn us(x:&'static u8){} fn f() { us.go(); }
-E0599 BUT implementation-of-Fn-is-not-general-enough: #2021 struct Sw<F>(F); impl<F:Fn(&u8)> Sw<F>{fn new(f:F)->Self{Sw(f)} fn go(&self){}} fn us(x:&'static u8){} fn f() { Sw(us).go(); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 struct Sw<F>(F); impl<F:Fn(&u8)> Sw<F>{fn new(f:F)->Self{Sw(f)} fn go(&self){}} fn us(x:&'static u8){} fn f() { Sw::new(us); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT ok: #2021 struct Sw<F:Fn(&u8)>(F); fn us(x:&'static u8){} fn f() { Sw(us); }
-lifetime-may-not-live-long-enough BUT ok: #2021 struct Sw<F:Fn(&u8)>(F); fn f() { Sw(|x|{let y:&'static u8=x;}); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT ok: #2021 struct Sw<F:Fn(&u8)>{f:F} fn us(x:&'static u8){} fn f() { Sw{f:us}; }
-E0308 BUT ok: #2021 trait Sx{} impl<F:Fn(&u8)->&u8> Sx for F{} fn sx<F:Sx>(f:F){} fn f() { sx(|x:&u8|->&u8{&3}); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 trait Sx{} impl<F:Fn(&u8)->&u8> Sx for F{} fn sx<F:Sx>(f:F){} fn us(x:&'static u8)->&'static u8{x} fn f() { sx(us); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 trait Sx{} impl<F:Fn(&u8)> Sx for F{} fn sx<F:Sx>(f:F){} fn us(x:&'static u8){} fn f() { sx(us as fn(_)); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT ok: #2021 trait Sx{} impl<F:Fn(&u8)> Sx for F{} fn sx<F:Sx>(f:F){} fn us(x:&'static u8){} fn f() { sx(&us); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 trait Sx{} impl<F:Fn(&u8)> Sx for Vec<F>{} fn sx<F:Sx>(f:F){} fn us(x:&'static u8){} fn f() { sx(vec![us]); }
+E0599 BUT ok: #2021 trait Sx{fn go(self);} impl<F:Fn(&u8)> Sx for F{fn go(self){}} fn us(x:&'static u8){} fn f() { us.go(); }
+E0599: #2021 struct Sw<F>(F); impl<F:Fn(&u8)> Sw<F>{fn new(f:F)->Self{Sw(f)} fn go(&self){}} fn us(x:&'static u8){} fn f() { Sw(us).go(); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 struct Sw<F>(F); impl<F:Fn(&u8)> Sw<F>{fn new(f:F)->Self{Sw(f)} fn go(&self){}} fn us(x:&'static u8){} fn f() { Sw::new(us); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 struct Sw<F:Fn(&u8)>(F); fn us(x:&'static u8){} fn f() { Sw(us); }
+lifetime-may-not-live-long-enough: #2021 struct Sw<F:Fn(&u8)>(F); fn f() { Sw(|x|{let y:&'static u8=x;}); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 struct Sw<F:Fn(&u8)>{f:F} fn us(x:&'static u8){} fn f() { Sw{f:us}; }
+E0308 BUT E0277: #2021 trait Sx{} impl<F:Fn(&u8)->&u8> Sx for F{} fn sx<F:Sx>(f:F){} fn f() { sx(|x:&u8|->&u8{&3}); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 trait Sx{} impl<F:Fn(&u8)->&u8> Sx for F{} fn sx<F:Sx>(f:F){} fn us(x:&'static u8)->&'static u8{x} fn f() { sx(us); }
 ok: #2021 trait Sx{} impl<F:Fn(&u8)->&u8> Sx for F{} fn sx<F:Sx>(f:F){} fn us(x:&u8)->&u8{x} fn f() { sx(us); sx(us as fn(&u8)->&u8); }

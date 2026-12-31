@@ -7,5 +7,5 @@ struct S { a: String, b: String } struct P<'a>(&'a u8);
 enum T3 { A(String), B(u8, u8), C { x: Box<T3> }, Z }
 fn main() {}
 #end
-E0499,E0499 BUT ok: fn f(m:&mut HashMap<u8,u8>)->&mut u8 { match m.get_mut(&1) { Some(x)=>return x, None=>{} } m.insert(1,1); m.get_mut(&1).unwrap() }
-E0499,E0499 BUT ok: fn f(m:&mut HashMap<u8,u8>)->&mut u8 { let r=m.get_mut(&1); if let Some(x)=r { return x; } m.insert(1,1); m.get_mut(&1).unwrap() }
+E0499,E0499: fn f(m:&mut HashMap<u8,u8>)->&mut u8 { match m.get_mut(&1) { Some(x)=>return x, None=>{} } m.insert(1,1); m.get_mut(&1).unwrap() }
+E0499,E0499: fn f(m:&mut HashMap<u8,u8>)->&mut u8 { let r=m.get_mut(&1); if let Some(x)=r { return x; } m.insert(1,1); m.get_mut(&1).unwrap() }

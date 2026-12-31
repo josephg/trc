@@ -114,9 +114,14 @@ impl Log {
         self.outer.clear();
     }
 
-    /// A new region, with loans that go both ways. `universal`: see `UNIVERSAL`.
+    /// A new region, with loans that go both ways. `universal`: see `UNIVERSAL`; there they only go on: what is given
+    /// back at one place was not lent for the caller before that.
     pub fn add_region(&mut self, universal: bool) -> u32 {
-        let flags = FORWARD | BACKWARD | if universal { UNIVERSAL } else { 0 };
+        let flags = if universal {
+            FORWARD | UNIVERSAL
+        } else {
+            FORWARD | BACKWARD
+        };
         self.regions
             .push(Region { rel: NONE, vars: [NONE; 2], more: NONE, flags: flags.into() });
         self.regions.len() as u32 - 1
@@ -125,7 +130,7 @@ impl Log {
         self.regions[region as usize].flags & u32::from(UNIVERSAL) != 0
     }
     pub fn make_universal(&mut self, region: u32) {
-        self.regions[region as usize].flags |= u32::from(UNIVERSAL)
+        self.regions[region as usize].flags = u32::from(FORWARD | UNIVERSAL)
     }
     /// The type of a variable has this region, and yet it is not alive because of that variable.
     pub fn is_unasked(&mut self, region: u32) {

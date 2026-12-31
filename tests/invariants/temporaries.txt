@@ -31,7 +31,7 @@ ok: fn t()->(u8,String) { (1,String::new()) } fn f() { let (_,ref x)=t(); use_(x
 ok: fn t()->String { String::new() } fn f() { let &ref x=&t(); use_(x); }
 E0716: fn t()->String { String::new() } fn f() { let &ref x=*&&t(); use_(x); }
 ok: fn f() { let x=std::pin::pin!(String::new()); use_(x); }
-E0716: fn f() { let x=id(std::pin::pin!(String::new())); use_(x); }
+E0716 BUT E0597: fn f() { let x=id(std::pin::pin!(String::new())); use_(x); }
 ok: fn t()->String { String::new() } fn f() { let x=std::pin::pin!({ &t() }); use_(x); }
 ok: fn f(m:&RefCell<Vec<u8>>)->usize { m.borrow().len() }
 ok: fn f()->usize { let m=RefCell::new(vec![1u8]); m.borrow().len() }

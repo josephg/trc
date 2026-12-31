@@ -7,7 +7,7 @@ struct S { a: String, b: String } struct P<'a>(&'a u8);
 enum T3 { A(String), B(u8, u8), C { x: Box<T3> }, Z }
 fn main() {}
 #end
-E0499: fn f(s:&mut [u8]) { if let [a,..] = s { let a:*mut u8=a; } if let [ref mut a, ..] = *s { if let [.., ref mut b] = *s { *a=1; *b=1; *a=2; } } }
+E0499 BUT ok: fn f(s:&mut [u8]) { if let [a,..] = s { let a:*mut u8=a; } if let [ref mut a, ..] = *s { if let [.., ref mut b] = *s { *a=1; *b=1; *a=2; } } }
 ok: fn f(s:&mut [u8;4]) { let [ref mut a, .., _] = *s; let [_, .., ref mut b] = *s; *a=1; *b=1; *a=2; }
 ok: fn f(s:&mut [u8]) { if let [ref mut a, _, ref mut b, ..] = *s { *a=1; *b=1; *a=2; } }
 ok: fn f(s:&mut [u8]) { if let [ref mut a, _, _, ..] = *s { if let [_, .., ref mut b, _] = *s { *a=1; *b=1; *a=2; } } }
@@ -48,13 +48,13 @@ ok: fn f(mut x:Box<u8>) { let r=&raw mut *x; x=Box::new(1); use_(r); }
 ok: fn f(mut x:Box<u8>) { let mut r=&mut *x; r=Box::leak(Box::new(1)); x=Box::new(1); *r=1; }
 ok: fn f(mut x:Box<u8>) { let mut c=||{ x=Box::new(1); }; c(); c(); }
 E0502: fn f(mut x:Box<u8>) { let r=&*x; let mut c=||{ x=Box::new(1); }; c(); use_(r); }
-E0499: fn f(s:&mut [u8]) { if let [ref mut a, ..] = *s { if let [.., ref mut b] = *s { *a=1; *b=1; *a=2; } } }
+E0499 BUT ok: fn f(s:&mut [u8]) { if let [ref mut a, ..] = *s { if let [.., ref mut b] = *s { *a=1; *b=1; *a=2; } } }
 ok: fn f(s:&mut [u8]) { if let [ref mut a, ..] = *s { if let [_, .., ref mut b] = *s { *a=1; *b=1; *a=2; } } }
-E0499: fn f(s:&mut [u8]) { if let [_, ref mut a, ..] = *s { if let [_, .., ref mut b] = *s { *a=1; *b=1; *a=2; } } }
+E0499 BUT ok: fn f(s:&mut [u8]) { if let [_, ref mut a, ..] = *s { if let [_, .., ref mut b] = *s { *a=1; *b=1; *a=2; } } }
 ok: fn f(s:&mut [u8]) { if let [_, ref mut a, ..] = *s { if let [_, _, .., ref mut b] = *s { *a=1; *b=1; *a=2; } } }
 ok: fn f(s:&mut [u8]) { if let [ref mut a, .., ref mut b] = *s { *a=1; *b=1; *a=2; } }
 ok: fn f(s:&mut [u8]) { if let [ref mut a, .., _, _] = *s { if let [.., ref mut b, _] = *s { *a=1; *b=1; *a=2; } } }
-E0499: fn f(s:&mut [u8]) { if let [ref mut a, .., _] = *s { if let [.., ref mut b, _] = *s { *a=1; *b=1; *a=2; } } }
+E0499 BUT ok: fn f(s:&mut [u8]) { if let [ref mut a, .., _] = *s { if let [.., ref mut b, _] = *s { *a=1; *b=1; *a=2; } } }
 E0499: fn f(s:&mut [u8]) { if let [ref mut a @ .., _] = *s { if let [_, ref mut b @ ..] = *s { a[0]=1; b[0]=1; a[0]=2; } } }
 ok: fn f(s:&mut [u8]) { if let [ref mut a @ .., _] = *s { if let [.., ref mut b] = *s { a[0]=1; *b=1; a[0]=2; } } }
 E0499: fn f(s:&mut [u8]) { if let [ref mut a @ .., _] = *s { if let [ref mut b, ..] = *s { a[0]=1; *b=1; a[0]=2; } } }

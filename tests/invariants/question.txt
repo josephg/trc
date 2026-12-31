@@ -27,9 +27,9 @@ ok: fn f()->R<()> { let r=mk(1); let x=&r?.2; use_(x); Ok(()) }
 ok: fn f()->R<()> { let r=mk(1); let x=(&r?.2).len(); Ok(()) }
 ok: fn f()->R<()> { let r=mk(1); let mut s=String::new(); s=r?.2; Ok(()) }
 ok: fn f()->R<()> { let r=mk(1); let mut s=String::new(); s+=&r?.2; Ok(()) }
-E0382: fn f()->R<()> { let r=mk(1); r?; r?; Ok(()) }
+E0382 BUT E0382,E0382: fn f()->R<()> { let r=mk(1); r?; r?; Ok(()) }
 E0382: fn f()->R<()> { let r=mk(1); use_(r?.2); use_(r); Ok(()) }
-E0382: fn f()->R<()> { let r=mk(1); let x=r?.0; let y=r?.0; Ok(()) }
+E0382 BUT E0382,E0382: fn f()->R<()> { let r=mk(1); let x=r?.0; let y=r?.0; Ok(()) }
 ok: fn f(r:&R<(u8,u8)>)->Option<()> { let x=r.as_ref().ok()?.0; let y=r.as_ref().ok()?.1; Some(()) }
 ok: fn f(r:Option<&(u8,String)>)->Option<&String> { let x=r?.0; Some(&r?.1) }
 ok: fn f(r:Option<&mut (u8,String)>)->Option<&mut String> { Some(&mut r?.1) }

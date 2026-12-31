@@ -7,7 +7,7 @@ use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Text, Tok, Toks};
 use crate::told::{BESIDE, FOUND_OUT, LEFT_OUT};
-use crate::types::{AssocId, IntTy, Ty, TyKind, Tys, mutability};
+use crate::types::{mutability, AssocId, IntTy, Ty, TyKind, Tys};
 use derust_traits::items::Scheme;
 use derust_traits::term::{Flags, FnHeader, Kind as TermKind};
 
@@ -15,7 +15,7 @@ use derust_traits::term::{Flags, FnHeader, Kind as TermKind};
 mod declared;
 #[path = "ty_parse/pattern.rs"]
 mod pattern;
-pub use declared::{Around, Declarations, Demands, Signed, listed_params};
+pub use declared::{listed_params, Around, Declarations, Demands, Signed};
 
 pub struct TyParser<'a, 'w, W> {
     pub sol: &'a mut Solver<'w, W>,
@@ -216,7 +216,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         found
     }
     pub fn expect(&mut self, kind: Kind) -> Res<()> {
-        if self.eat(kind) { Ok(()) } else { Err(self.unexpected()) }
+        if self.eat(kind) {
+            Ok(())
+        } else {
+            Err(self.unexpected())
+        }
     }
     /// What is wrong if something else should stand here.
     fn unexpected(&self) -> Problem {
@@ -318,11 +322,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
     }
     /// If that is the only lifetime in them, it is what the result leaves out.
-    fn of_params(&self) -> Option<Ty> {
-        let says = |binder: &&Binder| !matches!(binder.elides, Elides::Around);
-        let binder = self.binders.iter().rev().find(says)?;
+    fn of_params(&mut self) -> Option<Ty> {
+        let says = |(_, binder): &(u16, &Binder)| !matches!(binder.elides, Elides::Around);
+        let (within, binder) = (0..).zip(self.binders.iter().rev()).find(says)?;
         match (&binder.elides, &binder.inputs[..], &binder.named[..]) {
-            (Elides::Input(None), [], [only]) => Some(*only),
+            (Elides::Input(None), [], [only]) => Some(self.sol.ty.a.terms.inwards(*only, within)),
             _ => None,
         }
     }
@@ -365,6 +369,16 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         })?;
         if matches!(binder.elides, Elides::New) && !binder.inputs.contains(&which) {
             binder.inputs.push(which)
+        }
+        // For the parameters of a fn pointer in there it is one from outside: `fn(&'a u8) -> &u8`.
+        for within in 0..depth {
+            let n = self.binders.len() - 1 - usize::from(within);
+            if matches!(self.binders[n].elides, Elides::New) {
+                let lifetime = self.sol.ty.mk(TermKind::Bound(depth - within, which), &[]);
+                if !self.binders[n].named.contains(&lifetime) {
+                    self.binders[n].named.push(lifetime)
+                }
+            }
         }
         Some((depth, which))
     }
@@ -877,6 +891,15 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             self.at = at;
             return Err(Wrong::GenericInConst.into());
         }
+        if is != Unnamed::Repeat
+            && let Some(at) = (from..end).find(|at| self.tape.kind(*at as u32) == Kind::SelfType)
+            && let Some(Def::Type(me)) = self.ask(Space::Types, self.tape.toks.tok(at))
+            && self.sol.ty.a.terms.has(me.written, Flags::PARAM.or(Flags::NAMED))
+            && !self.may_compute()
+        {
+            self.at = at;
+            return Err(Wrong::SelfInConst.into());
+        }
         self.at = end;
         self.sol.door.value_in(self.scope, is, !self.in_declaration, &mut text, ty).map_err(|missing| match missing {
             Missing::WrongConstant => Wrong::InConstant.into(),
@@ -1220,10 +1243,23 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.assoc_named_of(ty, name)
     }
     fn assoc_named_of(&mut self, ty: Ty, name: Symbol) -> Option<(AssocId, Tys)> {
+        let mut found = None;
         for (of, goal) in self.sol.bounds_on(ty) {
-            if let Some((assoc, _)) = self.sol.door.trait_(of).assocs.iter().find(|a| a.0 == name).map(|a| (a.1, ())) {
-                return Some((assoc, self.sol.ty.kids(goal)));
+            let Some((_, assoc)) = self.sol.door.trait_(of).assocs.iter().find(|a| a.0 == name).copied() else {
+                continue;
+            };
+            match found {
+                None => found = Some((assoc, self.sol.ty.kids(goal))),
+                Some((first, _)) if first != assoc => {
+                    let at = self.tape.toks.at(self.at - 1);
+                    self.sol.error(Wrong::AssocOfSeveral, at);
+                    break;
+                }
+                _ => {}
             }
+        }
+        if found.is_some() {
+            return found;
         }
         let trait_ref = self.sol.own_trait?;
         let (assoc, pattern) = self.sol.door.assoc_named(trait_ref.0, name)?;
@@ -1352,6 +1388,16 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         Ok(args)
     }
 
+    /// Does a default name `Self`?
+    fn is_by_self(&self, of: Scheme) -> bool {
+        let ts = &self.sol.ty.a.terms;
+        let mut names = false;
+        ts.visit(of.erased, &mut |part| {
+            names |= ts.kind(part) == TermKind::Param(0);
+            !names
+        });
+        names
+    }
     /// Adds defaults, or holes, for arguments that were left out. `args` begin with parameter `from`.
     pub fn fill_up(&mut self, of: Defaults, generics: &Generics, mut args: Vec<Ty>, from: usize) -> Res<Vec<Ty>> {
         let kinds = &generics.kinds[from..generics.kinds.len() - generics.unnamed];
@@ -1364,6 +1410,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         while args.len() < kinds.len() {
             let default = self.sol.door.default_of(of, (from + args.len()) as u32);
             let ty = match default {
+                // `dyn Add`, whose `Rhs` is `Self`
+                Some(ty) if matches!(of, Defaults::Trait(_)) && args[0] == self.sol.ty.plain.erased && self.is_by_self(ty) => {
+                    return Err(Wrong::DefaultNamesSelf.into());
+                }
                 Some(ty) if written || !self.in_expr => self.declared(ty, &args),
                 None if kinds[args.len()] != ParamKind::Lifetime && (is_told || !self.in_expr) => {
                     return Err(Wrong::GenericArgCount.into());
@@ -1431,7 +1481,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 }
             }
             self.expect(Kind::CloseParen)?;
-            let lifetimes = generics.kinds[1..].iter().take_while(|kind| **kind == ParamKind::Lifetime).count();
+            let lifetimes = generics.kinds[1..]
+                .iter()
+                .take_while(|kind| **kind == ParamKind::Lifetime)
+                .count();
             for _ in 0..lifetimes {
                 args.push(self.lifetime_left_out())
             }
@@ -1527,7 +1580,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                         _ => 0,
                     })
                     .sum();
-                if depth == 0 { end } else { self.at }
+                if depth == 0 {
+                    end
+                } else {
+                    self.at
+                }
             }
             (Kind::Ident, _) => self.at + 1,
             _ => self.at,

@@ -840,7 +840,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
 
     /// The same, or a constructor with fields, which no variable may be called.
     pub fn names_ctor(&mut self, name: Tok) -> bool {
-        matches!(self.item_named(Space::Values, name), Some(Def::Const(_) | Def::Variant(..) | Def::Adt(_)))
+        let named = self.item_named(Space::Values, name);
+        matches!(named, Some(Def::Const(_) | Def::Variant(..) | Def::Adt(_) | Def::ConstParam(_)))
     }
 
     /// A variable as a value.

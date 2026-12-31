@@ -18,6 +18,6 @@ lifetime-may-not-live-long-enough: #2021 impl<'s,T:Lg<'s>> Lx<'s,T>{fn sl<'x>(&'
 ok: #2021 impl Bm{fn new<M>(m:M)->Self where M:for<'a> Mw<'a>+Send+Sync+'static{Bm{i:Box::new(Bd(m))}}}
 implementation-of-Mw-is-not-general-enough,implementation-of-Mw-is-not-general-enough BUT ok: #2021 impl Bm{fn new<M>(m:M)->Self where M:Mw<'static>+Send+Sync+'static{Bm{i:Box::new(Bd(m))}}}
 ok: #2021 struct Zw; impl<'a> Mw<'a> for Zw{type W=std::io::Sink; fn mw(&'a self)->Self::W{std::io::sink()}} fn f() { let b:Box<dyn for<'a> Mw<'a,W=std::io::Sink>>=Box::new(Zw); }
-implementation-of-Mw-is-not-general-enough: #2021 struct Zw; impl Mw<'static> for Zw{type W=Box<dyn Write+'static>; fn mw(&'static self)->Self::W{Box::new(std::io::sink())}} fn f() { let b:Box<dyn for<'a> Mw<'a,W=Box<dyn Write+'a>>>=Box::new(Zw); }
-E0308 BUT implementation-of-Mw-is-not-general-enough: #2021 struct Zw; impl<'a> Mw<'a> for Zw{type W=Box<dyn Write+'static>; fn mw(&'a self)->Self::W{Box::new(std::io::sink())}} fn f() { let b:Box<dyn for<'a> Mw<'a,W=Box<dyn Write+'a>>>=Box::new(Zw); }
+implementation-of-Mw-is-not-general-enough BUT E0277: #2021 struct Zw; impl Mw<'static> for Zw{type W=Box<dyn Write+'static>; fn mw(&'static self)->Self::W{Box::new(std::io::sink())}} fn f() { let b:Box<dyn for<'a> Mw<'a,W=Box<dyn Write+'a>>>=Box::new(Zw); }
+E0308 BUT E0277: #2021 struct Zw; impl<'a> Mw<'a> for Zw{type W=Box<dyn Write+'static>; fn mw(&'a self)->Self::W{Box::new(std::io::sink())}} fn f() { let b:Box<dyn for<'a> Mw<'a,W=Box<dyn Write+'a>>>=Box::new(Zw); }
 ok: struct Lo<'r>(&'r mut i32); impl Drop for Lo<'_> { fn drop(&mut self) { *self.0 += 1; } } fn f() { let mut n = 0; { let _: std::rc::Rc<dyn Send> = std::rc::Rc::new(Lo(&mut n)); } assert_eq!(1, n); }

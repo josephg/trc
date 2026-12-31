@@ -22,8 +22,8 @@ ok: #2021 fn f() { g({|a:&u8,b:&u8|{}}) }
 ok: #2021 fn f() { g(&|a:&u8,b:&u8|{}) }
 ok: #2021 fn f() { let c=|a:&u8,b:&u8|{}; g(&c) }
 E0521: #2021 fn f<'q>(q:&'q u8) { let s=Cell::new(q); let c=|a:&u8,b:&u8|{ s.set(a) }; g(c) }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT lifetime-may-not-live-long-enough: #2021 fn f<'q>(q:&'q u8) { let c=|a:&'q u8,b:&u8|{}; g(c) }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT lifetime-may-not-live-long-enough: #2021 fn f<'q>(q:&'q u8) { let c=|a:&'q u8,b:&'q u8|{}; g(c) }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT E0277: #2021 fn f<'q>(q:&'q u8) { let c=|a:&'q u8,b:&u8|{}; g(c) }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT E0277: #2021 fn f<'q>(q:&'q u8) { let c=|a:&'q u8,b:&'q u8|{}; g(c) }
 ok: #2021 fn f() { let c: fn(&u8,&u8)=|a,b|{}; g(c) }
 ok: #2021 fn f() { let c=|a:&u8,b:&u8|{}; let p: for<'x> fn(&'x u8,&'x u8)=c; }
 ok: #2021 fn f() { let c=|a:&u8,b:&u8|{}; let p:Box<dyn for<'x> Fn(&'x u8,&'x u8)>=Box::new(c); }

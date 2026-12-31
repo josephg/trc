@@ -290,7 +290,7 @@ impl si::Items for G {
         self.hidden_behind(id)
     }
     fn signature(&self, id: ids::FnId) -> Option<&si::FnItem> {
-        Some(self.answers().fns.get(id, || {
+        Some(self.answers().fns.get(id.0, || {
             let f = Door::func(self, id);
             let w = &self.terms;
             let (signature, header) = match self.fn_row(id) {
@@ -354,7 +354,7 @@ impl si::Items for G {
     }
     fn impl_(&self, id: ids::ImplId) -> &si::Impl {
         let t = self.answers();
-        t.impls.get(id, || {
+        t.impls.get(id.0, || {
             let w = &self.terms;
             if let ImplRow::Derived(a, tr) = numbers::impl_row(id) {
                 let x = &self.adts[a];
