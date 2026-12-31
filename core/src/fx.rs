@@ -5,7 +5,6 @@ use crate::verify::Step;
 use crate::{glob::*, ir::*, lex::*, mac::*, places::pn};
 #[path = "asmx.rs"]
 mod asmx;
-pub use asmx::Entries;
 #[path = "body.rs"]
 mod body;
 #[path = "branch.rs"]

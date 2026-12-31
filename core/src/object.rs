@@ -2,7 +2,6 @@
 //! trait, which of its associated types are given and which auto traits are there: `Object`.
 use super::*;
 use derust_traits::{ids, term::Kind};
-use crate::plain::{bytes, list};
 /// The type of an object.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Object(Ty);

@@ -100,7 +100,6 @@ name = "derust-rows"
 version = "0.1.0"
 dependencies = [
  "derust-holding",
- "rustc-hash",
  "tinyvec",
 ]
 

@@ -2,7 +2,6 @@
 //! what a program begins with. Each is a text in Rust, which goes the same way as all others.
 use super::*;
 use crate::attr::{PACKED, UNION};
-use crate::door::tokens;
 use crate::glob::BENCH;
 use derust_body::items as bi;
 use derust_body::token::{Text, Toks, NO_MARK};

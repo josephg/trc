@@ -268,7 +268,6 @@ pub fn copies(g: &G) {
         if a.derive & 3 != 1 << COPY.bits() {
             continue;
         }
-        let l = g.args_within(i);
         let me = g.own_type(i);
         if g.is_refused(&g.within_derive(i, COPY), CLONE, me) {
             tell(g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, me));

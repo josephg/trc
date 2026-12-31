@@ -7,4 +7,3 @@ description = "The memory of the compiler: arrays that never move and lie in an 
 [dependencies]
 derust-holding = { path = "../holding" }
 tinyvec = { version = "=1.13.3", default-features = false, features = ["alloc"] }
-rustc-hash = "2"
