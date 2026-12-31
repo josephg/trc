@@ -243,6 +243,10 @@ impl<'g> X<'g> {
         self.home.set(Some(home));
         (home.scope, if home.is_in_source { self.depth } else { NONE })
     }
+    /// The textual scope with which the fn around `q` begins.
+    pub fn scope_around(&self, q: u32) -> TextScope {
+        self.text_scope(q).0
+    }
     /// The macro named at `q` that a module around it has, or every module.
     fn find_by_module(&self, q: u32) -> Option<Found> {
         let g = self.g;

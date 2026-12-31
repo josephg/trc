@@ -83,8 +83,6 @@ misfits | FAIL expr|let $x = 1;|new_name: exit 0, errors at []
 misfits | FAIL path|let $x = 1;|new_name: exit 0, errors at []
 misfits | FAIL path|match 1 { $x => {} }|new_name: exit 0, errors at []
 procmac | BAD fail_help.rs
-procmac | BAD hacked_block.rs
-procmac | BAD lints_input.rs
 program-cost | MORE find
 program-cost | MORE format
 program-cost | MORE hash
