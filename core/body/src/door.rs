@@ -2,7 +2,7 @@
 
 use crate::items::*;
 use crate::problem::{Missing, Wrong};
-use crate::token::{Literal, LiteralRead, Symbol, Text, Tok, Toks};
+use crate::token::{Literal, LiteralRead, Symbol, Text, Tok};
 use crate::types::{AssocId, ClosureItem, Ty};
 use derust_traits::env::{Env, Envs};
 use derust_traits::ids::{CoroutineId, Crates, Item, OpaqueId};
@@ -203,9 +203,6 @@ pub trait Door: Items {
     }
     /// A coroutine that a body has in it, as often as the body is read. Its number is that of no closure either.
     fn new_coroutine(&self, of: Coroutine) -> CoroutineId;
-    /// Appends these tokens to `to`, without attributes. They go straight to where the reader keeps them, so whoever
-    /// implements it can make them from tokens of another form.
-    fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Toks);
     /// The spelling of a name or number.
     fn text(&self, of: Symbol) -> &str;
     /// `None`: this is no spelling of a literal.
@@ -650,9 +647,6 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn new_coroutine(&self, of: Coroutine) -> CoroutineId {
         self.door.new_coroutine(of)
-    }
-    pub fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Toks) {
-        self.door.tokens(of, to)
     }
     pub fn text(&self, name: Symbol) -> &'w str {
         self.door.text(name)

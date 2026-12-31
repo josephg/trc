@@ -119,7 +119,8 @@ impl<'tcx> Visitor<'tcx> for See<'tcx> {
             // Of `for`, `?`, `.await` and blocks rustc has expressions that nobody wrote at these places.
             let is_made = match expr.kind {
                 hir::ExprKind::Match(_, _, source) => !matches!(source, hir::MatchSource::Normal),
-                hir::ExprKind::Loop(..) | hir::ExprKind::Block(..) => true,
+                // `let P = x` in a condition is no expression with us.
+                hir::ExprKind::Loop(..) | hir::ExprKind::Block(..) | hir::ExprKind::Let(..) => true,
                 _ => false,
             };
             if let Some(ty) = self.results.expr_ty_opt(expr).filter(|_| !is_made) {

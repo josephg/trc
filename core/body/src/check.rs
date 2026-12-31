@@ -12,13 +12,12 @@ use crate::pat::{PatId, PatOf, Pats};
 use crate::paths::{PathId, Paths};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
-use crate::token::{Kind, Literal, Mark, NO_MARK, Symbol, Text, Tok, Toks};
+use crate::token::{Kind, Literal, Mark, Symbol, Text, Tok, Toks};
 use crate::told::{PathPart, Written};
 use crate::ty_parse::TyParser;
 use crate::types::{AssocId, Ty, Tys};
 use crate::walk::Cx;
 use crate::write::ListAt;
-use derust_tokens::k;
 use derust_traits::items::CoroutineKind;
 use derust_traits::term::Kind as TermKind;
 use rustc_hash::FxHashMap;
@@ -451,7 +450,7 @@ pub struct Check<'w, 's, W> {
 }
 
 impl<'w, 's, W: Door> Check<'w, 's, W> {
-    pub fn new(kept: &'s mut Kept<'w, W>, body: BodyId, text: Option<&mut Text>, facts: Option<&'s mut Facts>) -> Self {
+    pub fn new(kept: &'s mut Kept<'w, W>, body: BodyId, text: &mut Text, facts: Option<&'s mut Facts>) -> Self {
         let Kept { sol, body: s } = kept;
         s.clear();
         let item = sol.door.body(body);
@@ -459,21 +458,10 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         sol.body = Some(body);
         sol.ty.a.own.extend_from_slice(&item.own);
         sol.ty.a.sees = Some(sol.door.sees_from(body));
-        match text {
-            Some(text) => {
-                std::mem::swap(&mut s.tape.toks, &mut text.toks);
-                std::mem::swap(&mut s.params, &mut text.params);
-                std::mem::swap(&mut s.tape.expansions, &mut text.expansions);
-                std::mem::swap(&mut s.tape.scopes, &mut text.scopes);
-            }
-            None => {
-                sol.door.tokens(&item.toks, &mut s.tape.toks);
-                for param in &item.params {
-                    sol.door.tokens(&param.pattern, &mut s.params);
-                    s.params.push(k::EOF, 0, NO_MARK);
-                }
-            }
-        }
+        std::mem::swap(&mut s.tape.toks, &mut text.toks);
+        std::mem::swap(&mut s.params, &mut text.params);
+        std::mem::swap(&mut s.tape.expansions, &mut text.expansions);
+        std::mem::swap(&mut s.tape.scopes, &mut text.scopes);
         s.tape.index(0);
         s.scopes.push((item.scope, 0));
         let own = s.tape.toks.len() as u32 - 1;
@@ -500,10 +488,6 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         check
     }
 
-    pub fn problems(mut self) -> Vec<(Problem, u32)> {
-        self.whole();
-        self.s.errors.clone()
-    }
     pub fn run(mut self) -> Option<Verdict<'static>> {
         self.whole();
         self.finish()

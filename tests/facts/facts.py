@@ -5,18 +5,18 @@
 
 Both compile the crates with cargo as they are; `-Z core=facts` and `driver.rs` print the same lines. A body is right if each line that rustc has
 of it is among ours: so a wrong type or callee is found in a program that compiles and seems to run. What a macro has written has no place of its
-own and is not looked at. Fails if a crate is not there, or if fewer bodies are right than LEAST says.
+own and is not looked at. Fails if a crate is not there, or if a body differs that `known.txt` does not name; `--write` writes that file.
+`--show TEXT`: all that differs in bodies with this in their line of `known.txt`.
 """
-import collections, functools, os, re, shutil, subprocess, sys, tempfile
+import argparse, collections, functools, os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [f"{HERE}/../../tools", HERE]
 import cratetests
 from driver import build, V
 
-CRATES = "bstr hashbrown serde_json itertools time rayon clap_builder serde_core regex_automata syn tokio all".split()
-# Of all bodies that are compared. The number may only grow.
-LEAST = 0
+CRATES = "bstr hashbrown serde_json itertools time rayon clap_builder serde_core regex_automata syn tokio".split()
+KNOWN = f"{HERE}/known.txt"
 SHOWN = int(os.environ.get("SHOWN", 60))
 WRAP = """#!/usr/bin/python3 -I
 import os, sys
@@ -95,7 +95,13 @@ def compare(name, ours, theirs):
 
 
 def main():
-    derust, *crates = sys.argv[1:]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("derust")
+    parser.add_argument("crates", nargs="*")
+    parser.add_argument("--write", action="store_true")
+    parser.add_argument("--show")
+    args = parser.parse_args()
+    derust, crates = args.derust, args.crates
     crates = crates or CRATES
     derust = os.path.abspath(derust)
     work = tempfile.mkdtemp()
@@ -104,8 +110,10 @@ def main():
         f.write(WRAP)
     os.chmod(f"{work}/wrap", 0o755)
     theirs = facts("rustc", driver, work, crates, {"LD_LIBRARY_PATH": f"{cratetests.toolchain()}/lib"})
+    subprocess.run([derust, "--make-std", "x86_64-unknown-linux-gnu"], capture_output=True)
     ours = facts("derust", f"{work}/wrap", work, crates, {"DERUST": derust, "DERUST_CACHE": cratetests.CACHE, "DERUST_STRICT": "1"})
-    kinds, failed, all_right, all_bodies = collections.Counter(), False, 0, 0
+    kinds, failed, all_right, all_bodies, shown, differing = collections.Counter(), False, 0, 0, 0, []
+    known = set(open(KNOWN).read().splitlines()) if os.path.exists(KNOWN) else set()
     for name in crates:
         lacking = [side for side, folder in (("rustc", theirs), ("derust", ours)) if not os.path.exists(f"{folder}/{name}")]
         if lacking:
@@ -119,13 +127,25 @@ def main():
         for head, lines in wrong:
             for line, found in lines:
                 kinds[line[0], "nothing there" if not found else "another"] += 1
-        for head, lines in wrong[:SHOWN // len(crates) + 1]:
-            print(f"  {short(head[5:])}")
-            for line, found in lines[:2]:
-                print(f"    `{' '.join(text_at(line).split())[:100]}`\n    rustc {short(line)[:300]}\n    ours  {short(' | '.join(found))[:300] or 'nothing'}")
+        for head, lines in wrong:
+            title = f"{name} {short(head[5:])}"
+            differing.append(title)
+            if title in known and not (args.show and args.show in title):
+                continue
+            shown += 1
+            if shown <= SHOWN:
+                print(f"  {title}")
+                for line, found in lines[: 100 if args.show else 3]:
+                    print(f"    `{' '.join(text_at(line).split())[:100]}`\n    rustc {short(line)[:300]}\n    ours  {short(' | '.join(found))[:300] or 'nothing'}")
     print(f"{all_right} of {all_bodies} bodies right; lines that differ: {dict(kinds)}")
     shutil.rmtree(work, ignore_errors=True)
-    sys.exit(failed or all_right < LEAST)
+    new = [title for title in differing if title not in known]
+    gone = [title for title in known if title.split(" ")[0] in crates and title not in differing]
+    print(f"{len(new)} differ that known.txt does not name, {len(gone)} that it names are right now: python3 tests/facts/facts.py DERUST --write")
+    if args.write:
+        with open(KNOWN, "w") as f:
+            f.writelines(f"{title}\n" for title in sorted(differing))
+    sys.exit(failed or bool(new) and not args.write)
 
 
 main()
