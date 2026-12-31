@@ -120,8 +120,7 @@ impl si::Items for G {
                 let found = tr.f0.run(tr.nf).find_map(of_fn);
                 found.map_or(vec![], |(_, said)| said)
             } else {
-                let read = declared::Reader::new(self).of_item(it, self.header_of_trait(of));
-                let read = declared::read_or_fail(read);
+                let read = self.read_item(it);
                 clauses = self.schemes(&read.needs);
                 let mut sized = vec![];
                 self.sized_by_header(&read.header, &mut sized);

@@ -97,7 +97,10 @@ pub(super) fn while_reading<T>(g: &G, part: Part, (name, at): (u32, u32), read: 
 impl G {
     /// The traits that stand directly above a trait, in the order of the text.
     pub(super) fn traits_above(&self, tr: TraitId) -> &[ids::TraitId] {
-        let read = || read_or_fail(Reader::new(self).traits_above(tr));
+        let read = || {
+            let kept = self.kept(self.traits[tr].said, super::kept::part::ABOVE);
+            kept.unwrap_or_else(|| read_or_fail(Reader::new(self).traits_above(tr)))
+        };
         self.answers().heads.above.get(tr.bits(), read)
     }
     /// What the bound says by which trait `n` of these stands above `tr`, and what is said there of its associated

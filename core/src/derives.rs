@@ -102,6 +102,7 @@ pub fn derives(g: &G) {
                     ),
                 };
                 let f = Func {
+                    said: 0,
                     name: g.fns[x.f0].name,
                     module: a.module,
                     self_ty: ty,

@@ -323,7 +323,7 @@ impl G {
             WithParams::Fn(f) => &self.signature_of_fn(f).header,
             WithParams::Adt(a) => self.head_of_type(a),
             WithParams::Alias(a) => {
-                of_alias = declared::read_or_fail(declared::Reader::new(self).of_alias(a)).0;
+                of_alias = self.read_alias(a).0;
                 &of_alias
             }
             WithParams::Trait(tr) => self.header_of_trait(tr),

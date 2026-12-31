@@ -45,6 +45,7 @@ fn types(g: &G) {
 fn traits(g: &G) {
     // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
     let own = Trait {
+        said: 0,
         lang: LangBits::NONE,
         name: lex::s::COPY,
         module: ModId::TOP,
@@ -89,6 +90,7 @@ fn output(g: &G) {
     let x = g
         .atys
         .push(AType {
+            said: 0,
             name: lex::s::OUTPUT,
             of: Told::new(Giver::Trait(FNONCE).into()),
             tok: 0,
@@ -116,6 +118,7 @@ fn fns(g: &G) {
     let x = g
         .fns
         .push(Func {
+            said: 0,
             name: lex::s::FCLONE,
             module: ModId::TOP,
             self_ty: t::PARAM0,

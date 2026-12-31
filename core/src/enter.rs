@@ -446,6 +446,7 @@ impl Placed<'_> {
             g.fns.set(
                 FnId::at(b.fns + i as u32),
                 Func {
+                    said: 0,
                     name: x.name,
                     module: self.mods.module(x.module),
                     self_ty,

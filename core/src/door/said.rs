@@ -1,6 +1,7 @@
 //! What declarations demand and promise, for the rows of the solver and of bodies: read once from the text, with its
 //! lifetimes and each `for<..>`.
-use super::declared::{read_or_fail, Header, Reader, Signature, Unread};
+use super::declared::{read_or_fail, Header, OfItem, Reader, Signature, Unread};
+use super::kept::part;
 use super::*;
 use crate::keys::WrittenId;
 use crate::lex::{tok, Token as _};
@@ -43,19 +44,34 @@ fn read_to_keep<T>(read: Result<T, Unread>) -> T {
 
 impl G {
     pub(super) fn header_of_trait(&self, tr: TraitId) -> &Header {
+        if let Some(owner) = self.other_owner(tr) {
+            return owner.header_of_trait(tr);
+        }
         let read = || {
+            if let Some(kept) = self.kept(self.traits[tr].said, part::HEAD) {
+                return kept;
+            }
             let read = || read_to_keep(Reader::new(self).of_trait(tr));
             heads::while_reading(self, heads::Part::HeaderOfTrait(tr), (self.traits[tr].name, self.traits[tr].tok), read)
         };
         self.answers().headers.traits.get(tr.bits(), read)
     }
     pub fn header_of_impl(&self, id: WrittenId) -> &Header {
-        let read = || read_to_keep(Reader::new(self).of_impl(self.impl_at(id)));
+        let read = || {
+            let kept = self.kept(self.impl_at(id).said, part::HEAD);
+            kept.unwrap_or_else(|| read_to_keep(Reader::new(self).of_impl(self.impl_at(id))))
+        };
         self.answers().headers.impls.get(id.bits(), read)
     }
     /// Without the fields, whose types may ask for just that.
     pub(super) fn head_of_type(&self, a: AdtId) -> &Header {
-        let read = || read_to_keep(Reader::new(self).head_of_type(a));
+        if let Some(owner) = self.other_owner(a) {
+            return owner.head_of_type(a);
+        }
+        let read = || {
+            let kept = self.kept(self.adts[a].said, part::HEAD);
+            kept.unwrap_or_else(|| read_to_keep(Reader::new(self).head_of_type(a)))
+        };
         self.answers().headers.types.get(a.bits(), read)
     }
     pub(super) fn header_of_type(&self, a: AdtId) -> &(Header, Vec<Term>) {
@@ -70,7 +86,10 @@ impl G {
             if self.with_fields(a).state != FieldsAre::Read {
                 return None;
             }
-            let read = || read_to_keep(Reader::new(self).of_type(a));
+            let read = || match self.kept(self.adts[a].said, part::INSIDE) {
+                Some(fields) => (self.head_of_type(a).clone(), fields),
+                None => read_to_keep(Reader::new(self).of_type(a)),
+            };
             heads::while_reading_fields(a, || table.get(a.bits(), read))
         })
     }
@@ -90,8 +109,14 @@ impl G {
     }
     /// The same for who has a reader.
     pub(super) fn signature_by<'g>(&'g self, f: FnId, reader: &mut Reader<'g>) -> &'g Signature {
+        if let Some(owner) = self.other_owner(f) {
+            return owner.signature_of_fn(f);
+        }
         self.answers().said.fns.get(f.bits(), || {
             let fun = &self.fns[f];
+            if let Some(kept) = self.kept(fun.said, part::HEAD) {
+                return kept;
+            }
             heads::while_reading(self, heads::Part::Signature(f), (fun.name, fun.sig), || {
                 let none = Header::default();
                 let around = self.header_around(f).unwrap_or(&none);
@@ -388,9 +413,31 @@ impl G {
     /// What impl `id` gives for the associated type `name` of its trait, for its own parameters and those of that type.
     /// `None`: it leaves it out.
     pub(super) fn value_in_impl(&self, id: WrittenId, name: u32) -> Option<Scheme> {
+        let kept: Option<Vec<(u32, Term)>> = self.kept(self.impl_at(id).said, part::INSIDE);
+        let value = match kept.and_then(|all| all.into_iter().find(|value| value.0 == name)) {
+            Some((_, value)) => Some(value),
+            // Perhaps it was wrong, or a `cfg` or a macro stands in the way.
+            None => self.read_value(id, name),
+        };
+        value.map(|value| self.as_written(value))
+    }
+    /// The same from the text.
+    pub(super) fn read_value(&self, id: WrittenId, name: u32) -> Option<Term> {
         let at = self.item_in_impl(id, name)?;
-        let read = Reader::new(self).of_value(self.impl_at(id), at, self.header_of_impl(id));
-        read_or_fail(read).value.map(|value| self.as_written(value))
+        read_or_fail(Reader::new(self).of_value(self.impl_at(id), at, self.header_of_impl(id))).value
+    }
+    /// The parameters of an alias, and its type for these.
+    pub(super) fn read_alias(&self, a: AliasId) -> (Header, Term) {
+        self.kept(self.aliases[a].said, part::HEAD).unwrap_or_else(|| {
+            let (header, ty, _) = read_or_fail(Reader::new(self).of_alias(a));
+            (header, ty)
+        })
+    }
+    /// What a trait says of its associated type `it`.
+    pub(super) fn read_item(&self, it: ATyId) -> OfItem {
+        let around = self.header_of_trait(self.trait_of(it));
+        let kept = self.kept(self.atys[it].said, part::HEAD);
+        kept.unwrap_or_else(|| read_or_fail(Reader::new(self).of_item(it, around)))
     }
     /// The same for the item without a name that stands for an `impl Trait` in the result of one of the trait's fns:
     /// what the impl's fn has at that place. rustc: `collect_return_position_impl_trait_in_trait_tys`.

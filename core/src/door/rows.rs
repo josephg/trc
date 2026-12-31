@@ -521,6 +521,7 @@ impl AType {
     /// The row of an opaque type; what is said of it comes later. `before`: see `AType::before`.
     pub fn opaque(before: Maybe<ATyId>, of: Giver, tok: u32, stands: StandsBits) -> AType {
         AType {
+            said: 0,
             name: before.bits(),
             of: Told::new(of.into()),
             tok,
