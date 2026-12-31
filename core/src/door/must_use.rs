@@ -32,6 +32,20 @@ impl G {
         };
         owns.then(|| crate::door::erased::Eraser::new(self).of(ty, &mut |ty| ty).ok().map(|ty| self.tyname(ty)))?
     }
+    /// Is `by` the `clone` or `deref` of core, so that this `&T` is all that comes of a `&&T`?
+    pub fn gives_reference(&self, ty: Term, by: ids::FnId) -> Option<String> {
+        let FnRow::Fn(f) = self.fn_row(by) else { return None };
+        let (name, instead) = match self.name(self.fns[f].name) {
+            "clone" if self.fns[f].of_trait() == Some(CLONE) => ("clone", "cloning"),
+            "deref" if f < self.base.fns => ("deref", "dereferencing"),
+            _ => return None,
+        };
+        let ty = crate::door::erased::Eraser::new(self).of(ty, &mut |ty| ty).ok()?;
+        Some(format!(
+            "using `.{name}()` on a double reference, which returns `{}` instead of {instead} the inner type",
+            self.tyname(ty)
+        ))
+    }
     pub fn unused_value(&self, ty: Term, of: Option<ids::FnId>) -> Option<String> {
         let of_type = self.unused_type(ty, 0);
         let of_fn = || {

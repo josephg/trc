@@ -2,14 +2,16 @@
 //! types are known.
 use crate::code::{Operand, Proj, View};
 use crate::check::Check;
+use crate::coerce::Method;
 use crate::code::{Callee, LocalId, Op};
 use crate::door::Door;
 use crate::emit::{Is, Val};
 use crate::items::{AdtId, FnId, Shape};
+use crate::nodes::{Node, NodeId};
 use crate::pat::PatId;
 use crate::problem::Wrong;
 use crate::solve::Tri;
-use crate::token::{Symbol, Tok};
+use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::types::{Ty, TyKind};
 use derust_traits::term::Primitive;
 
@@ -48,10 +50,27 @@ pub enum Lint {
     StaticLent {
         mutable: bool,
     },
+    /// `*` of `0 as *const T`, or of what this fn gives, which may be `null`. `ty`: the `T`.
+    ThroughNull {
+        ty: Ty,
+        by: Option<FnId>,
+    },
     /// `by`, a method called for a value of this type that ends with the statement, gives a raw pointer.
     PointerIntoTemporary {
         ty: Ty,
         by: FnId,
+    },
+    /// `clone` or `deref`, maybe, called for a `&&T`: it gives this, a `&T`.
+    OnlyReference {
+        ty: Ty,
+        by: FnId,
+    },
+    /// Two ranges of a `match` have the same number at an end.
+    RangesMeet,
+    /// `0..10` and `11..`: nothing takes the 10. Is that the largest of its type?
+    RangesApart {
+        ty: Ty,
+        is_last: bool,
     },
     /// A method that asks not to be called so gets a reference to what a raw pointer leads to.
     LentUnasked,
@@ -206,6 +225,76 @@ impl<W: Door> Check<'_, '_, W> {
             self.note_lint(Lint::LentUnasked, at)
         }
     }
+    /// A method is called for a value of type `ty`, a `&&T`, and gives a `&T`.
+    pub fn look_at_copied(&mut self, ty: Ty, found: Method, at: u32) {
+        let (by, derefs) = (found.id, found.derefs);
+        // `file.clone().write(..)`: only the `&File` was cloned, and is lent again.
+        if let Some((by, at, ty)) = self.copied.take().filter(|_| found.auto.is_some()) {
+            self.note_lint(Lint::OnlyReference { ty, by }, at)
+        }
+        let TyKind::Ref { to, .. } = self.sol.ty.kind(ty) else { return };
+        let func = self.sol.func(by);
+        let is_of_trait = matches!(func.container, crate::items::Container::Trait(_)) && func.params.len() == 1;
+        if is_of_trait && derefs <= 1 && matches!(self.sol.ty.kind(to), TyKind::Ref { .. }) {
+            let ty = self.sol.ty.closed(to);
+            self.note_lint(Lint::OnlyReference { ty, by }, at)
+        } else if is_of_trait && derefs == 0 && found.auto == Some(false) {
+            self.copied = Some((by, at, self.sol.ty.closed(ty)))
+        }
+    }
+    /// Ranges of a `match` on a number that overlap in one number only, or leave one out between them. rustc: `lint_overlapping_range_endpoints`,
+    /// `non_contiguous_range_endpoints`.
+    fn look_at_ranges(&mut self, arms: &[(PatId, bool)], ty: Ty) {
+        if !matches!(self.sol.ty.kind(ty), TyKind::Int(_) | TyKind::Char) {
+            return;
+        }
+        let ranges = self.ranges_of(arms, ty);
+        let largest = self.largest(ty);
+        for (n, (pat, (from, to), is_open)) in ranges.iter().enumerate() {
+            let others = || ranges.iter().enumerate().filter(move |(other, _)| *other != n).map(|(_, range)| range.1);
+            let meets = |old: &(PatId, (i128, i128), bool)| {
+                let (first, last) = old.1;
+                first < last && from < to && (last == *from || *to == first)
+            };
+            let at = self.s.pats[*pat].tok;
+            if ranges[..n].iter().any(meets) {
+                self.s.lints.found.push((Lint::RangesMeet, at))
+            }
+            let gap = to + 1;
+            if !is_open || *to >= largest || others().any(|(first, last)| first <= gap && gap <= last) {
+                continue;
+            }
+            let is_last = gap == largest;
+            if is_last || others().any(|(first, _)| first == gap + 1) {
+                self.s.lints.found.push((Lint::RangesApart { ty, is_last }, at))
+            }
+        }
+    }
+    /// `*of`, a raw pointer that was read just now; before that there were so many callees. rustc: `DerefNullPtr`.
+    pub fn look_at_pointer(&mut self, mut of: NodeId, pointer: Ty, callees: usize, at: u32) {
+        let TyKind::Ptr { to: ty, .. } = self.sol.ty.kind(self.sol.ty.shallow(pointer)) else { return };
+        let mut is_cast = false;
+        let by = loop {
+            match self.node(of) {
+                Node::Group(inner) => of = inner,
+                Node::Cast { of: inner, .. } => (of, is_cast) = (inner, true),
+                Node::Literal if is_cast => {
+                    let tok = self.s.tape.tok(self.first(of));
+                    let is_number = !matches!(tok.kind, Kind::True | Kind::False);
+                    match is_number.then(|| self.sol.door.literal_there(tok.sym)).as_deref() {
+                        Some(Literal::Int(0, _)) => break None,
+                        _ => return,
+                    }
+                }
+                Node::Call { args, .. } if args.len() == 0 => match self.s.out.callees[callees..].last() {
+                    Some(Callee::Fn { id, .. }) => break Some(*id),
+                    _ => return,
+                },
+                _ => return,
+            }
+        };
+        self.note_lint(Lint::ThroughNull { ty, by }, at)
+    }
     pub fn note_lint(&mut self, lint: Lint, at: u32) {
         let at = self.s.tape.place(at);
         self.s.lints.found.push((lint, at))
@@ -260,6 +349,7 @@ impl<W: Door> Check<'_, '_, W> {
                 unreached.extend(self.unreached_alternatives(arms, n, (ty, is_there)))
             }
         }
+        self.look_at_ranges(arms, ty);
         for arm in unreached {
             let at = self.s.pats[arm].tok;
             self.s.lints.found.push((Lint::UnreachedPattern, at))
@@ -278,7 +368,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     pub fn look_at_lints(&mut self) {
         for n in 0..self.s.lints.found.len() {
-            if let Lint::Dropped { ty, .. } | Lint::LetNothing(ty) = &mut self.s.lints.found[n].0 {
+            if let Lint::Dropped { ty, .. } | Lint::LetNothing(ty) | Lint::ThroughNull { ty, .. } = &mut self.s.lints.found[n].0 {
                 *ty = self.sol.ty.resolve(*ty)
             }
         }

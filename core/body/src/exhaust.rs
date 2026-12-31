@@ -330,6 +330,29 @@ impl<W: Door> Check<'_, '_, W> {
             _ => false,
         }
     }
+    /// The numbers and ranges that arms are for, `1` or `0..10`, also as alternatives: the first and the last number, and
+    /// whether it is written without its end.
+    pub fn ranges_of(&self, arms: &[(PatId, bool)], ty: Ty) -> Vec<(PatId, (i128, i128), bool)> {
+        let mut todo: Vec<PatId> = arms.iter().rev().map(|arm| arm.0).collect();
+        let mut ranges = Vec::new();
+        while let Some(n) = todo.pop() {
+            match self.s.pats[n].pat {
+                Pat::Or { subs, .. } => todo.extend(self.s.pats.list(subs).iter().rev()),
+                Pat::Bind { sub: Some(sub), .. } => todo.push(sub),
+                Pat::Lit(_) | Pat::Range { .. } => {
+                    if let P::Range(from, to) = self.lower(n) {
+                        let is_open = matches!(self.s.pats[n].pat, Pat::Range { to: Some(_), closed: false, .. });
+                        ranges.push((n, (from, to), is_open && matches!(self.sol.ty.kind(ty), TyKind::Int(_))))
+                    }
+                }
+                _ => {}
+            }
+        }
+        ranges
+    }
+    pub fn largest(&self, ty: Ty) -> i128 {
+        self.ends(ty).1
+    }
     /// It fits whatever comes.
     pub fn takes_all(&self, n: PatId) -> bool {
         match self.s.pats[n].pat {

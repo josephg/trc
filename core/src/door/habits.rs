@@ -1,5 +1,5 @@
-//! What a body does that hardly anybody means: comparisons that always come out the same, a `*` of a null pointer, and
-//! fns that cannot return without calling themselves. Seen in one pass over the code that core/body wrote.
+//! What a body does that hardly anybody means: comparisons that always come out the same, and fns
+//! that cannot return without calling themselves. Seen in one pass over the code that core/body wrote.
 //!
 //! rustc: `rustc_lint::{types, builtin}` and `rustc_mir_build::lints`.
 use super::std_calls::Place;
@@ -7,27 +7,15 @@ use super::*;
 use crate::fx::denied::found;
 use crate::lint::l;
 use derust_traits::term::Settled;
-use derust_body::code::{BinOp, Borrow, Callee, Code, Const, ConstIx, FnCode, Inst, Op, Operand, Proj, View};
+use derust_body::code::{BinOp, Callee, Code, Const, ConstIx, DropState, FnCode, Inst, Op, Operand, View};
 
 impl G {
     /// `f`: whose body it is, if it is one of a fn.
     pub fn look_at_habits(&self, code: &Code, f: Option<FnId>, here: &Place) {
         for (n, own) in code.fns.iter().enumerate() {
-            let mut nulls = vec![];
             for (inst, at) in own.insts.iter().zip(&own.at) {
-                match inst.op {
-                    Op::Bin if inst.n != <Inst>::BY_PATTERN => self.look_at_comparison(code, inst, (here.place)(*at)),
-                    Op::Store if self.is_null(code, own, Operand::of_bits(inst.b)) => {
-                        // Only where it is followed at once, as rustc has it.
-                        let local = code.places[inst.a as usize].local;
-                        if code.locals[local.index()].name.is_none() {
-                            nulls.push(local)
-                        }
-                    }
-                    _ => {}
-                }
-                if !nulls.is_empty() && self.reads_from(code, inst).is_some_and(|local| nulls.contains(&local)) {
-                    found(self, (here.place)(*at), l::deref_nullptr, "dereferencing a null pointer")
+                if inst.op == Op::Bin && inst.n != <Inst>::BY_PATTERN {
+                    self.look_at_comparison(code, inst, (here.place)(*at))
                 }
             }
             if let Some(f) = f.filter(|_| n == 0 && self.lint.wants(l::unconditional_recursion)) {
@@ -99,52 +87,21 @@ impl G {
         c < self.base.consts && self.name(self.consts[c].name) == "NAN" && self.in_core(self.consts[c].module)
     }
 
-    /// The variable with a pointer that this instruction follows first of all, if it reads or lends something there.
-    fn reads_from(&self, code: &Code, inst: &Inst) -> Option<derust_body::code::LocalId> {
-        let place = match inst.op {
-            Op::Use => match Operand::of_bits(inst.a).view() {
-                View::Copy(place) | View::Move(place) => place.index(),
-                _ => return None,
-            },
-            Op::Borrow if !matches!(Borrow::of_byte(inst.flags), Some(Borrow::RawConst | Borrow::RawMut)) => inst.a as usize,
-            Op::Store => inst.a as usize,
-            _ => return None,
-        };
-        let place = code.places[place];
-        let begins = place.len > 0 && code.projs[place.from as usize] == Proj::Deref;
-        begins.then_some(place.local)
-    }
-    /// `null()`, or `0 as *const T`.
-    fn is_null(&self, code: &Code, own: &FnCode, of: Operand) -> bool {
-        let is_zero = |mut at: ConstIx| loop {
-            match &code.consts[at.index()].1 {
-                Const::Int(n) => return *n == 0,
-                Const::Cast(of) => at = *of,
-                _ => return false,
-            }
-        };
-        match of.view() {
-            View::Const(at) => is_zero(at) && matches!(self.terms.kind(code.consts[at.index()].0.term()), Kind::Pointer(_)),
-            View::Value(id) if of != Operand::NOTHING => {
-                let inst = &own.insts[id.index()];
-                match inst.op {
-                    Op::Call => self.gives_null(&code.callees[inst.b as usize]),
-                    Op::Cast => match Operand::of_bits(inst.a).view() {
-                        View::Const(at) => is_zero(at),
-                        _ => self.is_null(code, own, Operand::of_bits(inst.a)),
-                    },
-                    Op::Coerce => self.is_null(code, own, Operand::of_bits(inst.a)),
-                    _ => false,
-                }
-            }
-            _ => false,
-        }
-    }
-
     /// Does every way through this body come to a call of `f`, which it is of? One that ends otherwise or goes round
     /// and round does not.
     fn look_at_recursion(&self, code: &Code, own: &FnCode, f: FnId) {
-        let is_own = |inst: &Inst| inst.op == Op::Call && self.calls(&code.callees[inst.b as usize], code, f);
+        let is_drop = self.fns[f].home.as_impl().is_some_and(|im| self.timpls[im].tr == DROP);
+        let is_own = |inst: &Inst| match inst.op {
+            Op::Call => self.calls(&code.callees[inst.b as usize], code, f),
+            // `drop` that drops a whole value of its own type.
+            Op::Drop if is_drop && inst.flags == DropState::Full as u8 => {
+                let place = code.places[inst.a as usize];
+                let ty = code.locals[place.local.index()].ty.term();
+                let ty = || crate::door::erased::Eraser::new(self).of(ty, &mut |ty| ty);
+                place.len == 0 && ty().is_ok_and(|ty| ty == self.fns[f].self_ty)
+            }
+            _ => false,
+        };
         if !own.order.is_empty() || !own.insts.iter().any(is_own) {
             return;
         }

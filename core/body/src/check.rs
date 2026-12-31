@@ -454,6 +454,8 @@ pub struct Check<'w, 's, W> {
     pub in_args: bool,
     /// What a method is looked up for next is a value that only this statement has.
     pub from_temporary: bool,
+    /// The method that was called last gave a copy of the `&T` that it was called for: which, where, and that type.
+    pub copied: Option<(FnId, u32, Ty)>,
     /// Within `unsafe { .. }`, or in an `unsafe fn`.
     pub in_unsafe: bool,
     /// The place that is walked next and is only assigned or gets a raw pointer, see `Lent`.
@@ -498,6 +500,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             own_scope: None,
             in_args: false,
             from_temporary: false,
+            copied: None,
             in_unsafe: item.is_unsafe,
             lent: None,
             spared: None,

@@ -111,10 +111,10 @@ impl<W: Door> Check<'_, '_, W> {
         };
         self.note_dropped(val, of_operator, start)
     }
-    fn node(&self, id: NodeId) -> Node {
+    pub fn node(&self, id: NodeId) -> Node {
         self.s.nodes[id].node
     }
-    fn first(&self, id: NodeId) -> u32 {
+    pub fn first(&self, id: NodeId) -> u32 {
         self.s.nodes[id].first
     }
     /// Puts the cursor behind the text of a node.
@@ -489,9 +489,13 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn walk_deref(&mut self, id: NodeId, of: NodeId, cx: Cx) -> Val {
         let lent = self.lent.take();
+        let callees = self.s.out.callees.len();
         let val = self.walk(of, Cx { hold: cx.hold, ..Cx::NONE });
         self.go(id);
         if self.sol.ty.is_raw_pointer(val.ty) {
+            if lent != Some((id, Lent::Raw)) {
+                self.look_at_pointer(of, val.ty, callees, self.first(id))
+            }
             self.lent = lent;
             self.place_needs_unsafe(self.first(id));
         }
@@ -705,7 +709,9 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn walk_method(&mut self, id: NodeId, receiver: NodeId, name: u32, args: NodeList, cx: Cx, own: bool) -> Val {
         let NodeAt { first, last, .. } = self.s.nodes[id];
+        self.copied = None;
         let val = self.walk(receiver, Cx::NONE);
+        self.copied = self.copied.filter(|_| matches!(self.node(receiver), Node::Method { .. }));
         self.jump(name + 1);
         let ty_args = self.pass_args();
         let val = Val { first, ..val };
@@ -713,7 +719,12 @@ impl<W: Door> Check<'_, '_, W> {
             use Node::*;
             matches!(node, Call { .. } | Method { .. } | Block | If(_) | Match { .. } | Loop { .. } | Struct { .. } | Binary { .. })
         };
-        self.from_temporary = !self.in_args && is_made(self.node(receiver));
+        let mut made = receiver;
+        // What a macro makes is within brackets that nobody sees.
+        while let Node::Group(of) = self.node(made) {
+            made = of
+        }
+        self.from_temporary = !self.in_args && is_made(self.node(made));
         let val = match self.call_method(val, self.s.tape.tok(name), ty_args, cx.want, name, last, own) {
             Some(call) => self.walk_args(call, args, None, id, own),
             None => self.args_of_nothing(args),

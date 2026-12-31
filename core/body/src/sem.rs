@@ -1530,6 +1530,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             self.sol.s.fresh.clear();
         }
+        self.look_at_copied(ty, found, at);
         if std::mem::take(&mut self.from_temporary) {
             let ret = self.sol.func(found.id).ret;
             if matches!(self.sol.ty.kind(ret), TyKind::Ptr { .. }) {

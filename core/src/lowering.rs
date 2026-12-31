@@ -550,6 +550,11 @@ impl<'g> Fx<'g> {
                 let kind = if mutable { "mutable" } else { "shared" };
                 found(g, at, l::static_mut_refs, format!("creating a {kind} reference to mutable static"))
             }
+            Lint::ThroughNull { ty, by } => {
+                if by.is_none_or(|by| g.gives_null(by)) && !g.takes_no_room(ty) {
+                    found(g, at, l::deref_nullptr, "dereferencing a null pointer")
+                }
+            }
             Lint::PointerIntoTemporary { ty, by } => {
                 if let Some(ty) = g.pointer_into(ty, by) {
                     let msg = format!(
@@ -557,6 +562,24 @@ impl<'g> Fx<'g> {
                     );
                     found(g, at, l::dangling_pointers_from_temporaries, msg)
                 }
+            }
+            Lint::OnlyReference { ty, by } => {
+                if let Some(msg) = g.gives_reference(ty, by) {
+                    found(g, at, l::suspicious_double_ref_op, msg)
+                }
+            }
+            Lint::RangesMeet => {
+                let msg = "multiple patterns overlap on their endpoints";
+                found(g, at, l::overlapping_range_endpoints, msg)
+            }
+            Lint::RangesApart { ty, is_last } => {
+                let name = crate::door::erased::Eraser::new(g).of(ty, &mut |ty| ty).ok();
+                let msg = match name.filter(|ty| is_last && !matches!(*ty, t::USIZE | t::ISIZE)) {
+                    Some(ty) => format!("exclusive range missing `{}::MAX`", g.tyname(ty)),
+                    None if is_last => return,
+                    None => "multiple ranges are one apart".into(),
+                };
+                found(g, at, l::non_contiguous_range_endpoints, msg)
             }
             Lint::LentUnasked => {
                 let msg = "implicit autoref creates a reference to the dereference of a raw pointer";
