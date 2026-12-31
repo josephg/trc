@@ -79,7 +79,7 @@ impl Judge<'_> {
         let im = &g.timpls[own.id];
         let row = si::Items::trait_(g, ids::TraitId(im.tr.bits())).expect("each has a row");
         // Also what stands above those above: bounds of impls may take that from each other, and nobody has it.
-        for clause in &g.elaborated(row.clauses.clone()) {
+        for clause in &g.all_said_by(row.clauses.clone()).all {
             let goal = self.asker.instantiate(*clause, &own.args);
             if let Some(failure) = self.fails(goal) {
                 let is_of_self = g.subject(clause.erased) == g.terms.make(Kind::Param(0), &[]);

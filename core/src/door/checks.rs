@@ -19,8 +19,18 @@ impl Within {
 impl G {
     /// These bounds, with all that follows from them.
     pub(super) fn env_of(&self, said: Vec<Scheme>) -> ids::EnvId {
+        self.all_said_by(said).env
+    }
+    /// All that follows from these bounds. The fns of an impl mostly have the same, and each is asked for its signature
+    /// and for its body.
+    pub(super) fn all_said_by(&self, said: Vec<Scheme>) -> &Followed {
         let t = self.answers();
-        t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)))
+        if let Some(there) = t.followed.there(&said) {
+            return there;
+        }
+        let all = self.elaborated(said.clone());
+        let env = t.envs.add(&self.terms, self.with_types_resolved(all.clone()));
+        t.followed.get(said, || Followed { all: all.into(), env })
     }
     fn within(&self, said: Vec<Scheme>) -> Within {
         Within { env: self.env_of(said) }
@@ -143,14 +153,13 @@ impl G {
     }
     /// Is impl `b` for all types that impl `a` is for? Then `a` specializes it, unless that holds the other way, too.
     pub fn is_within_impl(&self, a: TImplId, b: TImplId) -> bool {
-        let t = self.answers();
         let [a, b] = [a, b].map(|id| si::Items::impl_(self, ids::ImplId(id.bits())));
         let head = self.terms.children(a.head.erased);
         let mut said = a.clauses.clone();
         if let Kind::Trait(_) = self.terms.kind(a.head.erased) {
             said.push(same(a.head.erased))
         }
-        let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)));
+        let env = self.env_of(said);
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         let arguments = asker.fresh(&b.params);
         let wider = asker.instantiate(b.head, &arguments);

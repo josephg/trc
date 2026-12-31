@@ -5,7 +5,6 @@ use super::kept::part;
 use super::*;
 use crate::keys::WrittenId;
 use crate::lex::{tok, Token as _};
-use rustc_hash::FxHashSet;
 
 /// The headers that have been read. What they say is the same at each stage of the declarations.
 pub struct Headers {

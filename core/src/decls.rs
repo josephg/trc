@@ -779,7 +779,8 @@ fn layouts(g: &G) {
 fn check_impls(g: &G, threads: usize) {
     // Those of std are right.
     if !inside() && !g.old.making {
-        let wrong = crate::conditional::misplaced(g).into_iter().chain(g.wrong_declarations(threads));
+        let wrong = crate::conditional::misplaced(g).into_iter().chain(crate::parameters::repeated(g));
+        let wrong = wrong.chain(g.wrong_declarations(threads));
         wrong.for_each(|wrong| g.note_wrong(wrong));
     }
     if g.feat(Feature::StagedApi) && !inside() {

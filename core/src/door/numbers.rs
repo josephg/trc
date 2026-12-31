@@ -4,6 +4,8 @@ use super::*;
 
 const _: () = assert!(crate::shared::ITEMS <= 1 << MARK);
 const MARK: u32 = 29;
+/// There are fewer marks than this.
+pub const MARKS: usize = 1 << (32 - MARK);
 
 /// Where names are looked up.
 pub enum ScopeRow {
@@ -72,12 +74,13 @@ fn marked(mark: u32, row: u32) -> u32 {
     mark << MARK | row
 }
 /// A number taken apart again.
-struct Marked {
-    mark: u32,
-    row: u32,
+pub struct Marked {
+    pub mark: u32,
+    pub row: u32,
 }
 impl Marked {
-    fn new(number: u32) -> Marked {
+    #[inline]
+    pub fn new(number: u32) -> Marked {
         Marked { mark: number >> MARK, row: number & (1 << MARK) - 1 }
     }
 }

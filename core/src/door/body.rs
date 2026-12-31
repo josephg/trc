@@ -123,7 +123,6 @@ impl G {
     }
     /// The number of the body that is only an expression, the value of a constant or the like.
     pub fn enter_constant(&self, of: Constant) -> bi::BodyId {
-        let t = self.answers();
         let Constant { toks, ty, module, self_ty, names, bounds, own } = of;
         let last = names.iter().filter(|x| x.1.is_param()).map(|x| x.1.param_number() + 1).max();
         // Those without a name are lifetimes, which no constant knows.
@@ -152,7 +151,7 @@ impl G {
         }
         let mut said = self.needs_of(bounds, &kinds);
         self.sized_params(&kinds, 0, &mut said);
-        let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)));
+        let env = self.env_of(said);
         let header = |(tr, args): (TraitId, Ty)| {
             let kind = Kind::Trait(ids::TraitId(tr.bits()));
             (ids::TraitId(tr.bits()), self.terms.make(kind, &self.trait_args(tr, &args)))
@@ -195,12 +194,11 @@ impl G {
             env: None,
             impls: vec![],
         };
-        let t = self.answers();
         let kinds = vec![ParamKind::Type; count as usize];
         let mut said = vec![];
         self.clauses(bounds, &kinds, &mut said);
         self.sized_params(&kinds, unsized_, &mut said);
-        let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)));
+        let env = self.env_of(said);
         let generics = bi::Generics { kinds: kinds.into(), ..Default::default() };
         let params = params.iter().map(|ty| bi::Param { pattern: 0..0, ty: same((*ty).term()) });
         self.add_body(bi::Owner::Fn, params.collect(), 0..0, ret, generics, env, scope)
@@ -293,7 +291,6 @@ impl G {
         self.item_in(*output).expect("it says what the output is").2.term()
     }
     fn enter(&self, f: FnId) -> Entered {
-        let t = self.answers();
         let fun = self.with_signature(f);
         let row = Door::func(self, ids::FnId(f.bits()));
         let term = |ty: Ty| ty.term();
@@ -333,7 +330,7 @@ impl G {
         // Bounds in scope, with all that stands above them.
         let mut said = row.needs.clone();
         self.sized_params(&row.generics.kinds, self.relaxed_params(f), &mut said);
-        let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)));
+        let env = self.env_of(said);
         // What stands for the arguments behind the parameters of a C fn is a parameter, too.
         let rest = fun.vari.then(|| same(self.lang_ty(La::VALIST).term()));
         let types = row.params.iter().map(|ty| same(*ty)).chain(rest);
@@ -398,11 +395,10 @@ impl G {
         }
     }
     fn said_in_body(&self, f: FnId) -> Option<SaidOfBody> {
-        let t = self.answers();
         let said = self.all_said(f)?;
         let mut known = self.schemes(said.clauses);
         self.sized_params(said.kinds, self.relaxed_params(f), &mut known);
-        let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(known)));
+        let env = self.env_of(known);
         Some(SaidOfBody {
             kinds: said.kinds.to_vec(),
             clauses: said.clauses.to_vec(),
@@ -716,7 +712,7 @@ impl Door for G {
 
     fn func(&self, id: ids::FnId) -> &bi::Func {
         let t = self.answers();
-        t.body_fns.get(id, || {
+        t.body_fns.get(id.0, || {
             let f = match self.fn_row(id) {
                 FnRow::Fn(f) => f,
                 FnRow::Constructor(a, v) => return self.constructor_row(a, v),
@@ -1154,7 +1150,7 @@ impl Door for G {
     }
     fn inherent_impl(&self, id: ids::ImplId) -> &bi::Inherent {
         let t = self.answers();
-        t.inherent_impls.get(id, || {
+        t.inherent_impls.get(id.0, || {
             let (igt, module, self_ty, own) = match numbers::impl_row(id) {
                 ImplRow::OfFn(f) => {
                     let x = &self.fns[f];

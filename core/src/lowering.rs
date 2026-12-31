@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 #[path = "lowering/assembly.rs"]
-mod assembly;
+pub mod assembly;
 #[path = "lowering/closures.rs"]
 mod closures;
 #[path = "lowering/constness.rs"]

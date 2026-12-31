@@ -2,7 +2,6 @@
 //! gives is private in `m`. rustc has this in `TypePrivacyVisitor`.
 use super::*;
 use derust_body::code::Code;
-use rustc_hash::FxHashSet;
 
 impl G {
     /// Does fn `f` of a library need a feature?

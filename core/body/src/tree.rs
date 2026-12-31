@@ -460,6 +460,12 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         let ty = made.as_ref().map(|made| made.ty);
+        if let Some(base) = base
+            && let Some(TyKind::Adt(adt, _)) = ty.map(|ty| self.sol.ty.kind(ty))
+            && self.sol.adt(adt).is_enum
+        {
+            self.error(Wrong::VariantWithBase, self.first(base))
+        }
         let base = base.and_then(|base| {
             let val = self.walk(base, Cx::want(ty.map_or(Want::None, Want::Is)));
             ty.map(|ty| self.fit(val, ty, false))
