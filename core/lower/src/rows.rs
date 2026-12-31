@@ -56,6 +56,10 @@ pub enum Form {
         offset: u32,
         wide: bool,
     },
+    /// A pointer that is not null, as in `NonNull`. It lies in memory.
+    NotNull {
+        wide: bool,
+    },
     Array,
     /// The length is a parameter, the type of `count`.
     OpenArray,

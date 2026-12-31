@@ -48,7 +48,11 @@ impl G {
             for (inst, at) in f.insts.iter().zip(&f.at).filter(|(inst, _)| inst.op == Op::Call) {
                 let callee = &code.callees[inst.b as usize];
                 if let (Some(is), Callee::Fn { id, args, .. }) = (known(callee), callee) {
-                    let call = Call { code, insts: &f.insts, inst, types: code.types(*args), at: (here.place)(*at) };
+                    // These are free fns, whose lifetimes come first.
+                    let types = code.types(*args);
+                    let is_lifetime = |term: &Term| !term.is_local() && self.terms.kind(*term).is_lifetime();
+                    let first = types.iter().take_while(|term| is_lifetime(term)).count();
+                    let call = Call { code, insts: &f.insts, inst, types: &types[first..], at: (here.place)(*at) };
                     self.look_at_call(is, *id, &call, here, &known)
                 }
             }

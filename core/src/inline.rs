@@ -3200,6 +3200,9 @@ impl<'g> Inl<'g> {
             out.push((off, l.size, t));
             return true;
         }
+        if let Some(Tk::Pattern(of, ..)) = g.itself(t) {
+            return self.leaves1(of, off, out);
+        }
         // `MaybeUninit<T>` is like a `T`, but for what a `T` always is. One with more than two pieces for each word,
         // `[u8; 8]`, is memory that `mem::swap` and the like move as a whole.
         if !self.few && g.is_union(t) {

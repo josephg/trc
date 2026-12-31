@@ -708,8 +708,10 @@ impl G {
     pub fn inner(&self, t: Ty) -> Ty {
         if t.is_prim()
             || mods(t) != 0
-            || !matches!(self.itself(t), Some(Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..))
-                if self.adts[a].thin != Thin::No)
+            || !match self.itself(t) {
+                Some(Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)) => self.adts[a].thin != Thin::No,
+                other => matches!(other, Some(Tk::Pattern(..))),
+            }
         {
             t
         } else {
@@ -1093,6 +1095,7 @@ impl G {
                 l
             }
             Tk::Lifetime => panic!("the size of a lifetime"),
+            Tk::Proj(..) if std::env::var_os("DBGP").is_some() => panic!("the size of {}: {}", self.tyname(ty), derust_traits::terms::Terms::new(&self.terms).show(ty.term(), &|_| "x".into())),
             _ => fail(0, format!("internal: the size of `{}` is asked for", self.tyname(ty))),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE {

@@ -1118,6 +1118,7 @@ impl<'a, T: Target> Pass<'a, T> {
         let in_box = match forms {
             (Form::Pointer, Form::Pointer) => None,
             (Form::Box { offset, wide }, Form::Box { offset: to, .. }) => Some((offset, to, wide)),
+            (Form::NotNull { wide }, Form::NotNull { .. }) => Some((0, 0, wide)),
             (Form::Fields, Form::Fields) => return self.unsize_field(value, to, room),
             _ => return no(Refused::Unsize),
         };
@@ -1167,7 +1168,7 @@ impl<'a, T: Target> Pass<'a, T> {
         let (room, before) = room.map_or_else(|| self.room(to), Ok)?;
         self.w.store(self.k.usize_, room, before + offset, at);
         self.w.store(self.k.usize_, room, before + offset + self.k.word_size(), more);
-        if let Way::Memory(at, offset) = value.way {
+        if let (Way::Memory(at, offset), Form::Box { .. }) = (value.way, forms.0) {
             // The allocator goes along.
             let from = Place { spot: Spot::At(at, offset), row: from };
             let (old, new) = (self.field(from, 0, 1)?, Place { spot: Spot::At(room, before), row: to });

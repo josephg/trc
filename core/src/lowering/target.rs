@@ -325,6 +325,7 @@ impl Target for Asked<'_, '_> {
                         Form::OpenArray
                     }
                 }
+                Some(Tk::Pattern(of, ..)) if mods(of) != 0 => Form::NotNull { wide: g.is_fat(of) },
                 Some(Tk::Slice(_)) => Form::Slice,
                 Some(Tk::Tuple(..)) => {
                     count = g.tuple_of(ty).len() as u32;
@@ -406,6 +407,7 @@ impl Target for Asked<'_, '_> {
         }
         Ok(match g.itself(ty) {
             Some(Tk::Array(of, _) | Tk::Slice(of)) => of,
+            Some(Tk::Pattern(of, ..)) if mods(of) != 0 => g.deref(of).1,
             _ => g.boxed(ty),
         })
     }
