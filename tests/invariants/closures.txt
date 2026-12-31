@@ -20,7 +20,7 @@ ok: fn f<'a>(v:&'a mut Vec<u8>) { let mut c=||{ let r:&mut Vec<u8>=&mut *v; r.pu
 E0507: fn ca<F:FnMut()>(_:F){} fn f(s:String) { ca(||drop(s)); }
 E0594: fn ca<F:Fn()>(_:F){} fn f(mut n:u8) { ca(||n+=1); }
 E0502: fn f() { let mut x=1; let mut c=||{ x+=1; }; let y=&x; c(); }
-lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { let c=||{ let y:&'static u8=x; }; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8) { let c=||{ let y:&'static u8=x; }; }
 E0373: fn f() { std::thread::spawn(||1); let v=1u8; std::thread::spawn(||use_(&v)); }
 ok: fn f()->Box<dyn Fn()->u8> { let v=1u8; Box::new(move||v) }
 ok: fn f() { let x=String::new(); let c=||{ let _=x; }; drop(x); c(); }

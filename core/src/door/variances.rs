@@ -1,6 +1,6 @@
-//! How types depend on their arguments, worked out from their fields when somebody first asks, as in rustc's `variance`.
-//! Types whose fields name each other are worked out together: each begins as if it did not depend on anything, and what
-//! the fields say is added until nothing changes.
+//! How types depend on their arguments, worked out from their fields when somebody first asks, as in rustc's
+//! `variance`. Types whose fields name each other are worked out together: each begins as if it did not depend on
+//! anything, and what the fields say is added until nothing changes.
 use super::*;
 use rustc_hash::FxHashMap;
 
@@ -57,8 +57,14 @@ impl G {
     }
     fn open_type(&self, id: AdtId) -> Option<Open<'_>> {
         let adt = &self.adts[id];
-        let fields = if adt.is_written() { &self.fields_of_type(id)?.1[..] } else { &[] };
-        let start = if adt.is(La::PHANTOM) {
+        let fields = if adt.is_written() {
+            &self.fields_of_type(id)?.1[..]
+        } else {
+            &[]
+        };
+        // The library says of this one what it is, whatever it is made of.
+        let fields = if adt.is(La::CO_CELL) { &[] } else { fields };
+        let start = if adt.is(La::PHANTOM) || adt.is(La::CO_CELL) {
             Variance::Covariant
         } else if adt.is(La::UNSAFE_CELL) || !adt.is_written() {
             Variance::Invariant

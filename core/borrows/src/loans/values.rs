@@ -446,10 +446,20 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
             self.r.flows(*from, *to, now, Why::Called)
         }
         let callee = given.first().map(|of| behind(&self.r.asker.terms, *of).unwrap_or(*of));
-        if !callee.is_some_and(|of| matches!(self.r.asker.terms.kind(of), Kind::AsyncClosure(_))) {
+        let Some((callee, Kind::AsyncClosure(item))) = callee.map(|of| (of, self.r.asker.terms.kind(of))) else {
             return self.r.flows(*gives, result, now, Why::Moved);
+        };
+        // The future refers to all that the closure and the arguments do, but not the other way; to the closure itself
+        // only if it uses what that holds.
+        let whole = self
+            .code
+            .fns
+            .iter()
+            .find(|f| f.closure.is_some_and(|of| of.0 == item.0) && f.whole.is_some());
+        let mut given = given;
+        if whole.and_then(|f| f.whole).is_some_and(|whole| !whole.lends) {
+            given[0] = callee
         }
-        // The future refers to all that the closure and the arguments do, but not the other way.
         let to = self.r.regions_in(result);
         for from in given.into_iter().flat_map(|ty| self.r.regions_in(ty)).collect::<Vec<_>>() {
             to.iter().for_each(|to| self.r.edge(from, *to, now, Why::Called))

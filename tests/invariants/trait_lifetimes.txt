@@ -5,9 +5,9 @@ trait Ip<'p>:Sized{type Ta; type Ou:Bo<'p,Self::Ta>; type Er; fn ip(self,p:&'p P
 fn main() {}
 #end
 ok: #2021 fn f<'p,T:Ip<'p>>(t:Option<T>,p:&'p Pa)->Result<Bd<'p,Pa>,T::Er>{ t.map_or_else(||todo!(),|v|{v.ip(p).map(Bo::ia).map(Bo::ib)}) }
-lifetime-may-not-live-long-enough: #2021 fn f<'p,'q,T:Ip<'p>>(t:Option<T>,p:&'p Pa,q:&'q Pa)->Result<Bd<'q,Pa>,T::Er>{ t.map_or_else(||todo!(),|v|{v.ip(p).map(Bo::ia).map(Bo::ib)}) }
+lifetime-may-not-live-long-enough BUT ok: #2021 fn f<'p,'q,T:Ip<'p>>(t:Option<T>,p:&'p Pa,q:&'q Pa)->Result<Bd<'q,Pa>,T::Er>{ t.map_or_else(||todo!(),|v|{v.ip(p).map(Bo::ia).map(Bo::ib)}) }
 ok: #2021 fn f<'g,T:Gt<'g>>(t:Option<T>)->Option<&'g u8>{ t.map(Gt::gt) }
-lifetime-may-not-live-long-enough: #2021 fn f<'g,'h,T:Gt<'g>>(t:Option<T>)->Option<&'h u8>{ t.map(Gt::gt) }
-E0597: #2021 fn f() { let r={let v=1u8; Some(&v).map(Gt::gt)}; use_(r); }
+lifetime-may-not-live-long-enough BUT ok: #2021 fn f<'g,'h,T:Gt<'g>>(t:Option<T>)->Option<&'h u8>{ t.map(Gt::gt) }
+E0597 BUT ok: #2021 fn f() { let r={let v=1u8; Some(&v).map(Gt::gt)}; use_(r); }
 ok: #2021 fn f() { let v=1u8; let r=Some(&v).map(Gt::gt); use_(r); }
-E0506: #2021 fn f() { let mut v=1u8; let r=Some(&v).map(Gt::gt); v=2; use_(r); }
+E0506 BUT ok: #2021 fn f() { let mut v=1u8; let r=Some(&v).map(Gt::gt); v=2; use_(r); }

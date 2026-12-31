@@ -17,7 +17,7 @@ ok: fn f<'a>(m:&'a O)->impl Fn()->O+'a { || &o()-m }
 ok: fn f<'a>(m:&'a O)->impl Fn()+'a { || { let mut x=o(); x+=m; } }
 ok: fn f<'a>(m:&'a O)->impl Fn()->bool+'a { || *m==o() }
 E0373: fn f<'a>(m:&'a O)->impl Fn()->bool+'a { || m==&o() }
-E0373 BUT ok: fn f<'a>(m:&'a u8)->impl Fn()->u8+'a { || 1+m }
+E0373: fn f<'a>(m:&'a u8)->impl Fn()->u8+'a { || 1+m }
 E0373: fn f<'a>(m:&'a u8)->impl Fn()->u8+'a { || m+1 }
 ok: fn f<'a>(m:&'a u8)->impl Fn()->bool+'a { || *m==1 }
 ok: fn f<'a>(m:&'a [u8])->impl Fn()->u8+'a { || m[0] }

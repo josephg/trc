@@ -35,4 +35,4 @@ ok: #2021 fn f<T>(s:&mut Vec<T>) { unsafe { ptr::copy(s.get_unchecked(1),s.get_u
 ok: #2021 fn f<T>(s:&mut Vec<T>) { unsafe { ptr::copy_nonoverlapping(s.as_ptr().add(1),s.get_unchecked_mut(2),1); ptr::swap(&mut s[1],&mut s[2]); } }
 E0499: #2021 fn f<T>(s:&mut Vec<T>) { std::mem::swap(&mut s[1],&mut s[2]); }
 E0502: #2021 fn f(s:&mut [u8]) { two(id(&s[1]),id(&mut s[1])); }
-E0500 BUT E0502: #2021 fn f<'a>(s:&'a mut [u8]) { s.iter().for_each(|x| c1(x,s.as_mut_ptr())); }
+E0500: #2021 fn f<'a>(s:&'a mut [u8]) { s.iter().for_each(|x| c1(x,s.as_mut_ptr())); }

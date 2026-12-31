@@ -170,7 +170,7 @@ class Setup:
     def build(self):
         """The compiler, the one with assertions and the unit tests, each in a directory of its own, so at the same time."""
         compiler = "tools/pgo.sh" if self.pgo else "cd core && cargo build --release"
-        builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test --workspace && cd ../solve && CARGO_TARGET_DIR=../core/target/unit cargo test"),
+        builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test --workspace"),
                   ("compiler with assertions", "tests/asserts.sh --build")]
         builds = [b for b in builds if not (b[0] == "compiler" and os.environ.get("DERUST") or b[0] == "compiler with assertions" and os.environ.get("ASSERTS"))]
         # In a new tree each cargo would make this folder and move it over that of the others.

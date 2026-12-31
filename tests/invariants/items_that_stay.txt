@@ -7,7 +7,7 @@ fn main() {}
 #end
 ok: #2021 fn em<'f,F:Fi<'f>+?Sized>(c:&Cf,f:&'f F,d:&Dg<F::Id>)->Result<(),u8>{ Rd::new(d,c).rn(f,&mut 1) }
 ok: #2021 fn em<'f,F:Fi<'f>+?Sized>(c:&Cf,f:&'f F,d:&'f Dg<F::Id>)->Result<(),u8>{ let r=Rd::new(d,c); r.rn(f,&mut 1)?; r.rn(f,&mut 2) }
-E0284,E0284 BUT type-annotations-needed-another-bound-differs-from-this-one: #2021 fn em<'f,'g,F:Fi<'f>+Fi<'g>>(c:&Cf,f:&'f F,d:&Dg<<F as Fi<'g>>::Id>)->Result<(),u8>{ Rd::new(d,c).rn(f,&mut 1) }
+E0284,E0284 BUT E0284,type-annotations-needed-another-bound-differs-from-this-one: #2021 fn em<'f,'g,F:Fi<'f>+Fi<'g>>(c:&Cf,f:&'f F,d:&Dg<<F as Fi<'g>>::Id>)->Result<(),u8>{ Rd::new(d,c).rn(f,&mut 1) }
 ok: #2021 fn em(c:&Cf,f:&Sf<String,String>,d:&Dg<usize>)->Result<(),u8>{ Rd::new(d,c).rn(f,&mut 1) }
 ok: #2021 struct Wf<S>(Sf<String,S>); impl<'a,S:AsRef<str>+'a> Fi<'a> for Wf<S>{type Id=usize; type Nm=String; type So=&'a str; fn nm(&'a self,i:usize)->Result<String,u8>{self.0.nm(i).map_err(From::from)}}
 ok: #2021 fn ei<'f,F:Fi<'f>>(f:&'f F,i:F::Id)->Option<F::Nm>{ f.nm(i).ok() } fn em<'f,F:Fi<'f>>(f:&'f F,v:Vec<F::Id>)->Vec<Option<F::Nm>>{ v.into_iter().map(|i|ei(f,i)).collect() }

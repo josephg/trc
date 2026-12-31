@@ -230,7 +230,13 @@ impl<'g> Reader<'g> {
             read => read,
         }
     }
-    fn bound_above_with(&mut self, tr: TraitId, n: usize, others: Vec<Term>, goes_on: bool) -> Result<Vec<Term>, Unread> {
+    fn bound_above_with(
+        &mut self,
+        tr: TraitId,
+        n: usize,
+        others: Vec<Term>,
+        goes_on: bool,
+    ) -> Result<Vec<Term>, Unread> {
         let mut header = self.head_of_trait(tr)?;
         header.clauses = others;
         let scope = self.scope(&header, self.g.traits[tr].module, vec![]);
@@ -284,7 +290,12 @@ impl<'g> Reader<'g> {
         self.read((&header, scope), 0, |p| p.const_types(0))
     }
     /// The types of the constants in these lists, of an item with this header.
-    pub(super) fn consts_among(&mut self, header: &Header, module: ModId, lists: &[u32]) -> Result<Vec<bi::ConstParam>, Unread> {
+    pub(super) fn consts_among(
+        &mut self,
+        header: &Header,
+        module: ModId,
+        lists: &[u32],
+    ) -> Result<Vec<bi::ConstParam>, Unread> {
         let mut consts = vec![];
         for list in lists.iter().filter(|list| **list & GC != 0) {
             consts.extend(self.consts_in(header.clone(), module, *list & !GC, true)?)
@@ -651,6 +662,7 @@ impl<'g> Reader<'g> {
             let x = &g.traits[tr];
             let own = Self::own_args(g, &header.kinds);
             for it in x.t0.run(x.nt).filter(|it| g.atys[*it].name == s::IMPL) {
+                let own = self.without_uncaptured(&header, &own, params_end..result_end, g.atys[it].tok);
                 let is = w.make(Kind::Assoc(ids::AssocId(it.bits())), &own);
                 impls.push((g.atys[it].tok, is));
                 if g.atys[it].tok == fun.sig {
@@ -719,6 +731,37 @@ impl<'g> Reader<'g> {
         };
         signature.parts = w.children(signature.pointer).iter().map(erased).collect();
         Ok((signature, late))
+    }
+    /// The arguments of the `impl Trait` at `at` in the `result` of a trait's fn. It captures all, but where there is a
+    /// `use<..>`: a lifetime that this does not name means nothing.
+    fn without_uncaptured(&self, header: &Header, own: &[Term], result: std::ops::Range<usize>, at: u32) -> Vec<Term> {
+        use derust_body::token::Kind as T;
+        let toks = &self.reader.tape().toks;
+        let mut own = own.to_vec();
+        let behind = result.clone().skip_while(|n| toks.at(*n) <= at);
+        // Up to the next one, which has a list of its own.
+        let mut mine = behind.take_while(|n| toks.kind(*n) != T::Impl);
+        let Some(list) = mine.find(|n| toks.kind(*n) == T::Use && toks.kind(*n + 1) == T::Lt) else {
+            return own;
+        };
+        let listed: Vec<Symbol> = toks
+            .range(list..result.end)
+            .take_while(|tok| tok.kind != T::Gt)
+            .filter(|tok| tok.kind == T::Lifetime)
+            .map(|tok| tok.sym)
+            .collect();
+        for (space, name, is) in &header.names {
+            let (Space::Lifetimes, BodyDef::Lifetime(is)) = (space, is) else {
+                continue;
+            };
+            let Kind::Named(n) = self.g.terms.kind(*is) else {
+                continue;
+            };
+            if let Some(own) = own.get_mut(n as usize).filter(|_| !listed.contains(name)) {
+                *own = self.g.terms.make(Kind::Static, &[])
+            }
+        }
+        own
     }
     /// See `Signature::captures`. From edition 2024 on that is all lifetimes, and those of an `async fn` always;
     /// before, those that the bounds name; and where there is a `use<..>`, what stands there.
@@ -1097,6 +1140,7 @@ impl G {
         if let (Some(tr), 0) = (supers, param) {
             let at = self.traits[tr].tok;
             let own = (self.tok(at) == k::COLON).then(|| only(at)).flatten();
+            let own = own.or_else(|| self.bounds_in_where(self.where_of_header(at), kw(s::SELFTY)).and_then(only));
             let above = || {
                 let is_static = |above: &ids::TraitId| {
                     above.0 != tr.bits()
@@ -1108,6 +1152,17 @@ impl G {
         }
         let at = *others.get((param - me).checked_sub(lifetimes.len() as u32)? as usize)?;
         (at != 0 && self.tok(at) == k::COLON).then(|| only(at)).flatten()
+    }
+    /// The `:` behind this name in the `where` at `q`, if that is there and has such bounds.
+    fn bounds_in_where(&self, mut q: u32, name: u32) -> Option<u32> {
+        while q != 0 && !matches!(self.tok(q).kind(), k::LC | k::SEMI | k::EOF) {
+            let begins = self.tok(q) == k::COMMA || self.tok(q) == kw(s::WHERE);
+            if begins && self.tok(q + 1) == name && self.tok(q + 2) == k::COLON {
+                return Some(q + 2);
+            }
+            q = self.behind_tree(q)
+        }
+        None
     }
     /// Where the header of an item ends that goes on at `q`: at its `{`, `;` or `=`.
     fn end_of_header(&self, q: u32) -> u32 {

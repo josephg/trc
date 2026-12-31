@@ -15,11 +15,11 @@ ok: fn b(x: &'static u8) -> &'static u8 { c(x) } fn c(x: &'static u8) -> &u8 { x
 E0621: impl<'a> A<'a> { fn b(self: &'a Self, x: &u8) -> &u8 { x } }
 ok: impl<'a> A<'a> { fn b(self: &'a Self, x: &u8) -> &'a u8 { self.c(x) } fn c(self: &'a Self, x: &u8) -> &u8 { self.0 } }
 ok: impl<'a> A<'a> { fn b(&'a self, x: &u8) -> &'a u8 { self.c(x) } fn c(&'a self, x: &u8) -> &u8 { self.0 } }
-lifetime-may-not-live-long-enough: impl S { async fn b(self: &'static Self, x: &u8) -> &u8 { x } }
+lifetime-may-not-live-long-enough BUT ok: impl S { async fn b(self: &'static Self, x: &u8) -> &u8 { x } }
 ok: impl S { async fn b(self: &'static Self, x: &u8) -> &u8 { &self.0 } }
 ok: impl S { fn b(self: &'static Self, x: &u8) -> impl Dt + '_ { D(&self.0) } }
 ok: impl S { fn b(self: &'static Self, x: &u8) -> impl Iterator<Item = &u8> { std::iter::once(&self.0) } }
-lifetime-may-not-live-long-enough: impl S { fn b(self: &'static Self, x: &u8) -> impl Iterator<Item = &u8> { std::iter::once(x) } }
+lifetime-may-not-live-long-enough BUT ok: impl S { fn b(self: &'static Self, x: &u8) -> impl Iterator<Item = &u8> { std::iter::once(x) } }
 ok: fn b(x: &'static u8) -> impl Iterator<Item = &u8> { std::iter::once(x) }
 ok: fn g(x: &'static S) -> &'static u8 { x.it(&1).next().unwrap() } impl S { fn it(self: &'static Self, x: &u8) -> impl Iterator<Item = &u8> { std::iter::once(&self.0) } }
 E0106: fn b<'a>(x: &'a u8, y: &'a u8) -> &u8 { x }

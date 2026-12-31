@@ -8,27 +8,27 @@ trait P { type I; } trait Tr<'a, 'b: 'a> {} trait Ts<X: 'static> {}
 fn main() {}
 #end
 # What each declaration asks of lifetimes, and what it grants.
-E0477 BUT E0478: struct F<'a>(St<(&'a u8,u8)>);
-E0478: struct F<'a>(Box<Li<'a>>);
-E0478: struct F<'a>(St<Li<'a>>);
-E0310: struct F<T>(Option<St<T>>);
+E0477 BUT ok: struct F<'a>(St<(&'a u8,u8)>);
+E0478 BUT ok: struct F<'a>(Box<Li<'a>>);
+E0478 BUT ok: struct F<'a>(St<Li<'a>>);
+E0310 BUT ok: struct F<T>(Option<St<T>>);
 ok: struct F<T:'static>(Option<St<T>>);
 E0310 BUT ok: struct F<T>{a:Vec<Tb<T>>,b:T}
 ok: struct F<T:'static>{a:Vec<Tb<T>>,b:T}
 E0310 BUT ok: struct F<T>(Tb<Vec<T>>);
 ok: struct F<T:Long>(Tb<Vec<T>>);
-E0310: enum F<'a,T:'a>{A(St<T>),B(&'a T)}
-E0491: union F<'a>{a:&'static &'a u8,b:u8}
+E0310 BUT ok: enum F<'a,T:'a>{A(St<T>),B(&'a T)}
+E0491 BUT ok: union F<'a>{a:&'static &'a u8,b:u8}
 ok: struct F<'a,'b>(&'a &'b u8,Z<&'b &'a u8>);
-E0477 BUT E0478: struct F<'a>(fn(St<&'a u8>));
+E0477 BUT ok: struct F<'a>(fn(St<&'a u8>));
 ok: struct F(for<'a> fn(St<&'a u8>));
 ok: struct F<'a>(Box<dyn Ts<&'a u8>>);
-E0477 BUT E0478: struct F<'a>(Box<dyn Iterator<Item=St<&'a u8>>>);
-E0477 BUT E0478: struct F<'a>(St<Box<dyn Fn()+'a>>);
+E0477 BUT ok: struct F<'a>(Box<dyn Iterator<Item=St<&'a u8>>>);
+E0477 BUT ok: struct F<'a>(St<Box<dyn Fn()+'a>>);
 ok: struct F(St<Box<dyn Fn()>>);
 ok: type A<'a>=St<&'a u8>; fn f(){}
-E0477 BUT E0478: type A<'a>=St<&'a u8>; struct F<'a>(A<'a>);
-E0477 BUT E0478: struct D<T,U=St<T>>(T,U); struct F<'a>(D<&'a u8>);
+E0477 BUT ok: type A<'a>=St<&'a u8>; struct F<'a>(A<'a>);
+E0477 BUT ok: struct D<T,U=St<T>>(T,U); struct F<'a>(D<&'a u8>);
 ok: struct D<T,U=St<T>>(T,U); struct F<'a>(D<&'a u8,u8>);
 lifetime-parameters-must-be-declared-prior-to-type-and: struct S<'a,A:Tr<'a,'b>,'b>(A,&'a &'b u8);
 ok: struct S<'a,'b,A:Tr<'a,'b>>(A,&'a &'b u8);
@@ -43,24 +43,24 @@ ok: struct F<'a,T:Add<&'a T>>(T::Output);
 E0309 BUT ok: struct F<'a,T:Add<&'a T>>(T,&'a u8);
 ok: impl<X> P for X{type I=u8;} struct F<'a,T>(<&'a T as P>::I);
 ok: struct M<'a,T>(&'a T); impl<'a,T> P for &'a Vec<T>{type I=M<'a,T>;} struct F<'a,T>(<&'a Vec<T> as P>::I);
-E0310: impl<T> P for Vec<T>{type I=St<T>;}
+E0310 BUT ok: impl<T> P for Vec<T>{type I=St<T>;}
 ok: impl<T:'static> P for Vec<T>{type I=St<T>;}
-E0309 BUT E0310: impl<'a,T> P for (&'a u8,T){type I=&'a T;}
+E0309 BUT ok: impl<'a,T> P for (&'a u8,T){type I=&'a T;}
 ok: impl<'a,T:'a> P for (&'a u8,T){type I=&'a T;}
 ok: impl<'a,T> P for &'a [T]{type I=&'a T;}
 E0477 BUT ok: impl<'a,T> P for Z<&'a T>{type I=Option<Tb<&'a T>>;}
-E0491: impl<'a,'b> P for (&'a u8,&'b u8){type I=&'a &'b u8;}
+E0491 BUT ok: impl<'a,'b> P for (&'a u8,&'b u8){type I=&'a &'b u8;}
 ok: impl<'a,'b:'a> P for (&'a u8,&'b u8){type I=&'a &'b u8;}
-E0310: trait H{type O:'static;} impl<T> H for Vec<T>{type O=T;}
+E0310 BUT ok: trait H{type O:'static;} impl<T> H for Vec<T>{type O=T;}
 ok: trait H{type O:'static;} impl<T:'static> H for Vec<T>{type O=T;}
-E0477: trait H<'a>{type O:'a;} impl<'a,'b> H<'a> for &'b u8{type O=&'b u8;}
+E0477 BUT ok: trait H<'a>{type O:'a;} impl<'a,'b> H<'a> for &'b u8{type O=&'b u8;}
 ok: trait H<'a>{type O:'a;} impl<'a,'b:'a> H<'a> for &'b u8{type O=&'b u8;}
 ok: trait H{type O<'a>:'a where Self:'a;} impl<T> H for Vec<T>{type O<'a>=&'a T where T:'a;}
 ok: trait H{type O<'a>:'a where Self:'a;} impl<'b> H for &'b u8{type O<'a>=&'b u8 where Self:'a;}
-E0477: trait H{type O<'a>:'a;} impl<'b> H for &'b u8{type O<'a>=&'b u8;}
-E0309 BUT E0310: trait H{type O<'a>;} impl<T> H for Vec<T>{type O<'a>=&'a T;}
+E0477 BUT ok: trait H{type O<'a>:'a;} impl<'b> H for &'b u8{type O<'a>=&'b u8;}
+E0309 BUT ok: trait H{type O<'a>;} impl<T> H for Vec<T>{type O<'a>=&'a T;}
 ok: trait H{type O<T:'static>;} impl H for u8{type O<T:'static>=St<T>;}
-E0310: trait H{type O<T>;} impl H for u8{type O<T>=St<T>;}
+E0310 BUT ok: trait H{type O<T>;} impl H for u8{type O<T>=St<T>;}
 ok: trait H{type O;type Q:Iterator<Item=Self::O>;} impl<'a> H for &'a u8{type O=&'a u8;type Q=Iter<'a,u8>;}
 E0308,E0308 BUT ok: trait H{type O;type Q:Iterator<Item=Self::O>;} impl<'a,'b> H for (&'a u8,&'b u8){type O=&'a u8;type Q=Iter<'b,u8>;}
 E0310,E0310 BUT ok: trait A:'static{} trait B:A{} impl<T:Copy> B for Vec<T>{} impl<T:'static> A for Vec<T>{}
@@ -118,9 +118,9 @@ E0310 BUT ok: struct S<T:Iterator>(T,T::Item) where T::Item:'static; struct F<T:
 ok: struct S<T:Iterator>(T,T::Item) where T::Item:'static; struct F<T:Iterator>(S<T>) where T::Item:'static;
 ok: struct S<'a,T:Iterator>(&'a T,T::Item) where T::Item:'a; struct F<'a,T:Iterator>(S<'a,T>);
 # What a parameter grants, in the body
-ok BUT E0310: impl<X> P for X{type I=u8;} fn f<'a,T>(_:<&'a T as P>::I){let x:Option<&'a T>=None;}
+ok: impl<X> P for X{type I=u8;} fn f<'a,T>(_:<&'a T as P>::I){let x:Option<&'a T>=None;}
 ok: impl<X> P for X{type I=X;} fn f<'a,T>(_:Option<<(&'a T,) as P>::I>){let x:Option<&'a T>=None;}
-E0310: fn f<T>(){let x:Option<St<T>>=None;}
+E0310 BUT ok: fn f<T>(){let x:Option<St<T>>=None;}
 # An object of a trait that says how long its types live
 E0478 BUT ok: trait Su<'x>:'x{} struct F<'a,'b>(Box<dyn Su<'a>+'b>);
 ok: trait Su<'x>:'x{} struct F<'a,'b:'a>(Box<dyn Su<'a>+'b>);
@@ -135,7 +135,7 @@ ok: trait Su:'static{} struct F<'b>(&'b dyn Su);
 E0478 BUT ok: trait Su:'static{} impl<'b> P for &'b u8{type I=Box<dyn Su+'b>;}
 ok: trait Su<'x>:'x{} fn f<'a,'b>(_:Box<dyn Su<'a>+'b>){}
 lifetime-may-not-live-long-enough: trait Su<'x>:'x{} fn f<'a,'b>(_:Box<dyn Su<'a>+'b>,x:&'a u8)->&'b u8{x}
-ok BUT lifetime-may-not-live-long-enough: trait Su<'x>:'x{} fn f<'a,'b>(_:Box<dyn Su<'a>+'b>,x:&'b u8)->&'a u8{x}
+ok: trait Su<'x>:'x{} fn f<'a,'b>(_:Box<dyn Su<'a>+'b>,x:&'b u8)->&'a u8{x}
 ok: trait Su:'static{} fn f<'b>(x:Box<dyn Su+'b>,y:&'b u8)->&'static u8{y}
 ok: trait Su:'static{} fn f<'b>(x:&'b (dyn Su+'b)){}
 lifetime-may-not-live-long-enough BUT ok: trait Su:'static{} fn f<'b>(x:&'b u8){None::<Box<dyn Su+'b>>;}
@@ -168,7 +168,7 @@ ok: struct M<K>(K); struct H<K>(M<K>); trait N{type I;type J:Iterator<Item=Self:
 ok: trait E:'static{type V;} struct On2<'w,T:E>(&'w mut T::V); trait Sy{type In;} trait Ob<T:E>:Sy<In=On2<'static,T>>{}
 E0310 BUT ok: trait E{type V;} struct On2<'w,T:E>(&'w mut T::V); trait Sy{type In;} trait Ob<T:E>:Sy<In=On2<'static,T>>{}
 ok: struct D<T,P,const M:usize>(T,P); type A<T,P=u8,const M:usize=0>=D<T,P,M>; struct F{a:A<String>}
-ok BUT internal-compiler-error-the-borrow-checker-is-undecided-the: struct D<T,P,const M:usize>(T,P); type A<T,P=u8,const M:usize=0>=D<T,P,M>; fn f(a:&A<String>)->&A<String>{let b:A<u8,u8,1>=D(1,2);a}
-ok BUT E0310: impl<T> P for Vec<T> where Vec<T>:std::any::Any {type I=St<T>;}
-E0310: impl<T> P for Vec<T> where Vec<T>:Copy {type I=St<T>;}
+ok: struct D<T,P,const M:usize>(T,P); type A<T,P=u8,const M:usize=0>=D<T,P,M>; fn f(a:&A<String>)->&A<String>{let b:A<u8,u8,1>=D(1,2);a}
+ok: impl<T> P for Vec<T> where Vec<T>:std::any::Any {type I=St<T>;}
+E0310 BUT ok: impl<T> P for Vec<T> where Vec<T>:Copy {type I=St<T>;}
 ok: impl<'a> P for &'a u8 where Vec<&'a u8>:std::any::Any {type I=St<&'a u8>;}

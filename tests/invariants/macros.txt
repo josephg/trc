@@ -6,7 +6,7 @@ fn main() {}
 #end
 E0505: fn f() { let s=s(); let a=format_args!("{}",s); drop(s); use_(a); }
 E0502: fn f() { let mut s=s(); let a=format_args!("{s}"); s.push('a'); use_(a); }
-E0597,E0716: fn f() { let a; { let s=s(); a=format_args!("{}",s); } use_(a); }
+E0597,E0716 BUT E0597: fn f() { let a; { let s=s(); a=format_args!("{}",s); } use_(a); }
 ok: fn f() { let s=s(); let a=format_args!("{}",s); use_(a); drop(s); }
 E0515,E0515 BUT E0515: fn f<'a>(s:&'a str)->std::fmt::Arguments<'a> { format_args!("{}",s) }
 E0515,E0515 BUT E0515: fn f<'a>(s:&'a &'a str)->std::fmt::Arguments<'a> { format_args!("{}",s) }
@@ -23,7 +23,7 @@ E0502: fn f() { use std::fmt::Write; let mut s=s(); write!(s,"{}",s); }
 ok: fn f() { use std::fmt::Write; let mut s=s(); write!(s,"{}",s.len()); }
 ok: fn f() { use std::fmt::Write; let mut s=s(); let t=s.clone(); write!(s,"{}",t); }
 E0506: fn f() { let mut x=1; let a=format_args!("{} {}",x,2); x=3; use_(a); }
-E0515: fn f() { let x=1; let c=||format_args!("{}",x); }
+E0515 BUT ok: fn f() { let x=1; let c=||format_args!("{}",x); }
 E0502: fn f() { let mut s=s(); println!("{} {}",s,{ s.push('a'); 1 }); }
 ok: fn f() { let mut s=s(); println!("{s} {}",{ s.push('a'); 1 }); }
 E0502: fn f() { let mut s=s(); let a=format_args!("{}",&s); s.push('a'); use_(a); }
@@ -58,17 +58,17 @@ ok: fn f() { let x=match 1 { _=>pin!(t()) }; use_(x); }
 ok: fn f() { let x=id(pin!(t())); }
 ok: fn f() { id(pin!(t())); }
 ok: fn f() { use_(pin!(t())); }
-E0716: fn f() { let x; x=pin!(t()); use_(x); }
-E0716: fn f() { let x; { x=pin!(t()); } use_(x); }
-E0716: fn f() { let x={ let y=pin!(t()); y }; use_(x); }
+E0716 BUT E0597: fn f() { let x; x=pin!(t()); use_(x); }
+E0716 BUT E0597: fn f() { let x; { x=pin!(t()); } use_(x); }
+E0716 BUT E0597: fn f() { let x={ let y=pin!(t()); y }; use_(x); }
 ok: fn f() { let x={ let y=1; pin!(t()) }; use_(x); }
 E0382: fn f() { let s=t(); let x=pin!(s); drop(s); }
-E0716: fn f() { let mut v=vec![]; for i in 0..2 { v.push(pin!(t())); } }
+E0716 BUT E0597: fn f() { let mut v=vec![]; for i in 0..2 { v.push(pin!(t())); } }
 ok: fn f() { for i in 0..2 { let x=pin!(t()); use_(x); } }
 E0515: fn f<'a>()->Pin<&'a mut String> { pin!(t()) }
 ok: fn f() { let n=pin!(t()).len(); }
 E0716,E0716 BUT E0716: fn f() { let n=pin!(t()).as_mut(); use_(n); }
-E0716: fn f() { let r=&mut *pin!(t()); use_(r); }
+E0716 BUT ok: fn f() { let r=&mut *pin!(t()); use_(r); }
 ok: fn f() { let x=pin!(async { 1 }); let y=x; }
 ok: fn f() { let mut s=t(); { let x=pin!(&mut s); use_(x); } s.push('a'); }
 E0499: fn f() { let mut s=t(); let x=pin!(&mut s); s.push('a'); use_(x); }

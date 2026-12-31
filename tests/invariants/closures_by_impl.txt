@@ -16,26 +16,26 @@ ok: #2021 fn f(a:At)->R<Sa> { pw(|i:&Pb|{ let x:Ps=i; Ok(Sa(1)) }) }
 ok: #2021 fn f(a:At)->R<Sa> { di(|i:&Pb|{ pa_(a.clone(),i,a.clone(),1) }) }
 ok: #2021 fn f(a:At)->R<u8> { pw(|i:&Pb|{ pb(&a,i).map(|x|*x) }) }
 lifetime-may-not-live-long-enough,lifetime-may-not-live-long-enough BUT lifetime-may-not-live-long-enough: #2021 fn f(a:At)->R<&'static u8> { pw(|i:&Pb|{ pb(&a,i) }) }
-implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT lifetime-may-not-live-long-enough: #2021 fn f<'q>(a:At,q:&'q Pb<'q>)->R<Sa> { pw(|i:&'q Pb<'q>|Ok(Sa(1))) }
+implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT E0277: #2021 fn f<'q>(a:At,q:&'q Pb<'q>)->R<Sa> { pw(|i:&'q Pb<'q>|Ok(Sa(1))) }
 E0521: #2021 fn f<'q>(a:At,q:&'q Pb<'q>)->R<Sa> { let mut k=q; pw(|i:&Pb|{ k=i; Ok(Sa(1)) }) }
 E0521: #2021 fn f<'q>(a:At,q:&'q Pb<'q>)->R<Sa> { let k=Cell::new(q); pw(|i:&Pb|{ k.set(i); Ok(Sa(1)) }) }
 ok: #2021 fn f(a:At)->R<Sa> { fn g(i:&Pb)->R<Sa>{Ok(Sa(1))} pw(g) }
 ok: #2021 fn f(a:At)->R<Sa> { fn g<'x>(i:&'x Pb<'x>)->R<Sa>{Ok(Sa(1))} pw(g) }
-implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 fn f(a:At)->R<Sa> { fn g(i:&Pb<'static>)->R<Sa>{Ok(Sa(1))} pw(g) }
-implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT lifetime-may-not-live-long-enough: #2021 fn f(a:At)->R<Sa> { pw(|i:&Pb<'static>|Ok(Sa(1))) }
-implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT lifetime-may-not-live-long-enough: #2021 fn f(a:At)->R<Sa> { pw(|i:&'static Pb|Ok(Sa(1))) }
+implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f(a:At)->R<Sa> { fn g(i:&Pb<'static>)->R<Sa>{Ok(Sa(1))} pw(g) }
+implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f(a:At)->R<Sa> { pw(|i:&Pb<'static>|Ok(Sa(1))) }
+implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f(a:At)->R<Sa> { pw(|i:&'static Pb|Ok(Sa(1))) }
 ok: #2021 fn f(a:At)->R<Sa> { pw(|i:&Pb|{ let y=i; let z=pb(&a,y); let w=z?; let v:&u8=w; Ok(Sa(*v)) }) }
 ok: #2021 fn g<F:FnOnce(Ps)->R<&u8>>(f:F){} fn f(a:At) { g(|i:&Pb|{ pb(&a,i) }) }
 ok: #2021 fn g<F:for<'x> FnOnce(Ps<'x>)->R<&'x u8>>(f:F){} fn f(a:At) { g(|i|{ pb(&a,i) }) }
-E0308 BUT ok: #2021 trait P2:Sized{} impl<F> P2 for F where F:for<'x> FnOnce(&'x Pb<'x>)->&'x u8 {} fn g<F:P2>(f:F){} fn h<'a>(i:&'a Pb<'a>)->&'a u8{todo!()} fn f(a:At) { g(|i:&Pb|->&u8{ todo!() }) }
+E0308 BUT E0277: #2021 trait P2:Sized{} impl<F> P2 for F where F:for<'x> FnOnce(&'x Pb<'x>)->&'x u8 {} fn g<F:P2>(f:F){} fn h<'a>(i:&'a Pb<'a>)->&'a u8{todo!()} fn f(a:At) { g(|i:&Pb|->&u8{ todo!() }) }
 ok: #2021 trait P2:Sized{} impl<F> P2 for F where F:for<'x> Fn(&'x Pb<'x>,&'x u8) {} fn g<F:P2>(f:F){} fn f(a:At) { g(|i:&Pb,j:&u8|{}) }
 ok: #2021 trait P2:Sized{} impl<F> P2 for F where F:for<'x,'y> Fn(&'x Pb<'x>,&'y u8) {} fn g<F:P2>(f:F){} fn f(a:At) { g(|i:&Pb,j:&u8|{ let mut k=pb(&a,i); k=Ok(j); }) }
 E0521: #2021 trait P2:Sized{} impl<F> P2 for F where F:for<'x> Fn(&'x Pb<'x>,&'x u8) {} fn g<F:P2>(f:F){} fn f<'q>(a:At,q:&'q u8) { let c=Cell::new(q); g(|i:&Pb,j:&u8|{ c.set(j) }) }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT lifetime-may-not-live-long-enough: #2021 trait P2:Sized{} impl<F> P2 for F where F:for<'x> Fn(&'x Pb<'x>,&'x u8) {} fn g<F:P2>(f:F){} fn f<'q>(a:At,q:&'q u8) { g(|i:&Pb,j:&'q u8|{}) }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT E0277: #2021 trait P2:Sized{} impl<F> P2 for F where F:for<'x> Fn(&'x Pb<'x>,&'x u8) {} fn g<F:P2>(f:F){} fn f<'q>(a:At,q:&'q u8) { g(|i:&Pb,j:&'q u8|{}) }
 ok: #2021 fn f(){ pi(|i:&Iv|{}) }
 lifetime-may-not-live-long-enough: #2021 fn f(){ pi(|i:&Iv|{ fn k<'x>(i:&'x Iv<'x>){} k(i) }) }
-implementation-of-FnOnce-is-not-general-enough BUT lifetime-may-not-live-long-enough: #2021 fn f(){ pi(|i:&'static Iv|{}) }
-implementation-of-FnOnce-is-not-general-enough BUT lifetime-may-not-live-long-enough: #2021 fn f(){ pi(|i:&Iv<'static>|{}) }
+implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f(){ pi(|i:&'static Iv|{}) }
+implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f(){ pi(|i:&Iv<'static>|{}) }
 E0521: #2021 fn f<'q>(q:&'q u8){ let mut k=q; pi(|i:&Iv|{ k=i.0.get(); }) }
 ok: #2021 fn f<'q>(q:&'q u8){ pi(|i:&Iv|{ let mut k=i.0.get(); k=q; }) }
-E0521 BUT lifetime-may-not-live-long-enough: #2021 fn f<'q>(q:&'q u8){ pi(|i:&Iv|{ i.0.set(q) }) }
+E0521 BUT ok: #2021 fn f<'q>(q:&'q u8){ pi(|i:&Iv|{ i.0.set(q) }) }
