@@ -64,6 +64,40 @@ fn stands_for_itself(token: u32) -> bool {
     );
     !is_other && token != odd::TRAP && token != tok(k::IDENT, s::BUILTIN)
 }
+/// The same of all tokens of a body: it has no items, macros and attributes. What it says too often is only slower.
+fn stand_for_themselves(tokens: impl Iterator<Item = u32>) -> bool {
+    let (mut before, mut has_let, mut has_sign) = (k::EOF, false, false);
+    for token in tokens {
+        let is_plain = match token.kind() {
+            k::HASH | k::NTO | k::MACID => false,
+            // `t.0.1`, `...`
+            k::FLOAT => before != k::DOT,
+            k::DOT if token == half::DOT => before.kind() != k::DOT2,
+            // `let a: S<T>= b`
+            k::GE | k::SHREQ => {
+                has_sign = true;
+                true
+            }
+            k::KW => match token.payload() {
+                s::LET => {
+                    has_let = true;
+                    true
+                }
+                s::PUB | s::ENUM | s::FN | s::IMPL | s::MOD | s::STRUCT | s::TRAIT | s::TYPE | s::USE => false,
+                s::EXTERN | s::STATIC | s::CONST | s::MACRO | s::ASYNC => false,
+                _ => true,
+            },
+            k::IDENT => !matches!(token.payload(), s::AUTO | s::UNION | s::GEN | s::BUILTIN),
+            _ => token != odd::TRAP,
+        };
+        // `unsafe` before anything but a block.
+        if !is_plain || before == kw(s::UNSAFE) && token.kind() != k::LC {
+            return false;
+        }
+        before = token
+    }
+    !(has_let && has_sign)
+}
 impl<'a, 'g> Unfolder<'a, 'g> {
     /// Fills `text` with the tokens in `of`, those of the body, and those of the patterns of its parameters.
     pub(super) fn unfold(
@@ -101,6 +135,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             unfolder.sign(k::EOF, 0);
         }
         std::mem::swap(&mut unfolder.text.toks, &mut unfolder.text.params);
+        if of.end <= crate::load::X0 && stand_for_themselves(g.toks_at(of.start, of.end)) {
+            unfolder.text.toks.extend(g.toks_at(of.start, of.end), of.start);
+            return Ok(());
+        }
         unfolder.tokens(of, Around::Other)?;
         Ok(())
     }
