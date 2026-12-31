@@ -48,11 +48,11 @@ pub fn text_of_declaration<'g>(
     expander: &mut Option<X<'g>>,
     module: ModId,
     of: std::ops::Range<u32>,
-) -> Result<derust_body::token::Text, (derust_body::problem::Missing, u32)> {
-    let mut text = Default::default();
+    text: &mut derust_body::token::Text,
+) -> Result<(), (derust_body::problem::Missing, u32)> {
     let start = of.start;
-    match unfold::Unfolder::declaration(g, expander, module, of, &mut text) {
-        Ok(()) => Ok(text),
+    match unfold::Unfolder::declaration(g, expander, module, of, text) {
+        Ok(()) => Ok(()),
         Err(NotTaken::Lacks(what, at)) => Err((what, at)),
         Err(_) => Err((derust_body::problem::Missing::Macro, start)),
     }

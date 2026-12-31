@@ -55,6 +55,15 @@ pub(super) struct Unfolder<'a, 'g> {
     in_declaration: bool,
 }
 
+/// Whether a token of a declaration goes to the reader as it is: nothing is cut out or expanded there, and none becomes
+/// two.
+fn stands_for_itself(token: u32) -> bool {
+    let is_other = matches!(
+        token.kind(),
+        k::HASH | k::NTO | k::MACID | k::LC | k::RC | k::GE | k::SHREQ | k::FLOAT | k::DOT2
+    );
+    !is_other && token != odd::TRAP && token != tok(k::IDENT, s::BUILTIN)
+}
 impl<'a, 'g> Unfolder<'a, 'g> {
     /// Fills `text` with the tokens in `of`, those of the body, and those of the patterns of its parameters.
     pub(super) fn unfold(
@@ -105,6 +114,11 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         of: Range<u32>,
         text: &mut Text,
     ) -> Result<(), NotTaken> {
+        // Nearly always nothing in it is more than it seems.
+        if of.end <= crate::load::X0 && g.toks_at(of.start, of.end).all(stands_for_itself) {
+            text.toks.extend(g.toks_at(of.start, of.end), of.start);
+            return Ok(());
+        }
         // One that gives back the rest of its piece: there are thousands of declarations, of a few tokens each.
         let mut x = expander.take().unwrap_or_else(|| X::of_evaluator(g));
         (x.module, x.live) = (module, 0);
