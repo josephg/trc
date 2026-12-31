@@ -926,7 +926,7 @@ pub fn own_body(g: &G, f: FnId, fx: &mut fx::Fx) -> Result<(), CompileError> {
             read()
         };
         body_slot(g, f.into()).put(k);
-        if g.fns[f].np == 0 && f >= g.base.fns {
+        if !g.fns[f].is_generic() && f >= g.base.fns {
             g.lates.lock().unwrap().push(f);
         }
     });
@@ -971,7 +971,7 @@ pub fn ask_own(g: &G, it: ATyId) {
         let c = g.kdefs.lock().unwrap().iter().find(|x| x.1 == it).map(|x| x.0);
         guard(|| {
             if let Some(c) = c {
-                if g.consts[c].np == 0 {
+                if !g.consts[c].is_generic() {
                     ceval::eval(g, c);
                 } else {
                     ceval::build(g, c);

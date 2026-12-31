@@ -612,11 +612,11 @@ fn close(g: &G) {
     }
     for i in (0..g.consts.len()).map(ConstId::new) {
         let c = &g.consts[i];
-        if c.np == 0 && (g.old.making || i < b.consts && old(c.obj.peek())) {
+        if !c.is_generic() && (g.old.making || i < b.consts && old(c.obj.peek())) {
             continue;
         }
         if (c.state.get() != ValueIs::Unknown || c.obj.peek() != 0)
-            && (c.np != 0 || !c.scalar.peek() || c.kind.is_static())
+            && (c.is_generic() || !c.scalar.peek() || c.kind.is_static())
         {
             c.state.set(ValueIs::Unknown);
             c.obj.set(0);
@@ -736,16 +736,16 @@ fn no_holes(g: &G) {
     rows! {
         Module { block veiled bare name tok parent globs open }
         Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants
-        nvariants gt lt np f0 nf wh b0 nb drop vis asks }
+        nvariants gt lt np nl f0 nf wh b0 nb drop vis asks }
         Variant { name adt disc fields nfields tok kind state dflt open }
-        Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np has_self
+        Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np nil nl has_self
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp gives
         abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst written }
         Clo { tok st caps inner at ty real kind params ret kept konst up asy within sibling whole lends }
-        Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls imp }
+        Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np nl b0 nb vis import tls imp }
         Alias { module tok ty state gt lt np bad dy }
-        Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
+        Trait { lang name module gt lt tok np nl f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
         AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
         TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown written }
         KInst { c args scalar over holds val obj }

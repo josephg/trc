@@ -28,6 +28,7 @@ impl Collect<'_> {
             derive: derives.copy_and_clone(),
             gt: generics.list,
             np: self.g.lifes_of(lt).len() as u32 + generics.n,
+            nl: self.g.lifes_of(lt).len() as u32,
             lt,
             wh,
             ..self.bare_adt(name, h.vis)
@@ -231,7 +232,7 @@ impl Collect<'_> {
             state: Told::new(AliasIs::Unread),
             gt: generics.list,
             lt,
-            np: generics.n,
+            np: self.g.lifes_of(lt).len() as u32 + generics.n,
             bad: Told::new(t::UNIT),
             dy: Told::new(false),
         });

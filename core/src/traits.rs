@@ -430,10 +430,10 @@ impl G {
         if m.is_none() {
             return (f.into(), args);
         }
-        let a = self.all_of(iargs);
-        if a.is_empty() && rest.is_empty() {
+        if !self.fns[FnId::of(m.def())].is_generic() {
             return (FnId::of(m.def()).into(), Ty::NONE);
         }
+        let a = self.all_of(iargs);
         (
             FnId::of(m.def()).into(),
             if rest.is_empty() {
@@ -459,7 +459,8 @@ impl G {
         if m.is_none() {
             (c, args)
         } else {
-            (ConstId::of(m.def()), iargs)
+            let c = ConstId::of(m.def());
+            (c, if self.consts[c].is_generic() { iargs } else { t::UNIT })
         }
     }
     /// Does impl `im` not need item `k` of its trait, as that is `where Self: Sized` and its type has no size?

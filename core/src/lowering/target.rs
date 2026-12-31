@@ -73,7 +73,7 @@ impl Asked<'_, '_> {
             // Its name leads to the body that core gives it here.
             let def = g.names.get(fun.module, fun.name).val;
             let body = (dk(def) == d::FN).then(|| FnId::of(def)).filter(|b| *b != f);
-            let body = body.filter(|b| g.fns[*b].has_body() && g.fns[*b].np == fun.np);
+            let body = body.filter(|b| g.fns[*b].has_body() && g.fns[*b].np - g.fns[*b].nl == fun.np - fun.nl);
             let intrinsic = self.intrinsic_of(fun.intr);
             let Some(body) = body else {
                 let is_instruction = intrinsic.is_none() && self.fx.has_simd(fun);
@@ -81,7 +81,7 @@ impl Asked<'_, '_> {
                     self.detail = g.llvm_name(fun).unwrap_or(g.name(fun.name)).into();
                     return Err(Refused::Intrinsic);
                 }
-                let (number, generic) = (f.bits(), fun.np != 0);
+                let (number, generic) = (f.bits(), fun.is_generic());
                 let is_clone = false;
                 return Ok(Callee {
                     number,
@@ -112,7 +112,7 @@ impl Asked<'_, '_> {
         };
         Ok(Callee {
             number: f.bits(),
-            generic: fun.np != 0,
+            generic: fun.is_generic(),
             is_clone: f == g.traits[CLONE].f0,
             told,
             intrinsic: self.intrinsic_of(fun.intr),
@@ -284,20 +284,17 @@ impl Target for Asked<'_, '_> {
             call_by: [CallBy::FnOnce, CallBy::FnMut, CallBy::Fn].map(|by| by.tag()),
         }
     }
-    fn ty(&mut self, term: Term, _: &[ParamKind]) -> Asks<Option<Ty>> {
-        if !term.is_local() && derust_traits::items::Items::terms(self.fx.g).kind(term).is_lifetime() {
-            return Ok(None);
-        }
-        self.type_of(term).map(Some)
+    fn ty(&mut self, term: Term, _: &[ParamKind]) -> Asks<Ty> {
+        self.type_of(term)
     }
     fn row(&mut self, ty: Ty) -> Asks<Row> {
         let g = self.fx.g;
         let fx = &*self.fx;
-        // A constant argument stands among types, but nothing is of it.
-        if mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Val(..))) {
+        // Constants and lifetimes stand among types, but nothing is of them.
+        if mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Val(..) | Tk::Lifetime)) {
             return Ok(Row {
-                ty: ty,
-                form: Form::Other,
+                ty,
+                form: if ty == t::ERASED { Form::Lifetime } else { Form::Other },
                 class: Class::Unit,
                 tail: Tail::Sized,
                 scalar: 0,
@@ -667,8 +664,8 @@ impl Target for Asked<'_, '_> {
         let is_later = self.fx.cmode && in_closure;
         let c = ConstId::at(id.0);
         let is_static = g.consts[c].kind.is_static();
-        if !args.is_empty() {
-            let args = g.intern_tuple(&args.to_vec());
+        if g.consts[c].is_generic() {
+            let args = g.intern_tuple(args);
             crate::ceval::need(g, c);
             if is_later || !self.fx.g.plain(args) {
                 return Ok(Constants::Late(c.bits(), args.bits()));
@@ -692,9 +689,8 @@ impl Target for Asked<'_, '_> {
         })
     }
     fn evaluate(&mut self, ty: Ty, body: &mut li::Body) -> Asks<(u32, u32)> {
-        let np = self.np;
         let g = self.fx.g;
-        let (c, args) = self.fx.const_of_lowered(np, ty, |b| form::taken(g, b, body));
+        let (c, args) = self.fx.const_of_lowered(&self.params, ty, |b| form::taken(g, b, body));
         Ok((c.bits(), args.bits()))
     }
     /// Named as `h2q`, `q2u8` and `qadd` in lib/intrins.rs.
@@ -795,7 +791,7 @@ impl Target for Asked<'_, '_> {
         let fields = g.drop_fields(t);
         let own = g.adt(t).and_then(|a| Some((a, a.drop.get()?))).map(|(a, im)| {
             let drop = FnId::of(g.iitems[g.timpls[im].items as usize].def());
-            let args = if g.fns[drop].np == 0 {
+            let args = if !g.fns[drop].is_generic() {
                 vec![]
             } else {
                 let Some(found) = g.select(DROP, t, 0) else {

@@ -442,9 +442,8 @@ pub enum FormatArg {
 
 pub trait Target {
     fn known(&self) -> Known;
-    /// The compiler's type for a term within an item with these parameters. `None`: it is a
-    /// lifetime.
-    fn ty(&mut self, term: Term, params: &[ParamKind]) -> Asked<Option<Ty>>;
+    /// The compiler's type for a term within an item with these parameters. A lifetime has a row, too.
+    fn ty(&mut self, term: Term, params: &[ParamKind]) -> Asked<Ty>;
     /// What there is to know of a type.
     fn row(&mut self, ty: Ty) -> Asked<Row>;
     /// What a pointer, box, array or slice leads to.

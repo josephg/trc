@@ -137,10 +137,8 @@ impl<T: Target> Pass<'_, T> {
     }
     fn type_arguments(&mut self, args: Tys) -> Res<()> {
         for term in self.types_of(args) {
-            if let Some(row) = self.s.rows.of_argument(self.t, *term)? {
-                let ty = self.s.rows.row(row).ty;
-                self.w.b.gargs.push(ty);
-            }
+            let row = self.s.rows.of(self.t, *term)?;
+            self.w.b.gargs.push(self.s.rows.row(row).ty);
         }
         Ok(())
     }

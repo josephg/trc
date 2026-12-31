@@ -344,6 +344,7 @@ impl Collect<'_> {
             lt,
             tok: self.p,
             np: 1 + self.g.lifes_of(lt).len() as u32 + generics.n,
+            nl: self.g.lifes_of(lt).len() as u32,
             f0: FnId::new(self.found.fns.len()),
             nf: 0,
             c0: ConstId::new(self.found.consts.len()),

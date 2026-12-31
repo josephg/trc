@@ -160,7 +160,7 @@ impl<'g> Checker<'g> {
         if of.import.is_some() || whole == Ty::NONE {
             return;
         }
-        if of.np == 0 && end > self.g.layout(whole).size as u128 {
+        if !of.is_generic() && end > self.g.layout(whole).size as u128 {
             self.bad(ty, "a dangling reference (going beyond the bounds of its allocation)");
         }
         let is_read_only = of.kind != ConstKind::StaticMut && !self.g.cells(whole);

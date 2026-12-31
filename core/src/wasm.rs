@@ -3385,7 +3385,7 @@ impl Wasm {
                 self.fl.remove(0);
                 self.drop1(b, a);
                 (
-                    if g.fns[f].np == 0 {
+                    if !g.fns[f].is_generic() {
                         g.plain_fn(f.into())
                     } else {
                         self.callee(g, f.into(), g.as_tuple(args))
@@ -3407,7 +3407,7 @@ impl Wasm {
         }
         let r = match f.get() {
             Callable::Closure(_) => g.instance_code(f, t, self.depth + 1),
-            Callable::Fn(h) if g.fns[h].np == 0 => g.plain_fn(h),
+            Callable::Fn(h) if !g.fns[h].is_generic() => g.plain_fn(h),
             Callable::Fn(h) if g.fns[h].vari && g.own_args(h, t) != t => return self.callee(g, f, g.own_args(h, t)),
             Callable::Fn(h) if g.fns[h].of_trait().is_none() => g.instance_code(f, t, self.depth + 1),
             Callable::Fn(h) if g.fn_virt(h, t) => CodeRef::slot(g.slot_of(h, t)),

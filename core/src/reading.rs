@@ -49,7 +49,7 @@ impl Fx<'_> {
             self.made_for.is_some() as u32 | (self.cread as u32) << 1
         };
         let _reading = (f < self.g.base.fns).then(|| crate::pre::Reading::body(f.bits(), form, self.made_for));
-        crate::glob::GENERIC.set(self.g.fns[f].np != 0);
+        crate::glob::GENERIC.set(self.g.fns[f].is_generic());
         let _asked = opaque::Asked::none();
         let noted = crate::lint::OfBody::begin();
         self.instructions_of(f);
@@ -57,7 +57,7 @@ impl Fx<'_> {
             self.instructions_of(f);
         }
         noted.keep(self.g);
-        if self.g.fns[f].np != 0 {
+        if self.g.fns[f].is_generic() {
             crate::glob::GENERIC.set(false);
         }
     }
@@ -83,8 +83,8 @@ impl Fx<'_> {
             self.first_line(f);
         }
         let fun = &g.fns[f];
-        (self.inbody, self.gener, self.cur) = (true, fun.np != 0, Some(f));
-        if f < g.base.fns || fun.konst && fun.np != 0 {
+        (self.inbody, self.gener, self.cur) = (true, fun.is_generic(), Some(f));
+        if f < g.base.fns || fun.konst && fun.is_generic() {
             self.drops_on();
         }
         // Bounds that never hold are allowed, but nobody can call such a fn, and there may be no code for it.

@@ -374,11 +374,13 @@ impl<'w, W: Door> Regions<'w, W> {
         let children = self.asker.terms.children(ty).to_vec();
         let mut new: Vec<Term> = children.iter().map(|child| self.with_captures(*child)).collect();
         let kind = self.asker.terms.kind(ty);
-        if let Kind::Opaque(id) = kind
-            && !children.iter().any(|child| self.asker.terms.kind(*child).is_lifetime())
-        {
-            let erased = self.asker.terms.global.erased();
-            new.extend(std::iter::repeat_n(erased, self.items.captured_by(id)))
+        if let Kind::Opaque(id) = kind {
+            let (own, captured) = self.items.captured_by(id);
+            let missing = (own + captured).saturating_sub(children.len());
+            if missing == captured {
+                let erased = self.asker.terms.global.erased();
+                new.extend(std::iter::repeat_n(erased, captured))
+            }
         }
         if new == children {
             ty

@@ -252,7 +252,7 @@ impl G {
     /// The code of a fn item or closure type without captures.
     pub fn code_of(&self, t: Ty, depth: u32) -> CodeRef {
         match self.look(t) {
-            Tk::FnDef(f, _) if self.fns[f].np == 0 => self.plain_fn(f.into()),
+            Tk::FnDef(f, _) if !self.fns[f].is_generic() => self.plain_fn(f.into()),
             Tk::FnDef(f, a) if self.fns[f].of_trait().is_some() => self.resolve(f.into(), self.as_tuple(a), depth),
             Tk::FnDef(f, a) => self.instance_code(f.into(), self.as_tuple(a), depth),
             Tk::Closure(c, a) => self.instance_code(CallableBits::closure(c), self.as_tuple(a), depth),
@@ -363,6 +363,8 @@ impl G {
                     nig: 0,
                     nib: 0,
                     np: a.np as u16,
+                    nil: 0,
+                    nl: a.nl as u16,
                     has_self: false,
                     sized: false,
                     cabi: false,
@@ -430,7 +432,7 @@ impl G {
         let x = &self.fns[f];
         self.short != 0
             && x.has_body()
-            && x.np == 0
+            && !x.is_generic()
             && x.opaques.is_none()
             && !x.cabi
             && f >= self.base.fns.into()

@@ -1,6 +1,7 @@
 //! What associated types and opaque types (`impl Trait`) are, by impls, by bounds in scope, or by the compiler's own
 //! rules.
 use crate::glob::*;
+use derust_traits::items::ParamKind;
 
 impl G {
     /// Is that a type of a trait like `Pointee`, which does not wait for impls?
@@ -23,9 +24,8 @@ impl G {
             return ImplItem::NONE;
         };
         let mut l = self.trargs(self.trait_of(it), &args).to_vec();
-        // Its own lifetimes come first, which an impl does not count.
         let lifetimes = self.own_life_count(it);
-        l.extend((0..x.np).map(|i| i.checked_sub(lifetimes).map_or(t::ERASED, |i| Ty::param(np + i))));
+        l.extend((0..x.np).map(|i| if i < lifetimes { t::ERASED } else { Ty::param(np + i) }));
         ImplItem::of_ty(self.subst(default, &l))
     }
     /// The trait's arguments among those of the associated type `it`, as a bound has them.
@@ -301,8 +301,10 @@ impl G {
     }
     /// The first parameter of an impl that is settled neither by its header `args`, nor by what its bounds say about
     /// those that are.
-    pub fn unsettled(&self, args: Ty, np: u32, l: &[Bound]) -> Option<u32> {
-        let mut k: Vec<bool> = (0..np).map(|i| self.occurs(args, i)).collect();
+    pub fn unsettled(&self, args: Ty, kinds: &[ParamKind], l: &[Bound]) -> Option<u32> {
+        let np = kinds.len() as u32;
+        let is_told = |(i, kind): (u32, &ParamKind)| *kind == ParamKind::Lifetime || self.occurs(args, i);
+        let mut k: Vec<bool> = (0..).zip(kinds).map(is_told).collect();
         loop {
             let old = k.clone();
             for b in l {

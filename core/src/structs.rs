@@ -179,7 +179,7 @@ fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
 /// Each type parameter of a type must occur in it, and not only as an argument for one that does not.
 pub fn occur(g: &G) {
     let b = g.base.adts.row();
-    if g.own_adts().all(|i| g.adts[i].np == 0) {
+    if g.own_adts().all(|i| !g.adts[i].is_generic()) {
         return;
     }
     // Its lifetimes are looked at elsewhere.
@@ -211,7 +211,7 @@ pub fn occur(g: &G) {
             Tk::FnPtr(sig) => all(sig.types, inv),
             Tk::FnDef(_, a) => all(a, inv),
             Tk::Proj(_, a) => all(a, true),
-            Tk::Dyn(_) => g.children(g.base(t)).iter().fold(0, |m, t| m | of(g, seen, *t, true)),
+            Tk::Dyn(_) | Tk::PartOfObject => g.children(g.base(t)).iter().fold(0, |m, t| m | of(g, seen, *t, true)),
             _ => 0,
         }
     }
@@ -219,7 +219,7 @@ pub fn occur(g: &G) {
         let mut more = false;
         for i in b..g.adts.len() {
             let a = &g.adts[AdtId::new(i)];
-            if a.np != 0 {
+            if a.is_generic() {
                 let m = g
                     .fields
                     .slice(a.f0, a.nf as usize)
@@ -236,7 +236,7 @@ pub fn occur(g: &G) {
     for i in b..g.adts.len() {
         let a = &g.adts[AdtId::new(i)];
         // One of the fields that can't be read may have it.
-        if a.np == 0 || seen[i - b].count_ones() >= a.np || g.is_spoiled(AdtId::new(i)) {
+        if !a.is_generic() || seen[i - b].count_ones() >= a.np || g.is_spoiled(AdtId::new(i)) {
             continue;
         }
         // `F: Fn() -> T` says what `T` is, if there is an `F`.
@@ -265,7 +265,7 @@ pub fn occur(g: &G) {
 
 /// Generic types must not hold themselves; for others that shows when they are laid out.
 pub fn finite(g: &G) {
-    if g.own_adts().all(|i| g.adts[i].np == 0) {
+    if g.own_adts().all(|i| !g.adts[i].is_generic()) {
         return;
     }
     // Parameters of which values are held in place.
@@ -345,7 +345,7 @@ pub fn finite(g: &G) {
     }
     let mut s = S { g, held: Default::default(), state: Default::default(), around: vec![] };
     for i in g.own_adts() {
-        if g.adts[i].np != 0 {
+        if g.adts[i].is_generic() {
             s.adt(i);
         }
     }
@@ -361,11 +361,7 @@ pub fn drop_bounds(g: &G) {
 fn drop_bound(g: &G, i: AdtId) {
     let a = &g.adts[i];
     if a.derive >> COPY.bits() & 1 != 0
-        && g.nd(if a.np == 0 {
-            a.ty
-        } else {
-            g.own_type(i)
-        }) == Answer::Yes
+        && g.nd(g.own_type(i)) == Answer::Yes
     {
         crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
     }

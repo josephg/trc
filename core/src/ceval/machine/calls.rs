@@ -59,7 +59,7 @@ impl Machine<'_> {
             let (types, _, named, _) = crate::cabi::callee(g, &f.b, i.a);
             self.pass_more(&mut args, &types, named as usize);
             let f = callee.f.expect_fn();
-            targs = if g.fns[f].np == 0 {
+            targs = if !g.fns[f].is_generic() {
                 Ty::NONE
             } else {
                 g.own_args(f, targs)
@@ -115,7 +115,7 @@ impl Machine<'_> {
 
     /// `args`, or `NONE` if `f` has no parameters.
     fn args_of(&self, f: FnId, args: Ty) -> Ty {
-        if self.g.fns[f].np == 0 {
+        if !self.g.fns[f].is_generic() {
             Ty::NONE
         } else {
             args
@@ -166,7 +166,7 @@ impl Machine<'_> {
         let g = self.g;
         let has_choice = site.has(CHOICE);
         let (of, args, n) = f.b.gcalls[(i.a & !GENF) as usize + has_choice as usize];
-        if has_choice && of.as_fn().is_some_and(|f| g.fns[f].np == 0) {
+        if has_choice && of.as_fn().is_some_and(|f| !g.fns[f].is_generic()) {
             return (of, Ty::NONE);
         }
         if n == TUPLE {

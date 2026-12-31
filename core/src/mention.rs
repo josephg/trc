@@ -22,7 +22,7 @@ const MANY: usize = 1 << 16;
 /// Does the own crate have constants with parameters whose value may panic?
 pub fn strict(g: &G) -> bool {
     g.own_consts().any(|c| {
-        g.consts[c].np != 0
+        g.consts[c].is_generic()
             && !g.consts[c].kind.is_static()
             && !g.in_lib(g.consts[c].module)
             && may_fail(g, g.consts[c].tok)
@@ -213,7 +213,7 @@ impl Walk<'_> {
                 }
                 if let Some(im) = g.adt(t).and_then(|a| a.drop.get()) {
                     let f = FnId::of(g.iitems[g.timpls[im].items as usize].def());
-                    if g.fns[f].np == 0 {
+                    if !g.fns[f].is_generic() {
                         self.todo.push(Item::Fn(f.into(), t::UNIT));
                     } else if let Some(s) = g.select(DROP, t, 0) {
                         self.todo.push(Item::Fn(f.into(), s.iargs));
@@ -340,7 +340,7 @@ impl Walk<'_> {
             }
             return;
         }
-        if let Some(f) = f.as_fn().filter(|f| g.fns[*f].np != 0 && g.fns[*f].of_trait().is_some()) {
+        if let Some(f) = f.as_fn().filter(|f| g.fns[*f].is_generic() && g.fns[*f].of_trait().is_some()) {
             if g.fn_virt(f.into(), a) {
                 return;
             }

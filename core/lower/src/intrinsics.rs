@@ -33,7 +33,8 @@ impl<T: Target> Pass<'_, T> {
         // By its first type argument it is decided before anything is read.
         let mut of = None;
         for term in self.types_of(args) {
-            of = of.or(self.s.rows.of_argument(self.t, *term)?);
+            let row = self.s.rows.of(self.t, *term)?;
+            of = of.or(Some(row).filter(|row| self.s.rows.row(*row).form != Form::Lifetime));
         }
         let given = *self.s.rows.row(ret);
         let word = self.k.usize_;
@@ -264,11 +265,10 @@ impl<T: Target> Pass<'_, T> {
     /// The first ordering among the type arguments: that of a success, if there are two.
     fn ordering(&mut self, args: Tys) -> Res<Ordering> {
         for term in self.types_of(args) {
-            if let Some(row) = self.s.rows.of_argument(self.t, *term)? {
-                let ty = self.s.rows.row(row).ty;
-                if let Some(how) = self.t.ordering(ty) {
-                    return Ok(how);
-                }
+            let row = self.s.rows.of(self.t, *term)?;
+            let ty = self.s.rows.row(row).ty;
+            if let Some(how) = self.t.ordering(ty) {
+                return Ok(how);
             }
         }
         Ok(Ordering::SeqCst)

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 /// Does this crate declare any? Seldom, so that bodies have nothing to do for it.
 #[cold]
 pub fn occur(g: &G) -> bool {
-    g.own_adts().filter(|a| g.adts[*a].np != 0).any(|a| {
+    g.own_adts().filter(|a| g.adts[*a].is_generic()).any(|a| {
         let (mut held, mut grows) = (HashSet::new(), false);
         gather(g, a, &mut held, &mut grows);
         grows && held.contains(&a)

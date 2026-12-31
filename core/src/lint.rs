@@ -1275,16 +1275,17 @@ fn overruled(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
 /// The variant of enum `a` that is more than three times as large as the next.
 fn large_variant(g: &G, a: AdtId) -> Option<(u32, u8, String)> {
     let ad = &g.adts[a];
-    if !ad.is_enum() || ad.np != 0 || ad.nvariants < 2 {
+    if !ad.is_enum() || ad.is_generic() || ad.nvariants < 2 {
         return None;
     }
-    let tag = g.enc(ad.ty);
+    let ty = g.own_type(a);
+    let tag = g.enc(ty);
     if tag.one != NONE {
         return None;
     }
     let end = |v: &Variant| {
         (0..v.nfields)
-            .map(|i| g.field_off(ad.ty, v.fields.nth(i).bits()) + g.layout(g.fields[v.fields.nth(i)].ty).size as u64)
+            .map(|i| g.field_off(ty, v.fields.nth(i).bits()) + g.layout(g.fields[v.fields.nth(i)].ty).size as u64)
             .max()
             .unwrap_or(0)
     };

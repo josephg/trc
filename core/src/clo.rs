@@ -73,7 +73,7 @@ impl Fx<'_> {
         }
         if let Some(cur) = self
             .cur
-            .filter(|f| self.made_for.is_none() && g.fns[*f].np != 0 && !l.is_empty())
+            .filter(|f| self.made_for.is_none() && g.fns[*f].is_generic() && !l.is_empty())
         {
             let of = l.iter().enumerate().map(|(n, c)| ((cur, n as u32), c.id));
             g.first_clos.lock().unwrap().extend(of);

@@ -1029,7 +1029,7 @@ impl G {
                 crate::fields::need(self, a);
                 let ad = self.adts[a];
                 let _in = Inside::enter(self, ty, &ad);
-                if ad.np != 0 {
+                if ad.is_generic() {
                     fail(
                         ad.tok,
                         format!("missing generics for {} `{}`", crate::wording::adt_kind(&ad), self.name(ad.name)),
@@ -1150,7 +1150,7 @@ impl G {
         self.adts[a].drop.is_none()
             && !self.adts[a].int_type().is_some_and(crate::fx::wide::is_wide)
             && self.adts[a].repr & attr::ALIGNED == 0
-            && self.adts[a].np == 0
+            && !self.adts[a].is_generic()
             && vs().all(|v| v.nfields == 0)
             && (vs().len() > 1 || self.adts[a].repr & attr::C != 0 || self.adts[a].repr >> 8 != 0)
     }

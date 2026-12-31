@@ -283,56 +283,31 @@ impl<'g> Reader<'g> {
         let scope = self.scope(&header, module, vec![]);
         self.read((&header, scope), 0, |p| p.const_types(0))
     }
-    /// The parameters of an item in these lists, first that of its impl. `of_trait`: it is in that trait. With the
-    /// names, and the types of the constants.
-    pub fn params_in(
-        &mut self,
-        module: ModId,
-        of_trait: Option<TraitId>,
-        lists: [u32; 2],
-    ) -> Result<(Vec<(Space, Symbol, BodyDef)>, bi::Generics), Unread> {
-        let mut header = match of_trait {
-            Some(tr) => self.head_of_trait(tr)?,
-            None => Header::default(),
-        };
+    /// The types of the constants in these lists, of an item with this header.
+    pub(super) fn consts_among(&mut self, header: &Header, module: ModId, lists: &[u32]) -> Result<Vec<bi::ConstParam>, Unread> {
         let mut consts = vec![];
-        if let Some(tr) = of_trait.filter(|tr| self.g.traits[*tr].gt & GC != 0) {
-            consts = self.consts_of(Defaults::Trait(ids::TraitId(tr.bits())))?;
+        for list in lists.iter().filter(|list| **list & GC != 0) {
+            consts.extend(self.consts_in(header.clone(), module, *list & !GC, true)?)
         }
-        let first = usize::from(of_trait.is_some());
-        for list in lists[first..].iter().filter(|list| **list & !GC != 0) {
-            // Of a list with lifetimes only the types count, see `G::generics_at`.
-            self.begin(module, *list & !GC..self.g.end_of_list(*list & !GC))?;
-            let mut params = listed_params(self.reader.tape(), 0).0;
-            params.retain(|param| param.0 != ParamKind::Lifetime);
-            self.add_params(&mut header, &params, &[]);
-            if params.iter().any(|param| param.0 == ParamKind::Const) {
-                let scope = self.scope(&header, module, vec![]);
-                consts.extend(self.read((&header, scope), 0, |p| p.const_types(0))?)
-            }
-        }
-        let generics = bi::Generics { kinds: header.kinds.into(), outer: 0, unnamed: 0, consts: consts.into() };
-        header.names.retain(|name| name.0 != Space::Lifetimes);
-        Ok((header.names, generics))
+        Ok(consts)
     }
-    /// The same for today's readers of constants: the name of each, what stands for it, and the type of a constant.
-    pub fn rows_of_params(
-        &mut self,
-        module: ModId,
-        of_trait: Option<TraitId>,
-        lists: [u32; 2],
-    ) -> Result<Vec<(u32, Ty, Option<Ty>)>, Unread> {
-        let (names, generics) = self.params_in(module, of_trait, lists)?;
+    /// The parameters around a constant for today's readers: the name of each, what stands for it, and the type of one
+    /// that is a constant.
+    pub fn rows_of_params(&mut self, c: ConstId) -> Result<Vec<(u32, Ty, Option<Ty>)>, Unread> {
+        let x = &self.g.consts[c];
+        let header = self.around_const(c)?;
+        let of_trait = x.home.as_trait();
+        let generics = self.g.generics_by(&header, x.module, of_trait, &[x.igt]);
         let mut types = crate::door::erased::Eraser::new(self.g);
         let mut all: Vec<_> = of_trait.map(|_| (s::SELFTY, t::PARAM0, None)).into_iter().collect();
-        for (_, name, is) in names {
+        for (_, name, is) in header.names {
             let (n, of) = match is {
                 BodyDef::Param(n) => (n, None),
                 BodyDef::ConstParam(n) => (n, generics.const_type(n as usize)),
                 _ => continue,
             };
             let of = of.map(|of| types.of(of, &mut |ty| ty)).transpose();
-            let of = of.map_err(|_| (Missing::ConstantOfType.into(), lists[1]))?;
+            let of = of.map_err(|_| (Missing::ConstantOfType.into(), x.igt & !GC))?;
             let name = tokens::old(name).expect("it stands in the text");
             all.push((name, Ty::param(n), of));
         }
@@ -641,12 +616,8 @@ impl<'g> Reader<'g> {
             impls.push((at, w.make(Kind::Param(header.kinds.len() as u32), &[])));
             header.kinds.push(ParamKind::Type);
         }
-        // The arguments of an opaque type are those of its fn without the lifetimes, as today's rows have them.
-        let own: Vec<Term> = (0..)
-            .zip(&header.kinds)
-            .filter(|(_, kind)| **kind != ParamKind::Lifetime)
-            .map(|(n, _)| w.make(Kind::Param(n), &[]))
-            .collect();
+        // An opaque type has the parameters of its fn. Which lifetimes it captures stands apart: see `with_captures`.
+        let own = g.declared_args(&header.kinds);
         let names_type_of_self;
         let has_self = {
             let kinds = self.reader.tape().toks.kinds(params_at + 1..params_end);
@@ -670,15 +641,9 @@ impl<'g> Reader<'g> {
             }
         }
         if let Some(tr) = fun.of_trait() {
-            // In a trait it is an associated type without a name, for the trait and the types of the fn.
+            // In a trait it is an associated type without a name, for the parameters of the fn.
             let x = &g.traits[tr];
-            let outer = around.kinds.len();
-            let own = |(n, kind): (u32, &ParamKind)| match kind {
-                ParamKind::Lifetime if (n as usize) < outer => Some(w.make(Kind::Named(n), &[])),
-                ParamKind::Lifetime => None,
-                _ => Some(w.make(Kind::Param(n), &[])),
-            };
-            let own: Vec<Term> = (0..).zip(&header.kinds).filter_map(own).collect();
+            let own = Self::own_args(g, &header.kinds);
             for it in x.t0.run(x.nt).filter(|it| g.atys[*it].name == s::IMPL) {
                 let is = w.make(Kind::Assoc(ids::AssocId(it.bits())), &own);
                 impls.push((g.atys[it].tok, is));
@@ -892,8 +857,7 @@ impl<'g> Reader<'g> {
         let list = place(list);
         let me = it.map(|it| self.item_itself(it, &header));
         let w = &g.terms;
-        let own = (0..).zip(&header.kinds).filter(|(_, kind)| **kind != ParamKind::Lifetime);
-        let own: Vec<Term> = own.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
+        let own = g.declared_args(&header.kinds);
         let is_here =
             |it: &ATyId| matches!(g.atys[*it].stands.get(), Stands::Impl(_)) && (first..end).contains(&g.atys[*it].tok);
         let opaques = g.own_atys().filter(is_here);
@@ -940,9 +904,10 @@ impl<'g> Reader<'g> {
             return self.of_trait(tr);
         }
         let mut header = Header::default();
-        if x.igt & !GC != 0 {
-            let (names, generics) = self.params_in(x.module, None, [x.igt, 0])?;
-            (header.names, header.kinds) = (names, generics.kinds.into());
+        if let Some(id) = x.imp.get() {
+            let around = g.header_of_impl(id);
+            (header.names, header.kinds) = (around.names.clone(), around.kinds.clone());
+            header.names.retain(|name| name.0 != Space::Lifetimes);
         }
         if x.self_ty != Ty::NONE {
             header.me = Some(x.self_ty.term());
@@ -977,10 +942,8 @@ impl<'g> Reader<'g> {
             .iter()
             .any(|tok| tok.kind == derust_body::token::Kind::Impl)
         {
-            // Those of today's rows are for the types among its parameters.
             let w = &g.terms;
-            let own = (0..).zip(&header.kinds).filter(|(_, kind)| **kind != ParamKind::Lifetime);
-            let own: Vec<Term> = own.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
+            let own = g.declared_args(&header.kinds);
             for it in (0..g.atys.len()).map(ATyId::new).filter(|it| G::opaque(g, *it)) {
                 let of_alias = matches!(g.atys[it].stands.get(), Stands::Alias);
                 if of_alias && g.atys[it].tok != 0 {

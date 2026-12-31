@@ -76,7 +76,7 @@ fn evaluate(asked: Asked) -> KInstId {
     }
     let (found, given) = g.resolve_const(c, args);
     let k = &g.consts[found];
-    if k.np == 0 {
+    if !k.is_generic() {
         need(g, found);
         asked.add(KInst {
             obj: k.obj.clone(),
