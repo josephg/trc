@@ -744,7 +744,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// The length of an array, or a constant as an argument. `of`: its type, if the door has told it.
     pub fn constant(&mut self, of: Option<Ty>, is: Unnamed) -> Res<Ty> {
         let from = self.at;
-        match (self.simple_constant(of), self.peek()) {
+        match (self.simple_constant(of, is), self.peek()) {
             (Ok(value), Kind::Comma | Kind::CloseBracket | Kind::CloseBrace | Kind::CloseNone) => {
                 return Ok(value);
             }
@@ -775,7 +775,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// The same for one that ends before `end`, as it stands among the arguments of a call.
     pub fn constant_up_to(&mut self, of: Option<Ty>, end: usize) -> Res<Ty> {
         let from = self.at;
-        match self.simple_constant(of) {
+        match self.simple_constant(of, Unnamed::Argument) {
             Ok(value) if self.at == end => return Ok(value),
             Ok(_) | Err(Problem::Missing(Missing::ConstantOfType)) => self.at = from,
             wrong => return wrong,
@@ -873,7 +873,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
         open + 2 == close
     }
-    fn simple_constant(&mut self, of: Option<Ty>) -> Res<Ty> {
+    fn simple_constant(&mut self, of: Option<Ty>, is: Unnamed) -> Res<Ty> {
         let tok = self.tape.toks[self.at];
 
         let g = self.sol.door.global();
@@ -917,13 +917,18 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 },
                 _ => Err(Missing::ConstantOfType.into()),
             },
-            Kind::OpenNone if self.holds_one_thing() => {
+            // All of it, and not only the beginning, as in `[u8; m!().len()]`.
+            Kind::OpenNone
+                if self.holds_one_thing() && self.end_of_constant(is) == self.tape.close(self.at as u32) as usize + 1 =>
+            {
                 self.at += 1;
                 let ty = self.constant(of, Unnamed::Argument)?;
                 self.expect(Kind::CloseNone)?;
                 Ok(ty)
             }
-            Kind::OpenBrace if self.holds_one_thing() => {
+            Kind::OpenBrace
+                if self.holds_one_thing() && self.end_of_constant(is) == self.tape.close(self.at as u32) as usize + 1 =>
+            {
                 self.at += 1;
                 let has_more_braces = self.peek() == Kind::OpenBrace;
                 let ty = self.constant(of, Unnamed::Argument)?;

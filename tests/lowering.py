@@ -35,6 +35,12 @@ def main():
     left_out = r"tests/run_(linux|freebsd)/" if "darwin" in host else r"tests/run_freebsd/"
     programs = files or [f for f in sorted(glob.glob("tests/run*/*.rs") + glob.glob("tests/spec_*/*.rs")) if not re.match(left_out, f) and "_err/" not in f]
     counts = collections.Counter()
+    with tempfile.TemporaryDirectory() as folder:
+        # The images of the library first, which a new compiler makes once: on a busy machine no program's time is enough for that.
+        with open(f"{folder}/x.rs", "w") as f:
+            f.write("fn main() {}")
+        for options in ([], ["-O"]):
+            subprocess.run([compiler, *options, f"{folder}/x.rs", "-o", f"{folder}/x"], check=True, timeout=900)
     jobs = os.environ.get("JOBS") or os.environ.get("CORES", "4")
     with tempfile.TemporaryDirectory() as folder, concurrent.futures.ThreadPoolExecutor(int(jobs)) as pool:
         for some in pool.map(lambda path: counted(compiler, path, folder), programs):

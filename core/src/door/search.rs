@@ -65,7 +65,17 @@ impl G {
         }
         let mut types = types::Types::new(self, &[]);
         let own = own.iter().zip(&row.params).filter(|(_, kind)| **kind != ParamKind::Lifetime);
-        let of = own.map(|(own, _)| types.of(asker.resolve(*own), &mut |ty| ty).unwrap_or(Ty::NONE));
+        let of = own.map(|(own, _)| {
+            // A lifetime may stay open: of `B` in `F: FnMut(&mut S) -> Option<B>` nobody says which one it has.
+            let own = asker.resolve(*own);
+            let own = asker.without_trial(own);
+            match types.of(own, &mut |ty| ty) {
+                Ok(ty) => ty,
+                // Code for it would be wrong.
+                Err(types::NoType::Open) if bounds => panic!("the bounds of an impl do not tell an argument of it"),
+                Err(_) => Ty::NONE,
+            }
+        });
         Some(of.collect())
     }
     /// What associated type `p` is. `None`: nothing gives it.
