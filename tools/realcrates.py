@@ -22,7 +22,6 @@ import rustversion  # rustc of the version that we follow
 import scores
 os.environ.pop('RUSTC_BOOTSTRAP', None) # build scripts look at it
 os.environ.setdefault('DERUST_STRICT', '1')  # a crash that is caught is a crash
-os.environ.setdefault('DERUST_BORROWCK', 'no')  # tests/borrowck.py has the tests of the borrow checker
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST = os.path.join(ROOT, 'tests/realcrates.txt')

@@ -13,7 +13,6 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-os.environ.setdefault("DERUST_BORROWCK", "no")  # tests/borrowck.py has the tests of the borrow checker
 
 FOLDERS = ["all_errors", "core", "panic", "realstd", "reject*", "run*", "spec*", "warn*"]
 # What only one of the two says, and what is another number each time.
