@@ -106,10 +106,15 @@ impl Variables {
             if !terms.has(t, Flags::VAR) {
                 return Some(t);
             }
-            let i = terms.kind(t).variable()?;
-            let Value::Is(to) = self.values[i as usize] else {
+            let mut i = terms.kind(t).variable()?;
+            let Value::Is(mut to) = self.values[i as usize] else {
                 return Some(t);
             };
+            // Variables may stand for one another in a long row, as those of many `else if`.
+            while let Some(next) = terms.kind(to).variable() {
+                let Value::Is(further) = self.values[next as usize] else { break };
+                (i, to) = (next, further);
+            }
             if !terms.has(to, Flags::VAR) {
                 return Some(to);
             }
