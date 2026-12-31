@@ -25,9 +25,6 @@ derust_rows::zeroed_by! {
 }
 #[cfg(not(feature = "trial"))]
 derust_rows::plain_keys! { Ty: u32; }
-// With the generation that tests look at.
-#[cfg(feature = "trial")]
-derust_rows::plain_keys! { Ty: u64; }
 derust_rows::words! {
     Ty: AtomicU32, x => x.bits(), b => Ty::of_bits(b);
 }
