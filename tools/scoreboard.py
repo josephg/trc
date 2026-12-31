@@ -20,8 +20,15 @@ TOOLS = [
     (["crates"], "--cores 4 --limit 10m", "python3 tools/realcrates.py $DERUST -j $CORES"),
     (["trees"], "--cores 4 --limit 20m", "python3 tools/realcrates.py $DERUST --trees -j $CORES"),
     (["crate-tests"], "--cores 6 --limit 30m", "python3 tools/cratetests.py $DERUST --sample -j $CORES"),
-    (["apps"], "--cores 6 --limit 60m", "APPS=/scratch/derust/apps python3 tools/apps.py run $DERUST --sample -j 3"),
+    # On leaf the folder of the projects is mostly taken by somebody who works with it.
+    (["apps"], "--cores 6 --limit 60m --on simbox", "APPS=/scratch/derust/apps python3 tools/apps.py run $DERUST --sample -j 3"),
 ]
+
+
+def is_open(machine):
+    """Does the queue give jobs to it now? What needs a machine that is away is left out, and so "not measured"."""
+    lines = subprocess.run([Q, "list"], capture_output=True, text=True, check=True).stdout.splitlines()
+    return any(line.split()[:2] == [machine, "open,"] for line in lines)
 
 
 def main():
@@ -33,6 +40,9 @@ def main():
         commit = subprocess.run(["git", "rev-parse", "--verify", f"{name}^{{commit}}"], capture_output=True, text=True, check=True).stdout.strip()
         for measures, options, command in TOOLS:
             if all((commit, x) in known for x in measures):
+                continue
+            if "--on simbox" in options and not is_open("simbox"):
+                print(f"left out, as simbox is away: {measures[0]}")
                 continue
             # A tool may end with an error because something is worse than a list says. Here it has done its work if it has told a score.
             command = f"{command}; test -s $Q_SCORES"
