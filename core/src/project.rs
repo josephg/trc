@@ -155,7 +155,6 @@ pub struct Left {
     ctors: Vec<(Def, FnId)>,
     oimpls: Vec<TImplId>,
     kdefs: Vec<(ConstId, ATyId)>,
-    binders: Vec<(Bound, u32)>,
     pub log: (ToldRef<&'static [(u32, u32)]>, &'static [(u32, u32)]),
     pub made: Vec<(u32, u32, u32)>,
     renamed: Vec<(u32, ModId)>,
@@ -456,7 +455,7 @@ pub fn enter(old: &G, new: &G, base: &Image) {
         l.extend(old.$f.lock().unwrap().iter().copied());
         l.extend(below().flat_map(|x| x.$f.iter().copied()));
     })* } }
-    merge! { exports firsts oimpls kdefs binders }
+    merge! { exports firsts oimpls kdefs }
     let mut ctors = new.ctors.lock().unwrap();
     ctors.extend(old.ctors.lock().unwrap().iter().map(|(a, b)| (*a, *b)));
     ctors.extend(below().flat_map(|x| x.ctors.iter().copied()));
@@ -502,7 +501,6 @@ pub fn finish(g: &G, id: u64) {
             .collect(),
         oimpls: g.oimpls.lock().unwrap().iter().filter(|x| own(x.bits())).copied().collect(),
         kdefs: g.kdefs.lock().unwrap().iter().filter(|x| own(x.0.bits())).copied().collect(),
-        binders: g.binders.lock().unwrap().iter().filter(|x| g.mine(x.1)).copied().collect(),
         log: g
             .mac
             .logs
@@ -1820,7 +1818,7 @@ fn memory(g: &G) {
     let mut out: Vec<(usize, String)> = vec![];
     macro_rules! tables { ($($f:ident)*) => { $(out.push((kb(g.$f.memory(g.$f.cap())), stringify!($f).into()));)* } }
     tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls
-    impl_links item_links    natures lay found offs lxi lxs clos states tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
+    impl_links item_links    natures lay first_offs offs lxi lxs clos states tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
     out.push((kb(g.arena.memory(g.arena.len())), "arena (bodies)".into()));
     let toks = g.toks.memory();
     let own = (g.mac.space.next.0.load(Relaxed) - X0 as usize) * 4;

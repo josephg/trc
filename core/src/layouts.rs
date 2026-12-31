@@ -1166,12 +1166,12 @@ impl G {
     #[inline]
     fn first_offset(&self, t: Ty) -> u32 {
         debug_assert!(matches!(self.itself(t), Some(Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..))));
-        self.found.row(t).get()
+        self.first_offs.row(t).get()
     }
     #[inline]
     fn keep_offsets(&self, t: Ty, offsets: &[u32]) {
         debug_assert!(matches!(self.itself(t), Some(Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..))));
-        self.found.row(t).set(self.offs.extend(offsets));
+        self.first_offs.row(t).set(self.offs.extend(offsets));
     }
     /// Byte offset of a tuple element, or of a field (global index) of an applied generic type.
     pub fn field_off(&self, t: Ty, i: u32) -> u64 {

@@ -54,8 +54,6 @@ use wide::is_wide;
 pub mod advice;
 #[path = "cgen.rs"]
 mod cgen;
-#[path = "cond.rs"]
-pub mod cond;
 #[path = "denied.rs"]
 pub mod denied;
 #[path = "gat.rs"]

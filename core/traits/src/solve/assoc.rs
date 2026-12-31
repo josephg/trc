@@ -199,6 +199,12 @@ impl<I: Items> Asker<'_, I> {
                 let Some(hidden) = self.items.hidden(id) else {
                     return term;
                 };
+                // One may lead to a larger one without end: `fn f() -> impl Sized { g(f) }`.
+                if p.depth > self.settings.limit {
+                    self.note_deep();
+                    return term;
+                }
+                let p = &Pending { depth: p.depth + 1, ..p.clone() };
                 let arguments = self.children_of(term);
                 let hidden = self.instantiate(hidden, &arguments);
                 return self.normalize(hidden, p, out);

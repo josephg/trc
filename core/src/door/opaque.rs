@@ -83,6 +83,11 @@ impl G {
         }
         x.hid.get().map(|ty| same(ty.term()))
     }
+    /// What the opaque type `p` is with nothing opaque in it, `make` says it. `hidden`: what its body said, in the terms of
+    /// its parameters; with others it is another question. Types nest deeply, and each names the one within it often.
+    pub fn revealed(&self, p: Ty, hidden: Ty, make: impl FnOnce() -> Ty) -> Ty {
+        *self.answers().revealed.get((p, hidden), make)
+    }
     /// An associated type of an opaque one, or a pointer to an opaque type that may lack a size: nobody can say in how
     /// many registers they go before it is known what they are. So the fn that says it is read at once.
     pub fn told_in_time(&self, ty: Ty) -> Ty {
