@@ -9,6 +9,7 @@ use crate::pat::{End, Lit, Pat, PatField, PatId, PatList, PatNode};
 use crate::problem::Wrong;
 use crate::solve::Within;
 use crate::types::{IntTy, Ty, TyKind, Tys};
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
@@ -58,6 +59,13 @@ impl P {
     /// It takes one variant or range, which `are_apart` compares by sorting.
     fn is_simple(&self) -> bool {
         matches!(self, P::Variant(..) | P::Range(..))
+    }
+    /// The pattern for what so many references lead to.
+    fn behind(&self, references: usize) -> &P {
+        match self {
+            P::One(parts) if references > 0 && parts.len() == 1 => parts[0].behind(references - 1),
+            _ => self,
+        }
     }
     /// What takes no less: what can't be listed counts as all there is.
     fn at_most(&self) -> P {
@@ -113,9 +121,10 @@ impl P {
     }
 }
 /// No value fits two of them. Numbers and variants, as nearly always, take no longer than sorting them does.
-fn are_apart(all: &[P]) -> bool {
+fn are_apart<T: Borrow<P>>(all: &[T]) -> bool {
     let mut spans: Vec<(i128, i128)> = all
         .iter()
+        .map(T::borrow)
         .filter_map(|p| match p {
             P::Range(a, b) if a <= b => Some((*a, *b)),
             P::Variant(n, _) => Some(((*n).into(), (*n).into())),
@@ -128,7 +137,9 @@ fn are_apart(all: &[P]) -> bool {
             return true;
         }
     }
-    all.iter().enumerate().all(|(i, p)| all[..i].iter().all(|q| p.excludes(q)))
+    all.iter()
+        .enumerate()
+        .all(|(i, p)| all[..i].iter().all(|q| p.borrow().excludes(q.borrow())))
 }
 
 /// A value that the patterns of one column are for.
@@ -219,7 +230,14 @@ impl<W: Door> Check<'_, '_, W> {
         let (firsts, rest) = lowered.split_at(lowered.len() - usize::from(last));
         // As nearly always, no value fits two arms, but for the last one that takes whatever is left.
         let mut asked: Vec<usize> = Vec::new();
-        if !firsts.iter().all(P::is_simple) || !are_apart(firsts) {
+        // `match self { E::A => .. }` looks at a reference. Behind one, a variant without a value counts like any other.
+        let mut references = 0;
+        let mut seen = ty;
+        while let TyKind::Ref { to, .. } = self.sol.ty.kind(seen) {
+            (references, seen) = (references + 1, to)
+        }
+        let plain: Vec<&P> = firsts.iter().map(|p| p.behind(references)).collect();
+        if !plain.iter().all(|p| p.is_simple()) || !are_apart(&plain) {
             if arms.len() > MOST {
                 return vec![];
             }
