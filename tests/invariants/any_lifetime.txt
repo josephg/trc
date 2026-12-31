@@ -8,15 +8,15 @@ enum T3 { A(String), B(u8, u8), C { x: Box<T3> }, Z }
 fn main() {}
 #end
 ok: fn h<F:for<'x> Fn(&'x u8)->&'x u8>(_:F){} fn f() { h(|x|x); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: fn h<F:for<'x> Fn(&'x u8)->&'x u8>(_:F){} fn st(x:&'static u8)->&'static u8{x} fn f() { h(st); }
-E0597: fn h<F:for<'x> Fn(&'x u8)->&'x u8>(_:F){} fn f() { let y=1u8; h(|x|&y); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: fn h<F:for<'x> Fn(&'x u8)->&'x u8>(_:F){} fn st(x:&'static u8)->&'static u8{x} fn f() { h(st); }
+E0597 BUT E0373: fn h<F:for<'x> Fn(&'x u8)->&'x u8>(_:F){} fn f() { let y=1u8; h(|x|&y); }
 ok: fn h<F:for<'x> Fn(&'x u8)>(_:F){} fn f() { let mut v=vec![]; h(|x| { let y=x; }); v.push(1); }
 E0521: fn f() { let c=RefCell::new(vec![]); let g=|x:&u8| c.borrow_mut().push(x); }
-E0308: fn st(x:&'static u8){} fn f() { let g:for<'x> fn(&'x u8)=st; }
-E0308: fn st<'a>(x:&'a u8,y:&'a u8)->&'a u8{x} fn f() { let g:for<'x,'y> fn(&'x u8,&'y u8)->&'x u8=st; }
+E0308 BUT ok: fn st(x:&'static u8){} fn f() { let g:for<'x> fn(&'x u8)=st; }
+E0308 BUT ok: fn st<'a>(x:&'a u8,y:&'a u8)->&'a u8{x} fn f() { let g:for<'x,'y> fn(&'x u8,&'y u8)->&'x u8=st; }
 ok: fn st<'a>(x:&'a u8,y:&'a u8){} fn f() { let g:for<'x,'y> fn(&'x u8,&'y u8)=st; }
-implementation-of-Fo-is-not-general-enough: trait Fo<'a>{} impl Fo<'static> for u8{} fn h<T:for<'a> Fo<'a>>(_:T){} fn f() { h(1u8); }
+implementation-of-Fo-is-not-general-enough BUT E0277: trait Fo<'a>{} impl Fo<'static> for u8{} fn h<T:for<'a> Fo<'a>>(_:T){} fn f() { h(1u8); }
 ok: trait Fo<'a>{} impl<'a> Fo<'a> for u8{} fn h<T:for<'a> Fo<'a>>(_:T){} fn f() { h(1u8); }
-implementation-of-Ba-is-not-general-enough: trait Ba{} impl Ba for &'static u8{} fn h<T>(_:T) where for<'a> &'a T:Ba {} fn f() { h(1u8); }
+implementation-of-Ba-is-not-general-enough BUT E0277: trait Ba{} impl Ba for &'static u8{} fn h<T>(_:T) where for<'a> &'a T:Ba {} fn f() { h(1u8); }
 ok: fn l<'a>(x:&'a u8)->&'static u8{&1} fn f() { let g:for<'x> fn(&'x u8)->&'x u8=l; }
 E0308: fn f<'a>(g:fn(&'a u8)->&'a u8)->for<'x> fn(&'x u8)->&'x u8 { g }

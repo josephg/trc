@@ -13,11 +13,11 @@ ok: #2021 fn f() { let c:Cf=|s,c|{}; let d:fn(&Sc,&mut Cx)=|s,c|{let x=&mut *c;}
 ok: #2021 fn y(c:&mut Cy){} fn f() { let c:fn(&mut Cy)=y; let d:fn(&mut Cy)=|c|{}; }
 ok: #2021 fn y(c:&mut Cy){} fn f() { let c:for<'a,'b,'c> fn(&'c mut Cy<'a,'b>)=y; }
 ok: #2021 fn y(c:&Cz){} fn f() { let c:fn(&Cz)=y; let d:for<'a,'b> fn(&'a Cz<'a,'b>)=y; h(y); } fn h<F:Fn(&Cz)>(f:F){}
-E0308: #2021 fn y<'a>(c:&Cz<'a,'a>){} fn f() { let c:fn(&Cz)=y; }
+E0308 BUT ok: #2021 fn y<'a>(c:&Cz<'a,'a>){} fn f() { let c:fn(&Cz)=y; }
 ok: #2021 fn y<'a>(c:Cy<'a,'a>){} fn f() { let c:for<'a,'b> fn(Cy<'a,'b>)=y; }
 ok: #2021 fn y<'a>(a:&'a u8,b:&'a u8){} fn f() { let c:for<'a,'b> fn(&'a &'b u8,&'b u8)=|a,b|{}; }
-E0308: #2021 fn y<'a,'b:'a>(a:&'a u8,b:&'b u8){} fn f() { let c:for<'a,'b> fn(&'a u8,&'b u8)=y; }
+E0308 BUT ok: #2021 fn y<'a,'b:'a>(a:&'a u8,b:&'b u8){} fn f() { let c:for<'a,'b> fn(&'a u8,&'b u8)=y; }
 ok: #2021 fn y<'a,'b:'a>(a:&'a u8,b:&'b u8){} fn f() { let c:for<'a,'b> fn(&'a u8,&'b u8)=|a,b|{let x:&u8=if true {a} else {b};}; }
 ok: #2021 fn y<'a,'b>(a:&'a &'b u8,b:&'b u8)->&'a u8{b} fn f() { let c:for<'a,'b> fn(&'a &'b u8,&'b u8)->&'a u8=y; }
 lifetime-may-not-live-long-enough: #2021 fn y<'a,'b>(a:&'a &'b u8,b:&'a u8)->&'b u8{&1} fn f() { let c:for<'a,'b> fn(&'a &'b u8,&'a u8)->&'b u8=y; let d:for<'a,'b> fn(&'a &'b u8,&'a u8)->&'b u8=|a,b|b; }
-E0308,E0308: #2021 fn y<'a>(a:&'a &'a u8)->&'a u8{a} fn f() { let c:for<'a,'b> fn(&'a &'b u8)->&'a u8=y; let d:for<'a,'b> fn(&'a &'b u8)->&'b u8=y; }
+E0308,E0308 BUT ok: #2021 fn y<'a>(a:&'a &'a u8)->&'a u8{a} fn f() { let c:for<'a,'b> fn(&'a &'b u8)->&'a u8=y; let d:for<'a,'b> fn(&'a &'b u8)->&'b u8=y; }

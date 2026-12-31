@@ -12,42 +12,42 @@ fn w2<T:for<'a> Wq<&'a u8>>(t:T){} fn flt(x:&u8)->bool{true} fn flt2(x:&&u8)->bo
 fn key(x:&u8)->u8{1} fn cmp(a:&u8,b:&u8)->std::cmp::Ordering{a.cmp(b)} fn cmps(a:&'static u8,b:&u8)->std::cmp::Ordering{a.cmp(b)}
 fn main() {}
 #end
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 fn f() { h(st); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { h(st); }
 ok: #2021 fn f() { h(id1); }
-E0308 BUT implementation-of-Fn-is-not-general-enough: #2021 fn f() { h(own); }
+E0308 BUT E0277: #2021 fn f() { h(own); }
 ok: #2021 fn f() { hs(st); }
 ok: #2021 fn f() { hs(id1); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 fn f() { h2(two); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 fn f() { h2(one2); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { h2(two); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { h2(one2); }
 ok: #2021 fn f() { h2(first); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 fn f() { hu(ust); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { hu(ust); }
 ok: #2021 fn f() { hu(uany); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308: #2021 fn f() { hu(gen::<&u8>); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308: #2021 fn f() { hu(gen); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308: #2021 fn f() { hu(drop); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308: #2021 fn f() { hu(drop::<&u8>); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308: #2021 fn f() { hu(drop::<&'static u8>); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f() { h(std::convert::identity); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f() { h(std::convert::identity::<&u8>); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT ok: #2021 fn f() { hu(gen::<&u8>); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { hu(gen); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { hu(drop); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT ok: #2021 fn f() { hu(drop::<&u8>); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT ok: #2021 fn f() { hu(drop::<&'static u8>); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { h(std::convert::identity); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT ok: #2021 fn f() { h(std::convert::identity::<&u8>); }
 ok: #2021 fn f() { h(X::m); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 fn f() { h(X::s); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { h(X::s); }
 ok: #2021 fn f() { h(Y::m); }
 ok: #2021 fn f() { h(<Y as Tm>::m); }
 ok: #2021 fn f() { hs(<Y as Tm>::m); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f<'a>(y:Y<'a>) { h(Y::<'a>::n); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f() { h(st as fn(&'static u8)->&'static u8); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f() { h(id1 as fn(&'static u8)->&'static u8); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT ok: #2021 fn f<'a>(y:Y<'a>) { h(Y::<'a>::n); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { h(st as fn(&'static u8)->&'static u8); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { h(id1 as fn(&'static u8)->&'static u8); }
 ok: #2021 fn f() { h(id1 as fn(&u8)->&u8); }
 ok: #2021 fn f() { h(id1 as for<'x> fn(&'x u8)->&'x u8); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f() { let p:fn(&'static u8)->&'static u8=id1; h(p); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { let p:fn(&'static u8)->&'static u8=id1; h(p); }
 ok: #2021 fn f() { let p:fn(&u8)->&u8=id1; h(p); }
 ok: #2021 fn f() { let p=id1; h(p); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 fn f() { let p=st; h(p); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f() { let p:fn(_)->_=id1; h(p); }
-E0521,implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f<'a>(p:fn(&'a u8)->&'a u8) { h(p); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { let p=st; h(p); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { let p:fn(_)->_=id1; h(p); }
+E0521,implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f<'a>(p:fn(&'a u8)->&'a u8) { h(p); }
 ok: #2021 fn f(p:fn(&u8)->&u8) { h(p); }
 ok: #2021 fn f(p:&dyn Fn(&u8)->&u8) { h(p); }
-E0308,E0521,implementation-of-Fn-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f<'a>(p:&dyn Fn(&'a u8)->&'a u8) { h(p); }
+E0308,E0521,implementation-of-Fn-is-not-general-enough BUT E0277: #2021 fn f<'a>(p:&dyn Fn(&'a u8)->&'a u8) { h(p); }
 ok: #2021 fn f<F:Fn(&u8)->&u8>(p:F) { h(p); }
 E0277: #2021 fn f<'a,F:Fn(&'a u8)->&'a u8>(p:F) { h(p); }
 E0308,implementation-of-Fn-is-not-general-enough,lifetime-may-not-live-long-enough BUT E0277: #2021 fn f<'a,F:Fn(&'a u8)->&'a u8>(p:F) { h(&p); }
@@ -55,22 +55,22 @@ ok: #2021 fn f() { h(|x| x); }
 ok: #2021 fn f() { h(|x| st(&1)); }
 E0521: #2021 fn f() { h(|x| st(x)); }
 lifetime-may-not-live-long-enough: #2021 fn f() { h(|x:&'static u8| x); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-FnOnce-is-not-general-enough: #2021 fn f() { let c=|x| x; h(c); }
-E0308,lifetime-may-not-live-long-enough BUT ok: #2021 fn f() { let c=|x:&u8| x; h(c); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { let c=|x| x; h(c); }
+E0308,lifetime-may-not-live-long-enough BUT E0277: #2021 fn f() { let c=|x:&u8| x; h(c); }
 ok: #2021 fn f() { let b:Box<dyn Fn(&u8)->&u8>=Box::new(id1); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f() { let b:Box<dyn Fn(&u8)->&u8>=Box::new(st); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308: #2021 fn f() { let b:&dyn Fn(&u8)->&u8=&st; }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { let b:Box<dyn Fn(&u8)->&u8>=Box::new(st); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { let b:&dyn Fn(&u8)->&u8=&st; }
 ok: #2021 fn f() { let b:&dyn Fn(&u8)->&u8=&id1; }
 ok: #2021 fn f() { let b:&dyn Fn(&'static u8)->&'static u8=&id1; }
 E0308 BUT ok: #2021 fn f() { let b:[fn(&u8)->&u8;2]=[id1,own]; }
-E0308: #2021 fn f() { let b:[fn(&u8)->&u8;2]=[id1,st]; }
+E0308 BUT ok: #2021 fn f() { let b:[fn(&u8)->&u8;2]=[id1,st]; }
 ok: #2021 fn f() { let b=H{f:id1}; }
-E0308: #2021 fn f() { let b=H{f:st}; }
-E0308: #2021 fn f()->fn(&u8)->&u8 { st }
+E0308 BUT ok: #2021 fn f() { let b=H{f:st}; }
+E0308 BUT ok: #2021 fn f()->fn(&u8)->&u8 { st }
 ok: #2021 fn f()->fn(&u8)->&u8 { id1 }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 fn f()->impl Fn(&u8)->&u8 { st }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f()->impl Fn(&u8)->&u8 { st }
 ok: #2021 fn f()->impl Fn(&u8)->&u8 { id1 }
-E0308: #2021 fn f()->for<'a,'b> fn(&'a u8,&'b u8)->&'a u8 { two }
+E0308 BUT ok: #2021 fn f()->for<'a,'b> fn(&'a u8,&'b u8)->&'a u8 { two }
 ok: #2021 fn f()->for<'a> fn(&'a u8,&'a u8)->&'a u8 { two }
 ok: #2021 fn f()->for<'a,'b> fn(&'a u8,&'b u8)->&'a u8 { first }
 ok: #2021 fn f()->for<'a> fn(&'a u8,&'a u8)->&'a u8 { first }
@@ -84,15 +84,15 @@ ok: #2021 fn f<'a>(p:fn(&u8))->fn(&'a u8) { p }
 ok: #2021 fn f<'a>(p:fn(fn(&'a u8)))->fn(fn(&u8)) { p }
 E0308: #2021 fn f<'a>(p:fn(fn(&u8)))->fn(fn(&'a u8)) { p }
 ok: #2021 fn f(v:Vec<fn(&u8)>)->Vec<fn(&'static u8)> { v }
-E0308: #2021 fn f(v:Vec<fn(&'static u8)>)->Vec<fn(&u8)> { v }
+E0308 BUT E0308,E0308: #2021 fn f(v:Vec<fn(&'static u8)>)->Vec<fn(&u8)> { v }
 E0308: #2021 fn f(v:&mut fn(&u8))->&mut fn(&'static u8) { v }
 ok: #2021 fn f() { q::<u8>(1); }
-implementation-of-Q-is-not-general-enough: #2021 fn f() { q::<&'static u8>(&1); }
-E0521,implementation-of-Q-is-not-general-enough BUT implementation-of-Q-is-not-general-enough: #2021 fn f<'a>(x:&'a u8) { q(x); }
+implementation-of-Q-is-not-general-enough BUT E0277: #2021 fn f() { q::<&'static u8>(&1); }
+E0521,implementation-of-Q-is-not-general-enough BUT E0277: #2021 fn f<'a>(x:&'a u8) { q(x); }
 ok: #2021 fn f() { w(1u8); }
-E0308 BUT implementation-of-Wr-is-not-general-enough: #2021 fn f() { w(1u16); }
+E0308: #2021 fn f() { w(1u16); }
 ok: #2021 fn f() { w2(1u8); }
-implementation-of-Wq-is-not-general-enough: #2021 fn f() { w2(1u16); }
+implementation-of-Wq-is-not-general-enough BUT E0277: #2021 fn f() { w2(1u16); }
 E0597: #2021 fn f() { let v=vec![1u8]; v.iter().map(st).count(); }
 ok: #2021 fn f() { let v=vec![1u8]; v.iter().map(id1).count(); }
 ok: #2021 fn f() { let v=vec![1u8]; v.iter().filter(|x| flt(x)).count(); }
@@ -100,7 +100,7 @@ ok: #2021 fn f() { let v=vec![1u8]; v.iter().filter(flt2).count(); }
 E0597: #2021 fn f() { let v=vec![1u8]; v.iter().filter(flt3).count(); }
 ok: #2021 fn f() { let mut v=vec![1u8]; v.sort_by_key(key); }
 ok: #2021 fn f() { let mut v=vec![1u8]; v.sort_by(cmp); }
-implementation-of-FnMut-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 fn f() { let mut v=vec![1u8]; v.sort_by(cmps); }
+implementation-of-FnMut-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { let mut v=vec![1u8]; v.sort_by(cmps); }
 ok: #2021 fn f(s:&str) { s.split(char::is_whitespace).map(str::trim).map(str::len).count(); }
 ok: #2021 fn f(s:&str)->Vec<String> { s.split(' ').map(str::to_string).map(String::from).collect() }
 ok: #2021 fn f(s:Option<&String>)->Option<&str> { s.map(String::as_str) }
@@ -118,22 +118,22 @@ ok: #2021 fn f<F:Fn(&u8)->&u8>(p:F) { h(&p); }
 ok: #2021 fn f<F:Fn(&u8)->&u8>(p:F) { h(&&p); }
 ok: #2021 fn f(p:&dyn Fn(&u8)->&u8) { h(&p); }
 ok: #2021 fn f(p:Box<dyn Fn(&u8)->&u8>) { h(p); }
-E0308,E0521,implementation-of-Fn-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f<'a>(p:Box<dyn Fn(&'a u8)->&'a u8>) { h(p); }
+E0308,E0521,implementation-of-Fn-is-not-general-enough BUT E0277: #2021 fn f<'a>(p:Box<dyn Fn(&'a u8)->&'a u8>) { h(p); }
 ok: #2021 fn f() { h(&id1); }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT implementation-of-Fn-is-not-general-enough: #2021 fn f() { h(&st); }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f() { h(&st); }
 ok: #2021 fn f()->impl Fn(&'static u8)->&'static u8 { st }
 ok: #2021 fn f()->impl Fn(&'static u8)->&'static u8 { id1 }
 ok: #2021 fn f()->impl Fn(&u8)->&u8 { let p:fn(&u8)->&u8=id1; p }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f()->impl Fn(&u8)->&u8 { let p:fn(&'static u8)->&'static u8=id1; p }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0277: #2021 fn f()->impl Fn(&u8)->&u8 { let p:fn(&'static u8)->&'static u8=id1; p }
 ok: #2021 fn f(x:Box<dyn Fn(&u8)>)->Box<dyn Fn(&'static u8)> { x }
-E0308 BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f(x:Box<dyn Fn(&'static u8)>)->Box<dyn Fn(&u8)> { x }
+E0308 BUT E0308,E0308: #2021 fn f(x:Box<dyn Fn(&'static u8)>)->Box<dyn Fn(&u8)> { x }
 ok: #2021 fn f(x:&dyn Fn(&u8)->&u8)->&dyn Fn(&'static u8)->&'static u8 { x }
-E0308 BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f(x:&dyn Fn(&'static u8)->&'static u8)->&dyn Fn(&u8)->&u8 { x }
+E0308 BUT E0308,E0308: #2021 fn f(x:&dyn Fn(&'static u8)->&'static u8)->&dyn Fn(&u8)->&u8 { x }
 ok: #2021 fn f(x:Option<for<'a> fn(&'a u8)>)->Option<fn(&'static u8)> { x }
-E0308: #2021 fn f(x:Option<fn(&'static u8)>)->Option<for<'a> fn(&'a u8)> { x }
-E0308: #2021 fn f(x:std::cell::Cell<for<'a> fn(&'a u8)>)->std::cell::Cell<fn(&'static u8)> { x }
+E0308 BUT E0308,E0308: #2021 fn f(x:Option<fn(&'static u8)>)->Option<for<'a> fn(&'a u8)> { x }
+E0308 BUT E0308,E0308: #2021 fn f(x:std::cell::Cell<for<'a> fn(&'a u8)>)->std::cell::Cell<fn(&'static u8)> { x }
 ok: #2021 fn f(x:(fn(&u8),u8))->(fn(&'static u8),u8) { x }
 ok: #2021 fn f(x:&[fn(&u8)])->&[fn(&'static u8)] { x }
-E0308: #2021 fn f(x:[fn(&'static u8);1])->[fn(&u8);1] { x }
+E0308 BUT E0308,E0308: #2021 fn f(x:[fn(&'static u8);1])->[fn(&u8);1] { x }
 E0308,E0308: #2021 type Any=for<'a> fn(&'a u8); type Stat=fn(&'static u8); fn f() { let (a,s):(Stat,Any)=(uany,uany); let mut v=vec![]; v.push(s); v.push(a); let w:Vec<Any>=vec![a]; }
-implementation-of-Lives-is-not-general-enough BUT ok: #2021 struct Of<F,N>(std::marker::PhantomData<(F,N)>); trait Lives<'a>{} impl<F> Lives<'static> for Of<F,u16>{} trait Two<N>{} impl<F> Two<u16> for F where F:for<'a> Fn(&'a u8)->&'a u8,Of<F,u16>:for<'a> Lives<'a>{} fn t<N,F:Two<N>>(f:F){} fn f() { t(id1); }
+implementation-of-Lives-is-not-general-enough BUT E0277: #2021 struct Of<F,N>(std::marker::PhantomData<(F,N)>); trait Lives<'a>{} impl<F> Lives<'static> for Of<F,u16>{} trait Two<N>{} impl<F> Two<u16> for F where F:for<'a> Fn(&'a u8)->&'a u8,Of<F,u16>:for<'a> Lives<'a>{} fn t<N,F:Two<N>>(f:F){} fn f() { t(id1); }

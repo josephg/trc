@@ -4,16 +4,16 @@ fn use_<T>(_: T) {}
 struct N(Option<Box<N>>, String); enum L { Cons(u8, Box<L>), Nil }
 fn main() {}
 #end
-E0521,E0597 BUT E0373,lifetime-may-not-live-long-enough: fn f(mut c:&mut N) { let mut k=||{ if let Some(n)=&mut c.0 { c=n; } }; k(); }
-E0521,E0597 BUT E0373,lifetime-may-not-live-long-enough: fn f(mut c:&mut N) { let mut k=||{ if let Some(ref mut n)=c.0 { c=n; } }; k(); }
-E0521,E0597 BUT E0373,lifetime-may-not-live-long-enough: fn f(mut c:&mut N) { let mut k=||{ let N(o,_)=c; if let Some(n)=o { c=n; } }; k(); }
+E0521,E0597: fn f(mut c:&mut N) { let mut k=||{ if let Some(n)=&mut c.0 { c=n; } }; k(); }
+E0521,E0597: fn f(mut c:&mut N) { let mut k=||{ if let Some(ref mut n)=c.0 { c=n; } }; k(); }
+E0521,E0597: fn f(mut c:&mut N) { let mut k=||{ let N(o,_)=c; if let Some(n)=o { c=n; } }; k(); }
 ok: fn f(mut c:&mut N) { let mut k=||{ let N(o,_)=&mut *c; if let Some(n)=o { use_(n); } }; k(); k(); }
 captured-variable-cannot-escape-FnMut-closure-body: fn f(mut c:&mut N) { let k=||{ let N(o,_)=c; o.as_mut() }; }
 ok: fn f(mut c:&mut N) { let mut k=move ||{ let N(o,_)=c; use_(o); }; k(); k(); }
 captured-variable-cannot-escape-FnMut-closure-body: fn f(mut c:&mut N) { let mut k=move ||{ let N(_,s)=c; s }; }
 E0521: fn f(c:&mut N) { let mut v=vec![]; let mut k=||{ let N(_,s)=c; v.push(s); }; k(); k(); }
 ok: fn f(c:&mut N) { let mut v=vec![]; { let mut k=||{ let N(_,s)=c; v.push(1); use_(s); }; k(); k(); } use_(v); }
-E0506,E0521,E0597 BUT E0373,E0506,lifetime-may-not-live-long-enough: fn f(mut l:&mut L) { let mut k=||{ while let L::Cons(_,n)=l { l=n; } }; k(); *l=L::Nil; }
+E0506,E0521,E0597: fn f(mut l:&mut L) { let mut k=||{ while let L::Cons(_,n)=l { l=n; } }; k(); *l=L::Nil; }
 ok: fn f(mut l:&L) { let mut k=||{ while let L::Cons(_,n)=l { l=n; } }; k(); use_(l); }
 ok: fn f<'a>(mut l:&'a L)->&'a L { let mut k=||{ let mut r=l; while let L::Cons(_,n)=r { r=n; } r }; k() }
 captured-variable-cannot-escape-FnMut-closure-body: fn f(mut l:L) { let mut k=||match l { L::Cons(ref mut a,_)=>a, _=>panic!() }; }
@@ -23,5 +23,5 @@ ok: fn f(l:&L) { let k=||match l { L::Cons(a,_)=>a, _=>panic!() }; k(); k(); }
 ok: fn f(l:&L) { let k=move ||match l { L::Cons(a,_)=>a, _=>panic!() }; k(); k(); }
 ok: fn f(l:&mut L) { let k=||match l { L::Cons(a,_)=>*a+=1, _=>panic!() }; }
 ok: fn f(l:&mut L) { let mut k=||match l { L::Cons(a,_)=>*a+=1, _=>panic!() }; k(); k(); }
-E0596,captured-variable-cannot-escape-FnMut-closure-body BUT captured-variable-cannot-escape-FnMut-closure-body: fn f(l:&mut L) { let k=||match l { L::Cons(a,_)=>a, _=>panic!() }; k(); }
+E0596,captured-variable-cannot-escape-FnMut-closure-body: fn f(l:&mut L) { let k=||match l { L::Cons(a,_)=>a, _=>panic!() }; k(); }
 ok: fn f(l:&mut L) { fn once<T>(f:impl FnOnce()->T)->T { f() } let a=once(||match l { L::Cons(a,_)=>a, _=>panic!() }); *a=1; }

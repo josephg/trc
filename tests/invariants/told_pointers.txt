@@ -8,7 +8,7 @@ ok: fn f<'c>(f: for<'a, 'b> fn(&'a u8, &'b u8)) { let _: for<'a> fn(&'a u8, &'a 
 ok: fn f<'c>(f: for<'a> fn(&'a u8, &'a u8)) { let _: for<'a, 'b> fn(&'a u8, &'b u8) = f; }
 E0308: fn f<'c>(f: fn(&'c u8)) { let _: fn(&u8) = f; }
 ok: fn f<'c>(f: fn(&'c u8)) { let _: fn(&'static u8) = f; }
-lifetime-may-not-live-long-enough: fn f<'c>(f: fn(&u8) -> &'c u8) { let _: fn(&u8) -> &'static u8 = f; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'c>(f: fn(&u8) -> &'c u8) { let _: fn(&u8) -> &'static u8 = f; }
 ok: fn f<'c>(f: (fn(&u8), u8)) { let _: (fn(&'c u8), u8) = f; }
 E0308: fn f<'c>(f: W<fn(&'c u8)>) { let _: W<fn(&u8)> = f; }
 ok: fn f<'c>(f: fn(&u8)) { let x: fn(&'c u8); x = f; }
@@ -18,10 +18,10 @@ E0308,lifetime-may-not-live-long-enough BUT E0308: fn f<'c>(f: &mut fn(&u8)) { l
 # An `impl Trait` whose fn calls itself, and one that captures what a bound asks for with any lifetime.
 ok: fn foo<'a>(x: for<'b> fn(&'b u8)) -> impl Sized + use<'a> { let mut r = constrain(foo::<'_>); r = W(x); r }
 ok: fn foo(x: fn(&u8)) -> impl Sized { let mut r = foo(x); r = W(x); r }
-E0308 BUT internal-compiler-error-the-borrow-checker-is-undecided-a: trait Rq {} impl Rq for u8 {} fn mk<'a, 'b>(x: &'a u8, y: &'b u8) -> impl Rq + use<'a, 'b> { 1u8 } fn g<F: for<'a, 'b> Fn(&'a u8, &'b u8) -> R, R: Rq>(f: F) {} fn f() { g(mk) }
+E0308 BUT ok: trait Rq {} impl Rq for u8 {} fn mk<'a, 'b>(x: &'a u8, y: &'b u8) -> impl Rq + use<'a, 'b> { 1u8 } fn g<F: for<'a, 'b> Fn(&'a u8, &'b u8) -> R, R: Rq>(f: F) {} fn f() { g(mk) }
 ok: trait Rq {} impl Rq for u8 {} fn mk<'a, 'b>(x: &'a u8, y: &'b u8) -> impl Rq + use<> { 1u8 } fn g<F: for<'a, 'b> Fn(&'a u8, &'b u8) -> R, R: Rq>(f: F) {} fn f() { g(mk) }
-ok BUT internal-compiler-error-the-borrow-checker-is-undecided-a: trait Rq {} impl Rq for u8 {} trait Bo<T> {} impl<T, F, R: Rq> Bo<T> for F where F: FnOnce(T) -> R {} fn mk<'a, 'b>(x: &'a &'b u32) -> impl Rq + use<'a, 'b> { 1u8 } fn g<F: for<'a, 'b> Bo<&'a &'b u32>>(f: F) {} fn f() { g(mk) }
-implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT internal-compiler-error-the-borrow-checker-is-undecided-a: trait Rq {} impl Rq for u8 {} trait Bo<T> {} impl<T, F, R: Rq + 'static> Bo<T> for F where F: FnOnce(T) -> R {} fn mk<'a, 'b>(x: &'a &'b u32) -> impl Rq + use<'a, 'b> { 1u8 } fn g<F: for<'a, 'b> Bo<&'a &'b u32>>(f: F) {} fn f() { g(mk) }
+ok: trait Rq {} impl Rq for u8 {} trait Bo<T> {} impl<T, F, R: Rq> Bo<T> for F where F: FnOnce(T) -> R {} fn mk<'a, 'b>(x: &'a &'b u32) -> impl Rq + use<'a, 'b> { 1u8 } fn g<F: for<'a, 'b> Bo<&'a &'b u32>>(f: F) {} fn f() { g(mk) }
+implementation-of-FnOnce-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT ok: trait Rq {} impl Rq for u8 {} trait Bo<T> {} impl<T, F, R: Rq + 'static> Bo<T> for F where F: FnOnce(T) -> R {} fn mk<'a, 'b>(x: &'a &'b u32) -> impl Rq + use<'a, 'b> { 1u8 } fn g<F: for<'a, 'b> Bo<&'a &'b u32>>(f: F) {} fn f() { g(mk) }
 E0308: fn f<'c>(f: fn(&'c u8)) { let (a, _): (fn(&u8), u8) = (f, 1); }
 ok: fn f<'c>(f: fn(&u8)) { let (a, _): (fn(&'c u8), u8) = (f, 1); }
 ok: fn f<'c>(x: &'c u8) { let _: &u8 = x; let (a, _): (&u8, u8) = (x, 1); let _: &_ = x; let _: &'static _ = &1u8; }

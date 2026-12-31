@@ -18,7 +18,7 @@ E0515: fn f() { let x=t(); let s:&str=once(move||x.as_str()); }
 ok: fn f() { let x=t(); let s=once(||x.as_str()); }
 E0515: fn f() { let x=t(); once(move||&x); }
 lifetime-may-not-live-long-enough: fn f() { let x=t(); many(move||&x); }
-captured-variable-cannot-escape-FnMut-closure-body BUT lifetime-may-not-live-long-enough: fn f() { let x=t(); mu(move||&x); }
+captured-variable-cannot-escape-FnMut-closure-body: fn f() { let x=t(); mu(move||&x); }
 lifetime-may-not-live-long-enough: fn f() { let x=t(); let f=move||&x; f(); }
 ok: fn f() { let x=&t(); once(move||x); }
 ok: fn f() { let x=&t(); once(move||&x[..]); }
@@ -38,7 +38,7 @@ ok: fn f() { let x=vec![1u8]; once(move||x.iter().map(|x|*x).collect::<Vec<_>>()
 E0515: fn f() { let x=vec![1u8]; once(move||x.iter().max()); }
 ok: fn f() { let x=vec![1u8]; once(move||x.iter().max().copied()); }
 ok: fn f() { let x=t(); once(move||once(||x.len())); }
-E0373 BUT E0597: fn f() { let x=t(); once(move||once(||&x)); }
+E0373: fn f() { let x=t(); once(move||once(||&x)); }
 ok: fn f() { let x=t(); once(move||move||x.len()); }
 E0373: fn f() { let x=t(); once(move|| ||x.len()); }
 ok: fn f() { let x=t(); std::thread::spawn(move||x.len()); }

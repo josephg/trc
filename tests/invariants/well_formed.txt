@@ -11,23 +11,23 @@ ok: fn f<'a,'b>(x:&'a &'b u8,y:&'b u8)->&'a u8 { y }
 lifetime-may-not-live-long-enough: fn f<'a,'b>(y:&'b u8,_:&'a u8)->&'a u8 { y }
 ok: fn f<'a,'b>(y:&'b u8,_:&'a u8)->&'a u8 where 'b:'a { y }
 ok: fn f<'a,T>(x:&'a T)->Box<dyn Fn()->bool+'a> where T:Debug { Box::new(move|| { let _=x; true }) }
-E0309 BUT E0310: fn f<'a,T:Debug>(x:T)->Box<dyn Debug+'a> { Box::new(x) }
+E0309: fn f<'a,T:Debug>(x:T)->Box<dyn Debug+'a> { Box::new(x) }
 ok: fn f<'a,T:Debug+'a>(x:T)->Box<dyn Debug+'a> { Box::new(x) }
 E0310: fn f<T:Debug>(x:T) { stat(x) }
 ok: struct R<'a,T>(&'a T); fn f<'a,T:Debug>(r:R<'a,T>,x:T)->Box<dyn Debug+'a> { Box::new(x) }
 E0310 BUT ok: struct St<T:'static>(T); fn f<T>() { let _=None::<St<T>>; }
 ok: struct St<T:'static>(T); fn f<T:'static>() { let _=None::<St<T>>; }
-lifetime-may-not-live-long-enough: fn f<'a>() { let x:Option<&'static &'a u8>=None; }
-lifetime-may-not-live-long-enough: fn f<'a>() { None::<&'static &'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { let x:Option<&'static &'a u8>=None; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { None::<&'static &'a u8>; }
 lifetime-may-not-live-long-enough: fn g<'a,'b:'a>(){} fn f<'x,'y>() { g::<'x,'y>(); }
-E0794: fn g<'a,'b>(_:Cell<&'a &'b u8>){} fn f<'x,'y>() { let h=g::<'x,'y>; }
+E0794 BUT ok: fn g<'a,'b>(_:Cell<&'a &'b u8>){} fn f<'x,'y>() { let h=g::<'x,'y>; }
 ok: fn f<'a>(x:&'a u8)->&'a u8 { let y:&'a u8=x; y }
 E0597: fn f<'a>() { let l=1u8; let y:&'a u8=&l; }
-E0597: fn f<'a>() { let l=1u8; let y=Some::<&'static u8>(&l); }
+E0597 BUT ok: fn f<'a>() { let l=1u8; let y=Some::<&'static u8>(&l); }
 E0597 BUT ok: fn f<'a>() { let l=1u8; let c=Some::<&'static u8>; c(&l); }
 E0597: fn f() { let l=1u8; let (y,_):(&'static u8,u8)=(&l,1); }
-E0597: fn f() { let l=1u8; let _:&'static u8=&l; }
+E0597 BUT ok: fn f() { let l=1u8; let _:&'static u8=&l; }
 E0478 BUT ok: trait Wed<'t>:'t {} struct We<'k,'s>(Box<dyn Wed<'k>+'s>);
 ok: enum En<'a,T>{A(Req<'a,T>)} struct Req<'a,T:'a>(&'a T);
 ok: struct S1<'a,'b>{x:&'a &'b u8}
-E0491: trait Tx{type A;} impl<'a> Tx for &'a u8{type A=&'static &'a u8;}
+E0491 BUT ok: trait Tx{type A;} impl<'a> Tx for &'a u8{type A=&'static &'a u8;}

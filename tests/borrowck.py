@@ -6,7 +6,7 @@
     ui       rustc's tests/ui by code and line, counted by core/borrows/ui.py. Only with --ui, as it takes minutes
 
 tests/borrowck.txt is the list of what is still wrong: `accepted FILE`, `refused FILE`, `refused crate NAME`. Anything else that is wrong fails, and what is
-gone from it is told. --update writes it anew. The tests that compile and run code have loans and lifetimes off, see tools/borrowcheck.py."""
+gone from it is told. --update writes it anew."""
 import concurrent.futures
 import glob
 import os

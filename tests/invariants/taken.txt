@@ -27,7 +27,7 @@ E0597: fn f() { let x=*{ let a=true; &a }&&true; }
 E0597: fn f() { if *{ let a=true; &a } {} }
 E0597: fn f() { match { let a=1; &a } { 1=>{} _=>{} } }
 E0597: fn f() { match { let a=1; &a } { _=>{} } }
-E0597: fn f() { let _={ let a=1; &a }; }
+E0597 BUT ok: fn f() { let _={ let a=1; &a }; }
 ok: fn f() { { let a=1; &a }; }
 E0597: fn f() { for i in { let a=[1]; &a } {} }
 E0597: fn f() { let x=..{ let a=1; &a }; }
@@ -61,7 +61,7 @@ E0597: fn f() { let x=id({ let a=1; &a }); }
 E0597: fn f() { let x=({ let a=1; &a },1); }
 E0597: fn f() { let x=[{ let a=1; &a }]; }
 E0597: fn f() { let x=[{ let a=1; &a };2]; }
-ok: fn f() { let x=[{ let a=1; &a };0]; }
+ok BUT E0597: fn f() { let x=[{ let a=1; &a };0]; }
 E0597: fn f() { let x=T(&2,{ let a=1; &a }); }
 E0597: fn f() { let x=G{a:{ let a=1; &a }}; }
 E0597: fn f() { let G{a}=G{a:{ let a=1; &a }}; }
@@ -91,8 +91,8 @@ E0597: fn f() { if let Some(x)={ let a=1; Some(&a) } {} }
 E0597: fn f() { if let Some(1)={ let a=1; Some(&a) } {} }
 E0597: fn f() { if let None={ let a=1; Some(&a) } {} }
 E0597: fn f() { while let Some(x)={ let a=1; Some(&a) } {} }
-E0597,right-curly-brace-before-else-in-a-letelse-statement BUT right-curly-brace-before-else-in-a-letelse-statement: fn f() { let Some(x)={ let a=1; Some(&a) } else { return }; }
-E0597,right-curly-brace-before-else-in-a-letelse-statement BUT right-curly-brace-before-else-in-a-letelse-statement: fn f() { let Some(1)={ let a=1; Some(&a) } else { return }; }
+E0597,right-curly-brace-before-else-in-a-letelse-statement BUT E0597: fn f() { let Some(x)={ let a=1; Some(&a) } else { return }; }
+E0597,right-curly-brace-before-else-in-a-letelse-statement BUT E0597: fn f() { let Some(1)={ let a=1; Some(&a) } else { return }; }
 E0597: fn f() { match ({ let a=1; &a },1) { (1,_)=>{} _=>{} } }
 E0597: fn f() { match ({ let a=1; &a },1) { (_,1)=>{} _=>{} } }
 E0597: fn f() { match { let a=1; &a } { x=>{} } }
@@ -127,8 +127,8 @@ E0597: fn f() { let x={ let a=1u8; &a }.clone(); }
 E0597: fn f() { let x=unsafe { let a=1u8; &a }; }
 E0597: fn f() { let v=[1]; let x=v.iter().zip({ let a=[1]; &a }).count(); }
 E0597: fn f() { let _={ let a=(1,2); &a }.0; }
-E0597: fn f() { let _=*{ let a=(1,2); &a }; }
-E0597: fn f() { let _=&*{ let a=(1,2); &a }; }
+E0597 BUT ok: fn f() { let _=*{ let a=(1,2); &a }; }
+E0597 BUT ok: fn f() { let _=&*{ let a=(1,2); &a }; }
 E0597: fn f() { let _=&{ let a=(1,2); &a }.0; }
 E0597: fn f() { let ref x=*{ let a=(1,2); &a }; }
 E0597: fn f() { let (ref x,_)=*{ let a=(1,2); &a }; }

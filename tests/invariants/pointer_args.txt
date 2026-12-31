@@ -8,8 +8,8 @@ E0308: #2021 fn a1(p:fn(&u8)){} fn f(p:fn(&'static u8)) { a1(p); }
 E0308: #2021 fn a1(p:&fn(&u8)){} fn f(p:&fn(&'static u8)) { a1(p); }
 E0308: #2021 fn a1(p:Option<fn(&u8)>){} fn f(p:Option<fn(&'static u8)>) { a1(p); }
 E0521: #2021 fn a1<'a>(p:fn(&'a u8),x:&'a u8){p(x)} fn f(p:fn(&'static u8),x:&u8) { a1(p,x); }
-E0308 BUT implementation-of-Fn-is-not-general-enough: #2021 fn a1(p:Box<dyn Fn(&u8)>){} fn f(p:Box<dyn Fn(&'static u8)>) { a1(p); }
-E0308 BUT implementation-of-Fn-is-not-general-enough: #2021 fn a1(p:&dyn Fn(&u8)){} fn f(p:&dyn Fn(&'static u8)) { a1(p); }
+E0308: #2021 fn a1(p:Box<dyn Fn(&u8)>){} fn f(p:Box<dyn Fn(&'static u8)>) { a1(p); }
+E0308: #2021 fn a1(p:&dyn Fn(&u8)){} fn f(p:&dyn Fn(&'static u8)) { a1(p); }
 E0308: #2021 struct R{p:fn(&u8)} fn f(p:fn(&'static u8)) { R{p}; }
 E0308: #2021 struct R(fn(&u8)); fn f(p:fn(&'static u8)) { R(p); }
 E0308: #2021 struct R{p:fn(&u8)} fn f(r:&mut R,p:fn(&'static u8)) { r.p=p; }

@@ -50,7 +50,7 @@ E0515: fn f()->&'static Vec<u8> { &Vec::new() }
 E0515: fn f()->&'static Option<Cell<u8>> { &Some(Cell::new(1)) }
 E0515: fn f()->&'static str { &*String::new() }
 E0515: const S:String=String::new(); fn f()->&'static str { &*S }
-E0515 BUT E0716: const S:String=String::new(); fn f()->&'static str { &S }
+E0515: const S:String=String::new(); fn f()->&'static str { &S }
 E0515: const S:String=String::new(); fn f()->&'static str { S.as_str() }
 ok: const S:&str="a"; fn f()->&'static str { &*S }
 ok: const S:&str="a"; fn f()->&'static &'static str { &S }

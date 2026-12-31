@@ -11,26 +11,26 @@ ok: #2021 fn m<Y,F>(f:F) where for<'a> Y:Yk<'a>, F:Fn(&[u8])-> <Y as Yk>::Out { 
 ok: #2021 fn m<Y,F>(f:F) where for<'a> Y:Yk<'a>, F:for<'d> Fn(&'d [u8])-> <Y as Yk<'d>>::Out { ap::<Y,_>(|b|f(b)) }
 lifetime-may-not-live-long-enough: #2021 fn m<Y,F>(f:F) where for<'a> Y:Yk<'a>, F:Fn(&[u8])-> <Y as Yk<'static>>::Out { ap::<Y,_>(|b|f(b)) }
 lifetime-may-not-live-long-enough,lifetime-may-not-live-long-enough BUT lifetime-may-not-live-long-enough: #2021 fn m<'q,Y,F>(q:&'q [u8],f:F) where for<'a> Y:Yk<'a>, F:Fn(&'q [u8])-> <Y as Yk<'q>>::Out { ap::<Y,_>(|b|f(b)) }
-lifetime-may-not-live-long-enough: #2021 fn m<'q,Y,F>(q:&'q [u8],f:F) where for<'a> Y:Yk<'a>, F:Fn(&[u8])-> <Y as Yk>::Out { ap::<Y,_>(|b|f(q)) }
-lifetime-may-not-live-long-enough BUT E0521: #2021 fn m<Y,F>(f:F) where for<'a> Y:Yk<'a>, F:Fn(&'static [u8])-> <Y as Yk<'static>>::Out { ap::<Y,_>(|b|f(b)) }
+lifetime-may-not-live-long-enough BUT ok: #2021 fn m<'q,Y,F>(q:&'q [u8],f:F) where for<'a> Y:Yk<'a>, F:Fn(&[u8])-> <Y as Yk>::Out { ap::<Y,_>(|b|f(q)) }
+lifetime-may-not-live-long-enough: #2021 fn m<Y,F>(f:F) where for<'a> Y:Yk<'a>, F:Fn(&'static [u8])-> <Y as Yk<'static>>::Out { ap::<Y,_>(|b|f(b)) }
 ok: #2021 fn m() { ap::<Sc<'static>,_>(|b|Sc(b)) }
 ok: #2021 fn m() { ap::<Sc<'static>,_>(|b|Sc(&[1])) }
 lifetime-may-not-live-long-enough: #2021 fn m<Y,F>(f:F,x:&[u8]) where for<'a> Y:Yk<'a>, F:Fn(&[u8])-> <Y as Yk>::Out { let y=f(x); let z:<Y as Yk<'static>>::Out=y; }
 ok: #2021 fn m<'x,Y,F>(f:F,x:&'x [u8])-> <Y as Yk<'x>>::Out where for<'a> Y:Yk<'a>, F:Fn(&[u8])-> <Y as Yk>::Out { f(x) }
 ok: #2021 fn m<Y>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out) where for<'a> Y:Yk<'a> { ap::<Y,_>(f) }
 ok: #2021 fn m<Y,E>(c:Box<[u8]>,f:for<'d> fn(&'d [u8])->Result<<Y as Yk<'d>>::Out,E>)->Result<Y,E> where for<'a> Y:Yk<'a> { at::<Y,E,_>(c,f) }
-implementation-of-Fn-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn m<Y>(f:fn(&[u8])-> <Y as Yk<'static>>::Out) where for<'a> Y:Yk<'a> { ap::<Y,_>(f) }
-implementation-of-Fn-is-not-general-enough,implementation-of-Fn-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn m<Y>(f:fn(&'static [u8])-> <Y as Yk<'static>>::Out) where for<'a> Y:Yk<'a> { ap::<Y,_>(f) }
+implementation-of-Fn-is-not-general-enough BUT E0277: #2021 fn m<Y>(f:fn(&[u8])-> <Y as Yk<'static>>::Out) where for<'a> Y:Yk<'a> { ap::<Y,_>(f) }
+implementation-of-Fn-is-not-general-enough,implementation-of-Fn-is-not-general-enough BUT E0277: #2021 fn m<Y>(f:fn(&'static [u8])-> <Y as Yk<'static>>::Out) where for<'a> Y:Yk<'a> { ap::<Y,_>(f) }
 ok: #2021 fn m<Y>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out) where for<'a> Y:Yk<'a> { ap::<Y,_>(|b|f(b)) }
 ok: #2021 fn m<Y>(f:&dyn for<'d> Fn(&'d [u8])-> <Y as Yk<'d>>::Out) where for<'a> Y:Yk<'a> { ap::<Y,_>(f) }
 ok: #2021 fn g<'d>(x:&'d [u8])->Sc<'d>{Sc(x)} fn m() { ap::<Sc<'static>,_>(g) }
-E0308 BUT implementation-of-Fn-is-not-general-enough: #2021 fn g<'d>(x:&'d [u8])->Sc<'static>{Sc(&[])} fn m() { ap::<Sc<'static>,_>(g) }
+E0308 BUT E0277: #2021 fn g<'d>(x:&'d [u8])->Sc<'static>{Sc(&[])} fn m() { ap::<Sc<'static>,_>(g) }
 ok: #2021 fn m<Y>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out) where for<'a> Y:Yk<'a> { let g:for<'e> fn(&'e [u8])-> <Y as Yk<'e>>::Out=f; }
-ok BUT internal-compiler-error-the-borrow-checker-is-undecided-a: #2021 fn m<Y>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out)->for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out where for<'a> Y:Yk<'a> { f }
+ok: #2021 fn m<Y>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out)->for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out where for<'a> Y:Yk<'a> { f }
 ok: #2021 struct H<Y:for<'a> Yk<'a>>{f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out} fn m<Y:for<'a> Yk<'a>>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out)->H<Y>{ H{f} } fn n<Y:for<'a> Yk<'a>>(h:H<Y>){ ap::<Y,_>(h.f) }
 ok: #2021 fn m(f:for<'d> fn(&'d [u8])->&'d u8)->for<'d> fn(&'d [u8])->&'d u8 { f } fn n(f:fn(&[u8])->&u8)->fn(&'static [u8])->&'static u8 { m(f) }
 E0308: #2021 fn m<'q>(f:fn(&'q [u8])->&'q u8)->fn(&[u8])->&u8 { f }
-E0308 BUT ok: #2021 fn m<Y>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out)->for<'d> fn(&'d [u8])-> <Y as Yk<'static>>::Out where for<'a> Y:Yk<'a> { f }
-ok BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn k<Y>()->for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out where for<'a> Y:Yk<'a> { todo!() } fn m<Y>() where for<'a> Y:Yk<'a> { ap::<Y,_>(k::<Y>()) }
+E0308: #2021 fn m<Y>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out)->for<'d> fn(&'d [u8])-> <Y as Yk<'static>>::Out where for<'a> Y:Yk<'a> { f }
+ok: #2021 fn k<Y>()->for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out where for<'a> Y:Yk<'a> { todo!() } fn m<Y>() where for<'a> Y:Yk<'a> { ap::<Y,_>(k::<Y>()) }
 ok: #2021 fn k<'q>(x:&'q u8)->fn(&u8)->&'q u8 { todo!() } fn m<'q>(x:&'q u8)->&'q u8 { k(x)(&1) }
 lifetime-may-not-live-long-enough: #2021 fn k<'q>(x:&'q u8)->fn(&u8)->&'q u8 { todo!() } fn m<'q>(x:&'q u8)->&'static u8 { k(x)(&1) }

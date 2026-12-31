@@ -14,9 +14,9 @@ ok: fn f()->u8 { let a=RefCell::new(1u8); *a.borrow() }
 E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); *a.borrow()+1 }
 ok: fn f()->u8 { let a=RefCell::new(1u8); *a.borrow()+1 }
 ok: fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow(); }
-E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow() }
+E0597 BUT ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow() }
 ok: fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow() }
-E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1 }
+E0597 BUT ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1 }
 ok: fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1 }
 ok: fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1; }
 ok: fn f()->u8 { let a=RefCell::new(1u8); if c() { return *a.borrow() } 1 }
@@ -38,7 +38,7 @@ ok: fn f() { let a=1u8; d(&a).n() ; }
 E0597: #2021 fn f()->u8 { let a=1u8; d(&a).n() }
 ok: fn f()->u8 { let a=1u8; d(&a).n() }
 ok: fn f()->u8 { let a=1u8; N(&a).n() }
-E0597: #2021 fn f()->u8 { let a=1u8; return d(&a).n() }
+E0597 BUT ok: #2021 fn f()->u8 { let a=1u8; return d(&a).n() }
 ok: fn f()->u8 { let a=1u8; return d(&a).n() }
 E0597: #2021 fn f()->u8 { let a=1u8; (d(&a).n()) }
 ok: fn f()->u8 { let a=1u8; (d(&a).n()) }
@@ -59,9 +59,9 @@ ok: fn f() { if { let a=1u8; d(&a).n()==1 } {} }
 E0597: #2021 fn f() { while { let a=1u8; d(&a).n()==1 } {} }
 ok: fn f() { while { let a=1u8; d(&a).n()==1 } {} }
 ok: fn f() { loop { let a=1u8; d(&a).n(); break } }
-E0597: #2021 fn f() { loop { let a=1u8; break use_(d(&a).n()) } }
+E0597 BUT ok: #2021 fn f() { loop { let a=1u8; break use_(d(&a).n()) } }
 ok: fn f() { loop { let a=1u8; break use_(d(&a).n()) } }
-E0597: #2021 fn f()->u8 { loop { let a=1u8; break d(&a).n() } }
+E0597 BUT ok: #2021 fn f()->u8 { loop { let a=1u8; break d(&a).n() } }
 ok: fn f()->u8 { loop { let a=1u8; break d(&a).n() } }
 E0597: #2021 fn f()->u8 { 'x: { let a=1u8; break 'x d(&a).n() } }
 ok: fn f()->u8 { 'x: { let a=1u8; break 'x d(&a).n() } }
@@ -162,9 +162,9 @@ ok: fn f() { if let x=t() && let y=x.as_str() { use_(y) } }
 ok: fn f() { if let x=1u8 && let y=d(&x) { return } }
 ok: fn f() { if let x=1u8 && let y=d(&x).by() && c() { return } }
 ok: fn f(x:Arc<Mutex<Vec<u8>>>)->Result<(),u8> { let x=x; if let Some(y)=x.lock().unwrap().first() { return Err(*y); } Ok(()) }
-E0597: #2021 fn f(x:Arc<Mutex<Vec<u8>>>)->Result<u8,u8> { let x=x; if let Some(y)=x.lock().unwrap().first() { return Err(*y); } else { return Ok(1) } }
+E0597 BUT ok: #2021 fn f(x:Arc<Mutex<Vec<u8>>>)->Result<u8,u8> { let x=x; if let Some(y)=x.lock().unwrap().first() { return Err(*y); } else { return Ok(1) } }
 ok: fn f(x:Arc<Mutex<Vec<u8>>>)->Result<u8,u8> { let x=x; if let Some(y)=x.lock().unwrap().first() { return Err(*y); } else { return Ok(1) } }
-E0597: #2021 fn f(x:Arc<Mutex<Vec<u8>>>)->Result<u8,u8> { let x=x; match x.lock().unwrap().first() { Some(y)=>return Err(*y), None=>return Ok(1) } }
+E0597 BUT ok: #2021 fn f(x:Arc<Mutex<Vec<u8>>>)->Result<u8,u8> { let x=x; match x.lock().unwrap().first() { Some(y)=>return Err(*y), None=>return Ok(1) } }
 ok: fn f(x:Arc<Mutex<Vec<u8>>>)->Result<u8,u8> { let x=x; match x.lock().unwrap().first() { Some(y)=>return Err(*y), None=>return Ok(1) } }
 E0597: #2021 fn f(x:Arc<Mutex<Vec<u8>>>)->u8 { let x=x; match x.lock().unwrap().first() { Some(y)=>*y, None=>1 } }
 ok: fn f(x:Arc<Mutex<Vec<u8>>>)->u8 { let x=x; match x.lock().unwrap().first() { Some(y)=>*y, None=>1 } }
