@@ -3,7 +3,7 @@
 //!
 //! What the operands mean stands beside each row. How an instruction looks is in `ir.rs`: `ty`, `a`, `b`, `x`, and more
 //! words in `extra`.
-use crate::ir::{Inst, Ref, NARGS, NOREF};
+use crate::{Inst, Ref, NARGS, NOREF};
 
 /// Which of its words are values, each a `Ref`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -225,6 +225,7 @@ ops! {
 pub use Op::*;
 
 /// Kinds that belong together, for patterns.
+#[macro_export]
 macro_rules! checked {
     () => {
         $crate::op::MUL
@@ -236,38 +237,45 @@ macro_rules! checked {
             | $crate::op::SHR
     };
 }
+#[macro_export]
 macro_rules! bitwise {
     () => {
         $crate::op::AND | $crate::op::XOR | $crate::op::OR
     };
 }
+#[macro_export]
 macro_rules! wrapping {
     () => {
         $crate::op::WMUL | $crate::op::WADD | $crate::op::WSUB
     };
 }
+#[macro_export]
 macro_rules! comparison {
     () => {
         $crate::op::EQ | $crate::op::NE | $crate::op::LT | $crate::op::GT | $crate::op::LE | $crate::op::GE
     };
 }
+#[macro_export]
 macro_rules! check {
     () => {
         $crate::op::CHKIDX | $crate::op::CHKLE | $crate::op::CHKNE
     };
 }
 /// All with two operands of one type (a shift may have another one on the right) that a processor has as they are.
+#[macro_export]
 macro_rules! arithmetic {
     () => {
         $crate::op::checked!() | $crate::op::bitwise!() | $crate::op::wrapping!()
     };
 }
+#[macro_export]
 macro_rules! binary {
     () => {
         $crate::op::arithmetic!() | $crate::op::comparison!()
     };
 }
 /// Those that change what is there and give what was.
+#[macro_export]
 macro_rules! exchange {
     () => {
         $crate::op::AXCHG
@@ -279,7 +287,7 @@ macro_rules! exchange {
             | $crate::op::AMIN
     };
 }
-pub(crate) use {arithmetic, binary, bitwise, check, checked, comparison, exchange, wrapping};
+pub use crate::{arithmetic, binary, bitwise, check, checked, comparison, exchange, wrapping};
 
 impl Op {
     #[inline(always)]
@@ -372,7 +380,7 @@ impl Op {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct OpByte(u8);
-crate::plain_keys! {
+derust_rows::plain_keys! {
     OpByte: u8;
 }
 impl From<Op> for OpByte {
@@ -469,25 +477,5 @@ impl Inst {
 fn there_and_back() {
     for &o in Op::ALL {
         assert_eq!(OpByte::of(o).get(), o);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use derust_lower::ir::Op as Other;
-
-    #[test]
-    fn core_lower_has_the_same_kinds() {
-        let ours: Vec<_> = Op::ALL
-            .iter()
-            .map(|op| (format!("{op:?}"), format!("{:?}", op.row().does)))
-            .collect();
-        let theirs: Vec<_> = Other::ALL
-            .iter()
-            .zip(Other::DOES)
-            .map(|(op, does)| (format!("{op:?}"), does.to_string()))
-            .collect();
-        assert_eq!(ours, theirs);
     }
 }

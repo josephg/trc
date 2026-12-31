@@ -218,7 +218,7 @@ impl<T: Target> Pass<'_, T> {
         let a = if is_double {
             a
         } else {
-            self.w.one(Out::CAST, double, a, of.ty.0)
+            self.w.one(Out::CAST, double, a, of.ty.bits())
         };
         let row = self.s.rows.of_ty(self.t, double)?;
         let way = self.routine(by, row, &[Way::One(a)], None, None)?;
@@ -226,7 +226,7 @@ impl<T: Target> Pass<'_, T> {
         Ok(if is_double {
             r
         } else {
-            self.w.one(Out::CAST, of.ty, r, double.0)
+            self.w.one(Out::CAST, of.ty, r, double.bits())
         })
     }
 }

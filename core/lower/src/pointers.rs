@@ -2,7 +2,7 @@
 //! enums}.rs`): is a raw pointer that is read, written or borrowed through null or not aligned, and does `transmute`
 //! give a value that the enum has? A check that fails ends the program.
 
-use crate::ir::{told, Op as Out, Ref, Ty};
+use crate::ir::{Op as Out, Ref, Ty, pn};
 use crate::lower::{wrapped, Pass, Res, FLOAT};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{RowId, Tail};
@@ -41,7 +41,7 @@ impl<T: Target> Pass<'_, T> {
                     Some(_) => return,
                     None => self.w.two(Out::CHKNE, self.k.usize_, pointer, zero),
                 };
-                self.tell(if is_lent { told::NULL_LENT } else { told::NULL });
+                self.tell(if is_lent { pn::NULLREF } else { pn::NULL });
             }
             return;
         }
@@ -104,7 +104,7 @@ impl<T: Target> Pass<'_, T> {
             return;
         }
         self.w.two(check, self.k.usize_, n, most);
-        self.tell(told::MISALIGNED);
+        self.tell(pn::ALIGN);
     }
 
     /// `value` comes from a `transmute` to the type of this row: if that is an enum, is it of one of its variants?
@@ -116,7 +116,7 @@ impl<T: Target> Pass<'_, T> {
             Tags::None => {
                 let zero = self.w.number(0);
                 self.w.two(Out::CHKIDX, self.k.usize_, zero, zero);
-                self.tell(told::NO_VARIANT);
+                self.tell(pn::ENUM);
                 return Ok(value);
             }
             Tags::Runs { at, kind, runs } => (at, kind, runs),
@@ -155,7 +155,7 @@ impl<T: Target> Pass<'_, T> {
             let wide = self.k.ints[3];
             let tag = self.recast(tag, (int, kind), (wide, 3));
             self.w.two(Out::CHKNE, wide, tag, tag);
-            self.tell(told::NO_VARIANT);
+            self.tell(pn::ENUM);
         }
         self.w.bind(good);
         Ok(value)
@@ -168,7 +168,7 @@ impl<T: Target> Pass<'_, T> {
         }
         match self.w.known(r) {
             Some(n) => self.w.number(wrapped(n, to.1)),
-            None => self.w.one(Out::CAST, to.0, r, from.0 .0),
+            None => self.w.one(Out::CAST, to.0, r, from.0 .bits()),
         }
     }
 }

@@ -838,7 +838,7 @@ impl Assembly {
             }
         }
         derust_lower::Assembly {
-            block: out(g.array_of(t::U128, Len::of(place(2 * self.operands.len()).div_ceil(16).max(1)))),
+            block: g.array_of(t::U128, Len::of(place(2 * self.operands.len()).div_ceil(16).max(1))),
             inputs: places,
             outputs: results,
             code: g.obj(Obj { cst: false, ..Obj::constant(bytes, 4) }),

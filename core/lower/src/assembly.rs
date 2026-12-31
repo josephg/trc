@@ -125,6 +125,6 @@ impl<T: Target> Pass<'_, T> {
         Ok((of.form == Form::FnName).then(|| self.address_of_fn(of.ty)))
     }
     fn address_of_fn(&mut self, name: Ty) -> Ref {
-        self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, name.0)
+        self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, name.bits())
     }
 }

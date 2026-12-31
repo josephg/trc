@@ -1,7 +1,7 @@
 //! One pass over the code of a fn or closure, in the order of `order.rs`. What is below an instruction is in
 //! `places.rs`, `calls.rs`, `flow.rs` and `owned.rs`.
 
-use crate::ir::{self, told, Body, Op as Out, Ref, Shape, Ty};
+use crate::ir::{self, Body, Op as Out, Ref, Ty, pn};
 use crate::order::Order;
 use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
@@ -21,10 +21,10 @@ use derust_traits::items::ParamKind;
 pub type Res<T> = Result<T, Refused>;
 
 /// What a thread keeps from body to body.
-pub struct Lowerer<S: Shape> {
+pub struct Lowerer {
     s: State,
     room: Room,
-    bodies: Vec<Body<S>>,
+    bodies: Vec<Body>,
     known: Option<Known>,
     /// By fn, if it is a coroutine: what it keeps, and how many flags.
     resting: Vec<(Resting, u32)>,
@@ -60,9 +60,9 @@ pub(crate) struct State {
 }
 
 /// What has been made of a body.
-pub struct Lowered<'a, S: Shape> {
+pub struct Lowered<'a> {
     /// The body, then its closures. Whoever takes a list out may leave another one there, for its memory.
-    pub bodies: &'a mut [Body<S>],
+    pub bodies: &'a mut [Body],
     /// What each keeps while it rests, if it is a coroutine. In its type these fields follow the captures and the
     /// number: what is kept, then so many flags of a byte each.
     pub resting: &'a [(Resting, u32)],
@@ -96,7 +96,7 @@ pub struct Wanted<'a> {
     pub is_interpreted: bool,
 }
 
-impl<S: Shape> Default for Lowerer<S> {
+impl Default for Lowerer {
     fn default() -> Self {
         Lowerer {
             s: State::default(),
@@ -109,12 +109,12 @@ impl<S: Shape> Default for Lowerer<S> {
         }
     }
 }
-impl<S: Shape> Lowerer<S> {
+impl Lowerer {
     /// See `Rows::asked`.
     pub fn asked(&self) -> [usize; 5] {
         self.s.rows.asked()
     }
-    pub fn lower<'a>(&'a mut self, target: &mut impl Target<Shape = S>, wanted: Wanted) -> Res<Lowered<'a, S>> {
+    pub fn lower<'a>(&'a mut self, target: &mut impl Target, wanted: Wanted) -> Res<Lowered<'a>> {
         self.s.rows.begin(wanted.params);
         let count = wanted.code.fns.len();
         if self.bodies.len() < count {
@@ -156,7 +156,7 @@ impl<S: Shape> Lowerer<S> {
         }
         Ok(Lowered { bodies: &mut self.bodies[..count], resting: &self.resting })
     }
-    fn pass<'a, T: Target<Shape = S>>(
+    fn pass<'a, T: Target>(
         &'a mut self,
         target: &'a mut T,
         wanted: Wanted<'a>,
@@ -200,12 +200,12 @@ impl<S: Shape> Lowerer<S> {
         }
     }
     /// Has `write` write a body that has no code to go by.
-    pub(crate) fn alone<T: Target<Shape = S>>(
+    pub(crate) fn alone<T: Target>(
         &mut self,
         target: &mut T,
         unwinds: bool,
         write: impl FnOnce(&mut Pass<T>) -> Res<()>,
-    ) -> Res<&mut Body<S>> {
+    ) -> Res<&mut Body> {
         let code = Code { fns: vec![FnCode::default()], ..Code::default() };
         self.s.rows.begin(&[]);
         if self.bodies.is_empty() {
@@ -233,7 +233,7 @@ impl<S: Shape> Lowerer<S> {
     }
     fn function(
         &mut self,
-        target: &mut impl Target<Shape = S>,
+        target: &mut impl Target,
         wanted: Wanted,
         n: usize,
         careful: bool,
@@ -297,7 +297,7 @@ pub(crate) struct Pass<'a, T: Target> {
     pub notes_lines: bool,
     pub is_interpreted: bool,
     pub s: &'a mut State,
-    pub w: Writer<'a, T::Shape>,
+    pub w: Writer<'a>,
     pub k: &'a Known,
 }
 
@@ -426,7 +426,7 @@ impl<'a, T: Target> Pass<'a, T> {
             // have taken, then the 6 registers for numbers and the 8 vector registers.
             let words = self.t.array(word, 2 + 6 + 8 * 2);
             let saved = self.w.new_memory(words);
-            self.w.b.params.push(saved.n() | ir::param::REST);
+            self.w.b.params.push(saved.n() | ir::REST);
             // C's `va_list` has the second first.
             for (from, to) in [(0, 8), (8, 0)] {
                 let value = self.w.load(word, saved, from);
@@ -436,7 +436,7 @@ impl<'a, T: Target> Pass<'a, T> {
             self.w.store(word, list, 16, registers)
         } else {
             let local = self.w.new_local(word, 0);
-            self.w.b.params.push(local | ir::param::REST);
+            self.w.b.params.push(local | ir::REST);
             self.w.store(word, list, 0, Ref::local(local))
         }
         let home = &mut self.s.homes[n];
@@ -477,16 +477,16 @@ impl<'a, T: Target> Pass<'a, T> {
                 Spot::Registers(local)
             }
             Class::Memory if row.passing == Passing::ByAddress => {
-                let local = w.new_local(self.k.usize_, ir::local::OWNED);
+                let local = w.new_local(self.k.usize_, ir::OWNED);
                 w.b.params.push(local);
                 Spot::At(Ref::local(local), 0)
             }
             Class::Memory => {
                 let at = w.new_memory(row.ty);
                 match row.passing {
-                    Passing::ByInstance => w.b.params.push(at.n() | ir::param::BY_INSTANCE),
-                    Passing::TwoRegisters => w.b.params.extend([at.n() | ir::param::LOW, at.n() | ir::param::HIGH]),
-                    Passing::OneRegister => w.b.params.push(at.n() | ir::param::LOW),
+                    Passing::ByInstance => w.b.params.push(at.n() | ir::PM_PTR << 30),
+                    Passing::TwoRegisters => w.b.params.extend([at.n() | ir::PM_LO << 30, at.n() | ir::PM_HI << 30]),
+                    Passing::OneRegister => w.b.params.push(at.n() | ir::PM_LO << 30),
                     Passing::Nothing | Passing::ByAddress => {}
                 }
                 Spot::At(at, 0)
@@ -616,8 +616,8 @@ impl<'a, T: Target> Pass<'a, T> {
                 } else {
                     self.due_now()?;
                     self.w.uses(r);
-                    let r = self.w.raw_panics(Out::NEG, ir::goes::OPEN, ty, r.0, 0);
-                    self.tell(told::NEGATE);
+                    let r = self.w.raw_panics(Out::NEG, 0, ty, r.0, 0);
+                    self.tell(pn::NEG);
                     r
                 };
                 self.gives(Way::One(r), row);
@@ -689,7 +689,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 }
                 self.due_now()?;
                 self.w.two(Out::CHKIDX, self.k.usize_, index, length);
-                self.tell(told::INDEX);
+                self.tell(pn::INDEX);
             }
             Op::Store if !self.resting.in_captures.is_empty() && self.is_in_place(x)? => {}
             Op::Store => {
@@ -967,7 +967,7 @@ impl<'a, T: Target> Pass<'a, T> {
         if self.k.pointer_bits == 64 || self.w.known(word).is_some() {
             word
         } else {
-            self.w.one(Out::CAST, self.k.ints[3], word, self.k.usize_.0)
+            self.w.one(Out::CAST, self.k.ints[3], word, self.k.usize_.bits())
         }
     }
     /// An operator on two scalars, or on what has no content.
@@ -1000,12 +1000,12 @@ impl<'a, T: Target> Pass<'a, T> {
         {
             return Ok(self.w.number(n));
         }
-        if !op.is_checked() {
+        if !matches!(op, ir::op::checked!()) {
             return Ok(self.w.two(op, ty, left, right));
         }
         self.due_now()?;
         let r = self.w.two(op, ty, left, right);
-        self.tell(told::OPERATOR);
+        self.tell(pn::OP);
         Ok(r)
     }
     pub fn not(&mut self, condition: Ref) -> Ref {
@@ -1035,7 +1035,7 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             (Form::Pointer, Form::Pointer, _) if to.class == Class::Two => return no(Refused::Cast),
             (Form::FnName | Form::Closure, ..) => {
-                let way = Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, from.ty.0));
+                let way = Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, from.ty.bits()));
                 if to.form != Form::Other && !matches!(to.form, Form::Wide { .. }) {
                     return Ok(way);
                 }
@@ -1060,7 +1060,7 @@ impl<'a, T: Target> Pass<'a, T> {
         Ok(Way::One(if same {
             r
         } else {
-            self.w.one(Out::CAST, to.ty, r, from.ty.0)
+            self.w.one(Out::CAST, to.ty, r, from.ty.bits())
         }))
     }
     pub fn coerced(&mut self, coercion: Coercion, value: Value, to: RowId) -> Res<Way> {
@@ -1068,7 +1068,7 @@ impl<'a, T: Target> Pass<'a, T> {
             Coercion::Unsize => self.unsize(value, to, None)?,
             Coercion::FnPointer | Coercion::ClosurePointer => {
                 let of = self.s.rows.row(value.row()?).ty;
-                Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, of.0))
+                Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, of.bits()))
             }
             Coercion::ConstPointer | Coercion::UnsafePointer => value.way,
         })
@@ -1157,7 +1157,7 @@ impl<'a, T: Target> Pass<'a, T> {
             (Form::Unsized | Form::Slice, _) | (_, Form::Slice) => return no(Refused::Unsize),
             (_, Form::Unsized) if self.t.is_object(ends.1) => {
                 let both = self.t.tuple(&[self.s.rows.row(sized).ty, self.s.rows.row(unsized_).ty]);
-                self.w.raw(Out::FNADDR, 0, self.k.usize_, ir::TABLE, both.0)
+                self.w.raw(Out::FNADDR, 0, self.k.usize_, ir::TABLE, both.bits())
             }
             _ => return no(Refused::Unsize),
         };

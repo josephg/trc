@@ -2,7 +2,7 @@
 //! two words back, `Way::Two`, low one first. What takes more than a few steps is a routine of the runtime.
 
 use crate::calls::CallAs;
-use crate::ir::{told, Op as Out, Ref};
+use crate::ir::{Op as Out, Ref, pn};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Row, RowId};
@@ -73,10 +73,10 @@ impl<T: Target> Pass<'_, T> {
                 } else {
                     self.is_less(sum, a, false)
                 };
-                self.panics_if(over, told::ADD)?;
+                self.panics_if(over, pn::ADD)?;
                 sum
             }
-            Out::SUB => self.subtract(a, b, signed, told::SUB)?,
+            Out::SUB => self.subtract(a, b, signed, pn::SUB)?,
             Out::MUL => return self.multiply(left.row()?, a, b, signed),
             Out::DIV | Out::REM => return self.divide(op, left.row()?, a, b, signed),
             _ => self.wrapping_wide(op, a, b),
@@ -91,7 +91,7 @@ impl<T: Target> Pass<'_, T> {
             (self.word(Out::XOR, of.0, ones), self.word(Out::XOR, of.1, ones))
         } else {
             let zero = self.w.number(0);
-            self.subtract((zero, zero), of, signed, told::NEGATE)?
+            self.subtract((zero, zero), of, signed, pn::NEG)?
         };
         Ok(Way::Two(low, high))
     }
@@ -129,7 +129,7 @@ impl<T: Target> Pass<'_, T> {
         if self.w.known(is).is_some() {
             return is;
         }
-        self.w.one(Out::CAST, self.k.ints[3], is, self.k.bool_.0)
+        self.w.one(Out::CAST, self.k.ints[3], is, self.k.bool_.bits())
     }
     pub fn is_negative(&mut self, high: Ref) -> Ref {
         let zero = self.w.number(0);
@@ -271,14 +271,14 @@ impl<T: Target> Pass<'_, T> {
         };
         let args = [Way::Two(a.0, a.1), Way::Two(b.0, b.1)];
         if self.overflow == Overflow::Checked {
-            return self.routine(routine, id, &args, None, Some(told::MULTIPLY));
+            return self.routine(routine, id, &args, None, Some(pn::MUL));
         }
         // Two ways, and the instance goes one of them.
         let at = self.w.new_memory(self.s.rows.row(id).ty);
         let (without, end) = (self.w.new_label(), self.w.new_label());
         let checks = self.checks_overflow();
         self.w.branch(false, checks, without);
-        self.routine(routine, id, &args, Some((at, 0)), Some(told::MULTIPLY))?;
+        self.routine(routine, id, &args, Some((at, 0)), Some(pn::MUL))?;
         self.w.jump(end);
         self.w.bind(without);
         let (low, high) = self.wrapping_wide(Out::WMUL, a, b);
@@ -304,10 +304,10 @@ impl<T: Target> Pass<'_, T> {
             }
         }
         let (routine, kind) = match (op == Out::DIV, signed) {
-            (true, false) => (Routine::Divide, told::DIVIDE_BY_ZERO),
-            (true, true) => (Routine::DivideSigned, told::DIVIDE_BY_ZERO),
-            (false, false) => (Routine::Remainder, told::REMAINDER_BY_ZERO),
-            (false, true) => (Routine::RemainderSigned, told::REMAINDER_BY_ZERO),
+            (true, false) => (Routine::Divide, (pn::DIV + pn::ZERO)),
+            (true, true) => (Routine::DivideSigned, (pn::DIV + pn::ZERO)),
+            (false, false) => (Routine::Remainder, (pn::REM + pn::ZERO)),
+            (false, true) => (Routine::RemainderSigned, (pn::REM + pn::ZERO)),
         };
         self.routine(routine, id, &[Way::Two(a.0, a.1), Way::Two(b.0, b.1)], None, Some(kind))
     }
@@ -326,7 +326,7 @@ impl<T: Target> Pass<'_, T> {
         Ok(if self.w.known(n).is_some() || row.scalar & 3 == 3 {
             n
         } else {
-            self.w.one(Out::CAST, self.k.ints[3], n, row.ty.0)
+            self.w.one(Out::CAST, self.k.ints[3], n, row.ty.bits())
         })
     }
     fn shift(&mut self, op: Out, id: RowId, (low, high): Halves, amount: Ref) -> Res<Way> {
@@ -406,7 +406,7 @@ impl<T: Target> Pass<'_, T> {
             } else if row.scalar & 3 == 3 {
                 low
             } else {
-                self.w.one(Out::CAST, row.ty, low, self.k.ints[3].0)
+                self.w.one(Out::CAST, row.ty, low, self.k.ints[3].bits())
             }));
         }
         let Form::Wide { signed } = row.form else {
@@ -421,7 +421,7 @@ impl<T: Target> Pass<'_, T> {
             let r = if from.ty == double {
                 r
             } else {
-                self.w.one(Out::CAST, double, r, from.ty.0)
+                self.w.one(Out::CAST, double, r, from.ty.bits())
             };
             let routine = if signed {
                 Routine::DoubleToSigned
@@ -434,7 +434,7 @@ impl<T: Target> Pass<'_, T> {
         if let Some(n) = self.w.known(r) {
             return Ok(self.wide_number(if is_signed { n as i128 as u128 } else { n as u64 as u128 }));
         }
-        let low = self.w.one(Out::CAST, self.k.ints[3], r, from.ty.0);
+        let low = self.w.one(Out::CAST, self.k.ints[3], r, from.ty.bits());
         let high = if is_signed {
             let all = self.w.number(63);
             self.plain(Out::SHR, true, low, all)
@@ -450,11 +450,11 @@ impl<T: Target> Pass<'_, T> {
             let way = self.routine(Routine::FloatRemainder, id, &[Way::One(left), Way::One(right)], None, None)?;
             return self.one(Value { way, row: Some(id) });
         }
-        let args = [left, right].map(|r| Way::One(self.w.one(Out::CAST, double, r, row.ty.0)));
+        let args = [left, right].map(|r| Way::One(self.w.one(Out::CAST, double, r, row.ty.bits())));
         let of_double = self.s.rows.of_ty(self.t, double)?;
         let way = self.routine(Routine::FloatRemainder, of_double, &args, None, None)?;
         let r = self.one(Value { way, row: Some(of_double) })?;
-        Ok(self.w.one(Out::CAST, row.ty, r, double.0))
+        Ok(self.w.one(Out::CAST, row.ty, r, double.bits()))
     }
 
     /// Calls a routine of the runtime. Wide arguments go by address, and are only read. `to`: where a result in memory
@@ -498,9 +498,9 @@ impl<T: Target> Pass<'_, T> {
 
 fn shift_kind(op: Out) -> u32 {
     if op == Out::SHL {
-        told::SHIFT_LEFT
+        pn::SHL
     } else {
-        told::SHIFT_RIGHT
+        pn::SHR
     }
 }
 /// What an operator gives for two known numbers, if that is no panic.

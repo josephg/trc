@@ -146,7 +146,7 @@ mod neon;
 mod nudge;
 mod objs;
 mod offsets;
-mod op;
+use derust_ir::op;
 mod opt;
 mod opts;
 mod order;

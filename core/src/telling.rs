@@ -37,7 +37,6 @@ derust_rows::words! {
         b => ModuleRun { first: ModId::at((b >> 32) as u32), n: b as u32 };
     Holds: AtomicU8, x => x.bits(), b => Holds::of_bits(b);
     Nature: AtomicU8, x => x.bits(), b => Nature::of_bits(b);
-    Ty: AtomicU32, x => x.bits(), b => Ty::of_bits(b);
     CallableBits: AtomicU32, x => x.bits(), b => CallableBits::of_bits(b);
     // A row that nobody has written, which is 0, says that it is not known.
     Layout: AtomicU64, x => x.pack() ^ UNSET.pack(), b => Layout::unpack(b ^ UNSET.pack());

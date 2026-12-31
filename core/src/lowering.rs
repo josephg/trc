@@ -123,7 +123,7 @@ pub struct Core<'g> {
     reader: derust_body::Worker<'g, G>,
     /// What it knows of types stays from body to body. In a generic one that hangs on its bounds: whether there is
     /// something to drop, or what `T::Item` is. So such a body gets a new one.
-    lowerer: Lowerer<form::InToday>,
+    lowerer: Lowerer,
     code: lc::Code,
     text: derust_body::token::Text,
     /// The `asm!`s in it.
@@ -593,7 +593,7 @@ impl<'g> Fx<'g> {
     /// Writes the instructions of `code` into `b`, and those of its closures into theirs.
     fn lower(
         &mut self,
-        lowerer: &mut Lowerer<form::InToday>,
+        lowerer: &mut Lowerer,
         code: &lc::Code,
         body: &derust_body::items::Body,
         assemblies: &[assembly::Assembly],
@@ -698,7 +698,7 @@ impl<'g> Fx<'g> {
             captures: HashMap::new(),
             detail: String::new(),
         };
-        match core.lowerer.glue(&mut asked, what, out(ty), unwinds) {
+        match core.lowerer.glue(&mut asked, what, ty, unwinds) {
             Ok(body) => form::taken(g, &mut self.b, body),
             Err(why) => fail(0, format!("internal: the {what:?} of `{}`: {why:?}", g.tyname(ty))),
         }
@@ -778,10 +778,4 @@ impl Asked<'_, '_> {
         };
         Ok(self.fx.g.told_in_time(ty))
     }
-}
-fn out(ty: Ty) -> li::Ty {
-    li::Ty(ty.bits())
-}
-fn back(ty: li::Ty) -> Ty {
-    Ty::of_bits(ty.0)
 }

@@ -5,7 +5,7 @@ edition = "2021"
 
 [workspace]
 # Not used by the compiler yet; the others it depends on, so they need no line here.
-members = ["tokens", "body", "body/lab", "borrows", "holding", "rows", "facts", "facts/trial", "traits", "traits/world", "traits/edits"]
+members = ["tokens", "ir", "body", "body/lab", "borrows", "holding", "rows", "facts", "facts/trial", "traits", "traits/world", "traits/edits"]
 
 [dependencies]
 # What `derust build` has to do, from Cargo.toml: a part of its own.
@@ -18,6 +18,7 @@ derust-traits = { path = "traits" }
 # Its tables, which lie in images.
 derust-rows = { path = "rows" }
 # Its instructions, see src/lowering.rs.
+derust-ir = { path = "ir" }
 derust-lower = { path = "lower" }
 rustc-hash = "2"
 # Short lists without an allocation, and without a line of `unsafe`: `util::Few`.

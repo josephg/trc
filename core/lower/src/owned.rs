@@ -3,7 +3,7 @@
 //! The reader says of each drop what is there. Where only a flag can tell, there is one here for the value and for each
 //! part of it that is moved anywhere in the body.
 
-use crate::ir::{self, left, Node, Op as Out, Path, Ref, Ty, NONE};
+use crate::ir::{self, left, Node, Op as Out, Path, Ref, Ty, NONE, N_TO, N_FROM, ST_LIVE, ST_DEAD};
 use crate::lower::{moved, state_of, Pass, Res};
 use crate::places::{Place, Spot, Way};
 use crate::pointers::Access;
@@ -56,7 +56,7 @@ impl<T: Target> Pass<'_, T> {
 
     fn new_path(&mut self, parent: u32, field: u32, row: RowId) -> u32 {
         let ty = self.s.rows.row(row).ty;
-        self.w.b.paths.push(Path { parent, field, ty });
+        self.w.b.paths.push(Path { par: parent, fld: field, ty });
         let owned = &mut self.s.owned;
         owned.rows.push(row);
         owned.parts.push(Vec::new());
@@ -181,15 +181,15 @@ impl<T: Target> Pass<'_, T> {
                 continue;
             }
             let mut root = path;
-            while self.w.b.paths[root as usize].parent != NONE {
-                root = self.w.b.paths[root as usize].parent;
+            while self.w.b.paths[root as usize].par != NONE {
+                root = self.w.b.paths[root as usize].par;
             }
-            let there = self.w.b.paths[root as usize].field == THERE;
+            let there = self.w.b.paths[root as usize].fld == THERE;
             let ty = self.w.b.paths[path as usize].ty;
-            let flag = self.w.new_local(ty, ir::local::MEMORY | ir::local::DROP_FLAG);
-            self.w.b.at_local(flag, |local| {
-                (local.end, local.weight) = (ir::local::TO_THE_END, 1);
-                local.starts = if there { ir::local::ON } else { ir::local::OFF };
+            let flag = self.w.new_local(ty, ir::MEM | ir::DFLAG);
+            self.w.b.change_local(flag, |local| {
+                (local.end, local.weight) = (ir::TO_THE_END, 1);
+                local.starts = if there { ir::Starts::ON } else { ir::Starts::OFF };
             });
             self.s.owned.flags[path as usize] = flag;
             if !self.fun.rests.is_empty() && self.is_kept(root) {
@@ -305,8 +305,8 @@ impl<T: Target> Pass<'_, T> {
             self.s.owned.told[*path as usize] = None;
         }
         Ok(match list[..] {
-            [(_, left::DEAD)] => None,
-            [(_, left::LIVE)] => Some(ALL),
+            [(_, ST_DEAD)] => None,
+            [(_, ST_LIVE)] => Some(ALL),
             [(_, flag)] => Some((left::IF_FLAG, flag)),
             _ => {
                 let at = self.w.b.extra.len() as u32;
@@ -320,8 +320,8 @@ impl<T: Target> Pass<'_, T> {
         let owned = &self.s.owned;
         let is = owned.told[path as usize].unwrap_or(is);
         let said = match is {
-            Is::There => left::LIVE,
-            Is::Gone => left::DEAD,
+            Is::There => ST_LIVE,
+            Is::Gone => ST_DEAD,
             Is::Asked => owned.flags[path as usize],
         };
         let first = list.len();
@@ -438,10 +438,10 @@ impl<T: Target> Pass<'_, T> {
         self.due_now()?;
         let ty = self.s.rows.row(to.row).ty;
         let up = self.w.due;
-        let node = Node { ty, at, offset, x: Node::TO, b: NONE, up };
+        let node = Node { ty, p: at.0, off: offset, x: N_TO, b: NONE, up };
         let nodes = &mut self.w.b.nodes;
         nodes.push(node);
-        nodes.push(Node { at: from, offset: before, x: Node::FROM, up: nodes.len() as u32 - 1, ..node });
+        nodes.push(Node { p: from.0, off: before, x: N_FROM, up: nodes.len() as u32 - 1, ..node });
         let top = nodes.len() as u32 - 1;
         self.set_due(top);
         self.pinned = true;
@@ -521,7 +521,7 @@ impl<T: Target> Pass<'_, T> {
                     if at.kind() == ir::Kind::Result && at.n() >= self.entry {
                         return no(Refused::DropAtOpenAddress);
                     }
-                    self.w.b.nodes.push(Node { ty, at, offset, x: x as u32, b, up });
+                    self.w.b.nodes.push(Node { ty, p: at.0, off: offset, x: x as u32, b, up });
                     up = self.w.b.nodes.len() as u32 - 1;
                 }
             }
@@ -539,7 +539,7 @@ impl<T: Target> Pass<'_, T> {
         self.w
             .b
             .nodes
-            .push(Node { ty, at, offset: 0, x: left::OF_CALLEE as u32, b: NONE, up });
+            .push(Node { ty, p: at.0, off: 0, x: left::OF_CALLEE as u32, b: NONE, up });
         let top = self.w.b.nodes.len() as u32 - 1;
         self.set_due(top);
         self.pinned = true;

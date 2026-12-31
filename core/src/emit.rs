@@ -32,7 +32,7 @@ impl<'g> Fx<'g> {
             depth: 0,
             flags,
             starts: Starts::UNASKED,
-            gap: [0],
+            held: 0,
         });
         l
     }

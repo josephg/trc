@@ -148,7 +148,7 @@ impl Flat {
             depth,
             flags: 0,
             starts: Starts::UNASKED,
-            gap: [0],
+            held: 0,
         });
         mk(LOC, l)
     }

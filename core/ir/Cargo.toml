@@ -1,0 +1,13 @@
+[package]
+name = "derust-ir"
+version = "0.1.0"
+edition = "2021"
+description = "The instructions of a body: core/lower writes them, the compiler makes them quicker and code of them"
+
+[dependencies]
+derust-rows = { path = "../rows" }
+derust-traits = { path = "../traits" }
+
+[lints.rust]
+# `derust_rows::plain!` has a check of the compiler in place of a promise.
+unsafe_code = "deny"

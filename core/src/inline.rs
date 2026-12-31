@@ -6536,7 +6536,7 @@ impl<'g> Inl<'g> {
             depth: x.depth,
             flags: x.flags,
             starts: x.starts,
-            gap: [0],
+            held: 0,
         };
         b.locals = s.locals.iter().map(local).collect();
         // What nobody needs any more goes at the end: until then it may name what is gone.
@@ -6990,7 +6990,7 @@ impl<'g> Inl<'g> {
                         y.flags
                     },
                     starts: y.starts,
-                    gap: [0],
+                    held: 0,
                 });
             }
             (locals[l].reads & !NUM) as usize
@@ -7186,7 +7186,7 @@ impl<'g> Inl<'g> {
                                 depth: d,
                                 flags: 0,
                                 starts: Starts::UNASKED,
-                                gap: [0],
+                                held: 0,
                             });
                             out[t].cross(t as u32, l, &mut o.bigcross);
                         }

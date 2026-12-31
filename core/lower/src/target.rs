@@ -1,6 +1,6 @@
 //! What the pass asks of the compiler. All of it is cold: `Rows` keeps the answers.
 
-use crate::ir::{Body, Op, Shape, Ty};
+use crate::ir::{Body, Op, Ty};
 use crate::rows::{Row, Variant};
 use crate::soft::Soft;
 use derust_body::code::{ClosureId, Code};
@@ -441,8 +441,6 @@ pub enum FormatArg {
 }
 
 pub trait Target {
-    /// How it keeps instructions.
-    type Shape: Shape;
     fn known(&self) -> Known;
     /// The compiler's type for a term within an item with these parameters. `None`: it is a
     /// lifetime.
@@ -499,7 +497,7 @@ pub trait Target {
     fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty, in_closure: bool) -> Asked<Constants>;
     /// A constant of this type whose value is what these instructions leave in their first local, and the arguments
     /// that it has here. It is evaluated once the whole body has been written.
-    fn evaluate(&mut self, ty: Ty, body: &mut Body<Self::Shape>) -> Asked<(u32, u32)>;
+    fn evaluate(&mut self, ty: Ty, body: &mut Body) -> Asked<(u32, u32)>;
     /// The bits of a float of this type.
     fn float(&mut self, text: Symbol, ty: Ty) -> Asked<u128>;
     /// The number of the fn that does this.

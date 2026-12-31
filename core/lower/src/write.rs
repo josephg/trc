@@ -4,8 +4,8 @@
 use crate::ir::*;
 
 /// Where a fn is written: its instructions, and what is known at this point.
-pub struct Writer<'a, S: Shape> {
-    pub b: &'a mut Body<S>,
+pub struct Writer<'a> {
+    pub b: &'a mut Body,
     /// Behind the last label.
     block_start: u32,
     last_call: u32,
@@ -35,8 +35,8 @@ pub struct Room {
     searched: Vec<u32>,
 }
 
-impl<'a, S: Shape> Writer<'a, S> {
-    pub fn new(b: &'a mut Body<S>, room: &'a mut Room, unit: Ty, floats: [Ty; 2], unwinds: bool) -> Self {
+impl<'a> Writer<'a> {
+    pub fn new(b: &'a mut Body, room: &'a mut Room, unit: Ty, floats: [Ty; 2], unwinds: bool) -> Self {
         let Room { around, kept, searched } = room;
         b.clear();
         around.clear();
@@ -93,20 +93,20 @@ impl<'a, S: Shape> Writer<'a, S> {
             loopid: 0,
             depth: self.around.len() as u8,
             flags,
-            starts: 0,
+            starts: Starts::UNASKED,
             held: 0,
         };
-        self.b.locals.push(local.into());
+        self.b.locals.push(local);
         self.b.locals.len() as u32 - 1
     }
     pub fn new_memory(&mut self, ty: Ty) -> Ref {
-        Ref::address(self.new_local(ty, local::MEMORY))
+        Ref::address(self.new_local(ty, MEM))
     }
     #[inline]
     fn use_local(&mut self, n: u32) {
         let (end, calls, depth) = (self.position(), self.b.calls, self.around.len());
         let around = &*self.around;
-        self.b.at_local(n, |x| {
+        self.b.change_local(n, |x| {
             // Where its address is known it stays.
             x.end = x.end.max(end);
             x.call_e = calls;
@@ -122,9 +122,9 @@ impl<'a, S: Shape> Writer<'a, S> {
         match r.kind() {
             Kind::Result => {
                 let n = r.n();
-                let goes = self.b.at_inst(n, |inst| {
+                let goes = self.b.change(n, |inst| {
                     inst.uses = inst.uses.saturating_add(1);
-                    inst.x
+                    inst.x.bits()
                 });
                 if goes & goes::LOCAL != 0 {
                     let local = self.local_of(n);
@@ -135,9 +135,9 @@ impl<'a, S: Shape> Writer<'a, S> {
             }
             Kind::Local => self.use_local(r.n()),
             Kind::Address => {
-                self.b.at_local(r.n(), |x| {
-                    x.flags |= local::MEMORY;
-                    x.end = local::TO_THE_END;
+                self.b.change_local(r.n(), |x| {
+                    x.flags |= MEM;
+                    x.end = TO_THE_END;
                 });
             }
             _ => {}
@@ -145,7 +145,7 @@ impl<'a, S: Shape> Writer<'a, S> {
     }
     /// The local that the value of instruction `n` lives in.
     fn local_of(&self, n: u32) -> u32 {
-        let near = self.b.inst(n).x & goes::MOST;
+        let near = self.b.inst(n).x.bits() & goes::MOST;
         if near != goes::MOST {
             return near as u32;
         }
@@ -157,16 +157,16 @@ impl<'a, S: Shape> Writer<'a, S> {
     fn to_local(&mut self, n: u32) {
         let Inst { op, ty, .. } = self.b.inst(n);
         // Its type only matters for a float.
-        let is_float = self.floats.contains(&ty) && op.get().gives_its_type();
+        let is_float = self.floats.contains(&ty) && gives_its_type(op.get());
         let local = self.new_local(if is_float { ty } else { Ty::NONE }, 0);
         let depth = self.around.iter().take_while(|l| self.b.loops[**l as usize].start <= n).count();
-        self.b.at_local(local, |x| {
+        self.b.change_local(local, |x| {
             (x.start, x.call_s) = (n, u32::MAX);
             (x.depth, x.weight) = (depth as u8, 1 << (3 * depth.min(5)));
         });
         self.b.unsorted = true;
         self.b
-            .at_inst(n, |inst| inst.x = goes::LOCAL | local.min(goes::MOST as u32) as u16);
+            .change(n, |inst| inst.x = Mode::of_bits(goes::LOCAL | local.min(goes::MOST as u32) as u16));
         if local >= goes::MOST as u32 {
             let at = self.b.far.partition_point(|far| far.0 < n);
             self.b.far.insert(at, (n, local));
@@ -178,9 +178,9 @@ impl<'a, S: Shape> Writer<'a, S> {
         self.kept.clear();
         // Those above a node come before it.
         for n in self.searched.len()..self.b.nodes.len() {
-            let Node { at, up, .. } = self.b.nodes[n];
-            let next = if at.kind() == Kind::Address {
-                self.findable(at);
+            let Node { p: at, up, .. } = self.b.nodes[n];
+            let next = if Ref(at).kind() == Kind::Address {
+                self.findable(Ref(at));
                 self.searched_from(up)
             } else {
                 n as u32
@@ -189,8 +189,8 @@ impl<'a, S: Shape> Writer<'a, S> {
         }
         let mut next = self.searched_from(node);
         while next != NONE {
-            let Node { at, up, .. } = self.b.nodes[next as usize];
-            if let Some(local) = self.findable(at) {
+            let Node { p: at, up, .. } = self.b.nodes[next as usize];
+            if let Some(local) = self.findable(Ref(at)) {
                 self.kept.push(local);
             }
             next = self.searched_from(up);
@@ -203,19 +203,19 @@ impl<'a, S: Shape> Writer<'a, S> {
     fn findable(&mut self, r: Ref) -> Option<u32> {
         let local = match r.kind() {
             Kind::Address => {
-                self.b.at_local(r.n(), |x| {
-                    x.flags |= local::MEMORY;
-                    x.end = local::TO_THE_END;
+                self.b.change_local(r.n(), |x| {
+                    x.flags |= MEM;
+                    x.end = TO_THE_END;
                 });
                 return None;
             }
             Kind::Local => r.n(),
             Kind::Result => {
                 let n = r.n();
-                if self.b.inst(n).x & goes::LOCAL == 0 {
+                if self.b.inst(n).x.bits() & goes::LOCAL == 0 {
                     self.to_local(n);
                 }
-                self.b.at_inst(n, |inst| inst.uses = 255);
+                self.b.change(n, |inst| inst.uses = 255);
                 self.local_of(n)
             }
             _ => return None,
@@ -225,14 +225,14 @@ impl<'a, S: Shape> Writer<'a, S> {
     }
     fn stays(&mut self, local: u32) {
         self.use_local(local);
-        self.b.at_local(local, |x| x.call_s = u32::MAX);
+        self.b.change_local(local, |x| x.call_s = u32::MAX);
     }
 
     // Instructions.
 
     #[inline]
     pub fn raw(&mut self, op: Op, x: u16, ty: Ty, a: u32, b: u32) -> Ref {
-        self.b.insts.push(Inst { op: op.into(), uses: 0, x, ty, a, b }.into());
+        self.b.insts.push(Inst { op: op.into(), uses: 0, x: Mode::of_bits(x), ty, a, b });
         Ref::result(self.b.insts.len() as u32 - 1)
     }
     /// One that may panic.
@@ -259,23 +259,23 @@ impl<'a, S: Shape> Writer<'a, S> {
     #[inline]
     pub fn one(&mut self, op: Op, ty: Ty, a: Ref, b: u32) -> Ref {
         self.uses(a);
-        self.raw(op, goes::OPEN, ty, a.0, b)
+        self.raw(op, 0, ty, a.0, b)
     }
     #[inline]
     pub fn two(&mut self, op: Op, ty: Ty, a: Ref, b: Ref) -> Ref {
         self.uses(a);
         self.uses(b);
-        if op.is_checked() || matches!(op, Op::CHKIDX | Op::CHKLE | Op::CHKNE) {
-            self.raw_panics(op, goes::OPEN, ty, a.0, b.0)
+        if matches!(op, op::checked!()) || matches!(op, Op::CHKIDX | Op::CHKLE | Op::CHKNE) {
+            self.raw_panics(op, 0, ty, a.0, b.0)
         } else {
-            self.raw(op, goes::OPEN, ty, a.0, b.0)
+            self.raw(op, 0, ty, a.0, b.0)
         }
     }
     /// For the interpreter: `at.offset(by)`, in steps of `ty`, must not leave what `at` leads into.
     pub fn stays_within(&mut self, ty: Ty, at: Ref, by: Ref) {
         self.uses(at);
         self.uses(by);
-        self.raw(Op::NOP, note::WITHIN, ty, at.0, by.0);
+        self.raw(Op::NOP, Mode::from(Note::Within).bits(), ty, at.0, by.0);
     }
     /// For the interpreter: this address, through which nobody may write. It is a value of its own, as others may write
     /// through what it was made of.
@@ -283,23 +283,23 @@ impl<'a, S: Shape> Writer<'a, S> {
         let zero = self.number(0);
         let own = self.two(Op::WADD, word, at, zero);
         self.uses(own);
-        self.raw(Op::NOP, note::UNWRITABLE, word, own.0, 0);
+        self.raw(Op::NOP, Mode::from(Note::Unwritable).bits(), word, own.0, 0);
         own
     }
     /// The last instruction may panic, with this kind of message.
     pub fn tell(&mut self, token: u32, kind: u32) {
-        self.b.told.push(Told { inst: self.position() - 1, token, kind });
+        self.b.told.push(At { i: self.position() - 1, tok: token, kind });
     }
     /// The same for one of the last instructions.
     pub fn tell_at(&mut self, inst: u32, token: u32, kind: u32) {
-        let at = self.b.told.iter().rposition(|told| told.inst < inst).map_or(0, |n| n + 1);
-        self.b.told.insert(at, Told { inst, token, kind });
+        let at = self.b.told.iter().rposition(|told| told.i < inst).map_or(0, |n| n + 1);
+        self.b.told.insert(at, At { i: inst, tok: token, kind });
     }
     pub fn load(&mut self, ty: Ty, at: Ref, offset: u32) -> Ref {
         self.one(Op::LOAD, ty, at, offset)
     }
     pub fn store(&mut self, ty: Ty, at: Ref, offset: u32, value: Ref) {
-        let (at, offset) = if offset > FAR {
+        let (at, offset) = if offset > Inst::FAR {
             (self.one(Op::PADD, self.unit, at, offset), 0)
         } else {
             (at, offset)
@@ -323,7 +323,7 @@ impl<'a, S: Shape> Writer<'a, S> {
         self.uses(value);
         let at = self.b.extra.len() as u32;
         self.b.extra.extend([to.0, 0, value.0, count]);
-        self.raw(Op::FILL, if from_address { FROM_ADDRESS } else { 0 }, ty, at, 0);
+        self.raw(Op::FILL, if from_address { Mode::FROM_ADDRESS.bits() } else { 0 }, ty, at, 0);
     }
     pub fn address(&mut self, at: Ref, offset: u32) -> Ref {
         if offset == 0 {
@@ -334,24 +334,24 @@ impl<'a, S: Shape> Writer<'a, S> {
     }
     /// A value was read from this local, and is used later.
     pub fn hold(&mut self, n: u32) {
-        self.b.at_local(n, |x| x.held = x.held.saturating_add(1));
+        self.b.change_local(n, |x| x.held = x.held.saturating_add(1));
     }
     pub fn release(&mut self, n: u32) {
-        self.b.at_local(n, |x| x.held = x.held.saturating_sub(1));
+        self.b.change_local(n, |x| x.held = x.held.saturating_sub(1));
     }
     /// The value of a local in registers changes. True if somebody still waits to use the old one.
     /// What this local has been set to, if that was done once so far.
     pub fn only_value_of(&self, n: u32) -> Option<Ref> {
-        let insts = self.b.insts.iter().map(|inst| (*inst).into());
-        let mut set = insts.filter(|inst: &Inst| inst.op.is(Op::SET) && inst.a == n);
+        let insts = self.b.insts.iter();
+        let mut set = insts.filter(|inst| inst.op() == Op::SET && inst.a == n);
         let first = set.next()?;
         set.next().is_none().then_some(Ref(first.b))
     }
     pub fn set(&mut self, n: u32, value: Ref) -> bool {
         if value.kind() == Kind::Result && value.n() + 1 == self.position() && n < (goes::MOST - goes::NEAR) as u32 {
-            self.b.at_inst(value.n(), |inst| {
-                if inst.uses == 0 && inst.x < goes::BRANCH && !inst.op.is(Op::RET2) {
-                    inst.x = goes::NEAR + n as u16;
+            self.b.change(value.n(), |inst| {
+                if inst.uses == 0 && inst.x.bits() < goes::BRANCH && inst.op() != Op::RET2 {
+                    inst.x = Mode::of_bits(goes::NEAR + n as u16);
                 }
             });
         }
@@ -359,7 +359,7 @@ impl<'a, S: Shape> Writer<'a, S> {
         self.use_local(n);
         self.raw(Op::SET, 0, self.unit, n, value.0);
         let end = self.position();
-        self.b.at_local(n, |local| {
+        self.b.change_local(n, |local| {
             local.last_mod = end;
             local.held != 0
         })
@@ -367,9 +367,9 @@ impl<'a, S: Shape> Writer<'a, S> {
     /// The value is passed as this argument: best in its register.
     pub fn goes_to_argument(&mut self, value: Ref, n: u16) {
         if value.kind() == Kind::Result {
-            self.b.at_inst(value.n(), |inst| {
-                if inst.uses == 0 && inst.x == goes::OPEN {
-                    inst.x = goes::ARG + n;
+            self.b.change(value.n(), |inst| {
+                if inst.uses == 0 && inst.x.bits() == 0 {
+                    inst.x = Mode::of_bits(goes::ARG + n);
                 }
             });
         }
@@ -386,26 +386,26 @@ impl<'a, S: Shape> Writer<'a, S> {
         if inst.uses != 0 || !op.is_comparison() || is_order && floats.contains(&inst.ty) {
             return false;
         }
-        self.b.at_inst(value.n(), |inst| inst.op = op.negated().into());
+        self.b.change(value.n(), |inst| inst.op = op.negated().into());
         true
     }
 
     // Labels.
 
     pub fn new_label(&mut self) -> u32 {
-        self.b.labels.push(0);
+        self.b.labels.push(Lab { refs: 0, alias: 0 });
         self.b.labels.len() as u32 - 1
     }
     /// Puts the label here, if anybody jumps to it.
     pub fn bind(&mut self, label: u32) {
-        if self.b.labels[label as usize] > 0 {
+        if self.b.labels[label as usize].refs > 0 {
             self.dead = false;
             self.raw(Op::LABEL, 0, self.unit, label, 0);
             self.block_start = self.position();
         }
     }
     pub fn jump(&mut self, label: u32) {
-        self.b.labels[label as usize] += 1;
+        self.b.labels[label as usize].refs += 1;
         self.raw(Op::JMP, 0, self.unit, label, 0);
         self.dead = true;
     }
@@ -417,11 +417,11 @@ impl<'a, S: Shape> Writer<'a, S> {
             }
             return;
         }
-        self.b.labels[label as usize] += 1;
+        self.b.labels[label as usize].refs += 1;
         if condition.kind() == Kind::Result && condition.n() + 1 == self.position() {
-            self.b.at_inst(condition.n(), |inst| {
-                if inst.uses == 0 && (inst.op.get().is_comparison() || inst.op.is(Op::ISVAR)) {
-                    inst.x = goes::BRANCH;
+            self.b.change(condition.n(), |inst| {
+                if inst.uses == 0 && (inst.op.get().is_comparison() || inst.op() == Op::ISVAR) {
+                    inst.x = Mode::of_bits(goes::BRANCH);
                 }
             });
         }
@@ -431,13 +431,13 @@ impl<'a, S: Shape> Writer<'a, S> {
     /// `inner`: the label for jumps back. They come later, so it counts as used from now on.
     pub fn begin_loop(&mut self, inner: u32) {
         let start = self.position();
-        self.b.loops.push(Loop { start, end: 0, calls: 0 });
+        self.b.loops.push(LoopRange { start, end: 0, calls: 0 });
         self.around.push(self.b.loops.len() as u32 - 1);
-        self.b.labels[inner as usize] += 1;
+        self.b.labels[inner as usize].refs += 1;
         self.bind(inner);
     }
     pub fn end_loop(&mut self, inner: u32) {
-        self.b.labels[inner as usize] -= 1;
+        self.b.labels[inner as usize].refs -= 1;
         let (end, calls) = (self.position(), self.b.calls);
         if let Some(n) = self.around.pop() {
             let x = &mut self.b.loops[n as usize];
@@ -452,7 +452,7 @@ impl<'a, S: Shape> Writer<'a, S> {
         self.last_call = inst.n();
     }
     pub fn trap_never(&mut self) {
-        self.raw(Op::TRAP, NEVER, self.unit, 0, 0);
+        self.raw(Op::TRAP, Mode::from(Trap::Never).bits(), self.unit, 0, 0);
         self.dead = true;
     }
     /// Drops the value of type `ty` at this address. `x` and `b`: what is left of it.
