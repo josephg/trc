@@ -648,6 +648,9 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn is_open(&self, mark: bool) -> bool {
         mark && self.scope.is_none_or(|scope| self.door.is_of_this_crate(scope))
     }
+    pub fn is_of_this_crate(&self, of: ScopeId) -> bool {
+        self.door.is_of_this_crate(of)
+    }
     pub fn edition_at(&self, at: u32) -> u32 {
         self.door.edition_at(at)
     }
