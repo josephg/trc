@@ -431,7 +431,9 @@ impl<'g> Fx<'g> {
     /// the declarations.
     fn check(&mut self, core: &mut Core<'g>, body: derust_body::items::BodyId, by: WrittenBy) -> Result<(), NotTaken> {
         let g = self.g;
-        let checked = core.reader.check_text(body, &mut core.text);
+        let tells = g.core_tells == crate::opts::CoreTells::Facts && by == WrittenBy::User && g.is_own_body(body);
+        let mut facts = tells.then(derust_body::facts::Facts::default);
+        let checked = core.reader.check_text(body, &mut core.text, facts.as_mut());
         let later = checked.later.to_vec();
         core.checked.has = Holds::CELL.when(checked.has.cell).and(Holds::DROP.when(checked.has.drops));
         match checked.verdict {
@@ -451,6 +453,9 @@ impl<'g> Fx<'g> {
             g.lifes.lock().unwrap().extend(lifetimes)
         }
         core.checked.code = core.reader.take_code(std::mem::take(&mut core.checked.code));
+        if let Some(facts) = &facts {
+            print!("{}", crate::door::facts::lines(g, facts, &core.checked.code));
+        }
         let row = Door::body(g, body);
         let params = &*row.generics.kinds;
         let rules = if POLONIUS.load(Relaxed) {

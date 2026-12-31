@@ -68,9 +68,12 @@ pub fn report(g: &G, of_library: bool) -> String {
             }
         };
         // The door reads types in declarations, too. If they are wrong, that was told, and is an error here.
-        let read = guard(|| match worker.check_text(body, &mut g.text_unexpanded(f, body)).verdict {
+        let mut text = g.text_unexpanded(f, body);
+        let toks = text.toks.clone();
+        let read = guard(|| match worker.check_text(body, &mut text, None).verdict {
             Verdict::Code(code) => {
-                for fault in derust_borrows::check(g, body, code) {
+                let place = |n: u32| toks.at((n as usize).min(toks.len().saturating_sub(1)));
+                for fault in derust_borrows::check_at(g, Some(body), code, derust_borrows::Rules::Nll, place) {
                     let (line, code_) = (g.place(fault.at).0, fault.what.code().unwrap_or(0));
                     let params = &Door::body(g, body).generics.kinds;
                     let words = derust_borrows::words::words(g, &Called { g, params }, code, &fault);

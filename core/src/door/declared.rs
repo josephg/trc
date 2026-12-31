@@ -1222,7 +1222,7 @@ impl G {
 }
 
 /// `-Z core=declared`: all declarations of the crate, a line for each thing that one says, with its place in the text.
-/// `core/body/lab/declared` writes the same from what rustc has read.
+/// `tests/facts/driver.rs` writes the same from what rustc has read.
 pub fn report(g: &G) -> String {
     let mut out = String::new();
     let mut reader = Reader::new(g);
@@ -1336,7 +1336,7 @@ fn is_unnamed(g: &G, id: ids::AssocId) -> bool {
     g.atys[ATyId::at(id.0)].name == s::IMPL
 }
 /// In the form that the driver for rustc has, see `Out::shown` there.
-fn shown(g: &G, term: Term) -> String {
+pub(super) fn shown(g: &G, term: Term) -> String {
     let w = &g.terms;
     let name = |item: ids::Item| si::Items::name(g, item);
     let how = |mutability: Mutability| (mutability == Mutability::Mut) as u8;
@@ -1370,6 +1370,16 @@ fn shown(g: &G, term: Term) -> String {
         Kind::TypeOutlives => "to".into(),
         Kind::ConstHasType => "cht".into(),
         Kind::ForAll(n) => format!("for {n}"),
+        Kind::Function(id) => {
+            let of = match g.fn_row(id) {
+                FnRow::Constructor(_, Some(variant)) => g.variants[variant].name,
+                FnRow::Constructor(a, None) => g.adts[a].name,
+                FnRow::Fn(f) => g.fns[f].name,
+            };
+            format!("fnd {}", g.name(of))
+        }
+        // Each side numbers these in its own way.
+        Kind::Closure(_) | Kind::AsyncClosure(_) | Kind::Coroutine(_) => return "clo".into(),
         kind => format!("{kind:?}"),
     };
     let mut parts: Vec<String> = w.children(term).iter().map(|part| shown(g, *part)).collect();

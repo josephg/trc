@@ -40,10 +40,6 @@ LINUX = "x86_64-unknown-linux-gnu"
 MAC = "aarch64-apple-darwin"
 WASM = "wasm32-wasip1"
 FREEBSD = "x86_64-unknown-freebsd"
-# The crates that plant mistakes in others are built apart, and with them those that get these: cargo would give these to the compiler, too. The lab of core/body goes away.
-WITH_MISTAKES = ["derust-traits-world", "derust-traits-edits", "derust-facts-trial", "derust-facts", "derust-traits", "derust-holding"]
-UNIT = (f"cargo test --workspace --exclude derust-body-lab {' '.join('--exclude ' + name for name in WITH_MISTAKES)}"
-        f" && cargo test {' '.join('-p ' + name for name in WITH_MISTAKES)}")
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter is a failure: then files are missing, or a pattern does not find them. Nobody has to raise these numbers when there are more tests; who
@@ -72,7 +68,7 @@ CPU_SECONDS = 20
 # process, and all that is marked `quick` in tests/scripts.txt. The unit tests are run before, by the build.
 LANDING = """run run-O run-asserts run-wasm-O realtests realtests-O split rejects asserts-rejects realcrates realcrates-O latefuzz-g latefuzz-g-O tempfuzz
 tempfuzz-O trees procmac all-errors messages messages-O messages-wasm crates crates-wasm crates_err many-crates projects projects-asserts both-ways
-both-ways-wasm itself same-output core-traits trait-edits facts""".split()
+both-ways-wasm itself same-output core-traits trait-edits facts facts-of-crates growth-of-drops declared""".split()
 
 
 # ---- the tests ----
@@ -174,7 +170,7 @@ class Setup:
     def build(self):
         """The compiler, the one with assertions and the unit tests, each in a directory of its own, so at the same time."""
         compiler = "tools/pgo.sh" if self.pgo else "cd core && cargo build --release"
-        builds = [("compiler", compiler), ("unit tests", f"cd core && export CARGO_TARGET_DIR=$PWD/target/unit && {UNIT} && cd ../solve && CARGO_TARGET_DIR=../core/target/unit cargo test"),
+        builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test --workspace && cd ../solve && CARGO_TARGET_DIR=../core/target/unit cargo test"),
                   ("compiler with assertions", "tests/asserts.sh --build")]
         builds = [b for b in builds if not (b[0] == "compiler" and os.environ.get("DERUST") or b[0] == "compiler with assertions" and os.environ.get("ASSERTS"))]
         # In a new tree each cargo would make this folder and move it over that of the others.
@@ -338,6 +334,9 @@ class Steps:
         self.add("core-traits-full", "CARGO_TARGET_DIR=$PWD/core/target/unit python3 core/traits/check.py --full", limit=False)
         self.add("trait-edits", "CARGO_TARGET_DIR=$PWD/core/target/edits python3 core/traits/edits/check.py", limit=False)
         self.add("trait-edits-long", "CARGO_TARGET_DIR=$PWD/core/target/edits python3 core/traits/edits/check.py --long", limit=False)
+        self.add("facts-of-crates", f"python3 tests/facts/facts.py {self.compiler}", limit=False)
+        self.add("declared", f"python3 tests/facts/declared.py {self.compiler}", limit=False)
+        self.add("growth-of-drops", f"python3 tests/growth_of_drops.py {self.compiler}", limit=False)
         # The compiler has to compile itself. What it then is, `selfhost` compares, which takes minutes.
         self.add("itself", "cargo build --locked --manifest-path core/Cargo.toml && target/itself/debug/derust --version", limit=False, RUSTC=self.compiler, CARGO_TARGET_DIR=os.path.abspath("target/itself"))
         if os.environ.get("OLD"):

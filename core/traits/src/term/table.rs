@@ -96,20 +96,15 @@ impl Default for Global {
 }
 
 impl Global {
-    /// Empty but for those that every project has.
+    /// Empty but for those that every project has. Its memory goes back when it is dropped.
     pub fn new() -> Self {
-        let terms = Self::to_be_filled();
+        let terms = Global { nodes: VArr::lent(MOST), kids: VArr::lent(MOST), ids: Arc::default(), free: Arc::default() };
         terms.begin();
         terms
     }
-    /// For what an image holds.
+    /// For what an image holds, which stays where it is.
     pub fn to_be_filled() -> Self {
-        Global {
-            nodes: VArr::new(MOST),
-            kids: VArr::new(MOST),
-            ids: Arc::default(),
-            free: Arc::default(),
-        }
+        Global { nodes: VArr::new(MOST), kids: VArr::new(MOST), ids: Arc::default(), free: Arc::default() }
     }
     /// Makes those that every project has, if no image has brought them.
     pub fn begin(&self) {

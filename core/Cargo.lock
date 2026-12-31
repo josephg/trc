@@ -28,17 +28,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "derust-body-lab"
-version = "0.1.0"
-dependencies = [
- "derust-body",
- "derust-borrows",
- "derust-traits",
- "derust-traits-world",
- "rustc-hash",
-]
-
-[[package]]
 name = "derust-borrows"
 version = "0.1.0"
 dependencies = [

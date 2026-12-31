@@ -1,0 +1,317 @@
+bstr src/byteset/scalar.rs 2233-3438 byteset::scalar::inv_memrchr
+bstr src/unicode/fsm/regional_indicator_rev.rs 524-810 unicode::fsm::regional_indicator_rev::REGIONAL_INDICATOR_REV::{closure#0}::ALIGNED
+bstr src/unicode/fsm/whitespace_anchored_fwd.rs 479-767 unicode::fsm::whitespace_anchored_fwd::WHITESPACE_ANCHORED_FWD::{closure#0}::ALIGNED
+bstr src/unicode/fsm/whitespace_anchored_rev.rs 503-791 unicode::fsm::whitespace_anchored_rev::WHITESPACE_ANCHORED_REV::{closure#0}::ALIGNED
+clap_builder src/builder/arg.rs 104391-104648 builder::arg::Arg::default_value_if
+clap_builder src/builder/arg.rs 105723-105923 builder::arg::Arg::default_values_if
+clap_builder src/builder/arg.rs 109913-110057 builder::arg::Arg::default_value_ifs
+clap_builder src/builder/arg.rs 110565-110710 builder::arg::Arg::default_values_ifs
+clap_builder src/builder/arg.rs 111143-111186 builder::arg::Arg::default_value_ifs_os
+clap_builder src/builder/arg.rs 11399-11507 builder::arg::Arg::aliases
+clap_builder src/builder/arg.rs 116260-116349 builder::arg::Arg::required_unless_present_all
+clap_builder src/builder/arg.rs 119321-119406 builder::arg::Arg::required_unless_present_any
+clap_builder src/builder/arg.rs 125483-125601 builder::arg::Arg::required_if_eq_any
+clap_builder src/builder/arg.rs 128477-128599 builder::arg::Arg::required_if_eq_all
+clap_builder src/builder/arg.rs 133726-133849 builder::arg::Arg::requires_ifs
+clap_builder src/builder/arg.rs 134089-134179 builder::arg::Arg::requires_all
+clap_builder src/builder/arg.rs 138862-138948 builder::arg::Arg::conflicts_with_all
+clap_builder src/builder/arg.rs 142370-142456 builder::arg::Arg::overrides_with_all
+clap_builder src/builder/arg.rs 154446-156338 builder::arg::Arg::_build
+clap_builder src/builder/arg.rs 15609-15716 builder::arg::Arg::visible_aliases
+clap_builder src/builder/arg.rs 156434-157200 builder::arg::Arg::name_no_brackets
+clap_builder src/builder/arg.rs 157290-157784 builder::arg::Arg::stylized
+clap_builder src/builder/arg.rs 157884-159327 builder::arg::Arg::stylize_arg_suffix
+clap_builder src/builder/arg.rs 159435-161055 builder::arg::Arg::render_arg_val
+clap_builder src/builder/arg.rs 161148-161244 builder::arg::Arg::is_multiple
+clap_builder src/builder/arg.rs 44854-45045 builder::arg::Arg::value_name
+clap_builder src/builder/arg.rs 47451-47543 builder::arg::Arg::value_names
+clap_builder src/builder/arg.rs 64610-64804 builder::arg::Arg::default_value
+clap_builder src/builder/arg.rs 65056-65098 builder::arg::Arg::default_value_os
+clap_builder src/builder/arg.rs 65378-65472 builder::arg::Arg::default_values
+clap_builder src/builder/arg.rs 65753-65794 builder::arg::Arg::default_values_os
+clap_builder src/builder/arg.rs 70084-70297 builder::arg::Arg::default_missing_value
+clap_builder src/builder/arg.rs 70649-70702 builder::arg::Arg::default_missing_value_os
+clap_builder src/builder/arg.rs 71044-71096 builder::arg::Arg::default_missing_values
+clap_builder src/builder/arg.rs 71506-71608 builder::arg::Arg::default_missing_values_os
+clap_builder src/builder/arg.rs 99680-99767 builder::arg::Arg::groups
+clap_builder src/builder/arg_group.rs 14518-14607 builder::arg_group::ArgGroup::requires_all
+clap_builder src/builder/arg_group.rs 18095-18190 builder::arg_group::ArgGroup::conflicts_with_all
+clap_builder src/builder/arg_group.rs 5805-5889 builder::arg_group::ArgGroup::args
+clap_builder src/builder/command.rs 100859-100966 builder::command::Command::visible_aliases
+clap_builder src/builder/command.rs 102672-102779 builder::command::Command::visible_long_flag_aliases
+clap_builder src/builder/command.rs 10489-10797 builder::command::Command::mut_group
+clap_builder src/builder/command.rs 11854-12191 builder::command::Command::mut_subcommand
+clap_builder src/builder/command.rs 147681-151692 builder::command::Command::_build_self
+clap_builder src/builder/command.rs 151774-154496 builder::command::Command::_build_subcommand
+clap_builder src/builder/command.rs 154542-159064 builder::command::Command::_build_bin_names_internal
+clap_builder src/builder/command.rs 163301-166674 builder::command::Command::_check_help_and_version
+clap_builder src/builder/command.rs 16351-16448 builder::command::Command::groups
+clap_builder src/builder/command.rs 166721-167146 builder::command::Command::_copy_subtree_for_help
+clap_builder src/builder/command.rs 167215-167736 builder::command::Command::_render_version
+clap_builder src/builder/command.rs 167797-168579 builder::command::Command::format_group
+clap_builder src/builder/command.rs 18494-18600 builder::command::Command::subcommands
+clap_builder src/builder/command.rs 28792-30942 builder::command::Command::try_get_matches_from_mut
+clap_builder src/builder/command.rs 35144-35374 builder::command::Command::write_help
+clap_builder src/builder/command.rs 35619-35848 builder::command::Command::write_long_help
+clap_builder src/builder/command.rs 6703-6793 builder::command::Command::args
+clap_builder src/builder/command.rs 7816-8044 builder::command::Command::mut_arg
+clap_builder src/builder/command.rs 92790-92898 builder::command::Command::aliases
+clap_builder src/builder/command.rs 95091-95190 builder::command::Command::long_flag_aliases
+clap_builder src/builder/debug_asserts.rs 14900-15753 builder::debug_asserts::detect_duplicate_flags
+clap_builder src/builder/debug_asserts.rs 16915-24100 builder::debug_asserts::_verify_positionals
+clap_builder src/builder/debug_asserts.rs 265-13447 builder::debug_asserts::assert_app
+clap_builder src/builder/possible_value.rs 4505-4591 builder::possible_value::PossibleValue::aliases
+clap_builder src/builder/range.rs 5790-5825 <builder::range::ValueRange as std::fmt::Debug>::fmt
+clap_builder src/builder/value_hint.rs 3092-3804 <builder::value_hint::ValueHint as std::str::FromStr>::from_str
+clap_builder src/derive.rs 10796-11194 derive::ValueEnum::from_str
+clap_builder src/error/format.rs 1158-1646 <error::format::KindFormatter as error::format::ErrorFormatter>::format_error
+clap_builder src/error/format.rs 13949-14458 error::format::write_values_list
+clap_builder src/error/format.rs 15707-16174 error::format::get_user_help_flag
+clap_builder src/error/format.rs 16249-16544 error::format::try_help
+clap_builder src/error/format.rs 16678-17482 error::format::did_you_mean
+clap_builder src/error/format.rs 2042-4217 <error::format::RichFormatter as error::format::ErrorFormatter>::format_error
+clap_builder src/error/format.rs 4277-4402 error::format::start_error
+clap_builder src/error/format.rs 4568-13760 error::format::write_dynamic_context
+clap_builder src/error/mod.rs 15149-16498 error::Error::<F>::invalid_subcommand
+clap_builder src/error/mod.rs 22331-24179 error::Error::<F>::unknown_argument
+clap_builder src/error/mod.rs 24316-25356 error::Error::<F>::unnecessary_double_dash
+clap_builder src/error/mod.rs 26201-26268 <error::Error<F> as std::error::Error>::source
+clap_builder src/error/mod.rs 26375-26733 <error::Error<F> as std::fmt::Display>::fmt
+clap_builder src/output/help_template.rs 11975-15210 output::help_template::HelpTemplate::<'_, '_>::write_all_args
+clap_builder src/output/help_template.rs 17737-18078 output::help_template::HelpTemplate::<'_, '_>::short
+clap_builder src/output/help_template.rs 18176-18536 output::help_template::HelpTemplate::<'_, '_>::long
+clap_builder src/output/help_template.rs 20461-24882 output::help_template::HelpTemplate::<'_, '_>::help
+clap_builder src/output/help_template.rs 25976-29644 output::help_template::HelpTemplate::<'_, '_>::spec_vals
+clap_builder src/output/help_template.rs 29769-29865 output::help_template::HelpTemplate::<'_, '_>::write_padding
+clap_builder src/output/help_template.rs 30285-32243 output::help_template::HelpTemplate::<'_, '_>::write_flat_subcommands
+clap_builder src/output/help_template.rs 32374-33794 output::help_template::HelpTemplate::<'_, '_>::write_subcommands
+clap_builder src/output/help_template.rs 34879-36467 output::help_template::HelpTemplate::<'_, '_>::sc_spec_vals
+clap_builder src/output/help_template.rs 4552-8035 output::help_template::HelpTemplate::<'cmd, 'writer>::write_templated_help
+clap_builder src/output/usage.rs 14450-18782 output::usage::Usage::<'_>::get_required_usage_from
+clap_builder src/output/usage.rs 3294-4333 output::usage::Usage::<'_>::write_help_usage
+clap_builder src/output/usage.rs 4516-5003 output::usage::Usage::<'_>::write_smart_usage
+clap_builder src/output/usage.rs 5089-5764 output::usage::Usage::<'_>::write_arg_usage
+clap_builder src/output/usage.rs 5827-7371 output::usage::Usage::<'_>::write_subcommand_usage
+clap_builder src/output/usage.rs 9486-14281 output::usage::Usage::<'_>::write_args
+clap_builder src/parser/arg_matcher.rs 6883-7416 parser::arg_matcher::ArgMatcher::pending_values_mut
+clap_builder src/parser/error.rs 1239-1748 <parser::error::MatchesError as std::fmt::Display>::fmt
+clap_builder src/parser/error.rs 865-1078 parser::error::MatchesError::unwrap
+clap_builder src/parser/matches/arg_matches.rs 47609-48072 parser::matches::arg_matches::ArgMatches::get_arg
+clap_builder src/parser/matches/arg_matches.rs 48200-48601 parser::matches::arg_matches::ArgMatches::get_subcommand
+clap_builder src/parser/matches/arg_matches.rs 5028-5194 parser::matches::arg_matches::ArgMatches::get_count
+clap_builder src/parser/matches/arg_matches.rs 51433-51616 <parser::matches::arg_matches::Values<T> as std::default::Default>::default
+clap_builder src/parser/matches/arg_matches.rs 53223-53397 <parser::matches::arg_matches::ValuesRef<'a, T> as std::default::Default>::default
+clap_builder src/parser/matches/arg_matches.rs 55108-55282 <parser::matches::arg_matches::RawValues<'_> as std::default::Default>::default
+clap_builder src/parser/matches/arg_matches.rs 56193-56346 <parser::matches::arg_matches::Occurrences<T> as std::default::Default>::default
+clap_builder src/parser/matches/arg_matches.rs 57732-57881 <parser::matches::arg_matches::OccurrencesRef<'_, T> as std::default::Default>::default
+clap_builder src/parser/matches/arg_matches.rs 59263-59412 <parser::matches::arg_matches::RawOccurrences<'_> as std::default::Default>::default
+clap_builder src/parser/matches/arg_matches.rs 6186-6447 parser::matches::arg_matches::ArgMatches::get_flag
+clap_builder src/parser/parser.rs 2316-22250 parser::parser::Parser::<'cmd>::parse
+clap_builder src/parser/parser.rs 36444-41867 parser::parser::Parser::<'cmd>::parse_short_arg
+clap_builder src/parser/parser.rs 46393-54149 parser::parser::Parser::<'cmd>::react
+clap_builder src/parser/parser.rs 62451-64789 parser::parser::Parser::<'_>::did_you_mean_error
+clap_builder src/parser/validator.rs 17617-17996 parser::validator::gather_direct_conflicts
+clap_builder src/util/any_value.rs 766-1025 util::any_value::AnyValue::downcast_into
+clap_builder src/util/color.rs 2128-2361 <util::color::ColorChoice as std::str::FromStr>::from_str
+hashbrown src/raw.rs 54225-54739 raw::RawTable::<T, A>::get_disjoint_mut
+itertools src/array_impl.rs 4028-7557 <array_impl::CircularArrayWindows<I, N> as std::iter::Iterator>::next
+itertools src/either_or_both.rs 12800-13855 either_or_both::EitherOrBoth::<A, B>::insert_left
+itertools src/either_or_both.rs 14509-15565 either_or_both::EitherOrBoth::<A, B>::insert_right
+itertools src/groupbylazy.rs 3413-4791 groupbylazy::GroupInner::<K, I, F>::lookup_buffer
+itertools src/lib.rs 95084-95639 Itertools::join
+rayon src/iter/collect/mod.rs 2750-4254 iter::collect::collect_with_consumer
+rayon src/iter/plumbing/mod.rs 17434-18378 iter::plumbing::bridge_unindexed_producer_consumer
+rayon src/math.rs 184-881 math::simplify_range
+rayon src/slice/mod.rs 20720-22399 slice::ParallelSliceMut::par_sort_by_cached_key
+rayon src/slice/sort.rs 10152-11372 slice::sort::heapsort
+rayon src/slice/sort.rs 11917-24131 slice::sort::partition_in_blocks
+rayon src/slice/sort.rs 43963-47760 slice::sort::merge_sort
+rayon src/slice/sort.rs 48194-49210 slice::sort::provide_sorted_batch
+rayon src/slice/sort.rs 6765-7310 slice::sort::insertion_sort_shift_left
+rayon src/slice/sort.rs 7665-8334 slice::sort::insertion_sort_shift_right
+rayon src/vec.rs 8292-8509 <vec::SliceDrain<'data, T> as std::ops::Drop>::drop
+regex_automata src/dfa/accel.rs 11203-11482 dfa::accel::Accels::<A>::needles
+regex_automata src/dfa/accel.rs 12847-13593 dfa::accel::Accels::<A>::write_to
+regex_automata src/dfa/accel.rs 4422-4797 dfa::accel::find_fwd
+regex_automata src/dfa/accel.rs 5140-5489 dfa::accel::find_rev
+regex_automata src/dfa/dense.rs 121852-125776 dfa::dense::DFA::<std::vec::Vec<u32>>::shuffle
+regex_automata src/dfa/dense.rs 133148-135161 <dfa::dense::DFA<T> as core::fmt::Debug>::fmt
+regex_automata src/dfa/dense.rs 151241-151695 dfa::dense::TransitionTable::<std::vec::Vec<u32>>::swap
+regex_automata src/dfa/dense.rs 181991-182793 dfa::dense::StartTable::<T>::set_start
+regex_automata src/dfa/dense.rs 205138-205648 <dfa::dense::State<'a> as core::fmt::Debug>::fmt
+regex_automata src/dfa/dense.rs 215369-217260 <dfa::dense::BuildError as core::fmt::Display>::fmt
+regex_automata src/dfa/onepass.rs 104711-107155 <dfa::onepass::DFA as core::fmt::Debug>::fmt
+regex_automata src/dfa/onepass.rs 115603-115925 <dfa::onepass::Transition as core::fmt::Debug>::fmt
+regex_automata src/dfa/onepass.rs 119604-119997 <dfa::onepass::PatternEpsilons as core::fmt::Debug>::fmt
+regex_automata src/dfa/onepass.rs 126306-126434 <dfa::onepass::Slots as core::fmt::Debug>::fmt
+regex_automata src/dfa/onepass.rs 129480-130581 <dfa::onepass::BuildError as core::fmt::Display>::fmt
+regex_automata src/dfa/sparse.rs 8105-16204 dfa::sparse::DFA::<std::vec::Vec<u8>>::from_dense
+regex_automata src/dfa/sparse.rs 84697-85664 dfa::sparse::StartTable::<T>::set_start
+regex_automata src/hybrid/dfa.rs 109917-110209 hybrid::dfa::Lazy::<'i, 'c>::set_transition
+regex_automata src/hybrid/error.rs 2691-3337 <hybrid::error::BuildError as core::fmt::Display>::fmt
+regex_automata src/meta/error.rs 7921-8601 <meta::error::RetryFailError as core::convert::From<util::search::MatchError>>::from
+regex_automata src/meta/literal.rs 623-3256 meta::literal::alternation_literals
+regex_automata src/meta/regex.rs 145478-146173 meta::regex::Builder::build_many_from_hir
+regex_automata src/meta/reverse_suffix.rs 4349-5315 meta::reverse_suffix::strip_repetition_literal_suffix
+regex_automata src/meta/reverse_suffix.rs 677-1576 meta::reverse_suffix::has_no_earlier_match
+regex_automata src/meta/strategy.rs 13677-13906 meta::strategy::Pre::<()>::from_alternation_literals
+regex_automata src/meta/strategy.rs 2591-7707 meta::strategy::new
+regex_automata src/meta/strategy.rs 9362-13144 meta::strategy::Pre::<()>::from_prefixes
+regex_automata src/nfa/thompson/error.rs 5489-6939 <nfa::thompson::error::BuildError as core::fmt::Display>::fmt
+regex_automata src/nfa/thompson/literal_trie.rs 18980-19505 <nfa::thompson::literal_trie::State as core::fmt::Debug>::fmt
+regex_automata src/nfa/thompson/map.rs 10327-10648 nfa::thompson::map::Utf8SuffixMap::clear
+regex_automata src/nfa/thompson/map.rs 6081-6610 nfa::thompson::map::Utf8BoundedMap::clear
+regex_automata src/nfa/thompson/nfa.rs 71446-73437 <nfa::thompson::nfa::State as core::fmt::Debug>::fmt
+regex_automata src/nfa/thompson/range_trie.rs 36584-36824 <nfa::thompson::range_trie::RangeTrie as core::fmt::Debug>::fmt
+regex_automata src/nfa/thompson/range_trie.rs 36917-37119 <nfa::thompson::range_trie::State as core::fmt::Debug>::fmt
+regex_automata src/util/alphabet.rs 16557-17364 util::alphabet::ByteClasses::representatives
+regex_automata src/util/alphabet.rs 19404-20114 <util::alphabet::ByteClasses as core::fmt::Debug>::fmt
+regex_automata src/util/alphabet.rs 5573-5842 util::alphabet::Unit::eoi
+regex_automata src/util/captures.rs 48757-48945 <<util::captures::CapturesDebugMap<'a> as core::fmt::Debug>::fmt::Key<'a> as core::fmt::Debug>::fmt
+regex_automata src/util/captures.rs 97624-98913 <util::captures::GroupInfoError as core::fmt::Display>::fmt
+regex_automata src/util/escape.rs 1960-2991 <util::escape::DebugHaystack<'a> as core::fmt::Debug>::fmt
+regex_automata src/util/escape.rs 808-1537 <util::escape::DebugByte as core::fmt::Debug>::fmt
+regex_automata src/util/iter.rs 11545-11811 util::iter::Searcher::<'h>::advance_half
+regex_automata src/util/iter.rs 15535-15791 util::iter::Searcher::<'h>::advance
+regex_automata src/util/iter.rs 30200-30457 <util::iter::HalfMatchesIter<'h, F> as core::iter::Iterator>::next
+regex_automata src/util/iter.rs 33894-34146 <util::iter::MatchesIter<'h, F> as core::iter::Iterator>::next
+regex_automata src/util/iter.rs 37424-37680 <util::iter::CapturesIter<'h, F> as core::iter::Iterator>::next
+regex_automata src/util/look.rs 21044-21232 <util::look::LookSet as core::fmt::Debug>::fmt
+regex_automata src/util/prefilter/mod.rs 8138-8807 util::prefilter::Prefilter::from_choice
+regex_automata src/util/search.rs 18822-19128 util::search::Input::<'h>::set_span
+regex_automata src/util/search.rs 71570-72792 <util::search::MatchError as core::fmt::Display>::fmt
+regex_automata src/util/wire.rs 14603-16430 util::wire::alloc_aligned_buffer
+regex_automata src/util/wire.rs 22818-23063 util::wire::read_pattern_id
+regex_automata src/util/wire.rs 24866-25101 util::wire::read_state_id
+regex_automata src/util/wire.rs 26538-26720 util::wire::try_read_u16_as_usize
+regex_automata src/util/wire.rs 27309-27491 util::wire::try_read_u32_as_usize
+regex_automata src/util/wire.rs 32079-32316 util::wire::shl
+regex_automata src/util/wire.rs 8693-10455 <util::wire::DeserializeError as core::fmt::Display>::fmt
+serde_core src/de/mod.rs 14919-16092 <de::Unexpected<'a> as std::fmt::Display>::fmt
+serde_core src/de/mod.rs 22184-22341 de::Deserialize::deserialize_in_place
+serde_core src/de/mod.rs 51638-51941 de::Visitor::visit_i128
+serde_core src/de/mod.rs 53276-53579 de::Visitor::visit_u128
+serde_json src/raw.rs 5084-5220 <raw::RawValue as core::fmt::Debug>::fmt
+syn src/expr.rs 122755-123633 expr::printing::print_expr_closure
+syn src/fixup.rs 17730-28190 fixup::scan_right
+syn src/lit.rs 14717-14882 lit::debug_impls::<impl lit::LitStr>::debug
+syn src/lit.rs 15234-15399 lit::debug_impls::<impl lit::LitByteStr>::debug
+syn src/lit.rs 15742-15907 lit::debug_impls::<impl lit::LitCStr>::debug
+syn src/lit.rs 16250-16415 lit::debug_impls::<impl lit::LitByte>::debug
+syn src/lit.rs 16758-16923 lit::debug_impls::<impl lit::LitChar>::debug
+syn src/lit.rs 17263-17428 lit::debug_impls::<impl lit::LitInt>::debug
+syn src/lit.rs 17774-17939 lit::debug_impls::<impl lit::LitFloat>::debug
+syn src/pat.rs 21920-22813 pat::parsing::pat_paren_or_tuple
+syn src/pat.rs 30947-31605 pat::printing::<impl quote::ToTokens for pat::PatTuple>::to_tokens
+syn src/punctuated.rs 22777-22852 <punctuated::Iter<'a, T> as core::clone::Clone>::clone
+syn src/punctuated.rs 22964-22997 <punctuated::Iter<'a, T> as core::iter::Iterator>::next
+syn src/punctuated.rs 23199-23237 <punctuated::Iter<'a, T> as core::iter::DoubleEndedIterator>::next_back
+syn src/punctuated.rs 23316-23348 <punctuated::Iter<'a, T> as core::iter::ExactSizeIterator>::len
+syn src/punctuated.rs 25506-25539 <punctuated::IterMut<'a, T> as core::iter::Iterator>::next
+syn src/punctuated.rs 25744-25782 <punctuated::IterMut<'a, T> as core::iter::DoubleEndedIterator>::next_back
+syn src/punctuated.rs 25864-25896 <punctuated::IterMut<'a, T> as core::iter::ExactSizeIterator>::len
+time src/date.rs 29671-30689 date::Date::checked_add
+time src/date.rs 31733-32744 date::Date::checked_add_std
+time src/date.rs 33870-34888 date::Date::checked_sub
+time src/date.rs 35924-36935 date::Date::checked_sub_std
+time src/date.rs 55435-57901 date::Date::fmt_into_buffer
+time src/date.rs 8138-10016 date::Date::from_iso_week_date
+time src/error/format.rs 837-1357 <error::format::Format as core::fmt::Display>::fmt
+time src/error/invalid_format_description.rs 3323-5243 <error::invalid_format_description::InvalidFormatDescription as core::fmt::Display>::fmt
+time src/error/parse_from_description.rs 744-1159 <error::parse_from_description::ParseFromDescription as core::fmt::Display>::fmt
+time src/format_description/owned_format_item.rs 5973-6052 <format_description::owned_format_item::OwnedFormatItem as core::cmp::PartialEq<&[format_description::owned_format_item::OwnedFormatItem]>>::eq
+time src/format_description/parse/lexer_ast.rs 14776-15649 format_description::parse::lexer_ast::Lexer::<'input, VERSION, OWNED>::consume_component_part
+time src/formatting/formattable.rs 15132-18936 formatting::formattable::<impl formatting::formattable::sealed::Sealed for format_description::format_description_v3::FormatDescriptionV3Inner<'_>>::format_into
+time src/formatting/formattable.rs 23944-24132 formatting::formattable::<impl formatting::formattable::sealed::Sealed for [format_description::borrowed_format_item::BorrowedFormatItem<'_>]>::format_into
+time src/formatting/formattable.rs 25783-25971 formatting::formattable::<impl formatting::formattable::sealed::Sealed for [format_description::owned_format_item::OwnedFormatItem]>::format_into
+time src/formatting/mod.rs 15705-16455 formatting::fmt_calendar_year_full_extended_range
+time src/formatting/mod.rs 16743-17123 formatting::fmt_calendar_year_full_standard_range
+time src/formatting/mod.rs 17388-18134 formatting::fmt_iso_year_full_extended_range
+time src/formatting/mod.rs 18402-18772 formatting::fmt_iso_year_full_standard_range
+time src/formatting/mod.rs 19093-19814 formatting::fmt_calendar_year_century_extended_range
+time src/formatting/mod.rs 20135-20477 formatting::fmt_calendar_year_century_standard_range
+time src/formatting/mod.rs 20783-21518 formatting::fmt_iso_year_century_extended_range
+time src/formatting/mod.rs 21824-22166 formatting::fmt_iso_year_century_standard_range
+time src/formatting/mod.rs 27609-27963 formatting::fmt_offset_hour
+time src/formatting/mod.rs 29376-29581 formatting::fmt_unix_timestamp_second
+time src/formatting/mod.rs 29903-30122 formatting::fmt_unix_timestamp_millisecond
+time src/formatting/mod.rs 30445-30687 formatting::fmt_unix_timestamp_microsecond
+time src/formatting/mod.rs 31005-31223 formatting::fmt_unix_timestamp_nanosecond
+time src/formatting/mod.rs 4793-7412 formatting::format_float
+time src/offset_date_time.rs 56120-56693 offset_date_time::OffsetDateTime::fmt_into_buffer
+time src/parsing/combinator/rfc/rfc2822.rs 1759-2617 parsing::combinator::rfc::rfc2822::cfws
+time src/parsing/combinator/rfc/rfc2822.rs 3236-3609 parsing::combinator::rfc::rfc2822::opt_cfws_colon_opt_cfws
+time src/parsing/combinator/rfc/rfc2822.rs 482-1554 parsing::combinator::rfc::rfc2822::fws
+time src/parsing/iso8601.rs 1104-5017 parsing::iso8601::<impl format_description::well_known::iso8601::Iso8601<CONFIG>>::parse_date
+time src/parsing/iso8601.rs 12008-14909 parsing::iso8601::<impl format_description::well_known::iso8601::Iso8601<CONFIG>>::parse_offset
+time src/parsing/iso8601.rs 5569-11593 parsing::iso8601::<impl format_description::well_known::iso8601::Iso8601<CONFIG>>::parse_time
+time src/parsing/parsed.rs 35103-35160 parsing::parsed::Parsed::unix_timestamp_nanos
+time src/parsing/parsed.rs 46664-46781 parsing::parsed::Parsed::with_unix_timestamp_nanos
+time src/parsing/parsed.rs 9522-10683 parsing::parsed::Parsed::new
+time src/plain_date_time.rs 37872-38382 plain_date_time::PlainDateTime::fmt_into_buffer
+time src/serde/iso8601.rs 1176-1301 serde::iso8601::serialize
+time src/serde/iso8601.rs 1523-1606 serde::iso8601::deserialize
+time src/serde/iso8601.rs 2456-2639 serde::iso8601::option::serialize
+time src/serde/iso8601.rs 2905-3007 serde::iso8601::option::deserialize
+time src/signed_duration.rs 39001-39787 signed_duration::SignedDuration::checked_add
+time src/signed_duration.rs 40313-41099 signed_duration::SignedDuration::checked_sub
+time src/time.rs 15146-17440 time::Time::duration_until
+time src/time.rs 18203-19653 time::Time::adjusting_add
+time src/time.rs 19908-21358 time::Time::adjusting_sub
+time src/time.rs 21646-22723 time::Time::adjusting_add_std
+time src/time.rs 23016-24356 time::Time::adjusting_sub_std
+time src/time.rs 24860-24933 time::Time::replace_hour
+time src/time.rs 25985-26064 time::Time::replace_minute
+time src/time.rs 27113-27192 time::Time::replace_second
+time src/time.rs 28304-28455 time::Time::replace_millisecond
+time src/time.rs 29819-29963 time::Time::replace_microsecond
+time src/time.rs 31312-31403 time::Time::replace_nanosecond
+time src/time.rs 35527-37404 time::Time::fmt_into_buffer
+time src/timestamp.rs 49689-51374 timestamp::Timestamp::fmt_into_buffer
+time src/utc_date_time.rs 45104-45574 utc_date_time::UtcDateTime::fmt_into_buffer
+time src/utc_offset.rs 19588-20728 utc_offset::UtcOffset::fmt_into_buffer
+tokio src/io/util/buf_reader.rs 11182-11426 <io::util::buf_reader::BufReader<R> as std::fmt::Debug>::fmt
+tokio src/io/util/buf_writer.rs 10153-10442 <io::util::buf_writer::BufWriter<W> as std::fmt::Debug>::fmt
+tokio src/loom/std/mod.rs 2542-3320 loom::std::sys::num_cpus
+tokio src/net/tcp/stream.rs 28582-29155 net::tcp::stream::TcpStream::try_read_buf
+tokio src/net/udp.rs 34180-34716 net::udp::UdpSocket::try_recv_buf
+tokio src/net/udp.rs 39200-39762 net::udp::UdpSocket::try_recv_buf_from
+tokio src/net/unix/datagram/socket.rs 30777-31399 net::unix::datagram::socket::UnixDatagram::try_recv_buf_from
+tokio src/net/unix/datagram/socket.rs 35353-35892 net::unix::datagram::socket::UnixDatagram::try_recv_buf
+tokio src/net/unix/pipe.rs 52406-53022 net::unix::pipe::Receiver::try_read_buf
+tokio src/net/unix/stream.rs 19558-20132 net::unix::stream::UnixStream::try_read_buf
+tokio src/runtime/blocking/pool.rs 11224-12112 runtime::blocking::pool::Spawner::spawn_blocking
+tokio src/runtime/blocking/pool.rs 20973-23959 runtime::blocking::pool::LockedImpl::run_worker
+tokio src/runtime/blocking/pool.rs 8290-9511 runtime::blocking::pool::BlockingPool::new
+tokio src/runtime/blocking/sharded.rs 9396-12720 runtime::blocking::sharded::ShardedImpl::run_worker
+tokio src/runtime/context/scoped.rs 451-884 runtime::context::scoped::Scoped::<T>::set
+tokio src/runtime/io/driver.rs 4866-7747 runtime::io::driver::Driver::turn
+tokio src/runtime/io/registration_set.rs 2634-3205 runtime::io::registration_set::RegistrationSet::shutdown
+tokio src/runtime/io/registration_set.rs 4508-4636 runtime::io::registration_set::<impl util::linked_list::Link for std::sync::Arc<runtime::io::scheduled_io::ScheduledIo>>::from_raw
+tokio src/runtime/io/scheduled_io.rs 7465-8564 runtime::io::scheduled_io::ScheduledIo::set_readiness
+tokio src/runtime/park.rs 2204-3803 runtime::park::Inner::park
+tokio src/runtime/park.rs 6583-8367 runtime::park::Inner::park_timeout
+tokio src/runtime/runtime.rs 17957-18637 runtime::runtime::display_eq
+tokio src/runtime/scheduler/multi_thread/idle.rs 6428-6701 runtime::scheduler::multi_thread::idle::State::dec_num_unparked
+tokio src/runtime/scheduler/multi_thread/park.rs 4446-7319 runtime::scheduler::multi_thread::park::Inner::park_condvar
+tokio src/runtime/scheduler/multi_thread/park.rs 7473-9177 runtime::scheduler::multi_thread::park::Inner::park_driver
+tokio src/runtime/scheduler/multi_thread/park.rs 9225-9959 runtime::scheduler::multi_thread::park::Inner::unpark
+tokio src/runtime/scheduler/multi_thread/queue.rs 17515-20525 runtime::scheduler::multi_thread::queue::Steal::<T>::steal_into2
+tokio src/runtime/scheduler/multi_thread/queue.rs 9191-13700 runtime::scheduler::multi_thread::queue::Local::<T>::push_overflow
+tokio src/runtime/signal/mod.rs 3908-4715 runtime::signal::Driver::process
+tokio src/signal/registry.rs 1680-1854 signal::registry::Registry::<S>::register_listener
+tokio src/signal/unix.rs 8512-9425 signal::unix::signal_enable
+tokio src/sync/batch_semaphore.rs 16075-21706 sync::batch_semaphore::Semaphore::poll_acquire
+tokio src/sync/broadcast.rs 11013-11209 <sync::broadcast::error::RecvError as std::fmt::Display>::fmt
+tokio src/sync/broadcast.rs 12679-12948 <sync::broadcast::error::TryRecvError as std::fmt::Display>::fmt
+tokio src/sync/mutex.rs 27496-27728 <sync::mutex::Mutex<T> as std::fmt::Debug>::fmt
+tokio src/sync/notify.rs 27918-29850 sync::notify::notify_locked
+tokio src/sync/rwlock.rs 37948-38181 <sync::rwlock::RwLock<T> as std::fmt::Debug>::fmt
+tokio src/sync/rwlock.rs 9577-11318 sync::rwlock::RwLock::<T>::with_max_readers
+tokio src/sync/task/atomic_waker.rs 13884-15049 sync::task::atomic_waker::AtomicWaker::take_waker
+tokio src/sync/task/atomic_waker.rs 7667-13335 sync::task::atomic_waker::AtomicWaker::do_register
+tokio src/task/task_local.rs 13598-13888 task::task_local::ScopeInnerErr::panic
+tokio src/time/error.rs 2737-3115 <time::error::Error as std::fmt::Display>::fmt
+tokio src/time/sleep.rs 15400-15552 <time::sleep::Sleep as std::future::Future>::poll
+tokio src/util/wake_list.rs 2386-2637 <util::wake_list::WakeList as std::ops::Drop>::drop
+tokio src/util/wake_list.rs 840-2334 util::wake_list::WakeList::wake_all

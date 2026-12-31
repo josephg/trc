@@ -519,6 +519,9 @@ derust_rows::zeroed_by! {
 derust_rows::zeroed_by! { Kind: u32 = Kind::Erased }
 #[cfg(not(feature = "trial"))]
 derust_rows::plain_keys! { Term: u32; }
+// With the generation that tests look at.
+#[cfg(feature = "trial")]
+derust_rows::plain_keys! { Term: u64; }
 derust_rows::zeroed! { Node { kind few count params first flags outer unused generation } }
 
 impl Node {

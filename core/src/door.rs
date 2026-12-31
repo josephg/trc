@@ -35,6 +35,7 @@ pub use body::{Around, Constant, NotShown};
 pub mod checks;
 #[path = "door/declared.rs"]
 pub mod declared;
+pub mod facts;
 #[path = "door/fits.rs"]
 mod fits;
 #[path = "door/formed.rs"]
