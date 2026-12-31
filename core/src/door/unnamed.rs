@@ -49,6 +49,17 @@ impl G {
             _ => Wrong::NoSuchName,
         }
     }
+    /// What `Self` constructs in an item within a fn of an impl that has no parameters. The type can't be named there,
+    /// but rustc still takes its constructor, with a warning (`self_constructor_from_outer_item`).
+    #[cold]
+    pub(super) fn outer_constructor(&self, from: bi::ScopeId) -> Option<bi::Def> {
+        let numbers::ScopeRow::Body(body) = numbers::scope_row(from) else { return None };
+        let around = self.items_around(self.srcpos(Door::body(self, body).toks.start));
+        let word = around.iter().find(|item| item.kind == kw(s::IMPL))?.word;
+        let of = self.impls.all().iter().filter(|im| im.ty_tok > word).min_by_key(|im| im.ty_tok)?;
+        let header = self.header_of_impl(of.written.get()?);
+        header.me.filter(|_| header.kinds.is_empty()).map(bi::Def::SelfCtor)
+    }
     /// The items around `at`, from the inside.
     fn items_around(&self, at: u32) -> Vec<Item> {
         let words = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::IMPL, s::TYPE, s::CONST, s::STATIC];

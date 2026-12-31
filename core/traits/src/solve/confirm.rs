@@ -110,6 +110,20 @@ impl<I: Items> Asker<'_, I> {
         }
     }
 
+    /// Makes the head of an impl, which is normalized, the goal. An associated type that names a lifetime of a `for` in
+    /// it can only be replaced once the types before it are known: `impl<T: Id> A<for<'a> fn(T::This<'a>)> for T`.
+    pub fn unify_head(&mut self, head: Term, goal: Term, p: &Pending, out: &mut Vec<Pending>) -> bool {
+        if !self.terms.has(head, Flags::ASSOC) {
+            return self.unify_children(head, goal);
+        }
+        let [own, wanted] = [head, goal].map(|side| self.children_of(side));
+        own.len() == wanted.len()
+            && own.iter().zip(wanted.iter()).all(|(own, wanted)| {
+                let own = self.resolve(*own);
+                let own = self.normalize(own, p, out);
+                self.unify(own, *wanted)
+            })
+    }
     /// The arguments with which an impl proves the goal, and what must hold for it.
     pub(super) fn confirm_impl(
         &mut self,
@@ -126,7 +140,7 @@ impl<I: Items> Asker<'_, I> {
                 let arguments = self.fresh(&an_impl.params);
                 let head = self.instantiate(an_impl.head, &arguments);
                 let head = self.normalize(head, p, out);
-                if !self.unify_children(head, goal) {
+                if !self.unify_head(head, goal, p, out) {
                     return None;
                 }
                 arguments

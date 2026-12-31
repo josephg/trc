@@ -617,6 +617,9 @@ impl Door for G {
         if there.is_some_and(|m| self.gives_several(m, sym, ns)) {
             return None;
         }
+        if x.is_none() && space == Space::Values && sym == s::SELFTY {
+            return self.outer_constructor(from);
+        }
         self.body_def(x, space)
     }
     fn name_of_crate(&self, from: bi::ScopeId, at: u32, space: Space, name: Symbol) -> Option<BodyDef> {

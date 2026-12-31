@@ -756,6 +756,26 @@ impl<'w, W: Door> Solver<'w, W> {
             _ => Wrong::TraitNotThere,
         }
     }
+    pub fn are_same_but_for_lifetimes(&mut self, a: Ty, b: Ty) -> bool {
+        let [a, b] = [a, b].map(|ty| {
+            let ty = self.ty.resolve(ty);
+            self.without_lifetimes(ty)
+        });
+        a == b
+    }
+    /// This type with every lifetime erased, also those that a `for` in it binds.
+    fn without_lifetimes(&mut self, ty: Ty) -> Ty {
+        let kind = match self.ty.a.terms.kind(ty) {
+            kind if kind.is_lifetime() => return self.ty.plain.erased,
+            TermKind::FnPointer(header, _) => TermKind::FnPointer(header, 0),
+            TermKind::DynTrait(of, _) => TermKind::DynTrait(of, 0),
+            TermKind::DynAssoc(of, _) => TermKind::DynAssoc(of, 0),
+            kind => kind,
+        };
+        let parts = self.ty.a.terms.children(ty).to_vec();
+        let parts: Vec<Ty> = parts.into_iter().map(|part| self.without_lifetimes(part)).collect();
+        self.ty.mk(kind, &parts)
+    }
     /// The goal `A: Trait` of `<A as Trait>::Item == B`, if that does not hold.
     fn trait_that_lacks(&mut self, goal: Ty) -> Option<Ty> {
         let goal = self.ty.resolve(goal);
