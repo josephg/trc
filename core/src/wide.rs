@@ -125,19 +125,10 @@ pub fn shape(r: u32) -> (u32, bool) {
     }
 }
 
-/// Which of two ways `Fx::both_ways` makes: with checks for overflow or without.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Checks {
-    With,
-    Without,
-}
 impl Fx<'_> {
     /// Without checks for overflow. The body of a constant always has them, unless it is promoted: that is code of the
     /// fn.
     pub(super) fn nochk(&self) -> bool {
-        if let Some(way) = self.one_way {
-            return way == Checks::Without;
-        }
         self.b.nochk(self.g) && (self.b.lib & crate::pre::NOCHK != 0 || !self.cmode)
     }
     /// Does whoever makes the code say whether this body has checks for overflow? So it is with some of the library,
@@ -147,7 +138,6 @@ impl Fx<'_> {
         use crate::pre::{CHECKED, DEPENDS, NOCHK};
         let is_mixed = self.g.mixes_overflow();
         (is_mixed || crate::project::on() && self.b.lib & DEPENDS != 0)
-            && self.one_way.is_none()
             && !self.cmode
             && self.b.lib & (NOCHK | CHECKED) == 0
     }

@@ -524,7 +524,7 @@ pub struct TestFn {
     /// Column behind the name.
     pub end: usize,
 }
-/// In `G::patsym`: the name of a method with an unusual `self`, see `G::odd_self`.
+/// In `G::patsym`: the name of a method with an unusual `self`.
 pub const ODD: u8 = 4;
 /// In `G::patsym`: a name of our core that leads to types that need drop.
 pub const DROPS: u8 = 128;
@@ -636,7 +636,7 @@ impl Trait {
     pub fn is_mark(&self) -> bool {
         self.spec & 3 == 1
     }
-    /// The same, but it may have items, and `Fx::applies_always` looks at each impl of it:
+    /// The same, but it may have items, and each impl of it is looked at:
     /// `Attribute::SpecializationTrait`.
     #[inline(always)]
     pub fn is_always(&self) -> bool {
@@ -666,7 +666,7 @@ pub struct AType {
     pub tok: u32, // after the name
     pub b0: BoundId,
     pub nb: u32,
-    /// Of an opaque type the one that the body returns, once that is checked; while bodies are read see `G::hid_of`. Of
+    /// Of an opaque type the one that the body returns, once that is checked. Of
     /// an item of a trait its default, see `Fx::default_type`.
     pub hid: Told<Option<Ty>>,
     /// Of the item that an `impl Trait` in the result of a trait's fn stands for: the opaque type that the body of that
@@ -715,7 +715,6 @@ pub struct TImpl {
     pub rlx: u64,                  // parameters with `?Sized`
     pub dfl: bool,                 // some items are `default`: behind `items` is one more word for each, 1 if it is
     pub par: Maybe<TImplId>,       // the impl it specializes most closely
-    pub shown: bool,               // the copy of one for an opaque type, for what is behind that: see `reveal_impls`
     pub written: Maybe<WrittenId>, // where its text is, if it has one
 }
 impl TImpl {
@@ -901,7 +900,7 @@ pub struct Konst {
     pub nb: u32,          // as in `Func`; with parameters, only instances have a value
     pub vis: Told<ModId>, // likewise
 
-    pub import: ExternalBits, // `val` 1: see `G::weaks`
+    pub import: ExternalBits, // `val` 1: see `link::imports::weak_imports`
 
     /// The impl that it is in, as `Func::imp` has it.
     pub imp: Maybe<WrittenId>,
@@ -989,9 +988,6 @@ pub struct Alias {
     pub lt: u32,
     pub np: u32,
     pub bad: Told<Ty>, // what has no size and needs one, which is wrong only where the alias is used; or 0
-
-    /// It names `dyn` types, see `G::aldyns`.
-    pub dy: Told<bool>,
 }
 /// One name in the path of a `use`, after step `up` (+ 1; 0: it is the first). Imports in braces share the path before
 /// them.
@@ -1132,9 +1128,6 @@ impl Obj {
         ((o + n) as usize <= self.bytes.len()).then(|| self.word(o, n))
     }
 }
-/// The bounds in scope with all that follows from them, and which of these only a trait says, as in `Fx::saids`.
-pub type Gathered = std::sync::Arc<(Vec<Bound>, Vec<u32>)>;
-
 /// Which vtable it is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VtableKey {
@@ -1162,8 +1155,8 @@ pub struct G {
     pub cfg: crate::cfg::Cfg,
     /// `-Z layout-seed`: see `link::Gaps`.
     pub layout: Option<u64>,
-    /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART`
-    /// and those behind it.
+    /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that:
+    /// `La::UNWPERS` and those behind it.
     pub unwind: bool,
     /// Could it be, on this target?
     pub unwinds: bool,
@@ -1282,7 +1275,7 @@ pub struct G {
     pub item_links: VArr<Told<u32>>,
     pub cands: VArr<Cand>,
     pub crowds: crate::crowd::Crowds,
-    /// See `Fx::at_rest`; `Order`, in bodies.rs.
+    /// Does `DERUST_STRICT` ask for checks beside those of the solver?
     pub watched: bool,
     pub body_order: crate::bodies::Order,
     pub core_tells: crate::opts::CoreTells,
@@ -1450,7 +1443,6 @@ pub struct G {
     /// Do any structs or enums have bounds?
     pub adtb: Told<bool>,
     /// Does a type outside of bodies apply one that has such, and is of a crate before this one?
-    pub wfs: AtomicBool,
     /// Is a struct or enum of this crate too big to have values?
     pub bigs: AtomicBool,
     /// Does this crate write `extern "custom"`?
@@ -1465,10 +1457,6 @@ pub struct G {
     pub uses: Mutex<Vec<(FnId, u32)>>,
     /// Which consts and statics define which opaque types.
     pub kdefs: Mutex<Vec<(ConstId, ATyId)>>,
-    /// The impls of other crates for opaque types of aliases.
-    pub oimpls: Mutex<Vec<TImplId>>,
-    /// Has this crate made copies of impls, see `reveal_impls`?
-    pub reveals: AtomicBool,
     /// The bodies that define opaque types, with the thread that reads each now (`waits::me`), or none once it is read.
     pub reading: crate::shared::One<Mutex<HashMap<FnId, Option<u32>>>>,
     /// Bodies to be read once more when all others are read, see `opaque::AGAIN`.
@@ -1530,7 +1518,7 @@ pub struct G {
     pub main: Told<Option<FnId>>,
     /// Room for the fn that calls `main` if that has a result, or `NONE`.
     pub start: Told<Option<FnId>>,
-    /// Statics with fns that are called before `main`, and which come first, see `Fx::before_main`; those in other
+    /// Statics with fns that are called before `main`, and which come first, see `link::sections`; those in other
     /// sections, and the bounds of these.
     pub firsts: Mutex<Vec<(ConstId, u32)>>,
     /// Pairs of fns and constants with one name, in two impls that may be for the same type.
@@ -1643,10 +1631,10 @@ crate::zeroed! {
     Impl { said module gt lt ty_tok for_tok items n id neg part uns konst written }
     Clo { tok st caps inner at ty real kind params ret kept konst up asy within sibling whole lends }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np nl b0 nb vis import tls imp }
-    Alias { said module tok ty state gt lt np bad dy }
+    Alias { said module tok ty state gt lt np bad }
     Trait { said lang name module gt lt tok np nl f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
     AType { said name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
-    TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown written }
+    TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par written }
     KInst { c args scalar over holds val obj }
     TItem { def tr name n }
     Cand { def next }

@@ -379,12 +379,7 @@ impl G {
         if let Some(id) = im.written.get() {
             let header = self.header_of_impl(id);
             let (_, goal) = header.of.expect("it is an impl of a trait");
-            // The copy for what is behind an opaque type is not for the type in the text.
-            let head = if im.shown {
-                same(w.make(proves, &self.trait_args(im.tr, &im.args)))
-            } else {
-                self.as_written(w.make(proves, w.children(goal)))
-            };
+            let head = self.as_written(w.make(proves, w.children(goal)));
             let mut clauses = self.schemes(&header.clauses);
             self.sized_params(&header.kinds, im.rlx_said(), &mut clauses);
             // `impl A for <u8 as B>::C` is found under the type that this is.

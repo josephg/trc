@@ -882,7 +882,7 @@ pub fn mark(g: &G, what: Late, p: u32, end: u32) {
     g.marks.lock().unwrap().push((what, AttrText { at: p, end }));
 }
 /// `link_section = "..."`: where something is does not matter, but for a static with fns that are called before `main`,
-/// see `Fx::before_main`, and for those between the bounds of a section that somebody asks for, see `link::sections`.
+/// and for those between the bounds of a section that somebody asks for, see `link::sections`.
 #[cold]
 fn section(g: &G, p: u32, end: u32, r: &mut Attributes) {
     let literal = value(g, p, end);

@@ -74,5 +74,5 @@ null and `macs` false. The hot path of variables asks one question for macros an
 They are expanded in parallel, each with the textual scope of its place: see [collect.md](collect.md).
 
 ## Sharing
-See the table in [traits.md](traits.md). Expansions in bodies belong to one worker. Text that macros make (`concat!`, `stringify!`) and its symbols are added with atomic counters,
+Expansions in bodies belong to one worker. Text that macros make (`concat!`, `stringify!`) and its symbols are added with atomic counters,
 but no symbol number gets into the output, so it does not depend on scheduling.

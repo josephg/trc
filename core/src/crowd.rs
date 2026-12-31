@@ -157,7 +157,7 @@ impl G {
                 .slice(TImplId::new(0), self.timpls.len())
                 .iter()
                 .enumerate()
-                .filter(|x| !x.1.part && !x.1.shown && (!x.1.neg || self.is_auto(x.1.tr)))
+                .filter(|x| !x.1.part && (!x.1.neg || self.is_auto(x.1.tr)))
                 .map(|(i, im)| {
                     ((im.tr, self.head(self.trargs(im.tr, &im.args)[0]), self.second(im.tr, im.args)), i as u32)
                 })

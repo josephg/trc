@@ -236,18 +236,7 @@ impl G {
     /// Does this crate see impl `c`, as things are now?
     #[inline(always)]
     pub fn sees_impl(&self, c: TImplId) -> bool {
-        self.sees_item(c.bits()) && (!self.timpls[c].shown || self.sees_copy(c))
-    }
-    /// The same of the copy of an impl for what is behind an opaque type.
-    #[cold]
-    #[inline(never)]
-    fn sees_copy(&self, c: TImplId) -> bool {
-        crate::fail::shown()
-            && if self.in_project() {
-                crate_of_row(c.bits()) == self.win.no
-            } else {
-                c >= self.base.timpls
-            }
+        self.sees_item(c.bits())
     }
     /// What a link leads to: that impl, or the first one behind it in its list that this crate sees.
     #[inline(always)]

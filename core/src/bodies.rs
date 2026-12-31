@@ -11,7 +11,6 @@ use crate::{
     dump,
     fx::{self, BodyForm, Fx},
     glob::{self, *},
-    impls::reveal_impls,
     inline::Inl,
     instances::{body_slot, instances, own_body, seen, DUMP},
     keys::BatchId,
@@ -594,7 +593,6 @@ fn read_definers(g: &G, places: &VArr<FnPlace, FnId>, errs: &Errors) -> Vec<FnId
     if errs.none() {
         errs.check(g, || {
             g.undefined();
-            reveal_impls(g);
         });
     }
     for t in g.later.lock().unwrap().iter().filter(|t| g.adt(**t).is_some_and(|a| !a.is_generic())) {

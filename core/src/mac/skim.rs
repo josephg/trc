@@ -30,8 +30,6 @@ pub(super) struct Skim<'g, const DEEP: bool> {
     pub(super) lets: bool,
     /// What is read is cut out by a `cfg`.
     pub(super) cut: bool,
-    /// What is not Rust in the blocks so far, if one goes on behind it.
-    pub(super) broken: Option<Vec<syntax::Broken>>,
 }
 
 /// The expressions from `q` to `e`, which commas separate: the arguments of a macro of the library.
@@ -67,7 +65,6 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             groups: 0,
             lets: false,
             cut: false,
-            broken: None,
         }
     }
     /// The token at `q`, or what is left of the one at the cursor.

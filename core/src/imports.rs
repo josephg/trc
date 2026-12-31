@@ -406,7 +406,7 @@ impl Open {
             if ns == 0 && dk(x) == d::TRAIT {
                 let e = g.names.at(im.module, SCOPE | di(x) as u32);
                 e.widen(g, 0, x, v);
-                // Under another name than its own: see `G::outrun`.
+                // Under another name than its own.
                 if im.name != g.traits[TraitId::at(di(x) as u32)].name {
                     e.widen(g, 1, x, v);
                 }

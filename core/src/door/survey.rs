@@ -12,8 +12,6 @@ use std::fmt::Write;
 /// What the checker of borrows asks for its words.
 pub struct Called<'a> {
     pub g: &'a G,
-    /// The parameters of the body's item.
-    pub params: &'a [ParamKind],
 }
 impl derust_borrows::words::Names for Called<'_> {
     fn ty(&self, ty: derust_body::types::Ty) -> String {
@@ -75,8 +73,7 @@ pub fn report(g: &G, of_library: bool) -> String {
                 let place = |n: u32| toks.at((n as usize).min(toks.len().saturating_sub(1)));
                 for fault in derust_borrows::check_at(g, Some(body), code, derust_borrows::Rules::Nll, place) {
                     let (line, code_) = (g.place(fault.at).0, fault.what.code().unwrap_or(0));
-                    let params = &Door::body(g, body).generics.kinds;
-                    let words = derust_borrows::words::words(g, &Called { g, params }, code, &fault);
+                    let words = derust_borrows::words::words(g, &Called { g }, code, &fault);
                     _ = writeln!(borrows, "core borrow: line {line}: E{code_:04} {words}, fn {}", G::name(g, fun.name));
                 }
                 Read::Taken

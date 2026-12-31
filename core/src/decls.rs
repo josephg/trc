@@ -163,7 +163,6 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         let rlx = row.relaxed & !1 | !x.sized as u64;
         let me = g.trait_within(i);
         let id = g.timpls.push(TImpl {
-            shown: false,
             tr: i,
             args: me,
             np: t.np,
@@ -262,7 +261,7 @@ fn traits(g: &G) {
             *state = BoundsAre::Read;
         }
     }
-    // Objects of these ask for something, see `Fx::wf_object`.
+    // Objects of these ask for something.
     let own = g.traits.slice(g.base.traits, g.own_traits().len());
     let names_item = |t: &Trait| {
         let sup = g.bounds.slice(t.b0, t.ns as usize);
@@ -270,7 +269,6 @@ fn traits(g: &G) {
     };
     if own.iter().any(names_item) {
         g.adtb.put(true);
-        g.wfs.store(true, Relaxed);
     }
     fn all(g: &G, i: TraitId, at: TraitId, l: &mut Vec<(TraitId, TraitId)>) {
         let t = &g.traits[at];
@@ -312,7 +310,7 @@ pub fn has_init(g: &G, mut q: u32) -> bool {
     }
 }
 
-/// Rejects items of traits that need `Self` to be `Sized` where it may not be; for bodies see `Fx::check_unsized`.
+/// Rejects items of traits that need `Self` to be `Sized` where it may not be.
 fn self_by_value(g: &G) {
     for i in g.own_traits() {
         let t = g.traits[i];
