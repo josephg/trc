@@ -1367,35 +1367,35 @@ impl<W: Door> Check<'_, '_, W> {
                         let slot = first + i;
                         let from = self.position();
                         let mut old = self.s.f.waits[slot].op;
+                        // Written out it has a place of its own, but only since later than here, where it is changed:
+                        // then it is changed as it was, and not written.
+                        if self.s.f.waits[slot].done
+                            && let View::Move(place) | View::Copy(place) = old.view()
+                        {
+                            let mut stores = self.s.f.code.insts.iter_mut().rev();
+                            if let Some(at) = stores.find(|at| at.op == Op::Store && at.a == place.0) {
+                                old = Operand::of_bits(at.b);
+                                at.op = Op::Nop;
+                            }
+                        }
                         // A `&mut` that becomes a `&` is lent on and not moved.
                         if matches!(self.sol.ty.kind(before), TyKind::Ref { mutable: true, .. })
                             && matches!(self.sol.ty.kind(ty), TyKind::Ref { mutable: false, .. })
                         {
-                            let is_out = self.s.f.waits[slot].done;
-                            let lent = |bits: &mut u32| {
-                                if let View::Move(place) = Operand::of_bits(*bits).view() {
-                                    *bits = Operand::copy(place).bits()
-                                }
-                            };
                             match old.view() {
-                                View::Move(place) => {
-                                    old = Operand::copy(place);
-                                    // BACK: written out it has a place of its own, and was moved to that.
-                                    let insts = &mut self.s.f.code.insts;
-                                    let mut stores = insts.iter_mut().rev();
-                                    if is_out && let Some(at) = stores.find(|at| at.op == Op::Store && at.a == place.0)
-                                    {
-                                        lent(&mut at.b)
-                                    }
-                                }
+                                View::Move(place) => old = Operand::copy(place),
                                 View::Value(inst) => {
                                     let at = &mut self.s.f.code.insts[inst.index()];
-                                    if at.op == Op::Use {
-                                        lent(&mut at.a)
+                                    if at.op == Op::Use
+                                        && let View::Move(place) = Operand::of_bits(at.a).view()
+                                    {
+                                        at.a = Operand::copy(place).bits()
                                     }
                                 }
                                 _ => {}
                             }
+                            // While it is changed it may be written out: not as a move, then.
+                            self.s.f.waits[slot].op = old;
                         }
                         let old = Val { fact: list.facts[i], ..self.val(before, Is::Op(old)) };
                         let new = self.adjust(old, adj, ty, false, None);
