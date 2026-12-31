@@ -56,13 +56,16 @@ impl<'g> X<'g> {
             Native::IncludeStr | Native::IncludeBytes => {
                 let path = self.path_of_file(call, args);
                 let bytes = self.file(call, &path);
-                if native == Native::IncludeBytes {
-                    tok(k::BSTR, g.new_bytes(bytes))
-                } else if std::str::from_utf8(bytes).is_ok() {
-                    string(bytes)
-                } else {
+                let is_text = native == Native::IncludeStr;
+                if is_text && std::str::from_utf8(bytes).is_err() {
                     fail(call, format!("`{path}` wasn't a utf-8 file"))
                 }
+                let key = (bytes.as_ptr().addr(), bytes.len(), is_text);
+                let known = g.mac.included.lock().unwrap().get(&key).copied();
+                known.unwrap_or_else(|| {
+                    let token = if is_text { string(bytes) } else { tok(k::BSTR, g.new_bytes(bytes)) };
+                    *g.mac.included.lock().unwrap().entry(key).or_insert(token)
+                })
             }
             Native::Env => string(self.env(call, args)),
             Native::OptionEnv => {
