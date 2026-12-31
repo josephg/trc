@@ -77,7 +77,7 @@ OUR_SECONDS = 300  # a build of ours: the longest takes a minute, and one that h
 ONE_SECONDS = 3600
 # A crate may take our compiler so many times the processor time of the last run, or of rustc if there was none, but always these seconds.
 TIMES, LEAST = 3, 10
-JOBS = "8"
+JOBS = os.environ.get("CARGO_JOBS", "8")  # of cargo, for each program: with `-j 2` twice as many compilers run, so ask the queue for as many cores
 TRIES = int(os.environ.get("TRIES", 3))  # builds by the engine: it has many threads, and what depends on which is first shows only sometimes
 CALL = '"$DERUST" $DERUST_FLAGS "$@"'
 WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
