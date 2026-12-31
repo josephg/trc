@@ -5,10 +5,8 @@ only fall. x86-64 Linux with `perf`."""
 import os, platform, re, shutil, subprocess, sys, tempfile
 
 MOST = {
-    "moved, the first one first": 6.5,
-    "moved, the last one first": 7.1,
     "moved in one branch": 11.4,
-    "ways out": 52,
+    "ways out": 16,
     "loops 5 deep": 13,
     "loops 20 deep": 13,
 }

@@ -18,7 +18,7 @@ const THERE: u32 = 1;
 const CONTENT: u32 = NONE - 1;
 
 /// Which value a root path stands for.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Root {
     Local(usize),
     Capture(usize),
@@ -27,7 +27,7 @@ enum Root {
 pub(crate) struct Owned {
     /// Without a flag or a value that is partly gone there is nothing to keep track of.
     pub active: bool,
-    roots: Vec<(Root, u32)>,
+    roots: FxHashMap<Root, u32>,
     /// By path: its type, its parts, and its flag or `NONE`.
     rows: Vec<RowId>,
     parts: Vec<Vec<u32>>,
@@ -87,8 +87,8 @@ impl<T: Target> Pass<'_, T> {
             }
             (Root::Capture(capture), done)
         };
-        let mut path = match self.s.owned.roots.iter().find(|(other, _)| *other == root) {
-            Some((_, path)) => *path,
+        let mut path = match self.s.owned.roots.get(&root) {
+            Some(path) => *path,
             None if only_known => return Ok(vec![]),
             None => {
                 let (row, there) = match root {
@@ -102,7 +102,7 @@ impl<T: Target> Pass<'_, T> {
                     }
                 };
                 let path = self.new_path(NONE, if there { THERE } else { 0 }, row);
-                self.s.owned.roots.push((root, path));
+                self.s.owned.roots.insert(root, path);
                 path
             }
         };
@@ -202,7 +202,7 @@ impl<T: Target> Pass<'_, T> {
     }
     /// Is the value that this path begins with there while a coroutine rests?
     fn is_kept(&self, root: u32) -> bool {
-        let of = self.s.owned.roots.iter().find(|(_, path)| *path == root);
+        let of = self.s.owned.roots.iter().find(|(_, path)| **path == root);
         match of {
             Some((Root::Local(n), _)) => self.s.homes[*n].field.is_some(),
             Some((Root::Capture(_), _)) => true,
