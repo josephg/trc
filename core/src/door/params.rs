@@ -240,8 +240,12 @@ impl G {
         if !self.has_text(f) {
             return said;
         }
+        let own = &self.signature_of_fn(f).header;
+        if !own.kinds.contains(&ParamKind::Type) {
+            return 0;
+        }
         *self.answers().relaxed.get(f.bits(), || {
-            let (own, around) = (&self.signature_of_fn(f).header, self.header_around(f));
+            let around = self.header_around(f);
             // Its clauses have those of what is around it, too.
             let (relaxed, sized) = self.relaxed_by(own);
             let around = around.map_or(0, |around| self.relaxed_by(around).0);

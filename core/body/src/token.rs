@@ -246,6 +246,16 @@ pub struct Text {
     /// The blocks that have items, by the token `{`, in order: where names in them are looked up.
     pub scopes: Vec<(u32, ScopeId)>,
 }
+impl Text {
+    /// For another text in the same memory.
+    pub fn clear(&mut self) {
+        let Text { toks, params, expansions, scopes } = self;
+        toks.clear();
+        params.clear();
+        expansions.clear();
+        scopes.clear();
+    }
+}
 
 /// What the reader distinguishes. It has one name for each word and sign.
 #[rustfmt::skip]

@@ -885,6 +885,9 @@ impl<'w, W: Door> Solver<'w, W> {
     /// What nothing told is a number of the usual size, or `!`. `f32::from(1.5)` has an `f32`, though `From` could
     /// mean others: rustc's `calculate_fallback_to_f32`.
     pub fn fall_back(&mut self) {
+        if self.ty.falls_back_nowhere() {
+            return;
+        }
         let single = self.door.global().primitive(Primitive::F32);
         let from = TermKind::Trait(self.lang.from);
         let mut floats = Vec::new();
