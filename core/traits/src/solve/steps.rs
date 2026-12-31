@@ -345,10 +345,20 @@ impl<I: Items> Asker<'_, I> {
             }
             Kind::ConstHasType => {
                 let constant = self.shallow(self.terms.child(goal, 0));
-                if matches!(self.terms.kind(constant), Kind::ConstVar(_)) {
-                    Step::Wait(p.waiting(goal))
-                } else {
-                    Step::Done
+                match self.terms.kind(constant) {
+                    Kind::ConstVar(_) => Step::Wait(p.waiting(goal)),
+                    // Its declaration says so.
+                    Kind::Param(_) => {
+                        let wanted = self.shallow(self.terms.child(goal, 1));
+                        let said = self.items.envs().get(p.env).clauses().iter().find_map(|clause| {
+                            let clause = clause.erased;
+                            let is_it = self.terms.kind(clause) == Kind::ConstHasType && self.terms.child(clause, 0) == constant;
+                            is_it.then(|| self.terms.child(clause, 1))
+                        });
+                        let is_other = said.is_some_and(|said| said != wanted && !self.is_type_var(wanted));
+                        if is_other { Step::No } else { Step::Done }
+                    }
+                    _ => Step::Done,
                 }
             }
             Kind::DynCompatible(id) => {

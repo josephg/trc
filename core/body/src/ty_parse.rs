@@ -944,6 +944,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     &[self.sol.ty.plain.bool],
                 ))
             }
+            Kind::Underscore if self.in_declaration => Err(Wrong::PlaceholderInItem.into()),
             Kind::Underscore => {
                 self.at += 1;
                 Ok(self.hole(ParamKind::Const))
