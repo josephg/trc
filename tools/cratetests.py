@@ -99,7 +99,7 @@ SLOW_SECONDS = 3
 # A Mac is somebody's desk: less at once there, and tests that never end stop sooner.
 MAC = sys.platform == "darwin"
 CPU_SECONDS = 20 if MAC else 300
-CARGO_JOBS = "1" if MAC else "4"
+CARGO_JOBS = os.environ.get("CARGO_JOBS", "1" if MAC else "4")
 # Of address space, not of what is used: skim's tests reserve more than 16 GB for their threads.
 MEMORY = (8 if MAC else 32) << 30
 DOC = "documentation"

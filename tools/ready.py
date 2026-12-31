@@ -33,7 +33,7 @@ class Step(threading.Thread):
     def __init__(self, name, command, look, **environment):
         super().__init__()
         self.name, self.command, self.look = name, command, look
-        self.environment = {**os.environ, "DERUST_BORROWCK": "no", **environment}
+        self.environment = {**os.environ, "DERUST_BORROWCK": "no", "CARGO_JOBS": "2", **environment}
         self.wrong = [f"{name}: did not end"]
 
     def run(self):
