@@ -541,6 +541,13 @@ impl<'w, W: Door> Walk<'_, 'w, W> {
             let goal = self.r.asker.written_with(Scheme { erased: *clause, written: *clause }, &args);
             self.r.demand(goal, at, Why::Demanded)
         }
+        // A fn of a trait is there for whoever has the trait, with the lifetimes that it has it for.
+        if let Some(of) = said.of
+            && self.r.asker.terms.child(of, 0) == Term::param(0)
+        {
+            let goal = self.r.asker.written_with(Scheme { erased: of, written: of }, &args);
+            self.r.demand(goal, at, Why::Demanded)
+        }
         let pointer = Scheme { erased: said.pointer, written: said.pointer };
         let pointer = self.r.asker.written_with(pointer, &args);
         let all = self.r.called(pointer);

@@ -8,7 +8,7 @@ use derust_body::told::LEFT_OUT;
 use derust_traits::ids::{AdtId, CoroutineId, EnvId, FnId};
 use derust_traits::items::{Items, ParamKind, Variance};
 use derust_traits::solve::{Asker, Relation, RelationKind};
-use derust_traits::term::{Flags, Kind, Term};
+use derust_traits::term::{Flags, Kind, Mutability, Term};
 use rustc_hash::FxHashMap;
 use solve::log::{Log, BACKWARD, FORWARD, NONE, UNIVERSAL};
 use std::rc::Rc;
@@ -573,6 +573,12 @@ impl<'w, W: Door> Regions<'w, W> {
                 self.relate(short, wanted, Variance::Covariant, at, why);
                 return self.relate(from, to, Variance::Covariant, at, why);
             }
+        }
+        // A `&mut` that is taken for a `&`.
+        if let (Kind::Ref(Mutability::Mut), Kind::Ref(Mutability::Not)) = (terms.kind(sub), terms.kind(sup)) {
+            let [(long, from), (short, to)] = [sub, sup].map(|of| (terms.child(of, 0), terms.child(of, 1)));
+            self.relate(long, short, Variance::Covariant, at, why);
+            return self.relate(from, to, Variance::Covariant, at, why);
         }
         // The same within a `Pin`.
         if let (Kind::Adt(id), Kind::Adt(other)) = (terms.kind(sub), terms.kind(sup))
