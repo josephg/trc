@@ -510,7 +510,7 @@ impl<'g> Fx<'g> {
         self.not_broken();
         let reader = &core.reader;
         if (self.kctx || self.cur.is_some_and(|f| g.fns[f].konst)) && !self.of_lib() {
-            let errors = self.not_const(&core.checked.code, (params, row.env), |at| reader.place(at));
+            let errors = self.not_const(&core.checked.code, row.env, |at| reader.place(at));
             if !errors.is_empty() {
                 return Err(NotTaken::NotConst(errors));
             }
@@ -532,7 +532,7 @@ impl<'g> Fx<'g> {
         self.has = *has;
         let row = Door::body(g, body);
         // Whether its value lends what may be changed shows in that.
-        self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(code, &row.generics.kinds);
+        self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(code);
         self.drops_on();
         let before = (self.opqs, self.gener);
         let mut own;
@@ -637,7 +637,7 @@ impl<'g> Fx<'g> {
             && (fun.is_generic() || !may_fail_later())
     }
     /// Does the body make a `&mut`, or a `&` to something with a cell in it?
-    fn lends_changeable(&mut self, code: &lc::Code, params: &[ParamKind]) -> bool {
+    fn lends_changeable(&mut self, code: &lc::Code) -> bool {
         let mut types = crate::door::erased::Eraser::new(self.g);
         let borrows = code.fns.iter().flat_map(|f| &f.insts).filter(|inst| inst.op == lc::Op::Borrow);
         let kinds = borrows.map(|inst| (lc::Borrow::of_byte(inst.flags), inst.ty));

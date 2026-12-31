@@ -394,7 +394,7 @@ impl G {
     }
     /// The same for the item without a name that stands for an `impl Trait` in the result of one of the trait's fns:
     /// what the impl's fn has at that place. rustc: `collect_return_position_impl_trait_in_trait_tys`.
-    pub(super) fn value_of_unnamed(&self, i: TImplId, id: WrittenId, it: ATyId) -> Option<Scheme> {
+    pub(super) fn value_of_unnamed(&self, i: TImplId, it: ATyId) -> Option<Scheme> {
         let w = &self.terms;
         let im = &self.timpls[i];
         let x = &self.traits[im.tr];

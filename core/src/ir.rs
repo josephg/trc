@@ -196,7 +196,7 @@ impl Body {
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new
     /// `ltres`, one entry per distinct type. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
-        use crate::glob::{mods, res, Len, Ty};
+        use crate::glob::{res, Len, Ty};
         let old = std::mem::take(&mut self.ltres);
         let mut new = std::mem::take(&mut self.slots);
         new.clear();

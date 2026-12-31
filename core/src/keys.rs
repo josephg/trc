@@ -6,7 +6,6 @@ use crate::{
     op::{Op, OpByte},
     types::Ty,
 };
-use std::marker::PhantomData;
 
 pub use derust_rows::key::{Key, Maybe};
 /// Types of keys, in 4 bytes. They have an order, which is that of the rows, but nothing can be added to one.

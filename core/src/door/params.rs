@@ -180,7 +180,6 @@ impl G {
     /// A goal with what the associated types in it are, as far as this can be told: `env` says what is known. What `<T
     /// as Trait>::Item == u8` is about stays as it is.
     pub(super) fn with_types_told(&self, whole: Term, env: ids::EnvId) -> Term {
-        let t = self.answers();
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         let inside = asker.terms.inside_for(whole);
         let about = match self.terms.kind(inside) {
