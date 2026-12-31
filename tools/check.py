@@ -68,7 +68,7 @@ CPU_SECONDS = 20
 # process, and all that is marked `quick` in tests/scripts.txt. The unit tests are run before, by the build.
 LANDING = """run run-O run-asserts run-wasm-O realtests realtests-O split rejects asserts-rejects realcrates realcrates-O latefuzz-g latefuzz-g-O tempfuzz
 tempfuzz-O trees procmac all-errors messages messages-O messages-wasm crates crates-wasm crates_err many-crates projects projects-asserts both-ways
-both-ways-wasm itself same-output core-traits trait-edits facts bodies bodies-small bodies-ui declared""".split()
+both-ways-wasm itself same-output core-traits trait-edits facts facts-of-crates growth-of-drops declared""".split()
 
 
 # ---- the tests ----
@@ -334,10 +334,9 @@ class Steps:
         self.add("core-traits-full", "CARGO_TARGET_DIR=$PWD/core/target/unit python3 core/traits/check.py --full", limit=False)
         self.add("trait-edits", "CARGO_TARGET_DIR=$PWD/core/target/edits python3 core/traits/edits/check.py", limit=False)
         self.add("trait-edits-long", "CARGO_TARGET_DIR=$PWD/core/target/edits python3 core/traits/edits/check.py --long", limit=False)
-        self.add("bodies", f"python3 core/body/lab/judge.py -j {self.jobs}", limit=False)
-        self.add("declared", f"python3 core/body/lab/declared.py {self.compiler}", limit=False)
-        self.add("bodies-small", "cargo test -q --manifest-path core/Cargo.toml -p derust-body-lab --target-dir core/target/body", limit=False)
-        self.add("bodies-ui", "core/body/lab/ui.sh", limit=False)
+        self.add("facts-of-crates", f"python3 tests/facts/facts.py {self.compiler}", limit=False)
+        self.add("declared", f"python3 tests/facts/declared.py {self.compiler}", limit=False)
+        self.add("growth-of-drops", f"python3 tests/growth_of_drops.py {self.compiler}", limit=False)
         # The compiler has to compile itself. What it then is, `selfhost` compares, which takes minutes.
         self.add("itself", "cargo build --locked --manifest-path core/Cargo.toml && target/itself/debug/derust --version", limit=False, RUSTC=self.compiler, CARGO_TARGET_DIR=os.path.abspath("target/itself"))
         if os.environ.get("OLD"):

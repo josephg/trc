@@ -175,20 +175,7 @@ impl What {
     }
 }
 
-/// All that is wrong, in the order of the text.
-pub fn check(door: &impl Door, body: BodyId, code: &Code) -> Vec<Fault> {
-    let toks = std::cell::OnceCell::new();
-    check_at(door, Some(body), code, Rules::Nll, |n| {
-        let toks = toks.get_or_init(|| {
-            let mut toks = derust_body::token::Toks::default();
-            door.tokens(&door.body(body).toks, &mut toks);
-            toks
-        });
-        toks.at((n as usize).min(toks.len().saturating_sub(1)))
-    })
-}
-/// The same for a body whose text is not the door's own, as its macros have been expanded. `place`: where the token of
-/// this number stands. `rules`: `Nll` is what rustc has today.
+/// All that is wrong, in the order of the text. `place`: where the token of this number stands. `rules`: `Nll` is what rustc has today.
 pub fn check_at(
     door: &impl Door,
     body: Option<BodyId>,

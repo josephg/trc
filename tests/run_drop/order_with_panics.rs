@@ -1,10 +1,7 @@
-//! What the tests are about. Each function is compared with what rustc says of it. Those in `drops` take nothing and
-//! are run by rustc as well: the order in which their values are dropped is compared with the instructions of the
-//! reader, without a panic and with one at each place that can have one.
-use crate::iter::traits::iterator::Iterator;
-use crate::ops::function::{Fn, FnMut, FnOnce};
-use crate::option::Option::{self, None, Some};
-use crate::result::Result::{self, Err, Ok};
+// edition: 2024
+// 64 small fns: what each drops, in order, without a panic and with one at each step that can have one. `NAME N: 1 2 !`: with a panic at step
+// N (0: none); `!` is the panic.
+#![allow(unused)]
 use crate::values::{make, step, R};
 
 pub trait Any {}
@@ -35,113 +32,40 @@ pub fn mixed() -> Mixed {
 }
 
 pub struct Three(i32, i32, i32);
-pub mod plain {
-    use super::*;
-    pub union Either32 {
-        a: i32,
-        b: u32,
+pub mod values {
+    use std::cell::{Cell, RefCell};
+    thread_local! {
+        static SAID: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        /// How many steps there were, and at which one it panics.
+        static STEPS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     }
-    pub fn one_field_of_a_union(n: i32) -> u32 {
-        let one = Either32 { a: n };
-        eat(Either32 { b: 1 });
-        unsafe { one.b }
-    }
-    pub fn apart() -> i32 {
-        let (mut x, mut y, mut z) = (0, 0, 0);
-        Three(x, .., z) = Three(7, 8, 9);
-        Three(x, y, _) = Three(1, 2, 3);
-        Three(.., z) = Three(4, 5, 6);
-        x + y + z
-    }
-    pub fn lent_dyn() {
-        let f: &dyn Fn(i32) -> i32 = &|x| x;
-        let n: &dyn Any = &0;
-        let m: &dyn Any = &(1, 2.0);
-    }
-    pub fn sums(a: i32, b: i32) -> i32 {
-        let mut x = a + b * 2;
-        x -= 1;
-        if x > 3 && a != b {
-            -x
-        } else {
-            x % 7
-        }
-    }
-    pub fn count(n: usize) -> usize {
-        let mut i = 0;
-        let mut sum = 0;
-        while i < n {
-            i += 1;
-            if i == 3 {
-                continue;
+    pub struct R(pub i32);
+    impl Drop for R {
+        fn drop(&mut self) {
+            SAID.with(|said| said.borrow_mut().push(self.0.to_string()));
+            // A second panic would end the program.
+            if !std::thread::panicking() {
+                step()
             }
-            sum += i;
-        }
-        sum
-    }
-    pub fn walk<I: Iterator<Item = i32>>(items: I) -> i32 {
-        let mut sum = 0;
-        for x in items {
-            sum += x;
-        }
-        sum
-    }
-    pub fn parts(p: (i32, (bool, char))) -> bool {
-        let (_, (b, c)) = p;
-        b || c == 'x'
-    }
-    pub fn ends(xs: &[i32]) -> i32 {
-        match xs {
-            [] => 0,
-            [one] => *one,
-            [a, .., b] => *a + *b,
         }
     }
-    pub fn text(s: &str) -> u8 {
-        match s {
-            "a" => 1,
-            "b" => 2,
-            _ => 3,
+    pub fn make(n: i32) -> R {
+        step();
+        R(n)
+    }
+    pub fn step() {
+        let (n, at) = STEPS.get();
+        STEPS.set((n + 1, at));
+        if n + 1 == at {
+            SAID.with(|said| said.borrow_mut().push("!".into()));
+            std::panic::resume_unwind(Box::new(()))
         }
     }
-    pub fn ask(x: Option<i32>) -> Option<i32> {
-        let y = x?;
-        Some(y + 1)
-    }
-    pub fn turn(x: Result<i32, bool>) -> Result<i32, bool> {
-        Ok(x? * 2)
-    }
-    pub fn swap(a: i32, b: i32) -> (i32, i32) {
-        let (mut x, mut y) = (a, b);
-        (x, y) = (y, x);
-        (x, y)
-    }
-    pub fn apply(n: i32) -> i32 {
-        let add = |x| x + n;
-        add(1) + add(2)
-    }
-    pub fn change() -> i32 {
-        let mut n = 0;
-        let mut more = |by: i32| n += by;
-        more(1);
-        more(2);
-        n
-    }
-    pub fn unsized_one(xs: &[i32; 3]) -> &[i32] {
-        xs
-    }
-}
-/// What the reader does not know and says so.
-pub mod missing {
-    pub fn item_hides_variable() -> i32 {
-        let f = || 1;
-        {
-            let n = f();
-            fn f() -> i32 {
-                2
-            }
-            n
-        }
+    /// What `f` does with a panic at step `at`, and how many steps it took.
+    pub fn told(f: fn(), at: u32) -> (String, u32) {
+        STEPS.set((0, at));
+        let _ = std::panic::catch_unwind(f);
+        (SAID.with(|said| std::mem::take(&mut *said.borrow_mut())).join(" "), STEPS.get().0)
     }
 }
 pub mod drops {
@@ -709,7 +633,7 @@ pub mod drops {
     type Lent<'a> = Option<&'a R>;
     pub fn by_name() {
         let x = Some(&make(1));
-        let y = crate::option::Option::Some(&make(2));
+        let y = std::option::Option::Some(&make(2));
         step();
     }
     pub fn by_type() {
@@ -719,5 +643,81 @@ pub mod drops {
     pub fn by_alias() {
         let x = Lent::Some(&make(1));
         step();
+    }
+}
+
+fn main() {
+    let all: &[(&str, fn())] = &[
+        ("end", drops::end),
+        ("two_ends", drops::two_ends),
+        ("moved", drops::moved),
+        ("part", drops::part),
+        ("again", drops::again),
+        ("operands", drops::operands),
+        ("block", drops::block),
+        ("assign_made", drops::assign_made),
+        ("assign_moved", drops::assign_moved),
+        ("assign_field", drops::assign_field),
+        ("assign_behind", drops::assign_behind),
+        ("once", drops::once),
+        ("some_left", drops::some_left),
+        ("alternatives_in_closure", drops::alternatives_in_closure),
+        ("alternatives_second", drops::alternatives_second),
+        ("alternatives_not_given", drops::alternatives_not_given),
+        ("not_called", drops::not_called),
+        ("copied", drops::copied),
+        ("statement", drops::statement),
+        ("extended", drops::extended),
+        ("reborrowed", drops::reborrowed),
+        ("reborrowed_some", drops::reborrowed_some),
+        ("reborrowed_pair", drops::reborrowed_pair),
+        ("reborrowed_field", drops::reborrowed_field),
+        ("extended_in_branch", drops::extended_in_branch),
+        ("extended_in_else", drops::extended_in_else),
+        ("extended_behind_two", drops::extended_behind_two),
+        ("field_of_one", drops::field_of_one),
+        ("labeled", drops::labeled),
+        ("labeled_some", drops::labeled_some),
+        ("labeled_brackets", drops::labeled_brackets),
+        ("matched", drops::matched),
+        ("due_args", drops::due_args),
+        ("due_assign", drops::due_assign),
+        ("due_assign_flag", drops::due_assign_flag),
+        ("due_assign_part", drops::due_assign_part),
+        ("due_assign_ref", drops::due_assign_ref),
+        ("due_base_rest", drops::due_base_rest),
+        ("due_block_value", drops::due_block_value),
+        ("due_branches", drops::due_branches),
+        ("due_closure_given", drops::due_closure_given),
+        ("due_closure_once", drops::due_closure_once),
+        ("due_if_let", drops::due_if_let),
+        ("due_let_temps", drops::due_let_temps),
+        ("due_match_temps", drops::due_match_temps),
+        ("due_ops_in_struct", drops::due_ops_in_struct),
+        ("due_options", drops::due_options),
+        ("due_parts", drops::due_parts),
+        ("due_pattern_let", drops::due_pattern_let),
+        ("due_returns", drops::due_returns),
+        ("due_self_store", drops::due_self_store),
+        ("due_question", drops::due_question),
+        ("assign_call_behind", drops::assign_call_behind),
+        ("assign_in_statement", drops::assign_in_statement),
+        ("guard_twice", drops::guard_twice),
+        ("guard_apart", drops::guard_apart),
+        ("guard_then_move", drops::guard_then_move),
+        ("guard_in_guard", drops::guard_in_guard),
+        ("guard_choices", drops::guard_choices),
+        ("guard_with_loop", drops::guard_with_loop),
+        ("closure_parts", drops::closure_parts),
+        ("by_name", drops::by_name),
+        ("by_type", drops::by_type),
+        ("by_alias", drops::by_alias),
+    ];
+    for (name, f) in all {
+        let (said, steps) = values::told(*f, 0);
+        println!("{name} 0: {said}");
+        for at in 1..=steps {
+            println!("{name} {at}: {}", values::told(*f, at).0)
+        }
     }
 }

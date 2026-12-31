@@ -1,6 +1,9 @@
-//! What rustc has read of the declarations of a crate, a line for each thing, in the form of `-Z core=declared`:
+//! What rustc knows of a crate, a line for each thing, in the form in which derust prints the same:
 //!
-//!     declared FILE.rs [ARGUMENTS OF RUSTC]
+//!     driver FILE.rs [ARGUMENTS OF RUSTC]            its declarations, as `-Z core=declared`
+//!     RUSTC_WRAPPER=driver FACTS=NAME,.. FACTS_OUT=FOLDER cargo check      builds as usual, and writes for each of these
+//!                                                    crates what every expression is, as `-Z core=facts`, with a line
+//!                                                    `body FILE FROM-TO PATH` before those of each body
 #![feature(rustc_private)]
 #![allow(internal_features, unused_imports)]
 #![forbid(unsafe_code)]
@@ -22,7 +25,7 @@ use rustc_middle::ty::{self, Ty, TyCtxt, TypeVisitableExt};
 use rustc_span::Span;
 use std::collections::{HashMap, HashSet};
 
-#[path = "../dump/terms.rs"]
+mod expressions;
 mod terms;
 use terms::Out;
 
@@ -73,8 +76,30 @@ impl Callbacks for Declared {
         Compilation::Stop
     }
 }
+/// rustc itself says how a crate is called, for the first of the two runs of a crate whose facts are wanted.
+struct Expressions(String);
+impl Callbacks for Expressions {
+    fn after_analysis<'tcx>(&mut self, _: &rustc_interface::interface::Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+        std::fs::write(&self.0, expressions::all(tcx)).expect("the folder is there");
+        Compilation::Stop
+    }
+}
 fn main() {
     let mut arguments: Vec<String> = std::env::args().collect();
-    arguments.push("--cap-lints=allow".into());
-    rustc_driver_impl::compiler_entrypoint(&arguments, &mut Declared)
+    let Ok(folder) = std::env::var("FACTS_OUT") else {
+        arguments.push("--cap-lints=allow".into());
+        return rustc_driver_impl::compiler_entrypoint(&arguments, &mut Declared);
+    };
+    // As a wrapper: the first argument is rustc.
+    arguments.remove(0);
+    let of = |flag: &str| arguments.windows(2).find(|two| two[0] == flag).map(|two| two[1].clone());
+    let wanted = std::env::var("FACTS").unwrap_or_default();
+    let name = of("--crate-name").filter(|name| wanted.split(',').any(|wanted| wanted == name) && of("--out-dir").is_some());
+    let done = std::process::Command::new(&arguments[0]).args(&arguments[1..]).status().expect("rustc runs");
+    if let Some(name) = name.filter(|_| done.success()) {
+        let arguments: Vec<String> = arguments.into_iter().filter(|x| !x.starts_with("--json") && !x.starts_with("--error-format")).collect();
+        let arguments = [&arguments[..], &["--cap-lints=allow".into()]].concat();
+        return rustc_driver_impl::compiler_entrypoint(&arguments, &mut Expressions(format!("{folder}/{name}")));
+    }
+    std::process::exit(done.code().unwrap_or(1))
 }

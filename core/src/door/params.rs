@@ -99,6 +99,14 @@ impl G {
     pub(super) fn clauses(&self, l: &[Bound], kinds: &[ParamKind], out: &mut Vec<Scheme>) {
         let w = &self.terms;
         let mut add = |goal: Term| {
+            // The row does not say that there was a `for<..>`, but what that binds is still in it.
+            let goal = if w.is_open(goal) {
+                let mut all = [goal];
+                let named = Terms::new(w).in_order(&mut all).len() as u16;
+                w.make(Kind::ForAll(named), &all)
+            } else {
+                goal
+            };
             if !out.iter().any(|c| c.erased == goal) {
                 out.push(same(goal));
             }
@@ -185,7 +193,6 @@ impl G {
     /// A goal with what the associated types in it are, as far as this can be told: `env` says what is known. What `<T
     /// as Trait>::Item == u8` is about stays as it is.
     pub(super) fn with_types_told(&self, whole: Term, env: ids::EnvId) -> Term {
-        let t = self.answers();
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         let inside = asker.terms.inside_for(whole);
         let about = match self.terms.kind(inside) {

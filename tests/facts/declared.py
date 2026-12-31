@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """What declarations say, read by us and by rustc: signatures, fields, headers of impls and bounds, with their lifetimes.
 
-    q test --build iter -- 'core/body/lab/declared.py $DERUST [FILE..]'
+    q test --build iter -- 'tests/facts/declared.py $DERUST [FILE..]'
 
 Without files: all programs of tests/run*. Lines of ours that rustc doesn't have, and the other way round, are printed for each file, and at the
 end how many there are of each kind. Fails if there are more than KNOWN. `T: Sized` is left out: rustc adds it, and we ask for it otherwise."""
 import collections, concurrent.futures, glob, os, re, subprocess, sys, tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from driver import build
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Most are associated types of a trait above another, whose lifetimes our rows of traits lose. The number may only fall.
 KNOWN = 426
-V, TRIPLE = "1.101.0", "x86_64-unknown-linux-gnu"
 
 
 def lines(command):
@@ -33,12 +35,8 @@ def compare(ours, driver, path):
 def main():
     ours, *files = sys.argv[1:]
     ours = os.path.abspath(ours)
-    os.chdir(f"{HERE}/../../..")
-    dev = subprocess.run([f"{HERE}/rustc_dev.sh", V, TRIPLE], check=True, capture_output=True, text=True).stdout.strip()
-    lib = subprocess.run(["rustc", f"+{V}", "--print", "sysroot"], check=True, capture_output=True, text=True).stdout.strip() + "/lib"
-    driver = f"{tempfile.mkdtemp()}/declared"
-    subprocess.run(["rustc", f"+{V}", "--edition", "2024", "--cap-lints=allow", f"{HERE}/declared/main.rs", "-o", driver, "-L", dev,
-                    f"-Clink-arg=-L{lib}", f"-Clink-arg=-Wl,-rpath,{lib}"], check=True, env={**os.environ, "RUSTC_BOOTSTRAP": "1"})
+    os.chdir(f"{HERE}/../..")
+    driver = build(f"{tempfile.mkdtemp()}/declared")
     files = files or sorted(x for x in glob.glob("tests/run*/*") if x.endswith(".rs") or os.path.exists(f"{x}/main.rs"))
     same = wrong = empty = rows = 0
     kinds = collections.Counter()

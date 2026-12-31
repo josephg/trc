@@ -3,7 +3,7 @@
 use crate::limits;
 use derust_traits::term::Kind;
 use crate::memory::rows;
-use crate::{glob::*, util::*};
+use crate::glob::*;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 
 /// What a name stands for, and the modules in which that is visible. Each namespace is one word (`Names::word`).
@@ -17,7 +17,7 @@ pub struct NameSlot {
     pub vvis: ModId,
 }
 
-pub use derust_rows::hash::{Bh, Hh, Ids, Slots};
+pub use derust_rows::hash::{Bh, Ids, Slots};
 
 /// Whose a name in `Names` is: that of a module or block, 0 for what stands above all crates, or of a type or trait.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

@@ -11,7 +11,7 @@ impl Fx<'_> {
     pub(super) fn not_const(
         &mut self,
         code: &lc::Code,
-        (params, env): (&[ParamKind], derust_traits::ids::EnvId),
+        env: derust_traits::ids::EnvId,
         place: impl Fn(u32) -> u32,
     ) -> Vec<Wrong> {
         let bodies = code.fns.iter().filter(|f| f.closure.is_none());
@@ -22,7 +22,7 @@ impl Fx<'_> {
         if !self.g.feat(Feature::ConstTraitImpl) {
             wrong.extend(insts.filter_map(|(inst, at)| self.not_const_here(code, inst, place(*at))));
             if !self.g.feature("const_precise_live_drops") {
-                wrong.extend(self.not_dropped(code, (params, env), &place));
+                wrong.extend(self.not_dropped(code, env, &place));
             }
         }
         wrong.sort();
@@ -98,7 +98,7 @@ impl Fx<'_> {
     fn not_dropped(
         &mut self,
         code: &lc::Code,
-        (params, env): (&[ParamKind], derust_traits::ids::EnvId),
+        env: derust_traits::ids::EnvId,
         place: &impl Fn(u32) -> u32,
     ) -> Vec<Wrong> {
         let mut found = vec![];

@@ -414,6 +414,8 @@ pub enum CoreTells {
     Faults,
     /// The same for the bodies of the library: `-Z core=library`.
     FaultsOfLibrary,
+    /// What each expression is: `-Z core=facts`, see `door::facts`.
+    Facts,
     /// What the declarations of the crate say: `-Z core=declared`, see `door::declared`.
     Declared,
 }
@@ -423,8 +425,9 @@ fn core_way(words: &Words) -> CoreTells {
         Some("check") => CoreTells::Faults,
         Some("library") => CoreTells::FaultsOfLibrary,
         Some("declared") => CoreTells::Declared,
+        Some("facts") => CoreTells::Facts,
         Some("tell") => CoreTells::Counts,
-        Some(v) => bad(format!("`-Z core={v}`: check, declared, library or tell")),
+        Some(v) => bad(format!("`-Z core={v}`: check, declared, facts, library or tell")),
     }
 }
 fn body_order(words: &Words) -> crate::bodies::Order {

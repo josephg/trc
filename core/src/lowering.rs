@@ -431,7 +431,9 @@ impl<'g> Fx<'g> {
     /// the declarations.
     fn check(&mut self, core: &mut Core<'g>, body: derust_body::items::BodyId, by: WrittenBy) -> Result<(), NotTaken> {
         let g = self.g;
-        let checked = core.reader.check_text(body, &mut core.text);
+        let tells = g.core_tells == crate::opts::CoreTells::Facts && by == WrittenBy::User && g.is_own_body(body);
+        let mut facts = tells.then(derust_body::facts::Facts::default);
+        let checked = core.reader.check_text(body, &mut core.text, facts.as_mut());
         let later = checked.later.to_vec();
         core.checked.has = Holds::CELL.when(checked.has.cell).and(Holds::DROP.when(checked.has.drops));
         match checked.verdict {
@@ -451,6 +453,9 @@ impl<'g> Fx<'g> {
             g.lifes.lock().unwrap().extend(lifetimes)
         }
         core.checked.code = core.reader.take_code(std::mem::take(&mut core.checked.code));
+        if let Some(facts) = &facts {
+            print!("{}", crate::door::facts::lines(g, facts, &core.checked.code));
+        }
         let row = Door::body(g, body);
         let params = &*row.generics.kinds;
         let rules = if POLONIUS.load(Relaxed) {
@@ -510,7 +515,7 @@ impl<'g> Fx<'g> {
         self.not_broken();
         let reader = &core.reader;
         if (self.kctx || self.cur.is_some_and(|f| g.fns[f].konst)) && !self.of_lib() {
-            let errors = self.not_const(&core.checked.code, (params, row.env), |at| reader.place(at));
+            let errors = self.not_const(&core.checked.code, row.env, |at| reader.place(at));
             if !errors.is_empty() {
                 return Err(NotTaken::NotConst(errors));
             }
@@ -532,7 +537,7 @@ impl<'g> Fx<'g> {
         self.has = *has;
         let row = Door::body(g, body);
         // Whether its value lends what may be changed shows in that.
-        self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(code, &row.generics.kinds);
+        self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(code);
         self.drops_on();
         let before = (self.opqs, self.gener);
         let mut own;
@@ -637,7 +642,7 @@ impl<'g> Fx<'g> {
             && (fun.is_generic() || !may_fail_later())
     }
     /// Does the body make a `&mut`, or a `&` to something with a cell in it?
-    fn lends_changeable(&mut self, code: &lc::Code, params: &[ParamKind]) -> bool {
+    fn lends_changeable(&mut self, code: &lc::Code) -> bool {
         let mut types = crate::door::erased::Eraser::new(self.g);
         let borrows = code.fns.iter().flat_map(|f| &f.insts).filter(|inst| inst.op == lc::Op::Borrow);
         let kinds = borrows.map(|inst| (lc::Borrow::of_byte(inst.flags), inst.ty));
