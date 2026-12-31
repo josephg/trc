@@ -296,8 +296,12 @@ impl G {
         let row = Door::func(self, ids::FnId(f.bits()));
         let kinds = &row.generics.kinds;
         let term = |ty: Ty| self.numbered(self.term(ty), kinds);
-        let lists = declared::Reader::new(self).params_in(fun.module, fun.of_trait(), [fun.igt, fun.gt]);
-        let mut names = declared::read_or_fail(lists).0;
+        let mut names = if self.has_text(f) {
+            self.names_in(f, kinds)
+        } else {
+            let lists = declared::Reader::new(self).params_in(fun.module, fun.of_trait(), [fun.igt, fun.gt]);
+            declared::read_or_fail(lists).0
+        };
         names.extend(self.lifetimes_in(f));
         let made = self.made_body(f);
         for (name, is) in made.iter().flat_map(|made| &made.names) {

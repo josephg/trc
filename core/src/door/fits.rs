@@ -402,8 +402,8 @@ impl Judge<'_> {
             }
         }
         let needs = own_clauses(f, is, g.header_of_impl(written));
-        let asked_parts: Vec<Scheme> = self.parts_of_pointer(asked.1.pointer).into_iter().map(same).collect();
-        let given = self.parts_of_pointer(is.pointer);
+        let asked_parts: Vec<Scheme> = asked.1.parts.iter().copied().map(same).collect();
+        let given = is.parts.clone();
         let is_plain = asked_parts.iter().zip(&given).all(|(asked, given)| {
             *given == self.asker.instantiate(*asked, args)
         });

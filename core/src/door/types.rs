@@ -2,7 +2,7 @@
 use super::*;
 use crate::builtin::is_fn_trait;
 use crate::fx::slots::RET;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use derust_traits::term::Flags;
 
 /// Why a term is no type of today.
@@ -22,12 +22,15 @@ pub enum NoType {
     Binder,
 }
 
+/// Few items have more types than fit in a table for so many.
+const FEW: usize = 14;
+
 /// The types of one body. It keeps what terms came to.
 pub struct Types<'g> {
     g: &'g G,
     /// Those of its closures and coroutines.
-    pub closures: HashMap<ids::ClosureId, Ty>,
-    known: HashMap<Term, Ty>,
+    pub closures: FxHashMap<ids::ClosureId, Ty>,
+    known: FxHashMap<Term, Ty>,
     /// Whether the parts of a pointer or object are made, which is settled as a whole.
     is_within_marked: bool,
     /// The parameters of the body's item.
@@ -38,8 +41,8 @@ impl<'g> Types<'g> {
     pub fn new(g: &'g G, params: &[ParamKind]) -> Self {
         Types {
             g,
-            closures: HashMap::new(),
-            known: HashMap::new(),
+            closures: FxHashMap::default(),
+            known: FxHashMap::with_capacity_and_hasher(FEW, Default::default()),
             is_within_marked: false,
             params: params.into(),
         }

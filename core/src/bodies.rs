@@ -149,6 +149,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                     C::new(size.code(), size.bytes / 5 / threads)
                 },
             };
+            w.fx.checks_alone = only_check && g.win.no == 0;
             if g.short != 0 {
                 bodies.read_short(&mut w);
             }

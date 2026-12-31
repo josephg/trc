@@ -1154,8 +1154,8 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
         return r.clone();
     }
     // A body of a library that is read again here asks again: it may have been left out of what the library was
-    // compiled to.
-    let again = crate::image::away().is_some();
+    // compiled to. An alias of its own, whose type is such a call, is read again by each crate that names it.
+    let again = crate::image::away().is_some() || !g.mine(call);
     if !first && !again {
         fail(call, format!("unsupported: a call of the foreign macro `{}` here", g.name(m.name)));
     }

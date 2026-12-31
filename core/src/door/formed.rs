@@ -48,7 +48,7 @@ impl Judge<'_> {
     fn relaxed_formed(&mut self, header: &declared::Header, outer: usize, at: u32) {
         let w = &self.g.answers().terms;
         let is_own = |ty: &Term| matches!(w.kind(*ty), Kind::Param(n) if n as usize >= outer);
-        if self.g.feature("more_maybe_bounds") || header.relaxed.iter().all(is_own) {
+        if header.relaxed.iter().all(is_own) || self.g.feature("more_maybe_bounds") {
             return;
         }
         self.tell(CompileError::new(at, "this relaxed bound is not permitted here"));
@@ -124,15 +124,14 @@ impl Judge<'_> {
         }
     }
     /// `extern "rust-call" fn f(self, all: (A, B))`
-    fn takes_tuple(&mut self, fun: &Func, pointer: Term) {
+    fn takes_tuple(&mut self, fun: &Func, read: &declared::Signature) {
         let g = self.g;
         let w = &g.answers().terms;
-        let Kind::FnPointer(header, _) = w.kind(pointer) else { return };
+        let Kind::FnPointer(header, _) = w.kind(read.pointer) else { return };
         if header.abi != w.text("rust-call") {
             return;
         }
-        let mut parts = self.parts_of_pointer(pointer);
-        parts.pop();
+        let (_, parts) = read.parts.split_last().expect("the result comes last");
         let msg = "functions with the \"rust-call\" ABI must take a single non-self tuple argument";
         let (Some(last), true) = (parts.last(), parts.len() == 1 + usize::from(fun.has_self)) else {
             return self.tell(CompileError::new(fun.sig - 1, msg));
@@ -179,12 +178,6 @@ impl Judge<'_> {
         }
         self.look(fun.sig, |judge| {
             let read = g.signature_of_fn(f);
-            let mut said = g.schemes(&read.header.clauses);
-            if let Some((_, goal)) = fun.of_trait().and_then(|tr| g.header_of_trait(tr).of) {
-                said.push(g.as_written(goal));
-            }
-            g.sized_params(&read.header.kinds, g.relaxed_params(f), &mut said);
-            judge.assume(&read.header.kinds, said);
             let around = match (fun.of_trait(), fun.imp.get()) {
                 (Some(tr), _) => &g.header_of_trait(tr).clauses[..],
                 (None, Some(id)) => &g.header_of_impl(id).clauses[..],
@@ -192,6 +185,19 @@ impl Judge<'_> {
             };
             let own: Vec<Term> =
                 read.header.clauses.iter().filter(|clause| !around.contains(clause)).copied().collect();
+            // Most fns have only types that are right by themselves, and no bounds of their own.
+            let are_sized = fun.of_trait().is_none() && g.relaxed_params(f) == 0;
+            let asks_nothing = own.is_empty()
+                && !g.rust_call(fun)
+                && read.parts.iter().all(|ty| judge.asker.asks_nothing(*ty, are_sized));
+            if !asks_nothing {
+                let mut said = g.schemes(&read.header.clauses);
+                if let Some((_, goal)) = fun.of_trait().and_then(|tr| g.header_of_trait(tr).of) {
+                    said.push(g.as_written(goal));
+                }
+                g.sized_params(&read.header.kinds, g.relaxed_params(f), &mut said);
+                judge.assume(&read.header.kinds, said);
+            }
             judge.clauses_formed(&own, fun.sig - 1);
             let outer = match (fun.of_trait(), fun.imp.get()) {
                 (Some(tr), _) => g.header_of_trait(tr).kinds.len(),
@@ -201,8 +207,14 @@ impl Judge<'_> {
             judge.relaxed_formed(&read.header, outer, fun.sig - 1);
             judge.params_named(fun);
             judge.attributes_of_params(fun);
-            judge.takes_tuple(fun, read.pointer);
-            for (i, ty) in judge.parts_of_pointer(read.pointer).into_iter().enumerate() {
+            judge.takes_tuple(fun, read);
+            if asks_nothing {
+                return;
+            }
+            for (i, ty) in read.parts.iter().copied().enumerate() {
+                if judge.asker.asks_nothing(ty, are_sized) {
+                    continue;
+                }
                 // An `impl Trait` in a trait is looked at where an impl gives it.
                 if judge.has_unnamed(ty) {
                     continue;

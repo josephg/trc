@@ -94,9 +94,15 @@ impl<'a, 'g> Unfolder<'a, 'g> {
 
     /// The same for a declaration. Attributes in its lists are gone, with what they cut out, and in `T: Into<U>=V` the
     /// end of the arguments and the sign are two tokens.
-    pub(super) fn declaration(g: &'g G, module: ModId, of: Range<u32>, text: &mut Text) -> Result<(), NotTaken> {
+    pub(super) fn declaration(
+        g: &'g G,
+        expander: &mut Option<X<'g>>,
+        module: ModId,
+        of: Range<u32>,
+        text: &mut Text,
+    ) -> Result<(), NotTaken> {
         // One that gives back the rest of its piece: there are thousands of declarations, of a few tokens each.
-        let mut x = X::of_evaluator(g);
+        let mut x = expander.take().unwrap_or_else(|| X::of_evaluator(g));
         (x.module, x.live) = (module, 0);
         // It has no blocks but those of constants, whose items are found by their own bodies.
         let whose = Of { body: derust_body::items::BodyId(0), module, open: None, is_const: false };
@@ -136,6 +142,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             (from, q) = (behind, behind);
         }
         unfolder.tokens(from..q.min(of.end).max(from), Around::Other)?;
+        if !x.is_used() {
+            *expander = Some(x)
+        }
         Ok(())
     }
 
@@ -174,6 +183,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 // Whoever reads the item expands what is in it.
                 let end = g.skip_stmt(q, of.end);
                 g.tokens_for_body(&(q..end), &mut self.text.toks);
+                if q > of.start && g.tok(q - 1).kind() == k::RB {
+                    self.macros_of_derives(q)
+                }
                 q = end;
                 continue;
             }
@@ -288,6 +300,19 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             self.text.toks.pop();
         }
         Ok(())
+    }
+    /// A derive in front of the item at `q` may have written a `macro_rules!`, which is seen behind the item: the crate
+    /// `proc-macro-hack` lives by that. Where the items were collected, its text was put into the scope at `q`.
+    fn macros_of_derives(&mut self, q: u32) {
+        let g = self.g;
+        let around = self.x.scope_around(self.whose.open.unwrap_or(q));
+        let new = g.scope_at(q).entries(g).take_while(|(scope, _)| *scope != around);
+        let defined: Vec<u32> = new.filter_map(|(_, entry)| Some(g.mac_of(entry.defines()?.1).open)).collect();
+        for open in defined.into_iter().rev() {
+            // `macro_rules! name {`
+            let (live, _) = self.x.local(open - 3, self.text.toks.len() as u32, 0);
+            self.x.live = live
+        }
     }
     /// Does a statement begin here, `from` being where what is `around` began?
     fn is_statement(&self, from: usize, around: Around) -> bool {
