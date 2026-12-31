@@ -191,7 +191,7 @@ impl Body {
         nodes.clear();
         paths.clear();
         (*result_at, *ret, *calls, *drops, *most_args, *unsorted) = (None, Ty::NONE, 0, 0, 0, false);
-        labels.push(Lab { refs: 0, alias: 0 });
+        labels.push(Lab { refs: 0 });
         loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
 }

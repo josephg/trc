@@ -28,7 +28,6 @@ mod finished;
 mod ir;
 
 mod arm64;
-mod arrays;
 mod asm;
 mod asm_arm;
 mod asm_att;
