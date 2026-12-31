@@ -245,6 +245,12 @@ impl<W: Door> Check<'_, '_, W> {
                 self.takes_no_args();
                 self.adt_def(ty)
             }
+            // An alias of a struct is no name of its constructor.
+            Some(Def::Alias(_)) if self.s.tape.kind(self.behind_args()) != Kind::OpenBrace => {
+                self.pass_args();
+                self.s.unnamed = NoName { why: Wrong::NotAValue, at: start };
+                Path0::Missing
+            }
             Some(Def::Alias(_)) => {
                 self.jump(start);
                 let ty = self.with_types(|p| {
