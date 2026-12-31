@@ -188,6 +188,20 @@ impl G {
         let len = self.declarations[at] as usize;
         (len != 0).then(|| T::get(&mut In(&self.declarations.slice(at + 1, len - 1))))
     }
+    /// Record 0 is none.
+    fn begin_declarations(&self) {
+        if self.declarations.len() == 0 {
+            self.declarations.extend(&[0]);
+        }
+    }
+    /// Keeps what an alias or an impl says of this opaque type in it: the type for the parameters there, and clauses.
+    pub(super) fn keep_opaque(&self, it: ATyId, said: &(Term, Vec<Term>)) {
+        self.begin_declarations();
+        let mut out = Out(vec![]);
+        self.atys.at(it).said = out.begin(self);
+        out.part(Some(said));
+        self.declarations.extend(&out.0);
+    }
     /// For an image that is about to be written: what the items of this crate say. What can't be read has no record: who
     /// asks for that reads the text, and is told why.
     pub fn keep_declarations(&self) {
@@ -195,10 +209,11 @@ impl G {
             return;
         }
         let g = self;
-        // Record 0 is none.
-        let mut out = Out(if g.declarations.len() == 0 { vec![0] } else { vec![] });
-        // Those that the compiler itself knows come before the first crate.
-        let is_first = g.declarations.len() == 0;
+        g.begin_declarations();
+        let known = g.declarations.len();
+        let mut out = Out(vec![]);
+        // Those that the compiler itself knows come before the first crate, whose record comes first.
+        let is_first = g.traits[TraitId::new(0)].said == 0;
         let traits = (if is_first { 0 } else { g.base.traits.row() }..g.traits.len()).map(TraitId::new);
         let defaults = |of: Defaults, count: usize| -> Vec<(u32, Term)> {
             let default = |n: u32| Some((n, crate::fail::unless_wrong(|| Door::default_of(g, of, n)).flatten()?.written));
@@ -273,6 +288,7 @@ impl G {
             g.fns.at(f).said = out.begin(g);
             out.part(read);
         }
+        assert!(g.declarations.len() == known, "a row that is made now would move the records");
         g.declarations.extend(&out.0);
     }
 }
