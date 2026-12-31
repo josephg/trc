@@ -2,7 +2,7 @@
 //! means is in `sem.rs`; here is only the grammar, and where the order of rustc is not that of the text.
 
 use crate::check::*;
-use crate::code::Const;
+use crate::code::open::Const;
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;

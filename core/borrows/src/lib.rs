@@ -27,7 +27,7 @@ use derust_body::code::{ClosureId, ClosureKind, Code, InstId, Op, Place};
 use derust_body::door::Door;
 use derust_body::items::BodyId;
 use derust_body::types::Ty;
-use derust_traits::term::{Flags, Global, Primitive};
+use derust_traits::term::{Flags, Global, Primitive, Settled};
 use steps::{Endless, Spot};
 use types::Types;
 
@@ -217,7 +217,7 @@ pub fn check_at(
 
 /// Whether anything is lent, or a type has a lifetime or a parameter with which something could be wrong.
 fn may_lend(terms: &Global, code: &Code) -> bool {
-    let matters = |ty: &Ty| terms.has(*ty, Flags::LIFETIME.or(Flags::PARAM));
+    let matters = |ty: &Settled| terms.has(ty.term(), Flags::LIFETIME.or(Flags::PARAM));
     code.locals.iter().any(|local| matters(&local.ty))
         || code.tys.iter().any(matters)
         || code

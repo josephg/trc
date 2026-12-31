@@ -1,5 +1,6 @@
 //! One body while it is checked.
 
+use crate::code::open::{Code, FnCode};
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
@@ -170,6 +171,8 @@ pub struct BodyState {
     /// See `Checked::has`.
     pub has: Qualities,
     pub out: Code,
+    /// The code when all types are known: see `Check::finish`.
+    pub settled: crate::code::Code,
     /// By local: its path, if it is dropped; and whether it is the place of a join.
     pub path: Vec<Option<PathId>>,
     pub loose: Vec<bool>,
@@ -236,6 +239,7 @@ impl BodyState {
             scopes,
             has,
             out,
+            settled,
             path,
             loose,
             guard_copies,
@@ -278,11 +282,23 @@ impl BodyState {
         params.clear();
         scopes.clear();
         *has = Qualities::default();
+        // The lists of what went out, or of what somebody gave for that, serve once more.
+        let mut old = std::mem::take(settled);
+        let nothing = &mut |_| unreachable!("the lists are empty");
+        spare_code.extend(old.fns.drain(..).map(|mut code| {
+            code.clear();
+            code.with(nothing)
+        }));
         spare_code.extend(out.fns.drain(..).map(|mut code| {
             code.clear();
             code
         }));
-        clear_code(out);
+        if out.locals.capacity() == 0 {
+            clear_code(&mut old);
+            *out = old.with(nothing)
+        } else {
+            clear_code(out)
+        }
         path.clear();
         loose.clear();
         guard_copies.clear();
@@ -344,8 +360,8 @@ fn lend_lists(f: &mut FnCx, spare: &mut Vec<FnCode>) {
         f.code = code
     }
 }
-fn clear_code(code: &mut Code) {
-    let Code {
+fn clear_code<T>(code: &mut crate::code::Code<T>) {
+    let crate::code::Code {
         fns,
         locals,
         places,
@@ -389,7 +405,7 @@ impl<'w, W: Door> Kept<'w, W> {
     /// What a body came to and what it has relied on. `refused`: see `Check::finish`.
     pub fn checked(&mut self, refused: Option<Verdict<'static>>) -> Checked<'_> {
         Checked {
-            verdict: refused.unwrap_or(Verdict::Code(&self.body.out)),
+            verdict: refused.unwrap_or(Verdict::Code(&self.body.settled)),
             reads: self.sol.ty.a.take_reads(),
             asked: self.sol.door.list(),
             unstable: &self.sol.s.unstable,
@@ -404,8 +420,8 @@ impl<'w, W: Door> Kept<'w, W> {
     }
     /// The code of the body that was read last, for as long as somebody wants it. The lists of `spare`, which nobody
     /// reads any more, serve for the next one.
-    pub fn take_code(&mut self, spare: Code) -> Code {
-        std::mem::replace(&mut self.body.out, spare)
+    pub fn take_code(&mut self, spare: crate::code::Code) -> crate::code::Code {
+        std::mem::replace(&mut self.body.settled, spare)
     }
     pub fn note_nothing(&mut self) {
         self.sol.note(false)

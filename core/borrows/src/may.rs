@@ -72,14 +72,14 @@ impl Judge<'_> {
                 Within::Unique => Held::Unique,
                 Within::Raw { mutable } => Held::Raw { mutable },
                 Within::Static { .. } => Held::Static,
-                Within::HasDrop => return Some(Held::HasDrop(step.of)),
-                Within::Slice => return Some(Held::Element(step.of)),
-                Within::Array if matches!(proj, Proj::Index(_)) => return Some(Held::Element(step.of)),
+                Within::HasDrop => return Some(Held::HasDrop(step.of.term())),
+                Within::Slice => return Some(Held::Element(step.of.term())),
+                Within::Array if matches!(proj, Proj::Index(_)) => return Some(Held::Element(step.of.term())),
                 Within::Array | Within::Plain | Within::Box | Within::Union => continue,
             };
             // Out of an array or slice behind it, that is the reason.
             let terms = Terms::new(self.terms);
-            return Some(match kind(&terms, step.of) {
+            return Some(match kind(&terms, step.of.term()) {
                 TyKind::Ref { to, .. } | TyKind::Ptr { to, .. }
                     if matches!(kind(&terms, to), TyKind::Array(..) | TyKind::Slice(_)) =>
                 {

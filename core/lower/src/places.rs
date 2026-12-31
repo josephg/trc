@@ -81,7 +81,7 @@ impl<T: Target> Pass<'_, T> {
         self.s.homes[n].has_begun = true;
         let id = match row {
             Some(row) => row,
-            None => self.row_of(self.code.locals[n].ty)?,
+            None => self.row_of(self.code.locals[n].ty.term())?,
         };
         if let (Some(field), None) = (field, spot) {
             return self.own_field(field, id);

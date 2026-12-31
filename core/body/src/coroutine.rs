@@ -2,6 +2,7 @@
 //! gives at each call, as `Poll::Pending`, is written here, so nobody behind has to know one kind from the other.
 
 use crate::check::{Check, Want};
+use crate::code::open::{Const, Inst};
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;

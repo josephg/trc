@@ -68,7 +68,7 @@ pub fn check<W: Door>(door: &W, body: BodyId, code: &Code, endless: Endless, rul
     for clause in said.map_or(&[][..], |said| said.clauses) {
         regions.knows(*clause)
     }
-    let locals = code.locals.iter().map(|local| regions.renew(local.ty)).collect();
+    let locals = code.locals.iter().map(|local| regions.renew(local.ty.term())).collect();
     let mut shared = Shared {
         locals,
         closures: vec![None; code.fns.len()],

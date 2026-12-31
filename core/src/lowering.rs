@@ -15,6 +15,7 @@ use derust_lower::{
     Tail, Target, Tells, Unary, Unsized, Variant, Wanted,
 };
 use derust_traits::items::{CoroutineKind, ParamKind};
+use derust_traits::term::Settled;
 use derust_traits::{
     ids,
     term::{Kind, Term},
@@ -584,9 +585,9 @@ impl<'g> Fx<'g> {
             let makes_object = |inst: &lc::Inst| inst.op == lc::Op::Coerce && inst.flags == lc::Coercion::Unsize as u8;
             // `[u8; usize::MAX]`: nothing has asked for its size yet.
             let terms = derust_traits::items::Items::terms(g);
-            let is_huge = |ty: Term| {
-                let is_array = !ty.is_local() && terms.kind(ty) == Kind::Array;
-                is_array && terms.length_of(terms.children(ty)[1]).is_some_and(|n| n >= 1 << 28)
+            let is_huge = |ty: Settled| {
+                let is_array = terms.kind(ty.term()) == Kind::Array;
+                is_array && terms.length_of(terms.children(ty.term())[1]).is_some_and(|n| n >= 1 << 28)
             };
             let types = code.tys.iter().chain(code.locals.iter().map(|local| &local.ty));
             g.bigs.load(Relaxed)
@@ -610,7 +611,7 @@ impl<'g> Fx<'g> {
             let is_shared = matches!(kind, Some(lc::Borrow::Shared | lc::Borrow::RawConst));
             !is_shared
                 || types
-                    .of(ty, &mut |ty| self.with_items(ty))
+                    .of(ty.term(), &mut |ty| self.with_items(ty))
                     .is_ok_and(|ty| mods(ty) != 0 && self.g.cells(self.g.deref(ty).1))
         })
     }
