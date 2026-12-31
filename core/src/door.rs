@@ -123,6 +123,8 @@ pub struct Answers {
     headers: Arc<said::Headers>,
     said: Arc<said::Said>,
     has_private_types: std::sync::OnceLock<bool>,
+    /// For a type and a module: which type in there can't be named here.
+    private_types: Found<(Term, ModId), Option<AdtId>>,
     /// Fns of libraries that need a feature.
     marked: Table<bool>,
     deprecated: Table<bool>,
@@ -279,6 +281,7 @@ impl Answers {
             said: before
                 .filter(|_| all_declared)
                 .map_or_else(|| Arc::new(said::Said::new()), |before| before.said.clone()),
+            private_types: Found::new(),
             has_private_types: Default::default(),
             marked: Table::new(),
             deprecated: Table::new(),

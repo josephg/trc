@@ -44,12 +44,16 @@ impl G {
         if !self.has_private_types() {
             return None;
         }
-        let mut seen = FxHashSet::default();
+        // Few types come up again and again.
+        let mut last = [Term::UNIT; 16];
         let mut is_private = |ty: Term, at: u32| {
-            if !seen.insert(ty) {
+            let place = &mut last[ty.number() as usize % 16];
+            if *place == ty {
                 return None;
             }
-            self.private_type_in(ty, from).map(|a| (at, a))
+            *place = ty;
+            let found = self.answers().private_types.get((ty, from), || self.private_type_in(ty, from));
+            found.map(|a| (at, a))
         };
         let of_locals = code.locals.iter().find_map(|local| is_private(local.ty.term(), if local.at == 0 { begins } else { local.at }));
         let mut insts = code.fns.iter().flat_map(|f| f.insts.iter().zip(&f.at));
