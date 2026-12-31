@@ -340,9 +340,7 @@ impl<'g> Rows<'g> {
     }
     /// The type of a constant or static, whose `:` is at its token.
     pub fn const_type(&mut self, c: ConstId) -> Ty {
-        let x = &self.g.consts[c];
-        let header = read_or_fail(self.reader.around_const(c));
-        self.type_at(&header, x.module, x.tok + 1)
+        self.ty(self.g.type_of_const(c).1, self.g.consts[c].tok + 1)
     }
     /// Reads the text of the signature of a fn, for who enters it into its row later. Several threads may do that, so it
     /// changes no row: what asks for one that is not there yet is put off, and so is what is wrong with all of it.

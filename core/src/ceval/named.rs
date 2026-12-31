@@ -56,6 +56,8 @@ pub(super) fn as_owner<R>(g: &G, owner: &G, f: impl FnOnce() -> R) -> R {
 /// The values, or IR, of all constants of the crate. Serial.
 pub fn all(g: &G) {
     let _turn = turn::take();
+    // From one to the next, but not after an error. Those that one of them needs take others.
+    let mut kept = None;
     for c in g.own_consts() {
         // A `const {}` that was read in vain: what it is in has been read again.
         if g.consts[c].state.get() == ValueIs::Evaluating {
@@ -64,19 +66,19 @@ pub fn all(g: &G) {
         // Each that is wrong is told, and then what is wrong in the bodies.
         gather(g, || unless_of_std(g, || {
             if g.consts[c].is_generic() {
-                build(g, c);
+                build_in(g, c, &mut kept);
             } else if g.consts[c].self_ty == Ty::NONE {
-                eval(g, c);
+                eval_in(g, c, &mut kept);
             } else {
-                eval_of_impl(g, c);
+                eval_of_impl(g, c, &mut kept);
             }
         }));
     }
     gather(g, || settle(g));
 }
 /// Evaluates const `c` of an impl. If it fails when it runs, only what uses it fails too.
-fn eval_of_impl(g: &G, c: ConstId) {
-    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eval(g, c))) {
+fn eval_of_impl<'g>(g: &'g G, c: ConstId, kept: &mut Option<Evaluator<'g>>) {
+    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eval_in(g, c, kept))) {
         if !e.downcast_ref::<CompileError>().is_some_and(|e| e.is_of_run) {
             std::panic::resume_unwind(e);
         }
@@ -111,6 +113,10 @@ impl Drop for Asked<'_> {
 }
 /// Gives const or static `c`, which has no parameters, its value.
 pub fn eval(g: &G, c: ConstId) {
+    eval_in(g, c, &mut None)
+}
+/// The same with the evaluator that is `kept`, if there is one, which stays there for the next.
+fn eval_in<'g>(g: &'g G, c: ConstId, kept: &mut Option<Evaluator<'g>>) {
     let _reading = crate::pre::Reading::constant(g, c);
     let k = &g.consts[c];
     match k.state.get() {
@@ -121,7 +127,7 @@ pub fn eval(g: &G, c: ConstId) {
     k.state.set(ValueIs::Evaluating);
     let _shown = Shown::set(false);
     let _asked = Asked(g, c);
-    let mut fx = Evaluator::new(g);
+    let mut fx = kept.take().map_or_else(|| Evaluator::new(g), Evaluator::again);
     let v = initial(g, c, &mut fx);
     let ty = k.ty.peek();
     if k.import.is_some() {
@@ -138,6 +144,7 @@ pub fn eval(g: &G, c: ConstId) {
         give_value(g, c, &mut fx, v);
     }
     k.state.set(ValueIs::Known);
+    *kept = Some(fx);
 }
 /// Reads const `c`, and gives its value if that is known now.
 fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
@@ -295,13 +302,16 @@ pub fn settle_value(g: &G, c: ConstId, b: &mut Body, may_lend: bool, opaque: boo
 
 /// Checks a const that has parameters, and keeps its IR for the instances. Serial.
 pub fn build(g: &G, c: ConstId) {
+    build_in(g, c, &mut None)
+}
+fn build_in<'g>(g: &'g G, c: ConstId, kept: &mut Option<Evaluator<'g>>) {
     let _shown = Shown::set(false);
     let _reading = crate::pre::Reading::constant(g, c);
     let k = &g.consts[c];
     if k.state.get() != ValueIs::Unknown || take_old(g, c) {
         return;
     }
-    let mut fx = Evaluator::new(g);
+    let mut fx = kept.take().map_or_else(|| Evaluator::new(g), Evaluator::again);
     head(g, &mut fx, c);
     // Before its IR is there: it may name itself, which shows when it gets a value.
     k.state.set(ValueIs::Evaluating);
@@ -321,6 +331,7 @@ pub fn build(g: &G, c: ConstId) {
         fail(fx.p, "expected `=`");
     }
     k.state.set(ValueIs::Known);
+    *kept = Some(fx);
 }
 /// Closure `x` is in const `c` of an image: has that read again, for its IR.
 #[cold]

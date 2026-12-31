@@ -41,6 +41,13 @@ impl<'g> Evaluator<'g> {
     pub fn new(g: &'g G) -> Self {
         Evaluator(Some(Box::new(keeps::take(keeps::For::Constants, g))))
     }
+    /// For another constant of the same crate, with nothing left of what the last one had expanded.
+    fn again(mut self) -> Self {
+        let g = self.g;
+        let used = std::mem::replace(&mut *self.x, crate::mac::X::with(g, Default::default()));
+        *self.x = crate::mac::X::with(g, used.put_aside());
+        self
+    }
 }
 impl Drop for Evaluator<'_> {
     fn drop(&mut self) {
