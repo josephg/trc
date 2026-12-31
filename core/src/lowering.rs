@@ -542,8 +542,8 @@ impl<'g> Fx<'g> {
     /// what its closures are, and a coroutine what it keeps while it rests. `DERUST_STRICT` has all written: so the tests see what can't be, whoever uses it.
     ///
     /// Of a fn without parameters rustc makes the code in the library, and tells what goes wrong only then: a constant
-    /// for certain arguments that has no value, a type that is too large, and much that takes an unstable feature. So
-    /// such a fn is written if it has any of these.
+    /// of an impl or trait that has no value, a type that is too large, what the arguments of a callee or an object
+    /// lack, and much that takes an unstable feature. So such a fn is written if it has any of these.
     fn wants_no_instructions(&self, code: &lc::Code, assemblies: &[assembly::Assembly]) -> bool {
         let g = self.g;
         let Some(fun) = self.cur.filter(|_| self.checks_alone && !g.watched).map(|f| &g.fns[f]) else {
@@ -551,6 +551,8 @@ impl<'g> Fx<'g> {
         };
         let may_fail_later = || {
             let is_for_arguments = |(_, value): &(_, lc::Const)| matches!(value, lc::Const::Item(_, args) if args.len > 0);
+            let takes_arguments = |callee: &lc::Callee| !matches!(callee, lc::Callee::Fn { args, .. } if args.len == 0);
+            let makes_object = |inst: &lc::Inst| inst.op == lc::Op::Coerce && inst.flags == lc::Coercion::Unsize as u8;
             // `[u8; usize::MAX]`: nothing has asked for its size yet.
             let terms = derust_traits::items::Items::terms(g);
             let is_huge = |ty: Term| {
@@ -563,6 +565,8 @@ impl<'g> Fx<'g> {
                 || !assemblies.is_empty()
                 || !g.mac.named.lock().unwrap().is_empty()
                 || code.consts.iter().any(is_for_arguments)
+                || code.callees.iter().any(takes_arguments)
+                || code.fns.iter().any(|f| !f.required.is_empty() || f.insts.iter().any(makes_object))
         };
         fun.opaques.is_none()
             && !code.fns.iter().any(|f| f.is_constant || f.coroutine.is_some())
