@@ -685,7 +685,7 @@ impl W<'_> {
             e += 2;
         }
         match self.meant(e) {
-            Some(x) if dk(x) == d::TRAIT && !self.says(TraitId::at(di(x) as u32).into()) => {}
+            Some(x) if dk(x) == d::TRAIT && !self.says(TraitId::at(di(x) as u32)) => {}
             _ => return,
         }
         let Some(x) = self.meant(owner) else { return };
@@ -729,8 +729,8 @@ impl W<'_> {
         }
     }
     /// May the header of trait `tr`, or of one above it, have a lifetime as a bound?
-    fn says(&self, tr: Asks) -> bool {
-        let x = &self.g.traits[tr.expect_trait()];
+    fn says(&self, tr: TraitId) -> bool {
+        let x = &self.g.traits[tr];
         let mut e = x.tok;
         while !matches!(self.t(e).kind(), k::LC | k::SEMI | k::EOF) {
             if self.t(e).kind() == k::LIFE {
@@ -742,7 +742,8 @@ impl W<'_> {
             .bounds
             .slice(x.b0, x.ns as usize)
             .iter()
-            .any(|b| b.tr != tr && b.tr.is_trait() && self.says(b.tr))
+            .filter_map(|b| self.g.trait_of_bound(*b))
+            .any(|of| of != tr && self.says(of))
     }
     /// Of `for<'a>` before `a..b`, whose lifetimes are `names[n..]`: does a result or an associated type name one that
     /// no input does?

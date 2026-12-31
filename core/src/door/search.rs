@@ -121,7 +121,7 @@ impl G {
     /// Does `args: tr` follow from the bounds `env` on the parameters in it? For messages.
     pub fn follows(&self, tr: Asks, args: Ty, env: &[Bound]) -> bool {
         match tr.as_trait() {
-            Some(of) if !env.is_empty() || self.hasp(args) => !self.is_refused(&self.within_bounds(env), of, args),
+            Some(of) if !env.is_empty() || self.hasp(args) => !self.is_refused(&self.within_bounds(env), self.bound_on(of, args)),
             _ => self.holds(tr, args, 0),
         }
     }

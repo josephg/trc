@@ -344,11 +344,12 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         let g = self.g;
         let f = &g.fns[f];
         g.bounds.slice(f.b0, f.nb as usize).iter().all(|b| {
-            if !b.tr.is_trait() || g.hasp(b.args) && !g.hasj(b.args) {
+            let (tr, args) = g.question(*b);
+            if !tr.is_trait() || g.hasp(args) && !g.hasj(args) {
                 return true;
             }
-            let args = g.subst(b.args, &[]);
-            g.hasv(args) || g.holds(b.tr, args, 0)
+            let args = g.subst(args, &[]);
+            g.hasv(args) || g.holds(tr, args, 0)
         })
     }
     /// Reads fn `f`, which has no parameters, and makes its code.

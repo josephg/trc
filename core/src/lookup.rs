@@ -158,8 +158,7 @@ impl G {
     }
     /// Does a supertrait of `tr` name an associated type? `S: Send2<B>, B: Body` with `trait Send2<B: Body>:
     /// Up<B::Data>`.
-    pub fn names_types(&self, tr: Asks, depth: u32) -> bool {
-        let Some(tr) = tr.as_trait() else { return false };
+    pub fn names_types(&self, tr: TraitId, depth: u32) -> bool {
         let t = &self.traits[tr];
         t.np > 1
             && depth < 8
@@ -167,7 +166,7 @@ impl G {
                 .bounds
                 .slice(t.b0, t.na as usize)
                 .iter()
-                .any(|s| self.hasj(s.args) || self.names_types(s.tr, depth + 1))
+                .any(|s| self.hasj(s.clause()) || self.trait_of_bound(*s).is_some_and(|tr| self.names_types(tr, depth + 1)))
     }
     /// Does a name that is visible within `v` come to `m` through a glob in `cur`? That takes only what `cur` sees
     /// itself.

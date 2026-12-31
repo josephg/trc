@@ -344,7 +344,8 @@ impl G {
             return None;
         }
         let b = self.dyn_ref(d, t)?;
-        self.always(b.tr, b.args, 0).then(|| self.vtable(t, d, 0))
+        let (tr, args) = self.question(b);
+        self.always(tr, args, 0).then(|| self.vtable(t, d, 0))
     }
     /// Is `args: tr` true for all lifetimes that the types may have? As rustc in its `TypingMode::Reflection`: only by
     /// impls that do not ask about any. It may say no too often.
@@ -381,7 +382,8 @@ impl G {
                 .bounds
                 .slice(im.b0, im.nb as usize)
                 .iter()
-                .all(|b| self.always(b.tr, self.subst(b.args, l), depth + 1))
+                .map(|b| self.question(*b))
+                .all(|(tr, args)| self.always(tr, self.subst(args, l), depth + 1))
     }
     /// Is there a fn pointer in `t`?
     fn about_fns(&self, t: Ty) -> bool {
@@ -401,10 +403,7 @@ impl G {
             return false;
         }
         for b in self.bounds.slice(im.b0, im.nb as usize) {
-            if !b.tr.is_trait() {
-                return false;
-            }
-            let l = self.trargs(b.tr.expect_trait(), &b.args);
+            let Some((_, l)) = self.trait_in(*b) else { return false };
             let from = matches!(self.kind(l[0]), Tk::Param(_)) as usize * (mods(l[0]) == 0) as usize;
             if l[from..].iter().any(|t| self.hasv(*t)) {
                 return false;

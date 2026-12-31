@@ -786,7 +786,7 @@ impl G {
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(k, o)| ([VTABLE, k.of.bits(), k.asks.map_or(NONE, crate::keys::Asks::bits), k.args.bits()], *o)),
+                .map(|(k, o)| ([VTABLE, k.of.bits(), k.asks.map_or(Ty::NONE, Bound::clause).bits(), 0], *o)),
         );
         l.extend(
             self.paths

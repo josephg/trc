@@ -141,7 +141,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     let _reading = Reading(g, i);
     let mut rows = Rows::new(g);
     let row = rows.trait_(i);
-    if row.implied.iter().any(|b| b.tr == i) {
+    if row.implied.iter().any(|b| g.trait_of_bound(*b) == Some(i)) {
         fail(t.tok, format!("cycle detected when computing the super clauses of `{}`", g.name(t.name)));
     }
     let mut all = row.supers;
@@ -231,7 +231,7 @@ fn sup_cycle(
     g.bounds
         .slice(t.b0, t.ns as usize)
         .iter()
-        .filter_map(|b| b.tr.as_trait())
+        .filter_map(|b| g.trait_of_bound(*b))
         .find_map(|tr| {
             if tr == i {
                 return Some(min);
@@ -266,7 +266,7 @@ fn traits(g: &G) {
     let own = g.traits.slice(g.base.traits, g.own_traits().len());
     let names_item = |t: &Trait| {
         let sup = g.bounds.slice(t.b0, t.ns as usize);
-        t.np > 1 && sup.iter().any(|b| !b.tr.is_trait() && g.hasj(b.args))
+        t.np > 1 && sup.iter().any(|b| g.trait_of_bound(*b).is_none())
     };
     if own.iter().any(names_item) {
         g.adtb.put(true);
@@ -275,7 +275,7 @@ fn traits(g: &G) {
     fn all(g: &G, i: TraitId, at: TraitId, l: &mut Vec<(TraitId, TraitId)>) {
         let t = &g.traits[at];
         for b in g.bounds.slice(t.b0, t.ns as usize) {
-            if let Some(tr) = b.tr.as_trait() {
+            if let Some(tr) = g.trait_of_bound(*b) {
                 if g.traits[tr].is_alias() {
                     all(g, i, tr, l);
                 } else {

@@ -112,34 +112,24 @@ impl G {
             }
         };
         for b in l {
-            let goal = match b.tr.get() {
-                Asked::Trait(tr) => {
-                    let is_mark = (tr == COPY || tr == CLONE)
-                        && b.args.is_param()
-                        && kinds.get(b.args.param_number() as usize) == Some(&ParamKind::Const);
-                    if is_mark {
-                        continue;
-                    }
-                    let (id, args) = (ids::TraitId(tr.bits()), self.trait_args(tr, &b.args));
-                    // `trait A = B + C;` is not known to the solver: who asks for `A` asks for these.
-                    if self.traits[tr].is_alias() {
-                        let mut asker = Asker::new(self, Rules::Old, Mode::Check);
-                        for c in &si::Items::trait_(self, id).expect("each has a row").clauses {
-                            add(asker.instantiate(*c, &args));
-                        }
-                        continue;
-                    }
-                    w.make(Kind::Trait(id), &args)
+            if let Some((tr, all)) = self.trait_in(*b) {
+                let is_mark = (tr == COPY || tr == CLONE)
+                    && all[0].is_param()
+                    && kinds.get(all[0].param_number() as usize) == Some(&ParamKind::Const);
+                if is_mark {
+                    continue;
                 }
-                Asked::Item(it) => {
-                    let (of, is) = self.pair(b.args);
-                    // The associated type as it is written, then what it is.
-                    debug_assert!(matches!(w.kind(of.term()), Kind::Assoc(id) if id.0 == it.bits()));
-                    w.make(Kind::Equal, &[of.term(), is.term()])
+                // `trait A = B + C;` is not known to the solver: who asks for `A` asks for these.
+                if self.traits[tr].is_alias() {
+                    let args: Vec<Term> = all.iter().map(|ty| ty.term()).collect();
+                    let mut asker = Asker::new(self, Rules::Old, Mode::Check);
+                    for c in &si::Items::trait_(self, ids::TraitId(tr.bits())).expect("each has a row").clauses {
+                        add(asker.instantiate(*c, &args));
+                    }
+                    continue;
                 }
-                Asked::Operator(_) => continue,
-            };
-            add(goal);
+            }
+            add(b.clause().term());
         }
     }
     /// Something that is known. Today's rows do not say which lifetimes in it a `for<..>` binds, and which are those of
@@ -328,7 +318,7 @@ impl G {
             WithParams::Fn(f) => &self.signature_of_fn(f).header,
             WithParams::Adt(a) => self.head_of_type(a),
             WithParams::Alias(a) => {
-                of_alias = declared::read_or_fail(declared::Reader::new(self).of_alias(a)).0;
+                of_alias = self.read_alias(a).0;
                 &of_alias
             }
             WithParams::Trait(tr) => self.header_of_trait(tr),

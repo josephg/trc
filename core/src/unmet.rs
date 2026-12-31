@@ -162,7 +162,7 @@ impl G {
             let next = match self.failing_bound(tr.into(), args, env) {
                 // The caller asks about a trait.
                 Some(bound) => {
-                    let bound = bound.and_then(|b| Some((b.tr.as_trait()?, b.args)));
+                    let bound = bound.map(|b| self.question(b)).and_then(|(tr, args)| Some((tr.as_trait()?, args)));
                     steps.extend(bound.map(|_| Step::Impl(Goal { tr, args })));
                     bound
                 }
@@ -228,17 +228,20 @@ impl G {
             }
             // Those for all fn pointers count for nothing else.
             let bounds = self.bounds.slice(im.b0, im.nb as usize);
-            if bounds.iter().any(|b| b.tr.is_trait() && self.fn_ptr_trait(b.tr.expect_trait())) {
+            if bounds.iter().any(|b| self.trait_of_bound(*b).is_some_and(|tr| self.fn_ptr_trait(tr))) {
                 continue;
             }
             if found.is_some() || im.neg || with.contains(&Ty::NONE) {
                 return Some(None);
             }
-            let fails = |b: &Bound| b.tr.is_trait() && !self.hasj(b.args) && !self.follows(b.tr, b.args, env);
+            let fails = |b: &Bound| {
+                let (tr, args) = self.question(*b);
+                tr.is_trait() && !self.hasj(args) && !self.follows(tr, args, env)
+            };
             found = Some(
                 bounds
                     .iter()
-                    .map(|b| Bound { tr: b.tr, args: self.subst(b.args, &with) })
+                    .map(|b| self.bound_for(*b, &with))
                     .find(fails),
             );
         }

@@ -9,6 +9,7 @@ use crate::{definitions, lex::*, mac::syntax::Around};
 /// An associated type of trait `tr`, at `tok`: one that an `impl Trait` in the result of a fn stands for.
 fn unnamed_type(tr: TraitId, tok: u32) -> AType {
     AType {
+        said: 0,
         name: s::IMPL,
         of: Told::new(Giver::Trait(tr).into()),
         tok,
@@ -105,6 +106,7 @@ impl Collect<'_> {
             self.found.inherent += n;
         }
         self.found.impls.push(Impl {
+            said: 0,
             module: self.m.in_row(),
             gt,
             lt,
@@ -337,6 +339,7 @@ impl Collect<'_> {
             fail(self.p, "auto traits cannot have super traits or lifetime bounds");
         }
         Trait {
+            said: 0,
             lang: h.attributes.lang(),
             name,
             module: self.m.in_row(),

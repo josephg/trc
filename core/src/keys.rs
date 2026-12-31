@@ -162,18 +162,8 @@ impl From<ModId> for Vis {
     }
 }
 crate::zeroed_by! { Vis = Vis(0); }
-/// What a bound asks of its arguments.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Asked {
-    /// They have this trait.
-    Trait(TraitId),
-    /// `Trait<Item = Type>`: this associated type is that. The arguments are the tuple (trait reference, type).
-    Item(ATyId),
-    /// Only in `Fx::pending`: this operator is there for operands whose types are not known yet. The arguments are the
-    /// types of both and of the result.
-    Operator(Op),
-}
-/// `Asked` in 4 bytes.
+/// What a question asks of its arguments: that they have this trait, or that this associated type is a certain one. The
+/// arguments are then the pair of the associated type itself and what it is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Asks(u32);
@@ -187,17 +177,6 @@ impl Asks {
         Asks(bits)
     }
     const ITEM: u32 = 1 << 30;
-    const OPERATOR: u32 = Self::ITEM | 1 << 29;
-    #[inline]
-    pub fn get(self) -> Asked {
-        if self.0 & Self::ITEM == 0 {
-            Asked::Trait(TraitId(self.0))
-        } else if self.0 < Self::OPERATOR {
-            Asked::Item(ATyId(self.0 & !Self::ITEM))
-        } else {
-            Asked::Operator(OpByte::from_bits(self.0 - Self::OPERATOR).get())
-        }
-    }
     #[inline(always)]
     pub fn item(it: ATyId) -> Asks {
         Asks(Self::ITEM | it.0)
@@ -212,7 +191,7 @@ impl Asks {
     }
     #[inline(always)]
     pub fn as_item(self) -> Option<ATyId> {
-        (self.0 & Self::OPERATOR == Self::ITEM).then_some(ATyId(self.0 & !Self::ITEM))
+        (!self.is_trait()).then_some(ATyId(self.0 & !Self::ITEM))
     }
     /// The same as `as_trait` and `as_item` where it is known to be one.
     #[inline]
@@ -235,17 +214,7 @@ impl Asks {
     #[inline(never)]
     #[track_caller]
     fn is_other(self) -> ! {
-        panic!("a bound is taken for one of another kind: {:?}", self.get())
-    }
-}
-impl From<Asked> for Asks {
-    #[inline]
-    fn from(x: Asked) -> Self {
-        Asks(match x {
-            Asked::Trait(tr) => tr.0,
-            Asked::Item(it) => Self::ITEM | it.0,
-            Asked::Operator(op) => Self::OPERATOR + op as u32,
-        })
+        panic!("a bound is taken for one of another kind: {:?}", (self.as_trait(), self.as_item()))
     }
 }
 impl From<TraitId> for Asks {

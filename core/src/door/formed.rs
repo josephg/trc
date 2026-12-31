@@ -251,6 +251,9 @@ impl<'g> Judge<'g> {
     pub fn trait_formed(&mut self, tr: TraitId) {
         let g = self.g;
         let x = &g.traits[tr];
+        for n in 1..x.np {
+            self.look(x.tok, |_| _ = Door::default_of(g, Defaults::Trait(ids::TraitId(tr.bits())), n));
+        }
         self.look(x.tok, |judge| {
             let header = g.header_of_trait(tr);
             let row = si::Items::trait_(g, ids::TraitId(tr.bits())).expect("each has a row");

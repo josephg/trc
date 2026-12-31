@@ -348,6 +348,7 @@ impl G {
                 // Others may be walking over the table, up to its length: the row has to be there first. Nobody else
                 // adds rows once bodies are read, and here only one at a time does.
                 self.fns.push(Func {
+                    said: 0,
                     name,
                     module: a.module,
                     self_ty: ret,
