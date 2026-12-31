@@ -107,7 +107,7 @@ struct Followed {
 pub struct Answers {
     notes: Notes,
     envs: Envs,
-    known: [Known; Known::TABLES],
+    known: [std::sync::OnceLock<Known>; Known::TABLES],
     lang: si::Lang,
     body_lang: bi::Lang,
     sees: ids::Crates,
@@ -260,7 +260,7 @@ impl Answers {
             envs: Envs::new(&g.terms, lang.sized),
             // The tables of what is known are new, so this is.
             notes: Notes::default(),
-            known: Known::tables(),
+            known: Default::default(),
             lang,
             body_lang,
             sees: [numbers::crate_number(false), numbers::crate_number(true), numbers::LIBRARY]

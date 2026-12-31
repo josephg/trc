@@ -12,7 +12,8 @@ impl si::Items for G {
         &self.answers().envs
     }
     fn known(&self, rules: Rules, mode: Mode) -> &Known {
-        &self.answers().known[Known::index(rules, mode)]
+        let index = Known::index(rules, mode);
+        self.answers().known[index].get_or_init(|| Known::table(index))
     }
     fn allows_objects(&self, id: ids::TraitId) -> bool {
         *self.answers().objects.get(id.0, || {
