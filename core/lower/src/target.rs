@@ -371,6 +371,8 @@ pub struct Assembly {
     pub outputs: Vec<u32>,
     /// The object with the code.
     pub code: u32,
+    /// It is a jump into this fn, whose address is its only operand.
+    pub jumps_to: Option<Ty>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Input {

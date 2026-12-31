@@ -1506,6 +1506,9 @@ pub struct G {
     pub dumps: Mutex<Vec<(u32, u32)>>,
     /// The statics that assembly defines, in sections of its own: their names, and the objects.
     pub asm_statics: crate::shared::One<Mutex<std::collections::BTreeMap<String, u32>>>,
+    /// Of each `global_asm!` with more than one name, by its token: where in the code the labels are, see
+    /// `lowering::assembly`.
+    pub assembled: Mutex<HashMap<u32, std::sync::Arc<std::collections::HashMap<String, u32>>>>,
     /// see lint.rs
     pub lint: Phase<crate::lint::Lints>,
     /// See `mention::strict` and `mention::note`.
