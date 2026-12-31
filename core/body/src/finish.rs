@@ -34,7 +34,7 @@ impl<W: Door> Check<'_, '_, W> {
         // What must be known by now, as `Copy` may not tell of a length which would not have asked for it.
         let is_open = |this: &mut Self, repeated: &Repeated| {
             let len = this.sol.ty.shallow(repeated.len);
-            this.sol.ty.is_open(len)
+            matches!(this.sol.ty.a.terms.kind(len), TermKind::ConstVar(_))
         };
         let (open, repeats): (Vec<_>, Vec<_>) = repeats.into_iter().partition(|repeated| is_open(&mut self, repeated));
         for Repeated { tok, .. } in open {
