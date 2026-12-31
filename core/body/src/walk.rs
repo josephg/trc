@@ -617,6 +617,10 @@ impl<W: Door> Check<'_, '_, W> {
             return;
         }
         let l = self.let_test(pat, val, hold, before);
+        if self.takes_all(pat) {
+            // An `else` that nobody gets to.
+            self.note_lint(Lint::Irrefutable(""), self.at)
+        }
         self.next();
         let diverges = std::mem::replace(&mut self.s.f.diverges, false);
         let start = self.at;

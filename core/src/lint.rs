@@ -77,7 +77,7 @@ unused_crate_dependencies ALLOW false c_void_returns WARN false invalid_macro_ex
 unconditional_recursion WARN false irrefutable_let_patterns WARN false overlapping_range_endpoints WARN false
 non_contiguous_range_endpoints WARN false
 unnameable_types ALLOW false refining_impl_trait_reachable WARN false refining_impl_trait_internal WARN false
-unexpected_cfgs WARN false }
+unexpected_cfgs WARN false invalid_nan_comparisons WARN false }
 /// Other names that rustc knows.
 const OTHERS: &str = " aarch64_softfloat_neon ambiguous_glob_imports binary_asm_labels \
     default_overrides_default_fields duplicate_features duplicate_tools explicit_builtin_cfgs_in_flags \
@@ -125,7 +125,7 @@ shadowing_supertrait_items tail_expr_drop_order trivial_casts trivial_numeric_ca
 unnameable_types unqualified_local_imports unreachable_pub unsafe_attr_outside_unsafe unsafe_op_in_unsafe_fn \
 unused_crate_dependencies unused_extern_crates unused_macro_rules unused_qualifications unused_results \
 unused_braces unused_allocation non_shorthand_field_patterns no_mangle_generic_items improper_gpu_kernel_arg \
-variant_size_differences unstable_features ungated_async_fn_track_caller invalid_nan_comparisons \
+variant_size_differences unstable_features ungated_async_fn_track_caller \
 ambiguous_wide_pointer_comparisons unpredictable_function_pointer_comparisons unused_import_braces \
 non_fmt_panics missing_debug_implementations todo_lint rust_2018_idioms rust_2018_compatibility \
 rust_2021_compatibility rust_2024_compatibility future_incompatible let_underscore keyword_idents \

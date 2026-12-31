@@ -261,6 +261,32 @@ impl<W: Door> Check<'_, '_, W> {
         self.sol.s.fresh.clear();
         unreached
     }
+    /// The same of the alternatives of arm `n`, `A | B`, that no value gets to.
+    pub fn unreached_alternatives(&mut self, arms: &[(PatId, bool)], n: usize, column: (Ty, bool)) -> Vec<PatId> {
+        let Pat::Or { subs, .. } = self.s.pats[arms[n].0].pat else { return vec![] };
+        let subs = self.subs(subs);
+        let own: Vec<P> = subs.iter().map(|sub| self.lower(*sub)).collect();
+        // As nearly always, each is for something else, and no arm stands before that takes them.
+        if n == 0 && own.iter().all(P::is_simple) && are_apart(&own.iter().collect::<Vec<_>>()) {
+            return vec![];
+        }
+        let before: Vec<P> = arms[..n].iter().filter(|arm| !arm.1).map(|arm| self.lower(arm.0)).collect();
+        if before.len() + own.len() > 100 {
+            return vec![];
+        }
+        let mut unreached = Vec::new();
+        for asked in 0..own.len() {
+            let rows = before.iter().chain(&own[..asked]).map(|p| Row { parts: vec![p.clone()], is_asked: false });
+            let mut rows: Vec<Row> = rows.collect();
+            rows.push(Row { parts: vec![own[asked].at_most()], is_asked: true });
+            self.s.lints.steps_left = 5_000;
+            if rows.len() > 1 && self.covers(rows, vec![Column { ty: column.0, is_there: column.1 }], true, 0) {
+                unreached.push(subs[asked])
+            }
+        }
+        self.sol.s.fresh.clear();
+        unreached
+    }
 
     /// Whether the value of a place is one of its type. Behind a pointer or in a union it need not be. rustc:
     /// `is_known_valid_scrutinee`.
@@ -303,7 +329,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     /// It fits whatever comes.
-    fn takes_all(&self, n: PatId) -> bool {
+    pub fn takes_all(&self, n: PatId) -> bool {
         match self.s.pats[n].pat {
             Pat::Wild | Pat::Rest => true,
             Pat::Bind { sub, .. } => sub.is_none_or(|sub| self.takes_all(sub)),

@@ -1041,7 +1041,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.begin_loop(self.name_at(name), None);
         let mut cond = self.open_cond();
         self.in_condition(true);
-        self.walk_conds(&mut cond, conds);
+        self.walk_conds(&mut cond, conds, "`while let` pattern");
         self.in_condition(false);
         self.warn_unreached(block, "block in `if` or `while` expression");
         self.loop_body(block);
@@ -1102,7 +1102,8 @@ impl<W: Door> Check<'_, '_, W> {
 
     // Branches.
 
-    fn walk_conds(&mut self, cond: &mut Cond, conds: NodeList) {
+    /// `what`: what a `let` is that is all of the condition.
+    fn walk_conds(&mut self, cond: &mut Cond, conds: NodeList, what: &'static str) {
         for i in 0..conds.len() {
             let id = self.s.nodes.nth(conds, i);
             if let Node::Let { pat, of } = self.node(id) {
@@ -1112,6 +1113,9 @@ impl<W: Door> Check<'_, '_, W> {
                     val = self.of_any(val)
                 }
                 self.cond_let(cond, pat, val);
+                if conds.len() == 1 && self.takes_all(pat) {
+                    self.note_lint(crate::lints::Lint::Irrefutable(what), self.first(id))
+                }
             } else {
                 self.walk_cond(cond, id, true);
             }
@@ -1202,7 +1206,7 @@ impl<W: Door> Check<'_, '_, W> {
             let mut cond = self.open_cond();
             self.pass_temps_on(1, first);
             self.s.f.diverges = false;
-            self.walk_conds(&mut cond, conds);
+            self.walk_conds(&mut cond, conds, "`if let` pattern");
             self.warn_unreached(block, "block in `if` or `while` expression");
             let cond_diverges = std::mem::replace(&mut self.s.f.diverges, false);
             self.s.f.told_unreached = false;
@@ -1294,7 +1298,7 @@ impl<W: Door> Check<'_, '_, W> {
             let mut arm = self.arm_begin(&mut m, pat, !matches!(guard, Guard::None));
             if let Guard::Conds(conds) = guard {
                 let mut cond = self.conds_begin(&mut arm);
-                self.walk_conds(&mut cond, conds);
+                self.walk_conds(&mut cond, conds, "`if let` guard pattern");
                 self.conds_hold(&m, &mut arm);
                 let val = self.ready(body, Cx { want: m.want, extend: cx.extend, ..Cx::NONE });
                 self.guarded_arm_end(&mut m, arm, cond, val);

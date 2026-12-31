@@ -1506,7 +1506,9 @@ impl<W: Door> Check<'_, '_, W> {
     fn compare(&mut self, op: BinOp, pl: Pl, value: Operand, ty: Ty, fail: LabelId) {
         let place = self.place_id(pl);
         self.note_use(pl, place, How::Value(ty));
-        let fits = self.emit_bin(op, self.sol.ty.plain.bool, Operand::copy(place), value);
+        let ty = self.sol.ty.plain.bool;
+        let (a, b) = (Operand::copy(place).bits(), value.bits());
+        let fits = self.emit_value(Inst { flags: op as u8, n: Inst::BY_PATTERN, a, b, ..Inst::of(Op::Bin, ty) });
         self.unless(fits, fail);
     }
     // Bindings.

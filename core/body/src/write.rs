@@ -59,7 +59,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         Some(id)
     }
-    fn emit_value(&mut self, inst: Inst) -> Operand {
+    pub fn emit_value(&mut self, inst: Inst) -> Operand {
         Operand::result(self.emit(inst))
     }
 

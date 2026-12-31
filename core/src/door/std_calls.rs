@@ -191,6 +191,10 @@ impl G {
         let a = &self.adts[AdtId::at(id.0)];
         a.is_enum().then(|| self.name(self.variants[a.variants.nth(*variant)].name))
     }
+    pub(super) fn gives_null(&self, callee: &Callee) -> bool {
+        let Callee::Fn { id, .. } = callee else { return false };
+        matches!(self.fn_row(*id), FnRow::Fn(f) if f < self.base.fns && self.known_fn(f) == Some(Known::Null))
+    }
     fn known_fn(&self, f: FnId) -> Option<Known> {
         *self.answers().std_fns.get(f.bits(), || {
             let fun = &self.fns[f];

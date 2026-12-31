@@ -188,6 +188,8 @@ impl Inst {
     pub const OF_ADDRESS: u8 = 1;
     /// `n` of `Op::Bin`: pointers are compared, which only a running program can do.
     pub const OF_ADDRESSES: u16 = 1;
+    /// The same: a pattern compares so.
+    pub const BY_PATTERN: u16 = 2;
 
     /// May it panic, or does it leave its scope? Arithmetic counts that rustc checks: too large, or divided by zero.
     pub fn can_leave(&self) -> bool {
@@ -226,7 +228,7 @@ pub enum Op {
     /// Result: operand `a`, read at this moment.
     Use,
     /// Result: `a` op `b`, both numbers, `bool`, `char` or, to be compared, pointers. `flags`: a `BinOp`. `n`:
-    /// `Inst::OF_ADDRESSES` or 0. Panics as Rust does with checks on.
+    /// `Inst::OF_ADDRESSES`, `Inst::BY_PATTERN` or 0. Panics as Rust does with checks on.
     Bin,
     /// Result: `-a` (`flags` 0) or `!a` (1).
     Un,

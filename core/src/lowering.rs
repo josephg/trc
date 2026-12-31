@@ -459,6 +459,7 @@ impl<'g> Fx<'g> {
             }
             let here = crate::door::std_calls::Place { env: row.env, place: &|n| core.reader.place(n) };
             g.look_at_std_calls(&core.checked.code, &here);
+            g.look_at_habits(&core.checked.code, self.cur, &here);
             // rustc finds these while it makes code, so `cargo check` is silent about them.
             if !g.codeless {
                 g.look_at_known_panics(&core.checked.code, here.place);
@@ -561,6 +562,8 @@ impl<'g> Fx<'g> {
                 let msg = "implicit autoref creates a reference to the dereference of a raw pointer";
                 found(g, at, l::dangerous_implicit_autorefs, msg)
             }
+            Lint::Irrefutable("") => found(g, at, l::irrefutable_let_patterns, "unreachable `else` clause"),
+            Lint::Irrefutable(what) => found(g, at, l::irrefutable_let_patterns, format!("irrefutable {what}")),
             Lint::NeedlessUnsafe => found(g, at, l::unused_unsafe, "unnecessary `unsafe` block"),
             Lint::OnlyPath { drops } => {
                 let msg = if drops {

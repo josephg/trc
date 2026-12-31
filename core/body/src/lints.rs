@@ -29,6 +29,8 @@ pub enum Lint {
     },
     /// The arms before it take all that this pattern does.
     UnreachedPattern,
+    /// The pattern of an `if let` or the like fits whatever comes: what it is, in words.
+    Irrefutable(&'static str),
     /// An `unsafe` block without need.
     NeedlessUnsafe,
     /// A statement gives a value of this type that nothing takes. `of`: the fn that gave it.
@@ -199,7 +201,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.note_lint(Lint::LentUnasked, at)
         }
     }
-    fn note_lint(&mut self, lint: Lint, at: u32) {
+    pub fn note_lint(&mut self, lint: Lint, at: u32) {
         let at = self.s.tape.place(at);
         self.s.lints.found.push((lint, at))
     }
@@ -244,10 +246,16 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     pub fn note_unreached_arms(&mut self, arms: &[(PatId, bool)], ty: Ty, is_there: bool) {
-        if arms.len() < 2 {
-            return;
+        let mut unreached = match arms.len() {
+            0 | 1 => vec![],
+            _ => self.unreached_arms(arms, ty, is_there),
+        };
+        for n in 0..arms.len() {
+            if !unreached.contains(&arms[n].0) {
+                unreached.extend(self.unreached_alternatives(arms, n, (ty, is_there)))
+            }
         }
-        for arm in self.unreached_arms(arms, ty, is_there) {
+        for arm in unreached {
             let at = self.s.pats[arm].tok;
             self.s.lints.found.push((Lint::UnreachedPattern, at))
         }
