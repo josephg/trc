@@ -274,9 +274,9 @@ impl<'g> Rows<'g> {
     /// An associated type in an impl, behind whose name `at` is.
     pub fn value(&mut self, im: &Impl, at: u32) -> ItemRow {
         let around = self.header_of_impl(im);
-        let read = read_or_fail(self.reader.of_value(im, at, around));
+        let read = self.g.value_at(im, at, around);
         self.enter_said(&read.of_opaques, &around.clauses, at);
-        self.item_row(&read, around.kinds.len(), at)
+        self.item_row(read, around.kinds.len(), at)
     }
     pub fn impl_head(&mut self, im: &Impl) -> ImplHead {
         let g = self.g;

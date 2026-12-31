@@ -22,12 +22,15 @@ pub struct Said {
     /// With the types of all fields.
     types: Table<(Header, Vec<Term>)>,
     fns: Table<Signature>,
+    /// Associated types in impls, by the token behind the name.
+    values: Found<u32, OfItem>,
 }
 impl Said {
     pub fn new() -> Self {
         Said {
             types: Table::new(),
             fns: Table::new(),
+            values: Found::new(),
         }
     }
 }
@@ -423,7 +426,11 @@ impl G {
     /// The same from the text.
     pub(super) fn read_value(&self, id: WrittenId, name: u32) -> Option<Term> {
         let at = self.item_in_impl(id, name)?;
-        read_or_fail(Reader::new(self).of_value(self.impl_at(id), at, self.header_of_impl(id))).value
+        self.value_at(self.impl_at(id), at, self.header_of_impl(id)).value
+    }
+    /// What the text of an impl says of its associated type behind whose name `at` is. `around`: the header of the impl.
+    pub(super) fn value_at(&self, im: &Impl, at: u32, around: &Header) -> &OfItem {
+        self.answers().said.values.get(at, || read_to_keep(Reader::new(self).of_value(im, at, around)))
     }
     /// The parameters of an alias, and its type for these.
     pub(super) fn read_alias(&self, a: AliasId) -> (Header, Term) {
