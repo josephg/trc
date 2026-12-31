@@ -75,7 +75,7 @@ impl<W: Door> Regions<'_, W> {
                     let shorter = self.demanded_by(id, goal);
                     to.extend(shorter.into_iter().map(|shorter| Implied(children[0], shorter)));
                     // `trait A<'a, T>: B<Item = &'a T>`: the object is what it says of `Item`, too.
-                    if self.objects_around.contains(&ty) {
+                    if self.objects_around.contains(&ty) || self.objects_around.len() > 8 {
                         continue;
                     }
                     self.objects_around.push(ty);
