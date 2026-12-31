@@ -49,11 +49,11 @@ pub fn text_of_declaration<'g>(
     expander: &mut Option<X<'g>>,
     module: ModId,
     of: std::ops::Range<u32>,
-) -> Result<derust_body::token::Text, (derust_body::problem::Missing, u32)> {
-    let mut text = Default::default();
+    text: &mut derust_body::token::Text,
+) -> Result<(), (derust_body::problem::Missing, u32)> {
     let start = of.start;
-    match unfold::Unfolder::declaration(g, expander, module, of, &mut text) {
-        Ok(()) => Ok(text),
+    match unfold::Unfolder::declaration(g, expander, module, of, text) {
+        Ok(()) => Ok(()),
         Err(NotTaken::Lacks(what, at)) => Err((what, at)),
         Err(_) => Err((derust_body::problem::Missing::Macro, start)),
     }
@@ -175,7 +175,7 @@ impl<'g> Fx<'g> {
             NotTaken::Wrong(errors) => errors
                 .iter()
                 .filter(|error| error.wrong != derust_body::problem::Wrong::InConstant)
-                .map(|error| said(error.at, error.wrong.words(), error.wrong.code()))
+                .map(|error| said(error.at, &crate::door::declared::words_of(self.g, error.wrong), error.wrong.code()))
                 .collect(),
             NotTaken::NotConst(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
             NotTaken::Borrows(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
@@ -400,15 +400,6 @@ impl<'g> Fx<'g> {
         }
         let lints = checked.lints.to_vec();
         let unstable = checked.unstable.to_vec();
-        // What macros write is not looked at.
-        let lifetimes = checked
-            .lifetimes
-            .iter()
-            .copied()
-            .filter(|at| *at < crate::load::X0 && g.mine(*at));
-        if self.cur.is_some() && !checked.lifetimes.is_empty() && !self.of_lib() {
-            g.lifes.lock().unwrap().extend(lifetimes)
-        }
         core.checked.code = core.reader.take_code(std::mem::take(&mut core.checked.code));
         if let Some(facts) = &facts {
             print!("{}", crate::door::facts::lines(g, facts, &core.checked.code));
@@ -450,8 +441,17 @@ impl<'g> Fx<'g> {
             if let Some(wrong) = wrong {
                 wrong.raise();
             }
+            if g.growing.peek() {
+                let head = self.cur.map_or(0, |f| g.fns[f].sig);
+                let code = &core.checked.code;
+                let wrong = crate::growing::endless_drops(g, code, head, &mut |ty| self.with_items(ty));
+                if let Some(wrong) = wrong {
+                    wrong.raise()
+                }
+            }
             let here = crate::door::std_calls::Place { env: row.env, place: &|n| core.reader.place(n) };
             g.look_at_std_calls(&core.checked.code, &here);
+            g.look_at_habits(&core.checked.code, self.cur, &here);
             // rustc finds these while it makes code, so `cargo check` is silent about them.
             if !g.codeless {
                 g.look_at_known_panics(&core.checked.code, here.place);
@@ -546,6 +546,47 @@ impl<'g> Fx<'g> {
             }
             Lint::Unreached(_) => {}
             Lint::UnreachedPattern => found(g, at, l::unreachable_patterns, "unreachable pattern"),
+            Lint::StaticLent { mutable } => {
+                let kind = if mutable { "mutable" } else { "shared" };
+                found(g, at, l::static_mut_refs, format!("creating a {kind} reference to mutable static"))
+            }
+            Lint::ThroughNull { ty, by } => {
+                if by.is_none_or(|by| g.gives_null(by)) && !g.takes_no_room(ty) {
+                    found(g, at, l::deref_nullptr, "dereferencing a null pointer")
+                }
+            }
+            Lint::PointerIntoTemporary { ty, by } => {
+                if let Some(ty) = g.pointer_into(ty, by) {
+                    let msg = format!(
+                        "this creates a dangling pointer because temporary `{ty}` is dropped at end of statement"
+                    );
+                    found(g, at, l::dangling_pointers_from_temporaries, msg)
+                }
+            }
+            Lint::OnlyReference { ty, by } => {
+                if let Some(msg) = g.gives_reference(ty, by) {
+                    found(g, at, l::suspicious_double_ref_op, msg)
+                }
+            }
+            Lint::RangesMeet => {
+                let msg = "multiple patterns overlap on their endpoints";
+                found(g, at, l::overlapping_range_endpoints, msg)
+            }
+            Lint::RangesApart { ty, is_last } => {
+                let name = crate::door::erased::Eraser::new(g).of(ty, &mut |ty| ty).ok();
+                let msg = match name.filter(|ty| is_last && !matches!(*ty, t::USIZE | t::ISIZE)) {
+                    Some(ty) => format!("exclusive range missing `{}::MAX`", g.tyname(ty)),
+                    None if is_last => return,
+                    None => "multiple ranges are one apart".into(),
+                };
+                found(g, at, l::non_contiguous_range_endpoints, msg)
+            }
+            Lint::LentUnasked => {
+                let msg = "implicit autoref creates a reference to the dereference of a raw pointer";
+                found(g, at, l::dangerous_implicit_autorefs, msg)
+            }
+            Lint::Irrefutable("") => found(g, at, l::irrefutable_let_patterns, "unreachable `else` clause"),
+            Lint::Irrefutable(what) => found(g, at, l::irrefutable_let_patterns, format!("irrefutable {what}")),
             Lint::NeedlessUnsafe => found(g, at, l::unused_unsafe, "unnecessary `unsafe` block"),
             Lint::OnlyPath { drops } => {
                 let msg = if drops {

@@ -167,8 +167,6 @@ pub struct Left {
     pub declared: [Vec<u32>; 2],
     /// Its trait aliases.
     pub aliases: Vec<TraitId>,
-    /// Names of types, aliases and traits with lifetimes.
-    pub long: Vec<u32>,
     flags: [bool; 8],
 }
 impl G {
@@ -332,7 +330,7 @@ macro_rules! windowed {
 macro_rules! common {
     ($m:ident) => {
         $m! { impl_links item_links offs lxs clos states tsym patsym insts kinsts objs gbodies kbodies
-        type_at arena objcode calls }
+        type_at arena kepts objcode calls }
     };
 }
 /// The ground is there: nothing is added to what it has.
@@ -511,7 +509,6 @@ pub fn finish(g: &G, id: u64) {
         macros: g.mac.procs.peek(),
         declared: g.own_declared(),
         aliases: g.own_traits().filter(|t| g.traits[*t].is_alias()).collect(),
-        long: crate::life::long_names(g, true),
         foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, &e)).collect(),
         by_trait: shared::by_trait(g, g.base.timpls.row(), g.timpls.len()),
         flags: flags(g),
@@ -1816,7 +1813,7 @@ fn memory(g: &G) {
     let mut out: Vec<(usize, String)> = vec![];
     macro_rules! tables { ($($f:ident)*) => { $(out.push((kb(g.$f.memory(g.$f.cap())), stringify!($f).into()));)* } }
     tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls
-    impl_links item_links    natures lay first_offs offs lxi lxs clos states tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
+    impl_links item_links    natures lay first_offs offs lxi lxs clos states tsym patsym insts pbatch kinsts objs gbodies kepts kbodies type_at calls objcode }
     out.push((kb(g.arena.memory(g.arena.len())), "arena (bodies)".into()));
     let toks = g.toks.memory();
     let own = (g.mac.space.next.0.load(Relaxed) - X0 as usize) * 4;

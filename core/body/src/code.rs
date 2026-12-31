@@ -203,6 +203,8 @@ impl<T> Inst<T> {
     pub const OF_ADDRESS: u8 = 1;
     /// `n` of `Op::Bin`: pointers are compared, which only a running program can do.
     pub const OF_ADDRESSES: u16 = 1;
+    /// The same: a pattern compares so.
+    pub const BY_PATTERN: u16 = 2;
 
     /// May it panic, or does it leave its scope? Arithmetic counts that rustc checks: too large, or divided by zero.
     pub fn can_leave(&self) -> bool {
@@ -241,7 +243,7 @@ pub enum Op {
     /// Result: operand `a`, read at this moment.
     Use,
     /// Result: `a` op `b`, both numbers, `bool`, `char` or, to be compared, pointers. `flags`: a `BinOp`. `n`:
-    /// `Inst::OF_ADDRESSES` or 0. Panics as Rust does with checks on.
+    /// `Inst::OF_ADDRESSES`, `Inst::BY_PATTERN` or 0. Panics as Rust does with checks on.
     Bin,
     /// Result: `-a` (`flags` 0) or `!a` (1).
     Un,
@@ -734,8 +736,6 @@ pub struct Checked<'a> {
     /// feature and the place in the text. rustc: E0658, which is not told here. Paths like `core::f` are not among
     /// them.
     pub unstable: &'a [(Symbol, u32)],
-    /// Where the text names a lifetime, or where the parameters of a type of fns begin.
-    pub lifetimes: &'a [u32],
     /// What hangs on types that other bodies tell. Whoever reads the bodies asks it when all are read.
     pub later: &'a [AskLater],
     /// What rustc has lints for, with the place in the text.

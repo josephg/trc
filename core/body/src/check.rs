@@ -409,7 +409,6 @@ impl<'w, W: Door> Kept<'w, W> {
             reads: self.sol.ty.a.take_reads(),
             asked: self.sol.door.list(),
             unstable: &self.sol.s.unstable,
-            lifetimes: &self.sol.s.lifetimes,
             later: &self.sol.s.later,
             lints: &self.body.lints.found,
             has: self.body.has,
@@ -451,6 +450,12 @@ pub struct Check<'w, 's, W> {
     pub over_base: Fact,
     /// The node that is all of its scope.
     pub own_scope: Option<NodeId>,
+    /// Among the arguments of a call, but for what a `let` in there has.
+    pub in_args: bool,
+    /// What a method is looked up for next is a value that only this statement has.
+    pub from_temporary: bool,
+    /// The method that was called last gave a copy of the `&T` that it was called for: which, where, and that type.
+    pub copied: Option<(FnId, u32, Ty)>,
     /// Within `unsafe { .. }`, or in an `unsafe fn`.
     pub in_unsafe: bool,
     /// The place that is walked next and is only assigned or gets a raw pointer, see `Lent`.
@@ -493,6 +498,9 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             own,
             over_base: Fact::None,
             own_scope: None,
+            in_args: false,
+            from_temporary: false,
+            copied: None,
             in_unsafe: item.is_unsafe,
             lent: None,
             spared: None,

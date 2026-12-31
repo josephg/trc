@@ -17,17 +17,22 @@ impl G {
             return None;
         }
         let is_reference = |flags: u8| matches!(Borrow::of_byte(flags), Some(Borrow::Shared | Borrow::Mut));
+        let mut asker = None;
         let insts = code.fns.iter().flat_map(|f| f.insts.iter().zip(&f.at));
         CompileError::all(insts.filter_map(|(inst, at)| {
             let is_wrong = inst.op == Op::Borrow
                 && is_reference(inst.flags)
-                && self.is_unaligned(code, code.places[inst.a as usize], kinds, env);
+                // A whole variable lies as it should.
+                && code.places[inst.a as usize].len != 0
+                && {
+                    let asker = asker.get_or_insert_with(|| Asker::new(self, Rules::Old, Mode::Check));
+                    self.is_unaligned(asker, code, code.places[inst.a as usize], kinds, env)
+                };
             let error = || CompileError::new(place(*at), "reference to field of packed struct is unaligned");
             is_wrong.then(|| error().with_code(793))
         }))
     }
-    fn is_unaligned(&self, code: &Code, place: Place, kinds: &[ParamKind], env: ids::EnvId) -> bool {
-        let mut asker = Asker::new(self, Rules::Old, Mode::Check);
+    fn is_unaligned(&self, asker: &mut Asker<G>, code: &Code, place: Place, kinds: &[ParamKind], env: ids::EnvId) -> bool {
         let mut ty = code.locals[place.local.0 as usize].ty.term();
         // The most that this part may be aligned to, as a logarithm.
         let mut most = u8::MAX;
@@ -60,7 +65,7 @@ impl G {
         if most == u8::MAX {
             return false;
         }
-        self.known_align(&mut asker, ty, kinds, env).is_none_or(|lg| lg > most)
+        self.known_align(asker, ty, kinds, env).is_none_or(|lg| lg > most)
     }
     /// What a type is aligned to, as a logarithm, if that is the same for all that its parameters may be: those of
     /// `PhantomData` and of pointers don't matter. rustc asks for its layout, which it has in the same cases.

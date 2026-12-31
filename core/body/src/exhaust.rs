@@ -261,6 +261,34 @@ impl<W: Door> Check<'_, '_, W> {
         self.sol.s.fresh.clear();
         unreached
     }
+    /// The same of the alternatives of arm `n`, `A | B`, that no value gets to.
+    pub fn unreached_alternatives(&mut self, arms: &[(PatId, bool)], n: usize, column: (Ty, bool)) -> Vec<PatId> {
+        let Pat::Or { subs, .. } = self.s.pats[arms[n].0].pat else { return vec![] };
+        let subs = self.subs(subs);
+        let own: Vec<P> = subs.iter().map(|sub| self.lower(*sub)).collect();
+        // As nearly always, each is for something else, and no arm stands before that takes them.
+        if n == 0 && own.iter().all(P::is_simple) && are_apart(&own.iter().collect::<Vec<_>>()) {
+            return vec![];
+        }
+        let before: Vec<P> = arms[..n].iter().filter(|arm| !arm.1).map(|arm| self.lower(arm.0)).collect();
+        if before.len() + own.len() > 100 {
+            return vec![];
+        }
+        let mut unreached = Vec::new();
+        for asked in 0..own.len() {
+            // A guard may refuse what fits the first, and be asked once more for the next.
+            let own_before = if arms[n].1 { 0 } else { asked };
+            let rows = before.iter().chain(&own[..own_before]).map(|p| Row { parts: vec![p.clone()], is_asked: false });
+            let mut rows: Vec<Row> = rows.collect();
+            rows.push(Row { parts: vec![own[asked].at_most()], is_asked: true });
+            self.s.lints.steps_left = 5_000;
+            if rows.len() > 1 && self.covers(rows, vec![Column { ty: column.0, is_there: column.1 }], true, 0) {
+                unreached.push(subs[asked])
+            }
+        }
+        self.sol.s.fresh.clear();
+        unreached
+    }
 
     /// Whether the value of a place is one of its type. Behind a pointer or in a union it need not be. rustc:
     /// `is_known_valid_scrutinee`.
@@ -302,8 +330,31 @@ impl<W: Door> Check<'_, '_, W> {
             _ => false,
         }
     }
+    /// The numbers and ranges that arms are for, `1` or `0..10`, also as alternatives: the first and the last number, and
+    /// whether it is written without its end.
+    pub fn ranges_of(&self, arms: &[(PatId, bool)], ty: Ty) -> Vec<(PatId, (i128, i128), bool)> {
+        let mut todo: Vec<PatId> = arms.iter().rev().map(|arm| arm.0).collect();
+        let mut ranges = Vec::new();
+        while let Some(n) = todo.pop() {
+            match self.s.pats[n].pat {
+                Pat::Or { subs, .. } => todo.extend(self.s.pats.list(subs).iter().rev()),
+                Pat::Bind { sub: Some(sub), .. } => todo.push(sub),
+                Pat::Lit(_) | Pat::Range { .. } => {
+                    if let P::Range(from, to) = self.lower(n) {
+                        let is_open = matches!(self.s.pats[n].pat, Pat::Range { to: Some(_), closed: false, .. });
+                        ranges.push((n, (from, to), is_open && matches!(self.sol.ty.kind(ty), TyKind::Int(_))))
+                    }
+                }
+                _ => {}
+            }
+        }
+        ranges
+    }
+    pub fn largest(&self, ty: Ty) -> i128 {
+        self.ends(ty).1
+    }
     /// It fits whatever comes.
-    fn takes_all(&self, n: PatId) -> bool {
+    pub fn takes_all(&self, n: PatId) -> bool {
         match self.s.pats[n].pat {
             Pat::Wild | Pat::Rest => true,
             Pat::Bind { sub, .. } => sub.is_none_or(|sub| self.takes_all(sub)),

@@ -389,7 +389,9 @@ impl<W: Door> Check<'_, '_, W> {
             if self.peek() == Kind::Let {
                 let is_written = self.tok().mark == NO_MARK;
                 let block = self.scope();
+                let in_args = std::mem::replace(&mut self.in_args, false);
                 self.let_(block, None);
+                self.in_args = in_args;
                 // Of a macro the `;` behind its call may be what ends this.
                 if self.at == close && is_written {
                     self.no_rust(close)
@@ -605,6 +607,9 @@ impl<W: Door> Check<'_, '_, W> {
             None if hold.is_none() && !is_unread => self.init_of_any(val),
             None => val,
         };
+        if let Pat::Bind { by_ref: Some(mutable), .. } = self.s.pats[pat].pat {
+            self.look_at_lent(&val, mutable, self.value_at)
+        }
         self.tell_value(&val, written);
         if matches!(self.s.pats[pat].pat, Pat::Wild) && !val.place && self.sol.drops(val.ty) != Tri::No {
             self.s.lints.found.push((Lint::LetNothing(val.ty), self.s.pats[pat].tok))
@@ -614,6 +619,10 @@ impl<W: Door> Check<'_, '_, W> {
             return;
         }
         let l = self.let_test(pat, val, hold, before);
+        if self.takes_all(pat) {
+            // An `else` that nobody gets to.
+            self.note_lint(Lint::Irrefutable(""), self.at)
+        }
         self.next();
         let diverges = std::mem::replace(&mut self.s.f.diverges, false);
         let start = self.at;

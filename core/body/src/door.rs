@@ -16,6 +16,8 @@ pub enum ObjectLifetime {
     Static,
     /// This lifetime of the same item.
     Param(u32),
+    /// There are bounds with several lifetimes.
+    Unclear,
 }
 
 /// All that a body can ask about things outside of itself, beside what the solver asks for it. Whoever implements it
@@ -192,6 +194,10 @@ pub trait Door: Items {
     /// The associated types that an object of this trait has to name.
     fn asked_of_object(&self, _: TraitId) -> &[AssocId] {
         &[]
+    }
+    /// `#[rustc_no_implicit_autorefs]`: a reference to what a raw pointer leads to is to be written in a call of it.
+    fn wants_no_autoref(&self, _: FnId) -> bool {
+        false
     }
     /// Is `==` derived for this type?
     fn is_structural(&self, _: AdtId) -> bool {
@@ -646,6 +652,9 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn asked_of_object(&self, of: TraitId) -> &'w [AssocId] {
         self.door.asked_of_object(of)
+    }
+    pub fn wants_no_autoref(&self, id: FnId) -> bool {
+        self.door.wants_no_autoref(id)
     }
     pub fn is_structural(&self, id: AdtId) -> bool {
         self.door.is_structural(id)

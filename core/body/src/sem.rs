@@ -1530,6 +1530,21 @@ impl<W: Door> Check<'_, '_, W> {
             }
             self.sol.s.fresh.clear();
         }
+        self.look_at_copied(ty, found, at);
+        if std::mem::take(&mut self.from_temporary) {
+            let ret = self.sol.func(found.id).ret;
+            if matches!(self.sol.ty.kind(ret), TyKind::Ptr { .. }) {
+                let ty = self.sol.ty.closed(ty);
+                self.note_lint(crate::lints::Lint::PointerIntoTemporary { ty, by: found.id }, at)
+            }
+        }
+        // Of an array whose method is that of a slice rustc says nothing.
+        if let Some(mutable) = found.auto
+            && recv.place
+            && !found.unsize
+        {
+            self.look_at_receiver(&recv, mutable, found.id, first)
+        }
         let recv = self.adjust(
             Val { ty, ..recv },
             Adj {

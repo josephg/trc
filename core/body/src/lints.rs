@@ -1,14 +1,17 @@
 //! What a body does that is allowed, but that rustc tells of: found where the construct is read, and looked at when all
 //! types are known.
+use crate::code::{Operand, Proj, View};
 use crate::check::Check;
+use crate::coerce::Method;
 use crate::code::{Callee, LocalId, Op};
 use crate::door::Door;
 use crate::emit::{Is, Val};
 use crate::items::{AdtId, FnId, Shape};
+use crate::nodes::{Node, NodeId};
 use crate::pat::PatId;
 use crate::problem::Wrong;
 use crate::solve::Tri;
-use crate::token::{Symbol, Tok};
+use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::types::{Ty, TyKind};
 use derust_traits::term::Primitive;
 
@@ -28,6 +31,8 @@ pub enum Lint {
     },
     /// The arms before it take all that this pattern does.
     UnreachedPattern,
+    /// The pattern of an `if let` or the like fits whatever comes: what it is, in words.
+    Irrefutable(&'static str),
     /// An `unsafe` block without need.
     NeedlessUnsafe,
     /// A statement gives a value of this type that nothing takes. `of`: the fn that gave it.
@@ -41,6 +46,34 @@ pub enum Lint {
     },
     /// `let _ = value;`, which ends a value of this type.
     LetNothing(Ty),
+    /// A reference to a `static mut`.
+    StaticLent {
+        mutable: bool,
+    },
+    /// `*` of `0 as *const T`, or of what this fn gives, which may be `null`. `ty`: the `T`.
+    ThroughNull {
+        ty: Ty,
+        by: Option<FnId>,
+    },
+    /// `by`, a method called for a value of this type that ends with the statement, gives a raw pointer.
+    PointerIntoTemporary {
+        ty: Ty,
+        by: FnId,
+    },
+    /// `clone` or `deref`, maybe, called for a `&&T`: it gives this, a `&T`.
+    OnlyReference {
+        ty: Ty,
+        by: FnId,
+    },
+    /// Two ranges of a `match` have the same number at an end.
+    RangesMeet,
+    /// `0..10` and `11..`: nothing takes the 10. Is that the largest of its type?
+    RangesApart {
+        ty: Ty,
+        is_last: bool,
+    },
+    /// A method that asks not to be called so gets a reference to what a raw pointer leads to.
+    LentUnasked,
     /// The same of what an operator gives, by its name in the message.
     DroppedResult(&'static str),
 }
@@ -140,6 +173,132 @@ impl Lints {
 }
 
 impl<W: Door> Check<'_, '_, W> {
+    /// What `val`, a place, begins with, and the steps from there.
+    fn root_of(&self, val: &Val) -> Option<(Operand, Vec<Proj>)> {
+        match val.is {
+            Is::Behind(op, _) => Some((op, vec![Proj::Deref])),
+            Is::Place(pl) => {
+                let steps = &self.s.out.projs[pl.from as usize..][..pl.len as usize];
+                Some((self.s.holds[pl.local.index()], steps.to_vec()))
+            }
+            Is::Op(_) => None,
+        }
+    }
+    /// `&val` at `at`, or what is lent like that by a method or a `ref`: is it a `static mut`, or a field of one? rustc:
+    /// `static_mut_refs`.
+    pub fn look_at_lent(&mut self, val: &Val, mutable: bool, at: u32) {
+        if !val.place {
+            return;
+        }
+        let Some((View::Const(of), steps)) = self.root_of(val).map(|(op, steps)| (op.view(), steps)) else {
+            return;
+        };
+        let is_field = |step: &Proj| matches!(step, Proj::Field { .. });
+        if steps.first() == Some(&Proj::Deref)
+            && steps[1..].iter().all(is_field)
+            && self.static_at(of) == Some(true)
+        {
+            self.note_lint(Lint::StaticLent { mutable }, at)
+        }
+    }
+    /// The same for the receiver of `method`: does a `*` of a raw pointer lead there? rustc:
+    /// `dangerous_implicit_autorefs`.
+    pub fn look_at_receiver(&mut self, val: &Val, mutable: bool, method: FnId, at: u32) {
+        self.look_at_lent(val, mutable, at);
+        let is_raw = match val.is {
+            Is::Behind(_, from) => matches!(self.sol.ty.kind(from), TyKind::Ptr { .. }),
+            Is::Place(pl) => {
+                let mut ty = self.s.out.locals[pl.local.index()].ty;
+                let mut is_raw = false;
+                for i in pl.from..pl.from + pl.len {
+                    let step = self.s.out.projs[i as usize];
+                    if step == Proj::Deref {
+                        is_raw = matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. })
+                    }
+                    ty = self.proj_ty(ty, step)
+                }
+                is_raw
+            }
+            Is::Op(_) => false,
+        };
+        if is_raw && self.sol.door.wants_no_autoref(method) {
+            self.note_lint(Lint::LentUnasked, at)
+        }
+    }
+    /// A method is called for a value of type `ty`, a `&&T`, and gives a `&T`.
+    pub fn look_at_copied(&mut self, ty: Ty, found: Method, at: u32) {
+        let (by, derefs) = (found.id, found.derefs);
+        // `file.clone().write(..)`: only the `&File` was cloned, and is lent again.
+        if let Some((by, at, ty)) = self.copied.take().filter(|_| found.auto.is_some()) {
+            self.note_lint(Lint::OnlyReference { ty, by }, at)
+        }
+        let TyKind::Ref { to, .. } = self.sol.ty.kind(ty) else { return };
+        let func = self.sol.func(by);
+        let is_of_trait = matches!(func.container, crate::items::Container::Trait(_)) && func.params.len() == 1;
+        if is_of_trait && derefs <= 1 && matches!(self.sol.ty.kind(to), TyKind::Ref { .. }) {
+            let ty = self.sol.ty.closed(to);
+            self.note_lint(Lint::OnlyReference { ty, by }, at)
+        } else if is_of_trait && derefs == 0 && found.auto == Some(false) {
+            self.copied = Some((by, at, self.sol.ty.closed(ty)))
+        }
+    }
+    /// Ranges of a `match` on a number that overlap in one number only, or leave one out between them. rustc: `lint_overlapping_range_endpoints`,
+    /// `non_contiguous_range_endpoints`.
+    fn look_at_ranges(&mut self, arms: &[(PatId, bool)], ty: Ty) {
+        if !matches!(self.sol.ty.kind(ty), TyKind::Int(_) | TyKind::Char) {
+            return;
+        }
+        let ranges = self.ranges_of(arms, ty);
+        let largest = self.largest(ty);
+        for (n, (pat, (from, to), is_open)) in ranges.iter().enumerate() {
+            let others = || ranges.iter().enumerate().filter(move |(other, _)| *other != n).map(|(_, range)| range.1);
+            let meets = |old: &(PatId, (i128, i128), bool)| {
+                let (first, last) = old.1;
+                first < last && from < to && (last == *from || *to == first)
+            };
+            let at = self.s.pats[*pat].tok;
+            if ranges[..n].iter().any(meets) {
+                self.s.lints.found.push((Lint::RangesMeet, at))
+            }
+            let gap = to + 1;
+            if !is_open || *to >= largest || others().any(|(first, last)| first <= gap && gap <= last) {
+                continue;
+            }
+            let is_last = gap == largest;
+            if is_last || others().any(|(first, _)| first == gap + 1) {
+                self.s.lints.found.push((Lint::RangesApart { ty, is_last }, at))
+            }
+        }
+    }
+    /// `*of`, a raw pointer that was read just now; before that there were so many callees. rustc: `DerefNullPtr`.
+    pub fn look_at_pointer(&mut self, mut of: NodeId, pointer: Ty, callees: usize, at: u32) {
+        let TyKind::Ptr { to: ty, .. } = self.sol.ty.kind(self.sol.ty.shallow(pointer)) else { return };
+        let mut is_cast = false;
+        let by = loop {
+            match self.node(of) {
+                Node::Group(inner) => of = inner,
+                Node::Cast { of: inner, .. } => (of, is_cast) = (inner, true),
+                Node::Literal if is_cast => {
+                    let tok = self.s.tape.tok(self.first(of));
+                    let is_number = !matches!(tok.kind, Kind::True | Kind::False);
+                    match is_number.then(|| self.sol.door.literal_there(tok.sym)).as_deref() {
+                        Some(Literal::Int(0, _)) => break None,
+                        _ => return,
+                    }
+                }
+                Node::Call { args, .. } if args.len() == 0 => match self.s.out.callees[callees..].last() {
+                    Some(Callee::Fn { id, .. }) => break Some(*id),
+                    _ => return,
+                },
+                _ => return,
+            }
+        };
+        self.note_lint(Lint::ThroughNull { ty, by }, at)
+    }
+    pub fn note_lint(&mut self, lint: Lint, at: u32) {
+        let at = self.s.tape.place(at);
+        self.s.lints.found.push((lint, at))
+    }
     /// What begins at `tok` is not reached if something before it never ends. That is told once. rustc:
     /// `warn_if_unreachable`.
     pub fn warn_unreached(&mut self, tok: u32, what: &'static str) {
@@ -181,10 +340,17 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     pub fn note_unreached_arms(&mut self, arms: &[(PatId, bool)], ty: Ty, is_there: bool) {
-        if arms.len() < 2 {
-            return;
+        let mut unreached = match arms.len() {
+            0 | 1 => vec![],
+            _ => self.unreached_arms(arms, ty, is_there),
+        };
+        for n in 0..arms.len() {
+            if !unreached.contains(&arms[n].0) {
+                unreached.extend(self.unreached_alternatives(arms, n, (ty, is_there)))
+            }
         }
-        for arm in self.unreached_arms(arms, ty, is_there) {
+        self.look_at_ranges(arms, ty);
+        for arm in unreached {
             let at = self.s.pats[arm].tok;
             self.s.lints.found.push((Lint::UnreachedPattern, at))
         }
@@ -202,7 +368,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     pub fn look_at_lints(&mut self) {
         for n in 0..self.s.lints.found.len() {
-            if let Lint::Dropped { ty, .. } | Lint::LetNothing(ty) = &mut self.s.lints.found[n].0 {
+            if let Lint::Dropped { ty, .. } | Lint::LetNothing(ty) | Lint::ThroughNull { ty, .. } = &mut self.s.lints.found[n].0 {
                 *ty = self.sol.ty.resolve(*ty)
             }
         }

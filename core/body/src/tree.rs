@@ -111,10 +111,10 @@ impl<W: Door> Check<'_, '_, W> {
         };
         self.note_dropped(val, of_operator, start)
     }
-    fn node(&self, id: NodeId) -> Node {
+    pub fn node(&self, id: NodeId) -> Node {
         self.s.nodes[id].node
     }
-    fn first(&self, id: NodeId) -> u32 {
+    pub fn first(&self, id: NodeId) -> u32 {
         self.s.nodes[id].first
     }
     /// Puts the cursor behind the text of a node.
@@ -489,9 +489,13 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn walk_deref(&mut self, id: NodeId, of: NodeId, cx: Cx) -> Val {
         let lent = self.lent.take();
+        let callees = self.s.out.callees.len();
         let val = self.walk(of, Cx { hold: cx.hold, ..Cx::NONE });
         self.go(id);
         if self.sol.ty.is_raw_pointer(val.ty) {
+            if lent != Some((id, Lent::Raw)) {
+                self.look_at_pointer(of, val.ty, callees, self.first(id))
+            }
             self.lent = lent;
             self.place_needs_unsafe(self.first(id));
         }
@@ -523,6 +527,7 @@ impl<W: Door> Check<'_, '_, W> {
         let outer = self.s.f.diverges;
         let val = self.walk(of, Cx { want, extend: cx.extend, hold });
         self.is_unread_never(&val, outer);
+        self.look_at_lent(&val, mutable, self.first(id));
         self.go(id);
         self.addr_of(val, mutable, double, hold, self.first(id))
     }
@@ -704,10 +709,22 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn walk_method(&mut self, id: NodeId, receiver: NodeId, name: u32, args: NodeList, cx: Cx, own: bool) -> Val {
         let NodeAt { first, last, .. } = self.s.nodes[id];
+        self.copied = None;
         let val = self.walk(receiver, Cx::NONE);
+        self.copied = self.copied.filter(|_| matches!(self.node(receiver), Node::Method { .. }));
         self.jump(name + 1);
         let ty_args = self.pass_args();
         let val = Val { first, ..val };
+        let is_made = |node| {
+            use Node::*;
+            matches!(node, Call { .. } | Method { .. } | Block | If(_) | Match { .. } | Loop { .. } | Struct { .. } | Binary { .. })
+        };
+        let mut made = receiver;
+        // What a macro makes is within brackets that nobody sees.
+        while let Node::Group(of) = self.node(made) {
+            made = of
+        }
+        self.from_temporary = !self.in_args && is_made(self.node(made));
         let val = match self.call_method(val, self.s.tape.tok(name), ty_args, cx.want, name, last, own) {
             Some(call) => self.walk_args(call, args, None, id, own),
             None => self.args_of_nothing(args),
@@ -846,6 +863,7 @@ impl<W: Door> Check<'_, '_, W> {
         let last_other = (0..args.len()).rev().find(|n| self.closure_in(nth(self, *n)).is_none());
         let mut later = Vec::new();
         let mut settled = false;
+        let in_args = std::mem::replace(&mut self.in_args, true);
         for n in 0..args.len() {
             let arg = nth(self, n);
             let is_closure = self.closure_in(arg).is_some();
@@ -867,6 +885,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.arg(&mut call, n, val);
         }
         self.walk_late_args(&mut call, later);
+        self.in_args = in_args;
         self.go(id);
         self.call_done(call)
     }
@@ -1040,7 +1059,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.begin_loop(self.name_at(name), None);
         let mut cond = self.open_cond();
         self.in_condition(true);
-        self.walk_conds(&mut cond, conds);
+        self.walk_conds(&mut cond, conds, "`while let` pattern");
         self.in_condition(false);
         self.warn_unreached(block, "block in `if` or `while` expression");
         self.loop_body(block);
@@ -1101,7 +1120,8 @@ impl<W: Door> Check<'_, '_, W> {
 
     // Branches.
 
-    fn walk_conds(&mut self, cond: &mut Cond, conds: NodeList) {
+    /// `what`: what a `let` is that is all of the condition.
+    fn walk_conds(&mut self, cond: &mut Cond, conds: NodeList, what: &'static str) {
         for i in 0..conds.len() {
             let id = self.s.nodes.nth(conds, i);
             if let Node::Let { pat, of } = self.node(id) {
@@ -1111,6 +1131,9 @@ impl<W: Door> Check<'_, '_, W> {
                     val = self.of_any(val)
                 }
                 self.cond_let(cond, pat, val);
+                if conds.len() == 1 && self.takes_all(pat) {
+                    self.note_lint(crate::lints::Lint::Irrefutable(what), self.first(id))
+                }
             } else {
                 self.walk_cond(cond, id, true);
             }
@@ -1201,7 +1224,7 @@ impl<W: Door> Check<'_, '_, W> {
             let mut cond = self.open_cond();
             self.pass_temps_on(1, first);
             self.s.f.diverges = false;
-            self.walk_conds(&mut cond, conds);
+            self.walk_conds(&mut cond, conds, "`if let` pattern");
             self.warn_unreached(block, "block in `if` or `while` expression");
             let cond_diverges = std::mem::replace(&mut self.s.f.diverges, false);
             self.s.f.told_unreached = false;
@@ -1293,7 +1316,7 @@ impl<W: Door> Check<'_, '_, W> {
             let mut arm = self.arm_begin(&mut m, pat, !matches!(guard, Guard::None));
             if let Guard::Conds(conds) = guard {
                 let mut cond = self.conds_begin(&mut arm);
-                self.walk_conds(&mut cond, conds);
+                self.walk_conds(&mut cond, conds, "`if let` guard pattern");
                 self.conds_hold(&m, &mut arm);
                 let val = self.ready(body, Cx { want: m.want, extend: cx.extend, ..Cx::NONE });
                 self.guarded_arm_end(&mut m, arm, cond, val);

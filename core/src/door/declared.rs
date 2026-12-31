@@ -4,8 +4,8 @@
 use super::*;
 use crate::lex::{kw, Token as _};
 use derust_body::index::Tape;
-use derust_body::problem::{Missing, Problem};
-use derust_body::ty_parse::{listed_params, Around, Declarations, Demands, Signed, TyParser};
+use derust_body::problem::{Missing, OfLifetime, Problem, Wrong};
+use derust_body::ty_parse::{listed_params, Around, Declarations, Demands, Signed, Spot, TyParser};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -49,7 +49,12 @@ pub struct Signature {
     pub names_type_of_self: bool,
     /// How many of its parameters are `impl Trait`.
     pub unnamed: u32,
+    pub spots: Spots,
 }
+/// How the lifetimes of a signature are written, for lints: no image has that. A late one is `Named`, behind the
+/// parameters of the header.
+#[derive(Default)]
+pub struct Spots(pub Vec<Spot>);
 /// What a trait says of one of its associated types, or an impl.
 pub struct OfItem {
     pub header: Header,
@@ -78,27 +83,33 @@ pub struct Reader<'g> {
     reader: Declarations<'g, G>,
     /// What expands the macros in them, unless the last one had some: their tokens stay where they are.
     expander: Option<crate::mac::X<'g>>,
+    /// The impl and the module of the last fn that had no parameters of its own, the stage, and its scope.
+    last_scope: Option<(Maybe<WrittenId>, ModId, usize, bi::ScopeId)>,
+    /// Only the memory of the last text.
+    text: derust_body::token::Text,
 }
 impl<'g> Reader<'g> {
     pub fn new(g: &'g G) -> Self {
-        Reader { g, reader: Declarations::new(g), expander: None }
+        Reader { g, reader: Declarations::new(g), expander: None, last_scope: None, text: Default::default() }
     }
     /// The next text, of an item in this module.
     fn begin(&mut self, module: ModId, mut of: std::ops::Range<u32>) -> Result<&Tape, Unread> {
         // What ends in a list whose last token is one with a `=` ends behind that.
         of.end += self.g.ends_list_before_sign(of.end) as u32;
-        let text = crate::fx::lowering::text_of_declaration(self.g, &mut self.expander, module, of);
-        let mut text = text.map_err(|(missing, at)| (missing.into(), at))?;
-        Ok(self.reader.begin(&mut text))
+        self.text.clear();
+        let is_there = crate::fx::lowering::text_of_declaration(self.g, &mut self.expander, module, of, &mut self.text);
+        is_there.map_err(|(missing, at)| (missing.into(), at))?;
+        Ok(self.reader.begin(&mut self.text))
     }
     fn lifetime(&self, n: u32) -> Term {
         self.g.terms.make(Kind::Named(n), &[])
     }
     /// Adds parameters behind those that are there, `late` ones aside: first the lifetimes.
-    fn add_params(&self, header: &mut Header, params: &[(ParamKind, Symbol)], late: &[Symbol]) {
-        let is_early = |(kind, sym): &&(ParamKind, Symbol)| *kind == ParamKind::Lifetime && !late.contains(sym);
+    fn add_params(&self, header: &mut Header, params: &[(ParamKind, Symbol, u32)], late: &[Symbol]) {
+        self.names_of_lifetimes(header, params);
+        let is_early = |(kind, sym, _): &&(ParamKind, Symbol, u32)| *kind == ParamKind::Lifetime && !late.contains(sym);
         let lifetimes = params.iter().filter(is_early);
-        for (kind, sym) in lifetimes.chain(params.iter().filter(|param| param.0 != ParamKind::Lifetime)) {
+        for (kind, sym, _) in lifetimes.chain(params.iter().filter(|param| param.0 != ParamKind::Lifetime)) {
             let n = header.kinds.len() as u32;
             header.kinds.push(*kind);
             header.names.push(match kind {
@@ -106,6 +117,23 @@ impl<'g> Reader<'g> {
                 ParamKind::Type => (Space::Types, *sym, BodyDef::Param(n)),
                 ParamKind::Const => (Space::Values, *sym, BodyDef::ConstParam(n)),
             });
+        }
+    }
+    /// Tells which of these lifetimes have a name that is there already, or that none can have.
+    fn names_of_lifetimes(&self, header: &Header, params: &[(ParamKind, Symbol, u32)]) {
+        let mut known: Vec<Symbol> =
+            header.names.iter().filter(|name| name.0 == Space::Lifetimes).map(|name| name.1).collect();
+        for (_, sym, at) in params.iter().filter(|param| param.0 == ParamKind::Lifetime) {
+            let wrong = match Door::text(self.g, *sym) {
+                "'_" => OfLifetime::Placeholder,
+                "'static" => OfLifetime::NoName(*sym),
+                _ if known.contains(sym) => OfLifetime::Shadows(*sym),
+                _ => {
+                    known.push(*sym);
+                    continue;
+                }
+            };
+            self.g.note_wrong(error_with_names(self.g, (wrong.into(), *at)))
         }
     }
     /// Where the names of the declaration are looked up. `impls`: what each `impl Trait` in it stands for.
@@ -141,7 +169,7 @@ impl<'g> Reader<'g> {
         let wrong = self.reader.take_wrong();
         // Without a constant that is still to come, something may seem not to be there: all is read again with it.
         if !super::rows::has_put_off() {
-            wrong.into_iter().for_each(|wrong| self.g.note_wrong(error_of(wrong)));
+            wrong.into_iter().for_each(|wrong| self.g.note_wrong(error_with_names(self.g, wrong)));
         }
         read
     }
@@ -678,7 +706,15 @@ impl<'g> Reader<'g> {
                 .names
                 .push((Space::Lifetimes, *name, BodyDef::Lifetime(self.lifetime(n))))
         }
-        let scope = self.scope(&header, fun.module, impls);
+        // Without parameters of its own it has the scope of what it is in.
+        let is_plain = list == 0 && impls.is_empty();
+        let scope = match self.last_scope.filter(|last| is_plain && (last.0, last.1, last.2) == (fun.imp, fun.module, g.stage())) {
+            Some((_, _, _, scope)) if fun.imp.get().is_some() => scope,
+            _ => self.scope(&header, fun.module, impls),
+        };
+        if is_plain {
+            self.last_scope = Some((fun.imp, fun.module, g.stage(), scope))
+        }
         header.names.truncate(names);
         if list != 0 || where_ != 0 || unnamed != 0 {
             self.add_demands(&mut header, scope, list, where_)?;
@@ -688,11 +724,23 @@ impl<'g> Reader<'g> {
         let abi = if g.rust_call(fun) { Abi::RUST_CALL } else { how.abi };
         let how = FnHeader { safe: !fun.unsaf, abi, ..how };
         let me = header.me;
-        let (Signed { pointer, names, left_out }, more, of_opaques) = self.read((&header, scope), params_at, |p| {
+        let (Signed { pointer, names, left_out, elided }, more, of_opaques, spots) = self.read((&header, scope), params_at, |p| {
+            p.shows_lifetimes(fun.asyn);
             let signed = p.signature(how, late.clone(), me)?;
             p.end_of_header()?;
-            Ok((signed, p.demands_of_unnamed(true)?, p.demands_of_unnamed(false)?))
+            let (more, of_opaques) = (p.demands_of_unnamed(true)?, p.demands_of_unnamed(false)?);
+            Ok((signed, more, of_opaques, p.take_spots()))
         })?;
+        let is_late = |term: Term| match w.kind(term) {
+            Kind::Bound(_, n) if (n as usize) < late.len() => self.lifetime(first + u32::from(n)),
+            _ => term,
+        };
+        let spots = spots.into_iter().map(|spot| match elided {
+            // What the bounds in the result leave out has no name there.
+            Some(elided) if spot.is == w.erased() => Spot { is: is_late(elided), ..spot },
+            _ => Spot { is: is_late(spot.is), ..spot },
+        });
+        let spots = Spots(spots.collect());
         header.add(more);
         let captures = if is_opaque {
             let result = params_end..result_end;
@@ -712,6 +760,7 @@ impl<'g> Reader<'g> {
             has_self,
             names_type_of_self,
             unnamed,
+            spots,
         };
         // The value of a call of an `async fn` is a type without a name; what stands in the text is what that gives.
         if let Some(future) = future.filter(|_| fun.asyn) {
@@ -720,16 +769,7 @@ impl<'g> Reader<'g> {
             signature.pointer = w.make(w.kind(pointer), &parts);
         }
         let mut terms = Terms::new(w);
-        let count = match w.kind(signature.pointer) {
-            Kind::FnPointer(_, count) => count,
-            _ => 0,
-        };
-        let any = vec![w.erased(); count.into()];
-        let erased = |part: &Term| {
-            let part = terms.open(*part, &any);
-            terms.erase(part)
-        };
-        signature.parts = w.children(signature.pointer).iter().map(erased).collect();
+        signature.parts = w.children(signature.pointer).iter().map(|part| terms.open_erased(*part)).collect();
         Ok((signature, late))
     }
     /// The arguments of the `impl Trait` at `at` in the `result` of a trait's fn. It captures all, but where there is a
@@ -945,6 +985,14 @@ impl<'g> Reader<'g> {
         self.begin(module, at..self.g.end_of_type(at))?;
         self.read((header, scope), 0, |p| p.ty())
     }
+    /// The type of a constant or static: a lifetime that it leaves out is `'static`, but one of a trait or impl has to show
+    /// that a path has some.
+    pub fn type_of_const(&mut self, header: &Header, module: ModId, at: u32) -> Result<Term, Unread> {
+        let scope = self.scope(header, module, vec![]);
+        self.begin(module, at..self.g.end_of_type(at))?;
+        let is_of_item = header.me.is_some();
+        self.read((header, scope), 0, |p| p.type_of_const(is_of_item))
+    }
     /// What a constant or static sees of the item around it.
     pub fn around_const(&mut self, c: ConstId) -> Result<Header, Unread> {
         let g = self.g;
@@ -956,7 +1004,6 @@ impl<'g> Reader<'g> {
         if let Some(id) = x.imp.get() {
             let around = g.header_of_impl(id);
             (header.names, header.kinds) = (around.names.clone(), around.kinds.clone());
-            header.names.retain(|name| name.0 != Space::Lifetimes);
         }
         if x.self_ty != Ty::NONE {
             header.me = Some(x.self_ty.term());
@@ -1007,7 +1054,7 @@ impl<'g> Reader<'g> {
         }
         let at = self.reader.place_of(x.tok);
         let (ty, said) = self.read((&header, scope), at, |p| {
-            let ty = p.ty()?;
+            let ty = p.type_of_alias()?;
             p.end_of_header()?;
             Ok((ty, p.demands_of_unnamed(false)?))
         })?;
@@ -1132,9 +1179,11 @@ impl G {
                 }
                 q = self.behind_tree(q);
             }
+            found.dedup();
             match found[..] {
+                [] => None,
                 [one] => Some(one),
-                _ => None,
+                _ => Some(ObjectLifetime::Unclear),
             }
         };
         if let (Some(tr), 0) = (supers, param) {
@@ -1242,7 +1291,7 @@ impl G {
         }
     }
     /// The token of the `<` of a fn's own list, or 0. The row has it only if it has types.
-    fn own_list_of_fn(&self, fun: &Func) -> u32 {
+    pub(super) fn own_list_of_fn(&self, fun: &Func) -> u32 {
         crate::fx::lifetimes::own_list(self, fun.sig)
     }
     fn name_token_of_fn(&self, fun: &Func) -> u32 {
@@ -1256,6 +1305,36 @@ impl G {
 /// Of something that must be there for whoever asks. An error in a declaration leaves by a panic, as all such do.
 pub fn read_or_fail<T>(read: Result<T, Unread>) -> T {
     read.unwrap_or_else(|unread| error_of(unread).raise())
+}
+fn count_of_lifetimes(kind: &str, takes: u32, given: u32) -> String {
+    crate::wording::wrong_count(0, kind, "", "lifetime", (takes, takes), given).msg
+}
+/// What it says, with the names that it is about.
+pub fn words_of(g: &G, wrong: Wrong) -> String {
+    if let Wrong::OfLifetime(OfLifetime::Count { of, takes, given }) = wrong {
+        let def = match of {
+            Defaults::Adt(a) => return count_of_lifetimes(crate::wording::adt_kind(&g.adts[AdtId::at(a.0)]), takes, given),
+            Defaults::Trait(_) => "trait",
+            Defaults::Alias(_) => "type alias",
+        };
+        return count_of_lifetimes(def, takes, given);
+    }
+    let mut words = wrong.words().to_string();
+    for name in wrong.names() {
+        words = words.replacen('*', Door::text(g, name).trim_start_matches('\''), 1)
+    }
+    words
+}
+fn error_with_names(g: &G, unread: Unread) -> CompileError {
+    let names = match unread.0 {
+        Problem::Wrong(wrong) => Some(words_of(g, wrong)),
+        Problem::Missing(_) => None,
+    };
+    let error = error_of(unread);
+    match names {
+        Some(msg) => CompileError { msg, ..error },
+        None => error,
+    }
 }
 fn error_of((why, at): Unread) -> CompileError {
     match why {

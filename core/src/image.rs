@@ -654,7 +654,7 @@ fn close(g: &G) {
         }
     }
 }
-/// PROTOTYPE, see train.rs: what `save` and `load` do with the lists of a crate, without a file.
+/// What `save` and `load` do with the lists of a crate, without a file.
 pub fn leave(g: &G, id: u64) {
     close(g);
     for i in g.mac.defs.len()..g.mac.list.len() {
@@ -836,6 +836,11 @@ fn news<'a>(
 /// from. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
 /// `passing`: it is only written, and the next image goes to the same place.
 pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passing: bool) -> &'static mut [u8] {
+    // Before `close`, which forgets the values of constants: some are worked out for it.
+    if g.lib_impls.len() == g.base.impls.row() {
+        g.lib_impls.extend(g.impls.all());
+        g.keep_declarations();
+    }
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() {
@@ -843,10 +848,6 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         d.items |= g.mac.makes(d.name);
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
-    }
-    if g.lib_impls.len() == g.base.impls.row() {
-        g.lib_impls.extend(g.impls.all());
-        g.keep_declarations();
     }
     if exact {
         no_holes(g);

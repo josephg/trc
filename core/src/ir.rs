@@ -7,21 +7,6 @@ use crate::{
     keys::CallableBits,
     lines::{Notes, NO_NOTES},
 };
-/// The drops of all `return`s with many values due, written once behind the body.
-#[derive(Default)]
-pub struct Far {
-    /// How they all end, and the locals with what they give.
-    pub end: Option<Inst>,
-    pub gives: Option<u32>,
-    /// Instructions that jump to a drop.
-    pub jumps: Vec<(u32, u32)>,
-}
-/// A way out of a body or a loop: its drops are the instructions from `start` to `end`, where it jumps or returns.
-#[derive(Clone, Copy)]
-pub struct Out {
-    pub start: u32,
-    pub end: u32,
-}
 /// Everything codegen needs about one function body; buffers are reused between functions.
 #[derive(Default)]
 pub struct Body {
@@ -54,8 +39,6 @@ pub struct Body {
     pub picks: u32,
     /// It has opaque types, which are known when all bodies are checked.
     pub late: bool,
-    /// See `Fx::states`: it stops and goes on.
-    pub stops: bool,
     /// `unwind::kind`: a panic must not get out of it.
     pub stop: u8,
     /// `Func::win`.
@@ -68,9 +51,6 @@ pub struct Body {
     /// arguments, `TUPLE`).
     pub gcalls: Vec<(CallableBits, u32, u32)>,
     pub gargs: Vec<Ty>,
-    /// Where execution continues instead of (.0): from the end of one deferred argument to the next in the order
-    /// written.
-    pub hops: Vec<(u32, u32)>,
     /// In the order of the instructions; those that may panic and are not in it say nothing.
     pub at: Vec<At>,
     /// With `G::lines`: see `lines.rs`.
@@ -78,18 +58,11 @@ pub struct Body {
     /// With unwinding: which of `nodes` is due from an instruction on that may panic, or `NONE`.
     pub due: Vec<(u32, u32)>,
     pub nodes: Vec<Node>,
-    /// Where it is left, see `Out`.
-    pub outs: Vec<Out>,
-    pub far: Far,
     /// See `Ir::open`.
     pub open: std::cell::RefCell<Vec<Ty>>,
-    /// Array literals that may be constant, see `arrays.rs`.
-    pub arrs: Vec<crate::arrays::Arr>,
-    /// Values whose moves are tracked, the path + 1 of each local that is one, and how many of `ncalls` are `DROP`s.
+    /// Values whose moves are tracked.
     pub paths: Vec<Path>,
-    pub lroot: Vec<u32>,
-    /// Temporaries with a const that is not known yet, and its ACADDR.
-    pub shared: Vec<(u32, Ref)>,
+    /// How many of `ncalls` are `DROP`s.
     pub ndrops: u32,
 }
 /// A finished body as codegen reads it. That of a generic fn is an exact copy in the shared arena, so that the buffers
@@ -109,7 +82,6 @@ pub struct Ir<'a> {
     pub gcalls: &'a [(CallableBits, u32, u32)],
     pub gargs: &'a [Ty],
     pub paths: &'a [Path],
-    pub hops: &'a [(u32, u32)],
     pub at: &'a [At],
     pub notes: &'a Notes,
     pub due: &'a [(u32, u32)],
@@ -131,7 +103,6 @@ pub struct Ir<'a> {
     pub def: u32,
     pub lib: u8,
     pub late: bool,
-    pub stops: bool,
     pub info: u32,
     pub frame: u32,
     pub cost: u32,
@@ -147,33 +118,43 @@ impl Ir<'_> {
     }
 }
 crate::plain! {
-    Packed { n sret ret ncalls max_args ndrops def flags flat lines pad }
+    Packed { n sret ret ncalls max_args ndrops def flags flat lines }
 }
-/// Room for what stays, in words, that one thread fills.
-#[derive(Default)]
-pub struct Shelf(&'static mut [u64]);
+/// Room for the lists of kept bodies, in words, that one thread fills.
+struct Shelf(&'static mut [u64]);
 impl Shelf {
-    pub fn new(room: &'static mut [u64]) -> Shelf {
-        Shelf(room)
-    }
-    fn take(&mut self, words: usize) -> &'static mut [u64] {
-        let (taken, rest) = std::mem::take(&mut self.0).split_at_mut(words);
-        self.0 = rest;
-        taken
-    }
     /// A copy of this list there.
     #[inline]
-    fn list<T: Copy>(&mut self, l: &[T]) -> &'static [T] {
+    fn list<T: Plain>(&mut self, l: &[T]) -> &'static [T] {
         const { assert!(std::mem::align_of::<T>() <= 8) };
-        let to = self.take(words(l)).as_mut_ptr() as *mut T;
-        // SAFETY: so many words are there for it alone, and are aligned to 8.
-        unsafe {
-            std::ptr::copy_nonoverlapping(l.as_ptr(), to, l.len());
-            std::slice::from_raw_parts(to, l.len())
+        let (taken, rest) = std::mem::take(&mut self.0).split_at_mut(words(l));
+        self.0 = rest;
+        let (whole, last) = bytes(l).as_chunks::<8>();
+        for (to, from) in taken.iter_mut().zip(whole) {
+            *to = u64::from_ne_bytes(*from);
         }
+        if let (Some(to), false) = (taken.last_mut(), last.is_empty()) {
+            let mut word = [0; 8];
+            word[..last.len()].copy_from_slice(last);
+            *to = u64::from_ne_bytes(word);
+        }
+        list(&bytes(taken)[..std::mem::size_of_val(l)])
     }
-    pub fn one<T: Copy>(&mut self, x: T) -> &'static T {
-        &self.list(&[x])[0]
+}
+/// A row of `G::kepts`.
+#[repr(u32)]
+pub enum KeptRow {
+    Empty,
+    Full(Kept),
+}
+crate::zeroed_by! { KeptRow: u32 = KeptRow::Empty }
+/// Gives the body a place in this compilation. Its lists have theirs.
+pub fn stays(g: &crate::glob::G, k: Kept) -> &'static Kept {
+    let row = &mut g.kepts.room(1)[0];
+    *row = KeptRow::Full(k);
+    match row {
+        KeptRow::Full(k) => k,
+        KeptRow::Empty => unreachable!("it was just filled"),
     }
 }
 #[inline]
@@ -320,9 +301,7 @@ impl Body {
         self.store(g)
     }
     pub fn store(&mut self, g: &crate::glob::G) -> &'static Kept {
-        let head = std::mem::size_of::<Kept>() / 8;
-        let n = head
-            + words(&self.insts)
+        let n = words(&self.insts)
             + words(&self.extra)
             + words(&self.locals)
             + words(&self.labels)
@@ -333,7 +312,6 @@ impl Body {
             + words(&self.bigcross)
             + words(&self.gcalls)
             + words(&self.paths)
-            + words(&self.hops)
             + words(&self.at)
             + words(&self.due)
             + words(&self.nodes)
@@ -352,11 +330,11 @@ impl Body {
                 crate::memory::soon_written(bytes(room));
                 (*of, *shelf) = (whose, Shelf(room));
             }
-            self.put_on(shelf)
+            stays(g, self.put_on(shelf))
         })
     }
-    fn put_on(&self, p: &mut Shelf) -> &'static Kept {
-        let r = Kept {
+    fn put_on(&self, p: &mut Shelf) -> Kept {
+        Kept {
             insts: p.list(&self.insts),
             extra: p.list(&self.extra),
             locals: p.list(&self.locals),
@@ -369,7 +347,6 @@ impl Body {
             gcalls: p.list(&self.gcalls),
             gargs: &[],
             paths: p.list(&self.paths),
-            hops: p.list(&self.hops),
             at: p.list(&self.at),
             notes: if self.notes.lines.is_empty() {
                 &NO_NOTES
@@ -393,20 +370,13 @@ impl Body {
             def: self.def,
             lib: self.lib,
             late: self.late,
-            stops: self.stops,
             info: self.info,
             frame: self.frame,
             cost: self.cost,
             picks: self.picks,
-        };
-        p.one(r)
+        }
     }
     pub fn clear(&mut self) {
-        self.stops = false;
-        self.outs.clear();
-        if !self.far.jumps.is_empty() {
-            self.far = Default::default();
-        }
         self.insts.clear();
         self.extra.clear();
         self.locals.clear();
@@ -417,7 +387,6 @@ impl Body {
         self.bigcross.clear();
         self.gcalls.clear();
         self.gargs.clear();
-        self.hops.clear();
         self.at.clear();
         self.notes.lines.clear();
         self.notes.into.clear();
@@ -426,11 +395,8 @@ impl Body {
         self.open.get_mut().clear();
         if self.ndrops != 0 || !self.paths.is_empty() {
             self.paths.clear();
-            self.lroot.clear();
             self.ndrops = 0;
         }
-        self.shared.clear();
-        self.arrs.clear();
         self.sret = NOREF;
         self.ret = t::UNIT;
         self.ncalls = 0;
@@ -442,7 +408,7 @@ impl Body {
         self.def = 0;
         self.lib = 0;
         self.max_args = 0;
-        self.labels.push(Lab { refs: 0, alias: 0 });
+        self.labels.push(Lab { refs: 0 });
         self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
     /// Forgets the instructions from `n` on.
@@ -461,7 +427,6 @@ impl Body {
             gcalls: &self.gcalls,
             gargs: &self.gargs,
             paths: &self.paths,
-            hops: &self.hops,
             at: &self.at,
             notes: &self.notes,
             due: &self.due,
@@ -481,7 +446,6 @@ impl Body {
             def: self.def,
             lib: self.lib,
             late: self.late,
-            stops: self.stops,
             info: self.info,
             frame: self.frame,
             cost: self.cost,
@@ -509,7 +473,7 @@ fn other_overflow(g: &crate::glob::G) -> u8 {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Packed {
-    n: [u32; 16],
+    n: [u32; 15],
     sret: u32,
     ret: Ty,
     ncalls: u32,
@@ -522,7 +486,6 @@ struct Packed {
     flat: u32,
     // where `lines` and `into` are in a list of their own, which only `-g` reads, or 0
     lines: u32,
-    pad: u32,
 }
 impl Ir<'_> {
     /// `st` is what is left of a value, see `DF_OPEN`: paths from the root down with their states. The parts of path
@@ -574,7 +537,6 @@ impl Ir<'_> {
             gcalls,
             gargs: _,
             paths,
-            hops,
             at,
             notes,
             due,
@@ -594,7 +556,6 @@ impl Ir<'_> {
             def,
             lib,
             late,
-            stops,
             // only of finished bodies, which are not kept
             info: _,
             frame: _,
@@ -608,7 +569,6 @@ impl Ir<'_> {
             | (cabi as u32) << 2
             | (track as u32) << 3
             | (late as u32) << 4
-            | (stops as u32) << 5
             | (win as u32) << 6
             | (stop as u32) << 16
             | (lib as u32) << 8;
@@ -622,8 +582,7 @@ impl Ir<'_> {
             flags,
             flat: if flat != 0 { start as u32 - flat } else { 0 },
             lines: 0,
-            pad: 0,
-            n: [0; 16],
+            n: [0; 15],
         };
         if !notes.lines.is_empty() {
             h.lines = told.len() as u32;
@@ -642,11 +601,10 @@ impl Ir<'_> {
         h.n[8] = put(out, bigcross);
         h.n[9] = put(out, gcalls);
         h.n[10] = put(out, paths);
-        h.n[11] = put(out, hops);
-        h.n[12] = put(out, at);
-        h.n[13] = put(out, open);
-        h.n[14] = put(out, due);
-        h.n[15] = put(out, nodes);
+        h.n[11] = put(out, at);
+        h.n[12] = put(out, open);
+        h.n[13] = put(out, due);
+        h.n[14] = put(out, nodes);
         for (to, word) in out[start..start + HEAD].iter_mut().zip(bytes_of(&h).as_chunks::<8>().0) {
             *to = u64::from_le_bytes(*word);
         }
@@ -689,12 +647,11 @@ impl Ir<'_> {
             gcalls: get(b, n[9]),
             gargs: &[],
             paths: get(b, n[10]),
-            hops: get(b, n[11]),
-            at: get(b, n[12]),
+            at: get(b, n[11]),
             notes,
-            open: get(b, n[13]),
-            due: get(b, n[14]),
-            nodes: get(b, n[15]),
+            open: get(b, n[12]),
+            due: get(b, n[13]),
+            nodes: get(b, n[14]),
             sret: h.sret,
             ret: h.ret,
             ncalls: h.ncalls,
@@ -707,7 +664,6 @@ impl Ir<'_> {
             win: h.flags & 64 != 0,
             track: h.flags & 8 != 0,
             late: h.flags & 16 != 0,
-            stops: h.flags & 32 != 0,
             info: 0,
             frame: 0,
             cost: 0,
@@ -1111,7 +1067,7 @@ mod tests {
     use super::*;
 
     fn a_body() -> Body {
-        let mut b = Body {
+        let b = Body {
             bigs: vec![1 << 40, 7],
             params: vec![3, 4],
             sret: 5,
@@ -1119,7 +1075,6 @@ mod tests {
             late: true,
             ..Body::default()
         };
-        b.hops.push((1, 2));
         b
     }
     #[test]
@@ -1129,8 +1084,8 @@ mod tests {
         let at = Ir { open: &open, ..body.ir() }.pack(&mut out, &mut told, 0) as usize;
         let k = Ir::unpack(&out.leak()[at..], None);
         assert_eq!(
-            (k.bigs, k.params, k.open, k.hops),
-            (&[1 << 40, 7][..], &[3, 4][..], &[Ty::at(9)][..], &[(1, 2)][..])
+            (k.bigs, k.params, k.open),
+            (&[1 << 40, 7][..], &[3, 4][..], &[Ty::at(9)][..])
         );
         assert_eq!((k.sret, k.stop, k.late), (5, 2, true));
     }

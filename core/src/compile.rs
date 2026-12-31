@@ -397,7 +397,6 @@ pub fn check_some(g: &G, fns: &[FnId]) -> Result<(), Stop> {
             crate::instances::body_slot(g, *f).put(fx.b.keep(g));
         }
     }
-    errs.check(g, || crate::life::bodies(g));
     show(true);
     if errs.none() {
         errs.check(g, || g.answer_later());

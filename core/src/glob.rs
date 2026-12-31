@@ -423,18 +423,6 @@ impl Adt {
         self.lang.is(lang)
     }
 }
-/// What `G::note_life` is told about, each with the table that the number is of.
-#[derive(Clone, Copy)]
-pub enum LifeIn {
-    /// `G::impls`
-    Impl,
-    /// `G::adts`
-    Adt,
-    /// `G::fns`
-    Fn,
-    /// `G::consts`
-    Const,
-}
 /// `TestFn::flags`.
 pub const IGNORE: u32 = 1;
 pub const SHOULD_PANIC: u32 = 2;
@@ -1330,7 +1318,9 @@ pub struct G {
     /// The closures of first bodies, of those fns that may have a second one. For those of the image see `nth_closure`.
     pub first_clos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
     pub done: SetOnce<crate::shared::One<[crate::inline::Done; crate::inline::SORTS]>>,
+    /// The lists of kept bodies, and the bodies.
     pub arena: VArr<u64>,
+    pub kepts: VArr<crate::ir::KeptRow>,
     /// See `ctor_fn`.
     pub ctors: Mutex<HashMap<Def, FnId>>,
     /// Endless recursion was found: no more instances.
@@ -1463,10 +1453,6 @@ pub struct G {
     pub put_off: Mutex<Vec<FnId>>,
 
     // ---- Noted while the items are read, for checks that come later.
-    /// Tokens of lifetimes named in bodies.
-    pub lifes: Mutex<Vec<u32>>,
-    /// What `note_life` was told, per `LifeIn`.
-    pub lifeq: Mutex<[Vec<u32>; LifeIn::Const as usize + 1]>,
     /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
     pub vispaths: std::sync::Mutex<Vec<(u32, ModId, ModId)>>,
     /// Where the `default` items of this crate are: of fns `sig`, of consts `tok`, of types the token behind the name.

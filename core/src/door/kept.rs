@@ -119,10 +119,16 @@ macro_rules! kept { ($($t:ident { $($field:ident)* })*) => { $(
 )* } }
 kept! {
     Header { kinds clauses relaxed implied names of me }
-    Signature { header outer pointer parts late captures gives of_opaques has_self names_type_of_self unnamed }
+    Signature { header outer pointer parts late captures gives of_opaques has_self names_type_of_self unnamed spots }
     OfItem { header needs bounds relaxed value of_opaques }
 }
 kept! { ConstParam { number ty } }
+impl Kept for super::declared::Spots {
+    fn put(&self, _: &mut Vec<u32>) {}
+    fn get(_: &mut In<'_>) -> Self {
+        Self::default()
+    }
+}
 impl Kept for Demands {
     fn put(&self, out: &mut Vec<u32>) {
         self.clauses.put(out);

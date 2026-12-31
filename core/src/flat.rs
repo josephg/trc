@@ -223,7 +223,7 @@ impl Flat {
             j.ty = f.ty(g, i.ty);
             match i.op() {
                 op::NOP if i.note() != Note::DeadBranch => continue,
-                op::DSET | op::INITP | op::MOVEP | op::VARP => continue,
+                op::DSET => continue,
                 // Constants are looked for up to the next one of these: those of a callee are not meant.
                 op::NOP => unread = true,
                 op::LABEL | op::JMP | op::TRAP => unread = false,
@@ -409,10 +409,9 @@ impl Flat {
             || k.ndrops != 0
             || k.deadb
             || k.late
-            || k.stops
             || k.cabi
             || k.stop != 0
-            || !(k.nodes.is_empty() && k.hops.is_empty())
+            || !k.nodes.is_empty()
         {
             return None;
         }
@@ -684,11 +683,9 @@ impl Inl<'_> {
     #[inline(never)]
     fn flatten(&mut self, f: CallableBits, k: &'static Kept) -> Option<&'static Kept> {
         let g = self.g;
-        if k.stops
-            || k.stop != 0
+        if k.stop != 0
             || k.cabi
             || k.late
-            || !k.hops.is_empty()
             || !k.insts.iter().any(|i| matches!(i.op(), op::CALL | op::CALLG))
         {
             return None;
