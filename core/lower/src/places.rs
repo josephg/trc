@@ -505,6 +505,10 @@ impl<T: Target> Pass<'_, T> {
 
     /// `Op::Variant`: looks at what tells the variant, once for all that ask.
     pub fn variant(&mut self, x: derust_body::code::Inst) -> Res<()> {
+        self.s.values[self.inst as usize] = self.variant_of(x)?;
+        Ok(())
+    }
+    pub fn variant_of(&mut self, x: derust_body::code::Inst) -> Res<Value> {
         let place = self.place_for(PlaceId(x.a), Access::Value)?;
         let row = *self.s.rows.row(place.row);
         if row.form != Form::Enum {
@@ -532,8 +536,7 @@ impl<T: Target> Pass<'_, T> {
             (Spot::At(at, offset), _) => self.w.address(at, offset),
             _ => return no(Refused::NotInMemory),
         };
-        self.s.values[self.inst as usize] = Value { way: Way::Variant(r), row: Some(place.row) };
-        Ok(())
+        Ok(Value { way: Way::Variant(r), row: Some(place.row) })
     }
     /// Is the enum, of which `Way::Variant` has `r`, of this variant?
     pub fn is_variant(&mut self, id: RowId, r: Ref, n: u32) -> Res<Ref> {
