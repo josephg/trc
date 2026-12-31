@@ -132,6 +132,7 @@ impl Collect<'_> {
         }
         if self.t() == kw(s::PUB) {
             definitions::no_visibility(g, self.p, definitions::OF_ENUM);
+            self.vis();
         }
         let name = self.ident();
         let kind = match self.t().kind() {

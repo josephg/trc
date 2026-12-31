@@ -764,10 +764,8 @@ fn layouts(g: &G) {
         gather(g, || {
             let Err(error) = guard(|| placed(a.tok, lay)) else { return };
             // A field may be of a type that is not there, as a bound of it does not hold: that is what is wrong.
-            let mut wrong = if error.has_no_layout() { g.wrong_type(i).into_iter() } else { vec![].into_iter() };
-            let Some(mut first) = wrong.next() else { error.raise() };
-            first.more.get_or_insert_default().next.extend(wrong);
-            first.raise()
+            let wrong = if error.has_no_layout() { g.wrong_type(i) } else { vec![] };
+            CompileError::all(wrong).unwrap_or(error).raise()
         });
     }
     subt("layouts");
@@ -778,6 +776,7 @@ fn check_impls(g: &G, threads: usize) {
     // Those of std are right.
     if !inside() && !g.old.making {
         let wrong = crate::conditional::misplaced(g).into_iter().chain(crate::parameters::repeated(g));
+        let wrong = wrong.chain(crate::impl_places::misplaced(g));
         let wrong = wrong.chain(g.wrong_declarations(threads));
         wrong.for_each(|wrong| g.note_wrong(wrong));
     }

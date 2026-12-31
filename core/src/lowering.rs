@@ -171,7 +171,7 @@ impl<'g> Fx<'g> {
     }
     /// The body at `at` can't be compiled.
     fn refuse(&mut self, at: u32, why: NotTaken) -> ! {
-        let mut errors = match &why {
+        let errors: Vec<CompileError> = match &why {
             NotTaken::Wrong(errors) => errors
                 .iter()
                 .filter(|error| error.wrong != derust_body::problem::Wrong::InConstant)
@@ -192,11 +192,7 @@ impl<'g> Fx<'g> {
         if errors.is_empty() {
             CompileError::echo().raise()
         }
-        let mut first = errors.remove(0);
-        if !errors.is_empty() {
-            first.more.get_or_insert_default().next = errors
-        }
-        first.raise()
+        CompileError::all(errors).expect("there is one").raise()
     }
     fn by_core(&mut self, f: FnId) -> Result<(), NotTaken> {
         let g = self.g;
@@ -428,6 +424,14 @@ impl<'g> Fx<'g> {
         let of_loans = (LOANS.load(Relaxed) && g.is_own_body(body)).then_some(body);
         let faults = derust_borrows::check_at(g, of_loans, &core.checked.code, rules, |n| core.reader.place(n));
         if !faults.is_empty() {
+            // What a header leaves out no body can keep to.
+            let has_wrong_header = |f: FnId| {
+                let f = &g.fns[f];
+                g.is_wrong_within(f.sig..if f.has_body() { f.body() } else { f.sig })
+            };
+            if self.cur.is_some_and(has_wrong_header) {
+                CompileError::echo().raise()
+            }
             let words =
                 |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g }, &core.checked.code, fault);
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
@@ -435,11 +439,10 @@ impl<'g> Fx<'g> {
         }
         // Those of std are right.
         if !self.of_lib() {
-            for (feature, at) in unstable {
-                if crate::stability::by_hand(g, at) {
-                    let msg = format!("use of unstable library feature `{}`", g.text_for_body(feature));
-                    CompileError::new(at, msg).raise();
-                }
+            let by_hand = unstable.into_iter().filter(|(_, at)| crate::stability::by_hand(g, *at));
+            let words = |feature| format!("use of unstable library feature `{}`", g.text_for_body(feature));
+            if let Some(wrong) = CompileError::all(by_hand.map(|(feature, at)| CompileError::new(at, words(feature)))) {
+                wrong.raise();
             }
             let (env, reader) = (row.env, &core.reader);
             let wrong = g.wrong_transmute(&core.checked.code, params, env, |n| reader.place(n), &mut |ty| self.with_items(ty));

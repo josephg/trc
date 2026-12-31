@@ -116,7 +116,7 @@ pub fn item(g: &G, kind: &str, start: u32, q: u32, end: impl FnOnce(u32) -> Opti
 
 /// The `pub` at `at` has nothing to say there.
 #[cold]
-pub fn no_visibility(g: &G, at: u32, why: &str) -> ! {
+pub fn no_visibility(g: &G, at: u32, why: &str) {
     let within = [s::CRATE, s::SELF, s::SUPER, s::IN];
     let is_limited = g.tok(at + 1).kind() == k::LP && within.iter().any(|word| g.tok(at + 2) == kw(*word));
     let end = if is_limited {
@@ -124,10 +124,8 @@ pub fn no_visibility(g: &G, at: u32, why: &str) -> ! {
     } else {
         at + 1
     };
-    CompileError::new(at, "visibility qualifiers are not permitted here")
-        .marking(Extent::UpTo(end))
-        .note(why)
-        .raise()
+    let wrong = CompileError::new(at, "visibility qualifiers are not permitted here").marking(Extent::UpTo(end));
+    g.note_wrong(wrong.note(why))
 }
 pub const OF_ENUM: &str = "enum variants and their fields always share the visibility of the enum they are in";
 pub const OF_TRAIT: &str = "trait items always share the visibility of their trait";

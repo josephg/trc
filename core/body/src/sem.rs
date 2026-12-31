@@ -1014,8 +1014,15 @@ impl<W: Door> Check<'_, '_, W> {
             }
             _ => None,
         };
-        if found.is_none() {
-            self.error(Wrong::NoFieldOfType, at)
+        match found {
+            None => self.error(Wrong::NoFieldOfType, at),
+            // Where a field without a size begins is known only by the value.
+            Some((Some(_), ty)) if !self.sol.door.has_named_feature(self.scope_id(), "offset_of_slice") => {
+                let goal = self.sol.ty.mk(TermKind::Trait(self.sol.lang.sized), &[ty]);
+                let at = self.place_of(at);
+                self.sol.register(goal, at, None)
+            }
+            _ => {}
         }
         found
     }
@@ -1536,6 +1543,13 @@ impl<W: Door> Check<'_, '_, W> {
             true,
             None,
         );
+        // `self` by value, of an object: whoever implements the trait may have it so.
+        if found.auto.is_none()
+            && matches!(self.sol.ty.kind(recv.ty), TyKind::Dyn(..) | TyKind::Slice(_) | TyKind::Str)
+            && !self.sol.door.has_named_feature(self.scope_id(), "unsized_fn_params")
+        {
+            self.error(Wrong::UnsizedSelf, first)
+        }
         let id = found.id;
         let args = self.fn_args(id, found.of, None, own, at);
         // What a dereference of a type that is not known yet gives is another variable each time it is looked up: that of

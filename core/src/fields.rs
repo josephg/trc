@@ -131,7 +131,8 @@ impl Reader<'_> {
         let vis = if !a.is_enum() {
             crate::collect::vis_at(g, a.module, &mut p)
         } else if g.tok(p) == kw(s::PUB) {
-            crate::definitions::no_visibility(g, p, crate::definitions::OF_ENUM)
+            crate::definitions::no_visibility(g, p, crate::definitions::OF_ENUM);
+            a.vis
         } else {
             a.vis
         };

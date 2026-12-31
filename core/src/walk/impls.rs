@@ -214,7 +214,7 @@ impl Collect<'_> {
         let is_const = self.g.const_fn(self.p);
         if is_const {
             if of.of_trait {
-                fail(self.p, CONST_IN_IMPL);
+                self.g.note_wrong(CompileError::new(self.p, CONST_IN_IMPL));
             }
             if of.konst {
                 fail(self.p, "redundant `const` fn marker in const impl");
@@ -407,8 +407,13 @@ impl Collect<'_> {
                 continue;
             }
             self.eat_final();
+            if self.t() == kw(s::PUB) {
+                definitions::no_visibility(self.g, self.p, definitions::OF_TRAIT);
+                self.vis();
+            }
             if self.g.const_fn(self.p) {
-                fail(self.p, CONST_IN_TRAIT);
+                self.g.note_wrong(CompileError::new(self.p, CONST_IN_TRAIT));
+                self.p += 1;
             }
             if self.t() == kw(s::ASYNC) && self.g.item_at(self.p) {
                 self.p += 1;
@@ -449,9 +454,6 @@ impl Collect<'_> {
             let found = &mut self.found.consts[c.row()];
             found.of_trait = Some(id).into();
             return (found.name, c.def());
-        }
-        if self.t() == kw(s::PUB) {
-            definitions::no_visibility(self.g, self.p, definitions::OF_TRAIT);
         }
         let f = self.qualified_fn(attributes, BodyIs::Optional);
         let f = f.expect("only a fn that needs a body is cut out by one");

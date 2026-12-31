@@ -119,6 +119,14 @@ pub enum Outside {
     Type(Term),
 }
 
+/// See `Regions::ways_from`.
+pub struct Ways {
+    /// By lifetime, the relation by which it was reached first.
+    came: Vec<Option<usize>>,
+    /// In the order in which they were reached, the first one first.
+    order: Vec<Region>,
+}
+
 pub struct Regions<'w, W: Door> {
     pub items: &'w W,
     pub asker: Asker<'w, W>,
@@ -358,13 +366,17 @@ impl<'w, W: Door> Regions<'w, W> {
     }
     /// The shortest way from one lifetime to one that `is_it`, relation by relation. rustc: `find_constraint_paths`.
     pub fn path(&self, from: Region, is_it: impl Fn(Region) -> bool) -> Option<Vec<Edge>> {
+        self.path_in(&self.ways_from(from, &is_it), is_it)
+    }
+    /// The shortest ways to all lifetimes that are reached, up to the first one that `is_last`.
+    pub fn ways_from(&self, from: Region, is_last: impl Fn(Region) -> bool) -> Ways {
         let mut came: Vec<Option<usize>> = vec![None; self.log.regions.len()];
-        let mut queue = std::collections::VecDeque::from([from]);
-        let mut found = None;
+        let mut order = vec![from];
         let mut out = vec![];
-        while let Some(region) = queue.pop_front() {
-            if region != from && is_it(region) {
-                found = Some(region);
+        let mut next = 0;
+        while let Some(region) = order.get(next).copied() {
+            next += 1;
+            if region != from && is_last(region) {
                 break;
             }
             // The log has the relations out of each lifetime, the last one first, with the numbers that they have here.
@@ -377,11 +389,15 @@ impl<'w, W: Door> Regions<'w, W> {
                 let before = &mut came[edge.shorter.0 as usize];
                 if before.is_none() && edge.shorter != from {
                     *before = Some(n);
-                    queue.push_back(edge.shorter)
+                    order.push(edge.shorter)
                 }
             }
         }
-        let mut at = found?;
+        Ways { came, order }
+    }
+    pub fn path_in(&self, Ways { came, order }: &Ways, is_it: impl Fn(Region) -> bool) -> Option<Vec<Edge>> {
+        let from = order[0];
+        let mut at = order[1..].iter().copied().find(|region| is_it(*region))?;
         let mut path = vec![];
         while at != from {
             let edge = self.edges[came[at.0 as usize].expect("it was reached")];

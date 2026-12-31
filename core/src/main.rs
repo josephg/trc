@@ -112,6 +112,7 @@ mod glob;
 mod heads;
 mod ids;
 mod image;
+mod impl_places;
 mod imports;
 mod inline;
 mod insts;
