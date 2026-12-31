@@ -166,7 +166,7 @@ fn head(g: &G, fx: &mut Fx, c: ConstId) {
         fail(fx.p, "expected `:`");
     }
     let mut ty = crate::door::rows::Rows::new(g).const_type(c);
-    if !k.is_generic() {
+    if !g.hasp(ty) {
         // `const C: <u8 as Trait>::Name`
         ty = g.subst(ty, &[]);
     }

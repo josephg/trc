@@ -84,7 +84,7 @@ pub fn value_of_text(
     ty: Ty,
 ) -> Ty {
     // `const N: <u8 as Trait>::Name`
-    let ty = g.subst(ty, &[]);
+    let ty = if g.hasp(ty) { ty } else { g.subst(ty, &[]) };
     let _apart = apart();
     let at = text.toks.first().map_or(0, |tok| tok.at);
     let mut fx = Evaluator::new(g);
