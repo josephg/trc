@@ -6,6 +6,7 @@ use super::std_calls::Place;
 use super::*;
 use crate::fx::denied::found;
 use crate::lint::l;
+use derust_traits::term::Settled;
 use derust_body::code::{BinOp, Borrow, Callee, Code, Const, ConstIx, FnCode, Inst, Op, Operand, Proj, View};
 
 impl G {
@@ -15,7 +16,7 @@ impl G {
             let mut nulls = vec![];
             for (inst, at) in own.insts.iter().zip(&own.at) {
                 match inst.op {
-                    Op::Bin if inst.n != Inst::BY_PATTERN => self.look_at_comparison(code, inst, (here.place)(*at)),
+                    Op::Bin if inst.n != <Inst>::BY_PATTERN => self.look_at_comparison(code, inst, (here.place)(*at)),
                     Op::Store if self.is_null(code, own, Operand::of_bits(inst.b)) => {
                         nulls.push(code.places[inst.a as usize].local)
                     }
@@ -62,7 +63,7 @@ impl G {
             _ => return,
         };
         let (ty, Const::Int(n)) = &code.consts[number.index()] else { return };
-        let Some((least, most)) = self.ends_of(*ty) else { return };
+        let Some((least, most)) = self.ends_of(ty.term()) else { return };
         let n = *n as i128;
         let may_differ = match op {
             Lt => n > least && n <= most,
@@ -119,7 +120,7 @@ impl G {
             }
         };
         match of.view() {
-            View::Const(at) => is_zero(at) && matches!(self.terms.kind(code.consts[at.index()].0), Kind::Pointer(_)),
+            View::Const(at) => is_zero(at) && matches!(self.terms.kind(code.consts[at.index()].0.term()), Kind::Pointer(_)),
             View::Value(id) if of != Operand::NOTHING => {
                 let inst = &own.insts[id.index()];
                 match inst.op {
@@ -182,7 +183,7 @@ impl G {
             // Of its trait: for the same types.
             Home::Trait(tr) => {
                 let count = self.traits[tr].np as usize;
-                let is_own = |(n, ty): (usize, &Term)| !ty.is_local() && self.terms.kind(*ty) == Kind::Param(n as u32);
+                let is_own = |(n, ty): (usize, &Settled)| self.terms.kind(ty.term()) == Kind::Param(n as u32);
                 of == f && code.types(*args).iter().take(count).enumerate().all(is_own)
             }
             Home::Impl(im) => {

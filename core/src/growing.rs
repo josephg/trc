@@ -73,7 +73,7 @@ pub fn endless_drops(
 ) -> Option<CompileError> {
     let mut types = crate::door::erased::Eraser::new(g);
     let wrong = code.locals.iter().filter_map(|local| {
-        let ty = types.of(local.ty, &mut |ty| with_items(ty)).ok()?;
+        let ty = types.of(local.ty.term(), &mut |ty| with_items(ty)).ok()?;
         let is_wrong = g.nd(ty) != Answer::No && is_endless(g, ty, 0, &mut HashSet::new());
         let msg = || format!("overflow while adding drop-check rules for `{}`", g.tyname(ty));
         let at = if local.at != 0 { local.at } else { otherwise };
