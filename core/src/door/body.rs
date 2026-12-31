@@ -1010,6 +1010,7 @@ impl Door for G {
         &self,
         from: bi::ScopeId,
         is: bi::Unnamed,
+        in_body: bool,
         text: &mut derust_body::token::Text,
         ty: Term,
     ) -> Result<Term, derust_body::problem::Missing> {
@@ -1051,12 +1052,12 @@ impl Door for G {
         let body = self.add_constant(0..0, ty, generics, env, scope);
         let value = crate::fail::guard(|| crate::ceval::value_of_text(self, module, body, text, ty));
         // Within a body what is behind may be wrong, too. In a declaration somebody else gathers.
-        let is_in_body = self.ready.peek() == 3 && !crate::ceval::busy();
+        let is_in_body = in_body && self.ready.peek() == 3 && !crate::ceval::busy();
         value.map(Ty::term).map_err(|error| {
             if !is_in_body || error.is_internal() {
                 error.raise();
             }
-            self.note_wrong(error);
+            self.note_in_body(error);
             derust_body::problem::Missing::WrongConstant
         })
     }

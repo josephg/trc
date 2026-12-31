@@ -335,12 +335,19 @@ impl crate::glob::G {
     }
     /// Something is wrong with a declaration. Whoever comes behind goes on as if that part of it were right.
     #[cold]
-    pub fn note_wrong(&self, mut error: CompileError) {
+    pub fn note_wrong(&self, error: CompileError) {
+        if !error.is_echo {
+            self.broken.put(true);
+            self.note_in_body(error);
+        }
+    }
+    /// The same within a body, which leaves the others as they are.
+    #[cold]
+    pub fn note_in_body(&self, mut error: CompileError) {
         if error.is_echo {
             return;
         }
         self.blame(&mut error);
-        self.broken.put(true);
         let mut all = self.wrong.lock().unwrap();
         if !all.iter().any(|known| (known.tok, known.spot, &known.msg) == (error.tok, error.spot, &error.msg)) {
             all.push(error)

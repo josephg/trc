@@ -873,7 +873,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             return Err(Wrong::GenericInConst.into());
         }
         self.at = end;
-        self.sol.door.value_in(self.scope, is, &mut text, ty).map_err(|missing| match missing {
+        self.sol.door.value_in(self.scope, is, !self.in_declaration, &mut text, ty).map_err(|missing| match missing {
             Missing::WrongConstant => Wrong::InConstant.into(),
             missing => missing.into(),
         })
