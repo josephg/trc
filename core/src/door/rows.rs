@@ -31,6 +31,10 @@ pub fn without_constants<R>(f: impl FnOnce() -> R) -> Option<R> {
         Err(error) => error.raise(),
     }
 }
+/// Has something been read without a constant that it needs? Then it is not to be kept.
+pub fn has_put_off() -> bool {
+    CONSTANTS.get() == Constants::Asked
+}
 /// For who evaluates one. `true`: not now.
 pub fn puts_constant_off() -> bool {
     let is_put_off = CONSTANTS.get() != Constants::Told;
@@ -356,19 +360,28 @@ impl<'g> Rows<'g> {
         let header = read_or_fail(self.reader.around_const(c));
         self.type_at(&header, x.module, x.tok + 1)
     }
+    /// Reads the text of the signature of a fn, for who enters it into its row later. Several threads may do that, so it
+    /// changes no row: what asks for one that is not there yet is put off, and so is what is wrong.
+    pub fn read_signature(&mut self, f: FnId) {
+        if !Self::has_no_text(&self.g.fns[f]) {
+            let _ = guard(|| without_constants(|| _ = self.g.signature_by(f, &mut self.reader)));
+        }
+    }
+    /// The program begins with it, or nobody can call it.
+    fn has_no_text(fun: &Func) -> bool {
+        matches!(fun.code.get(), FnCode::Start(_) | FnCode::Lost)
+    }
     /// Enters what the signature of a fn says into its row, and all opaque types in its result.
     pub fn signature(&mut self, f: FnId) {
         let g = self.g;
         let fun = g.fns.at(f);
-        if matches!(fun.code.get(), FnCode::Start(_) | FnCode::Lost) {
+        if Self::has_no_text(fun) {
             fun.params = List::EMPTY;
             return;
         }
         let of_trait = fun.of_trait();
         // Those of a signature that is read again are there already.
-        if fun.opaques.is_none() {
-            self.make_opaques(f)
-        }
+        self.opaques_of_result(f);
         let opaques: Vec<ATyId> = std::iter::successors(fun.opaques.get(), |it| g.atys[*it].before()).collect();
         let read = g.signature_by(f, &mut self.reader);
         let none = Header::default();
@@ -399,7 +412,14 @@ impl<'g> Rows<'g> {
         self.enter_opaques(f, read, of_trait, &opaques);
         g.note_life(LifeIn::Fn, f.row());
     }
-    /// Makes the rows of the opaque types of a fn: one for each `impl` in its result, and one for the future of an
+    /// Makes the rows of the opaque types of a fn, unless they are there.
+    pub fn opaques_of_result(&mut self, f: FnId) {
+        let fun = &self.g.fns[f];
+        if !self.g.opaques_made.peek() && fun.opaques.is_none() && !Self::has_no_text(fun) {
+            self.make_opaques(f)
+        }
+    }
+    /// The rows of the opaque types of a fn: one for each `impl` in its result, and one for the future of an
     /// `async fn`. In a trait only a body has some.
     pub(super) fn make_opaques(&mut self, f: FnId) {
         let g = self.g;
