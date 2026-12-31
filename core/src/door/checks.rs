@@ -89,12 +89,10 @@ impl G {
         let goal = w.make(Kind::Trait(ids::TraitId(COPY.bits())), &self.trait_args(COPY, &ty));
         Asker::new(self, Rules::Old, Mode::Check).try_all(vec![Pending::new(goal, env)]).verdict == Verdict::Yes
     }
-    /// Is it sure that `args` has the trait not?
-    pub fn is_refused(&self, within: &Within, tr: TraitId, args: Ty) -> bool {
-        let w = &self.terms;
-        let goal = w.make(Kind::Trait(ids::TraitId(tr.bits())), &self.trait_args(tr, &args));
+    /// Is it sure that this does not hold?
+    pub fn is_refused(&self, within: &Within, bound: Bound) -> bool {
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
-        asker.try_all(vec![Pending::new(goal, within.env)]).verdict == Verdict::No
+        asker.try_all(vec![Pending::new(bound.clause().term(), within.env)]).verdict == Verdict::No
     }
     fn observer(&self) -> Observer<'_> {
         Observer { here: numbers::crate_number(true), sees: Some(&self.answers().sees), negative_counts: false }

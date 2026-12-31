@@ -89,7 +89,7 @@ impl<'g> Judge<'g> {
         // Until edition 2018 a trait may say only the type of a parameter. What a macro has written has its edition.
         let must_be_named = |pattern: &&std::ops::Range<u32>| {
             let of_old_trait = fun.of_trait().is_some()
-                && [pattern.start - 1, pattern.start].iter().any(|q| g.edition(*q) == "2015");
+                && [pattern.start - 1, pattern.start].iter().any(|q| g.edition_of(*q) == "2015");
             pattern.is_empty() && !of_old_trait && g.tok(pattern.start) != k::DOT2
         };
         if let Some(unnamed) = patterns.iter().find(must_be_named) {
@@ -251,6 +251,9 @@ impl<'g> Judge<'g> {
     pub fn trait_formed(&mut self, tr: TraitId) {
         let g = self.g;
         let x = &g.traits[tr];
+        for n in 1..x.np {
+            self.look(x.tok, |_| _ = Door::default_of(g, Defaults::Trait(ids::TraitId(tr.bits())), n));
+        }
         self.look(x.tok, |judge| {
             let header = g.header_of_trait(tr);
             let row = si::Items::trait_(g, ids::TraitId(tr.bits())).expect("each has a row");

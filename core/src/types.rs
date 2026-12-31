@@ -637,10 +637,9 @@ impl G {
     }
     /// The type a bound is about.
     pub fn bself(&self, b: &Bound) -> Ty {
-        if !b.tr.is_trait() {
-            self.children(self.pair(b.args).0)[0]
-        } else {
-            self.trargs(b.tr.expect_trait(), &b.args)[0]
+        match self.parts_of_bound(*b) {
+            Says::Trait(_, all) => all[0],
+            Says::Item(_, itself, _) => self.children(itself)[0],
         }
     }
     /// Is it an associated or opaque type, itself?

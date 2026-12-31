@@ -18,9 +18,9 @@ impl si::Items for G {
         *self.answers().objects.get(id.0, || {
             let tr = TraitId::at(id.0);
             self.trait_ready(tr);
-            let mut all = vec![Bound { tr: tr.into(), args: self.trait_within(tr) }];
+            let mut all = vec![self.bound_on(tr, self.trait_within(tr))];
             self.supers(&mut all);
-            all.iter().filter(|b| b.tr.is_trait()).all(|b| self.no_dyn(b.tr).is_none())
+            all.iter().filter_map(|b| self.trait_of_bound(*b)).all(|tr| self.no_dyn(tr).is_none())
         })
     }
     fn trait_(&self, id: ids::TraitId) -> Option<&si::Trait> {
@@ -120,8 +120,7 @@ impl si::Items for G {
                 let found = tr.f0.run(tr.nf).find_map(of_fn);
                 found.map_or(vec![], |(_, said)| said)
             } else {
-                let read = declared::Reader::new(self).of_item(it, self.header_of_trait(of));
-                let read = declared::read_or_fail(read);
+                let read = self.read_item(it);
                 clauses = self.schemes(&read.needs);
                 let mut sized = vec![];
                 self.sized_by_header(&read.header, &mut sized);

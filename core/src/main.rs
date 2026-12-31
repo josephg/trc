@@ -40,6 +40,7 @@ mod attributes;
 mod back;
 mod blame;
 mod bodies;
+mod bound;
 mod brackets;
 mod cabi;
 mod cases;

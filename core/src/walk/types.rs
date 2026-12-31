@@ -226,6 +226,7 @@ impl Collect<'_> {
         let id = AliasId::new(self.found.aliases.len());
         let tok = self.p;
         self.found.aliases.push(Alias {
+            said: 0,
             module: self.m.in_row(),
             tok,
             ty: Told::new(t::UNIT),

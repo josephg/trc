@@ -343,6 +343,12 @@ impl<W: Door> Check<'_, '_, W> {
             });
             list.push((way, by));
         }
+        for local in &done.named {
+            if !found.iter().any(|(other, list)| other == local && !list.is_empty()) {
+                let by = if is_move { By::Move } else { By::Ref };
+                found.push((*local, vec![(vec![], by)]))
+            }
+        }
         let mut captures = Vec::new();
         let mut holds = Vec::new();
         for (local, mut list) in found {

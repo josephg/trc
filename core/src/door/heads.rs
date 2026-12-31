@@ -25,6 +25,8 @@ pub(super) enum Part {
     Value(TImplId, ATyId),
     /// The types of the constant parameters.
     Consts(Defaults),
+    /// What this parameter is if it is left out.
+    Default(Defaults, u32),
     HeaderOfTrait(TraitId),
     Signature(FnId),
 }
@@ -65,6 +67,15 @@ impl Heads {
     }
 }
 
+/// `None`: this thread is reading that part already. Whoever reads as much as can be known by now, as for a constant in
+/// this very part, does without what asks for it: `type A = [u8; size_of::<u8>()]; impl B for C where C: D<A> {}`.
+fn enter_or_later(part: Part) -> Option<Entered> {
+    let entered = enter(part);
+    if entered.is_none() {
+        super::rows::puts_constant_off();
+    }
+    entered
+}
 /// `None`: this thread is reading the fields of type `a` already, for a length in one of them.
 pub(super) fn while_reading_fields<T>(a: AdtId, read: impl FnOnce() -> T) -> Option<T> {
     let _entered = enter(Part::Fields(a))?;
@@ -73,7 +84,7 @@ pub(super) fn while_reading_fields<T>(a: AdtId, read: impl FnOnce() -> T) -> Opt
 
 /// Reads what an alias stands for. If it is an alias of itself, that is an error here and no wait without end.
 pub(super) fn while_reading_alias<T>(g: &G, a: AliasId, read: impl FnOnce() -> T) -> T {
-    let Some(_entered) = enter(Part::Alias(a)) else {
+    let Some(_entered) = enter_or_later(Part::Alias(a)) else {
         let x = &g.aliases[a];
         let name = g.path_of(x.module);
         let line = g.place(x.tok).0;
@@ -97,13 +108,20 @@ pub(super) fn while_reading<T>(g: &G, part: Part, (name, at): (u32, u32), read: 
 impl G {
     /// The traits that stand directly above a trait, in the order of the text.
     pub(super) fn traits_above(&self, tr: TraitId) -> &[ids::TraitId] {
-        let read = || read_or_fail(Reader::new(self).traits_above(tr));
+        let read = || {
+            let kept = self.kept(self.traits[tr].said, super::kept::part::ABOVE);
+            kept.unwrap_or_else(|| read_or_fail(Reader::new(self).traits_above(tr)))
+        };
         self.answers().heads.above.get(tr.bits(), read)
     }
     /// What the bound says by which trait `n` of these stands above `tr`, and what is said there of its associated
     /// types: goals for the parameters of `tr`.
     pub(super) fn bound_above(&self, tr: TraitId, n: usize) -> &[Term] {
         self.answers().heads.bounds_above.get((tr, n), || {
+            let kept: Option<Vec<Option<Vec<Term>>>> = self.kept(self.traits[tr].said, super::kept::part::BOUNDS);
+            if let Some(bound) = kept.and_then(|mut all| all.get_mut(n)?.take()) {
+                return bound;
+            }
             let Some(_entered) = enter(Part::Above(tr, n)) else {
                 let x = &self.traits[tr];
                 CompileError::new(
@@ -165,13 +183,40 @@ impl G {
                 Defaults::Alias(a) => self.alias_kinds(AliasId::at(a.0)),
             };
             let consts = if kinds.contains(&ParamKind::Const) {
-                let _entered = enter(Part::Consts(of)).unwrap_or_else(|| self.const_param_is_itself(of));
-                read_or_fail(Reader::new(self).consts_of(of)).into()
+                let kept: Option<Vec<bi::ConstParam>> = self.kept(self.record_of(of), super::kept::part::CONSTS);
+                let read = || {
+                    let _entered = enter(Part::Consts(of)).unwrap_or_else(|| self.const_param_is_itself(of));
+                    read_or_fail(Reader::new(self).consts_of(of))
+                };
+                kept.unwrap_or_else(read).into()
             } else {
                 Box::default()
             };
             bi::Generics { kinds, outer: 0, unnamed: 0, consts }
         })
+    }
+    /// `trait A<T = Box<dyn A>>`: what a parameter is if it is left out hangs on just that.
+    #[cold]
+    pub(super) fn default_is_itself(&self, of: Defaults, param: u32) -> ! {
+        let (item, at, header) = match of {
+            Defaults::Trait(tr) => {
+                let tr = TraitId::at(tr.0);
+                (self.traits[tr].name, self.traits[tr].gt, self.header_of_trait(tr))
+            }
+            Defaults::Adt(a) => {
+                let a = AdtId::at(a.0);
+                (self.adts[a].name, self.adts[a].gt, self.head_of_type(a))
+            }
+            Defaults::Alias(a) => {
+                let x = &self.aliases[AliasId::at(a.0)];
+                let msg = format!("cycle detected when computing type of a parameter of `{}`", self.name(self.tok(x.tok).payload()));
+                CompileError::new(x.tok, msg).with_code(391).raise()
+            }
+        };
+        let is_it = |name: &&(Space, Symbol, BodyDef)| matches!(name.2, BodyDef::Param(n) | BodyDef::ConstParam(n) if n == param);
+        let name = header.names.iter().find(is_it).map_or("_", |name| Door::text(self, name.1));
+        let msg = format!("cycle detected when computing type of `{}::{name}`", self.name(item));
+        CompileError::new((at & !GC) + 1, msg).with_code(391).raise()
     }
     /// `trait A<const N: dyn A>`: what may stand in the list hangs on the list.
     #[cold]

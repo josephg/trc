@@ -479,9 +479,10 @@ fn each_table(g: &G, nsym: usize, all: bool) -> Vec<Stretch> {
         t!(g.impl_links, g.timpls.len()),
         t!(g.item_links, g.titems.len()),
         t!(g.states, g.states.len()),
+        t!(g.declarations, g.declarations.len()),
     ]
 }
-const NAMES: [&str; 41] = [
+const NAMES: [&str; 42] = [
     "modules",
     "globs",
     "adts",
@@ -519,13 +520,14 @@ const NAMES: [&str; 41] = [
     "impl links",
     "item links",
     "states",
+    "declarations",
     "text",
     "tokens",
     "side",
     "natures",
 ];
 /// Behind the tables: text, tokens, their side words, `Syms::blocks`.
-const TEXT: usize = 37;
+const TEXT: usize = 38;
 /// `Syms::names`, which the lexer adds to, and `G::patsym`, whose marks it reads.
 const SYMS: usize = 28;
 const MARKS: usize = 27;
@@ -735,18 +737,18 @@ fn no_holes(g: &G) {
     } })* } }
     rows! {
         Module { block veiled bare name tok parent globs open }
-        Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants
+        Adt { said tail name module tok ty fields nfields kind thin state lang der derive repr variants
         nvariants gt lt np nl f0 nf wh b0 nb drop vis asks }
         Variant { name adt disc fields nfields tok kind state dflt open }
-        Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np nil nl has_self
+        Func { said name module self_ty sig code params ret igt gt home b0 nb nig nib np nil nl has_self
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp gives
         abi vis feat }
-        Impl { module gt lt ty_tok for_tok items n id neg part uns konst written }
+        Impl { said module gt lt ty_tok for_tok items n id neg part uns konst written }
         Clo { tok st caps inner at ty real kind params ret kept konst up asy within sibling whole lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np nl b0 nb vis import tls imp }
-        Alias { module tok ty state gt lt np bad dy }
-        Trait { lang name module gt lt tok np nl f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-        AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
+        Alias { said module tok ty state gt lt np bad dy }
+        Trait { said lang name module gt lt tok np nl f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
+        AType { said name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
         TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown written }
         KInst { c args scalar over holds val obj }
         MDef { name open defined_in depth exported inner items path native }
@@ -847,6 +849,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     }
     if g.lib_impls.len() == g.base.impls.row() {
         g.lib_impls.extend(g.impls.all());
+        g.keep_declarations();
     }
     if exact {
         no_holes(g);

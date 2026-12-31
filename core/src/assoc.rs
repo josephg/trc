@@ -254,18 +254,19 @@ impl G {
                 .bounds
                 .slice(t.b0, t.ns as usize)
                 .iter()
-                .any(|b| b.tr.is_trait() && (b.tr == sup || self.has_super(b.tr.expect_trait(), sup, depth + 1)))
+                .filter_map(|b| self.trait_of_bound(*b))
+                .any(|tr| tr == sup || self.has_super(tr, sup, depth + 1))
     }
     /// Do the supertraits of `tr`, or theirs, name associated types?
-    pub fn supers_name(&self, tr: Asks, depth: u32) -> bool {
-        if depth > 8 || !tr.is_trait() {
+    pub fn supers_name(&self, tr: TraitId, depth: u32) -> bool {
+        if depth > 8 {
             return false;
         }
-        let t = &self.traits[tr.expect_trait()];
+        let t = &self.traits[tr];
         self.bounds
             .slice(t.b0, t.ns as usize)
             .iter()
-            .any(|b| self.hasj(b.args) || self.supers_name(b.tr, depth + 1))
+            .any(|b| self.hasj(b.clause()) || self.trait_of_bound(*b).is_some_and(|tr| self.supers_name(tr, depth + 1)))
     }
     #[cold]
     #[inline(never)]
@@ -308,8 +309,7 @@ impl G {
         loop {
             let old = k.clone();
             for b in l {
-                if !b.tr.is_trait() {
-                    let (a, t) = self.pair(b.args);
+                if let Some((_, a, t)) = self.item_in(*b) {
                     if !self.mentions(a, &|i| !k[i as usize]) {
                         for i in 0..np {
                             k[i as usize] |= self.occurs(t, i);

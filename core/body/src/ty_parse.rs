@@ -447,8 +447,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 Ok(ty)
             }
             Kind::For => {
+                let start = self.at;
                 let names = self.for_lifetimes()?;
                 if !matches!(self.peek(), Kind::Fn | Kind::Unsafe | Kind::Extern) {
+                    if self.is_bare_object(self.tape.toks.tok(start), start) {
+                        self.at = start;
+                        return self.dyn_ty();
+                    }
                     return Err(Wrong::Syntax.into());
                 }
                 self.fn_ptr(names)

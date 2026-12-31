@@ -145,9 +145,8 @@ impl Callee {
         let args = g.intern_tuple(&[Ty::param(0), self.tuple(g)]);
         let ty = Ty::param(self.of.len() as u32);
         self.of.push(gives);
-        self.bounds.push(Bound { tr: by.trait_id().into(), args });
-        self.bounds
-            .push(Bound { tr: crate::keys::Asks::item(OUTPUT), args: g.intern_tuple(&[g.proj_ty(OUTPUT, g.tuple_of(args)), ty]) });
+        self.bounds.push(g.bound_on(by.trait_id(), args));
+        self.bounds.push(g.bound_is(g.proj_ty(OUTPUT, g.tuple_of(args)), ty));
         ty
     }
     /// It is called by this method of the `Fn` traits. What it gives then. One that can be called again is, also where
@@ -156,7 +155,7 @@ impl Callee {
         let own = g.callable(self.of[0]).map(|called| called.0);
         let by = own.filter(|_| by == CallBy::FnOnce).unwrap_or(by);
         let args = g.intern_tuple(&[Ty::param(0), self.tuple(g)]);
-        self.bounds.push(Bound { tr: by.trait_id().into(), args });
+        self.bounds.push(g.bound_on(by.trait_id(), args));
         g.proj_ty(OUTPUT, g.tuple_of(args))
     }
 }
@@ -277,7 +276,7 @@ impl Fx<'_> {
              {CORE}::mem::forget({call}); }} }}"
         );
         let made = Made { params: vec!["a0".into()], text, names: vec![] };
-        let bounds = [Bound { tr: tr.into(), args }];
+        let bounds = [g.bound_on(tr, args)];
         self.text_of_made(&[g.ptr_to(me, MPTR)], t::UNIT, &made, (&of, &bounds), None)
     }
     /// The body of trait's fn `f` for whoever has the address of one that is called through a table.

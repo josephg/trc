@@ -39,7 +39,7 @@ pub fn unions(g: &G) {
             Tk::Tuple(a) => g.list(a).iter().all(|i| fits(g, within, *i)),
             Tk::Array(e, _) => fits(g, within, e),
             Tk::App(a, ..) if g.is_lang(a, La::MANUALLY) => true,
-            _ => !g.is_refused(within, COPY, t),
+            _ => !g.is_refused(within, g.bound_on(COPY, t)),
         }
     }
     for i in g.own_adts() {
@@ -244,8 +244,7 @@ pub fn occur(g: &G) {
         let any = vec![!0; seen.len()];
         for _ in 0..a.nb {
             for x in g.bounds.slice(a.b0, a.nb as usize) {
-                if !x.tr.is_trait() {
-                    let (k, v) = g.pair(x.args);
+                if let Some((_, k, v)) = g.item_in(*x) {
                     if of(g, &any, k, false) & !seen[i - b] == 0 {
                         seen[i - b] |= of(g, &any, v, false);
                     }

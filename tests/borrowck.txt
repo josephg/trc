@@ -19,8 +19,6 @@ accepted tests/reject_borrowck/bound_for_any_on_item_01.rs
 accepted tests/reject_borrowck/bound_on_whole_type_01.rs
 accepted tests/reject_borrowck/bound_on_whole_type_03.rs
 accepted tests/reject_borrowck/bound_with_projected_item_01.rs
-accepted tests/reject_borrowck/bounds_ask_for_exact_lifetimes_01.rs
-accepted tests/reject_borrowck/bounds_ask_for_exact_lifetimes_04.rs
 accepted tests/reject_borrowck/bounds_of_hidden_items_01.rs
 accepted tests/reject_borrowck/bounds_of_hidden_items_02.rs
 accepted tests/reject_borrowck/bounds_of_hidden_items_04.rs
@@ -63,11 +61,9 @@ accepted tests/reject_borrowck/closure_with_outer_lifetime_04.rs
 accepted tests/reject_borrowck/closure_with_outer_lifetime_05.rs
 accepted tests/reject_borrowck/closure_with_outer_lifetime_06.rs
 accepted tests/reject_borrowck/closure_with_outer_lifetime_07.rs
-accepted tests/reject_borrowck/closure_with_outer_lifetime_09.rs
 accepted tests/reject_borrowck/coroutine_yields_01.rs
 accepted tests/reject_borrowck/coroutine_yields_02.rs
 accepted tests/reject_borrowck/coroutine_yields_03.rs
-accepted tests/reject_borrowck/fn_given_for_bound_12.rs
 accepted tests/reject_borrowck/fn_given_for_bound_13.rs
 accepted tests/reject_borrowck/fn_item_becomes_pointer_01.rs
 accepted tests/reject_borrowck/fn_item_becomes_pointer_02.rs
@@ -132,9 +128,6 @@ accepted tests/reject_borrowck/life_147.rs
 accepted tests/reject_borrowck/life_148.rs
 accepted tests/reject_borrowck/life_149.rs
 accepted tests/reject_borrowck/life_150.rs
-accepted tests/reject_borrowck/life_167.rs
-accepted tests/reject_borrowck/life_168.rs
-accepted tests/reject_borrowck/life_169.rs
 accepted tests/reject_borrowck/life_172.rs
 accepted tests/reject_borrowck/life_173.rs
 accepted tests/reject_borrowck/life_174.rs
@@ -155,7 +148,6 @@ accepted tests/reject_borrowck/life_202.rs
 accepted tests/reject_borrowck/life_203.rs
 accepted tests/reject_borrowck/life_205.rs
 accepted tests/reject_borrowck/life_206.rs
-accepted tests/reject_borrowck/life_207.rs
 accepted tests/reject_borrowck/life_208.rs
 accepted tests/reject_borrowck/life_209.rs
 accepted tests/reject_borrowck/life_210.rs
@@ -209,7 +201,6 @@ accepted tests/reject_borrowck/static_items_of_result_02.rs
 accepted tests/reject_borrowck/static_items_of_result_04.rs
 accepted tests/reject_borrowck/static_items_of_result_05.rs
 accepted tests/reject_borrowck/static_items_of_result_07.rs
-accepted tests/reject_borrowck/supertrait_lifetime_01.rs
 accepted tests/reject_borrowck/supertrait_lifetime_03.rs
 accepted tests/reject_borrowck/temporary_before_else_01.rs
 accepted tests/reject_borrowck/trait_result_01.rs

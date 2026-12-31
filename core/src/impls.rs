@@ -214,7 +214,7 @@ pub fn trait_impl(g: &G, rows: &mut Rows, im: &Impl) {
             fail(im.ty_tok, "impls of auto traits cannot be default");
         }
         // In it the type has the trait, whoever implements it.
-        bounds.push(Bound { tr: tr.into(), args });
+        bounds.push(g.bound_on(tr, args));
     }
 
     let (b0, nb) = (g.bounds.extend(&bounds), bounds.len() as u32);
@@ -764,7 +764,7 @@ fn coercion(g: &G, i: TImplId) {
         )
     };
     let args = g.intern_tuple(&[x, y]);
-    if g.is_refused(&g.within_impl(i), im.tr, args) {
+    if g.is_refused(&g.within_impl(i), g.bound_on(im.tr, args)) {
         g.unmet(Written::at(im.tok), im.tr, args).raise();
     }
 }

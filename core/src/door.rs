@@ -44,6 +44,8 @@ mod formed;
 mod heads;
 #[path = "door/judge.rs"]
 pub mod judge;
+#[path = "door/kept.rs"]
+mod kept;
 #[path = "door/known_panics.rs"]
 mod known_panics;
 #[path = "door/lifetimes_fit.rs"]

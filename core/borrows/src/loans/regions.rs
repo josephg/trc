@@ -276,12 +276,21 @@ impl<'w, W: Door> Regions<'w, W> {
     /// there from then on.
     pub fn new_var(&mut self, ty: Term, at: Option<Point>) -> VarId {
         let var = VarId(self.log.add_var(at.map_or(0, |at| at.0)));
+        self.has_type(var, ty);
+        var
+    }
+    /// The variable is of this type, and keeps alive what lifetimes its values need.
+    pub fn has_type(&mut self, var: VarId, ty: Term) {
         for part in self.alive_in(ty) {
             for region in self.regions_in(part) {
                 self.belongs(region, var)
             }
         }
-        var
+        if self.asker.terms.has(ty, Flags::ASSOC.or(Flags::OPAQUE)) {
+            for region in self.regions_in(ty) {
+                self.log.is_unasked(region.0)
+            }
+        }
     }
     /// The lifetime is alive while the variable is.
     pub fn belongs(&mut self, region: Region, var: VarId) {
