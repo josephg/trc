@@ -57,6 +57,23 @@ impl G {
             kinds
         })
     }
+    /// A term of an impl as its row has it, where lifetimes are not counted, with the numbers of its header.
+    pub(super) fn counted(&self, term: Term, kinds: &[ParamKind]) -> Term {
+        self.with_params(term, kinds, &|n| number_among(kinds, n))
+    }
+    /// The way back.
+    pub(super) fn as_in_row(&self, term: Term, kinds: &[ParamKind]) -> Term {
+        self.with_params(term, kinds, &|n| number_in_rows(kinds, n))
+    }
+    fn with_params(&self, term: Term, kinds: &[ParamKind], number: &dyn Fn(u32) -> u32) -> Term {
+        if !kinds.contains(&ParamKind::Lifetime) {
+            return term;
+        }
+        Terms::new(&self.terms).map(term, &mut |terms, part, _| match terms.kind(part) {
+            Kind::Param(n) => Some(terms.make(Kind::Param(number(n)), &[])),
+            _ => None,
+        })
+    }
     /// The parameters from `first` on get a number that is higher by `count`.
     pub(super) fn moved_params(&self, term: Term, first: u32, count: u32) -> Term {
         if count == 0 {

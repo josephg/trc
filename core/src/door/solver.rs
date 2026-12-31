@@ -605,7 +605,7 @@ impl G {
             // Of a copy for what is behind an opaque type.
             let kinds = &si::Items::impl_(self, ids::ImplId(i.bits())).params;
             let own_lifetimes = self.own_life_count(it);
-            let value = own.ty().term();
+            let value = self.counted(own.ty().term(), kinds);
             Some(same(self.moved_params(value, kinds.len() as u32, own_lifetimes)))
         } else {
             let says_it = |w: TImplId| {

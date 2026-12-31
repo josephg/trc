@@ -8,7 +8,6 @@ use derust_traits::overlap::{inherent_overlap, overlap, Inherent, Observer, Over
 /// What holds within an item: its bounds, for its parameters.
 pub struct Within {
     env: ids::EnvId,
-    kinds: Box<[ParamKind]>,
 }
 
 impl Within {
@@ -23,19 +22,19 @@ impl G {
         let t = self.answers();
         t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)))
     }
-    fn within(&self, said: Vec<Scheme>, kinds: Box<[ParamKind]>) -> Within {
-        Within { env: self.env_of(said), kinds }
+    fn within(&self, said: Vec<Scheme>) -> Within {
+        Within { env: self.env_of(said) }
     }
     /// With these bounds of today's rows, for whoever has no text.
     pub fn within_bounds(&self, bounds: &[Bound]) -> Within {
         let kinds: Box<[_]> = vec![ParamKind::Type; t::NPARAM as usize].into();
         let mut said = vec![];
         self.clauses(bounds, &kinds, &mut said);
-        self.within(said, kinds)
+        self.within(said)
     }
     /// Nothing is known here.
     pub fn within_nothing(&self) -> Within {
-        self.within(vec![], Box::default())
+        self.within(vec![])
     }
     /// `term` with what the associated types in it are, as far as these bounds and the impls tell.
     pub fn settled_by(&self, term: Term, env: ids::EnvId) -> Term {
@@ -66,7 +65,7 @@ impl G {
         let header = self.head_of_type(a);
         let mut said = self.schemes(&header.clauses);
         self.sized_params(&header.kinds, self.relaxed_type(a), &mut said);
-        self.within(said, header.kinds.clone().into())
+        self.within(said)
     }
     /// What an impl that is derived takes for granted: beside what the type does, that all types among its parameters have
     /// the trait, too.
@@ -74,30 +73,35 @@ impl G {
         let kinds = self.kinds_of_type(a);
         let mut said = self.demands_of_derive(a, tr);
         self.sized_params(&kinds, self.relaxed_type(a), &mut said);
-        self.within(said, kinds)
+        self.within(said)
     }
     pub fn within_impl(&self, i: TImplId) -> Within {
-        let (kinds, _, said) = self.said_by_impl(i);
-        self.within(said, kinds)
+        let (kinds, _, mut said) = self.said_by_impl(i);
+        // Whoever asks has the types of the impl's row. That of a derived one counts lifetimes as its type does.
+        if self.timpls[i].written.get().is_some() {
+            for scheme in &mut said {
+                let Scheme { erased, written } = scheme;
+                [erased, written].into_iter().for_each(|term| *term = self.as_in_row(*term, &kinds));
+            }
+        }
+        self.within(said)
     }
     pub fn within_fn(&self, f: FnId) -> Within {
         let kinds = Door::func(self, ids::FnId(f.bits())).generics.kinds.clone();
         let mut said = self.demands_of_fn(f, &kinds);
         self.sized_params(&kinds, self.relaxed_params(f), &mut said);
-        self.within(said, kinds)
+        self.within(said)
     }
-    /// Is it sure that `ty`, for the parameters `kinds`, is `Copy`?
-    pub fn is_copy_in(&self, ty: Ty, kinds: &[ParamKind], env: ids::EnvId) -> bool {
+    /// Is it sure that `ty` is `Copy`?
+    pub fn is_copy_in(&self, ty: Ty, env: ids::EnvId) -> bool {
         let w = &self.terms;
         let goal = w.make(Kind::Trait(ids::TraitId(COPY.bits())), &self.trait_args(COPY, &ty));
-        let goal = goal;
         Asker::new(self, Rules::Old, Mode::Check).try_all(vec![Pending::new(goal, env)]).verdict == Verdict::Yes
     }
     /// Is it sure that `args` has the trait not?
     pub fn is_refused(&self, within: &Within, tr: TraitId, args: Ty) -> bool {
         let w = &self.terms;
         let goal = w.make(Kind::Trait(ids::TraitId(tr.bits())), &self.trait_args(tr, &args));
-        let goal = goal;
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         asker.try_all(vec![Pending::new(goal, within.env)]).verdict == Verdict::No
     }

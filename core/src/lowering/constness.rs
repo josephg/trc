@@ -105,7 +105,7 @@ impl Fx<'_> {
         let mut types = crate::door::erased::Eraser::new(self.g);
         let may_type_drop = |ty| {
             let ty = crate::door::erased::Eraser::new(self.g).of(ty, &mut |ty| self.g.settled(ty));
-            ty.map_or(true, |ty| !self.const_drop(ty, &|ty| self.g.is_copy_in(ty, params, env)))
+            ty.map_or(true, |ty| !self.const_drop(ty, &|ty| self.g.is_copy_in(ty, env)))
         };
         for f in code.fns.iter().filter(|f| f.closure.is_none()) {
             // Most drop nothing.
@@ -127,7 +127,7 @@ impl Fx<'_> {
             let Ok(ty) = types.of(local.ty, &mut |ty| self.with_items(ty)) else {
                 continue;
             };
-            if !self.const_drop(ty, &|ty| self.g.is_copy_in(ty, params, env)) {
+            if !self.const_drop(ty, &|ty| self.g.is_copy_in(ty, env)) {
                 let at = if local.at == 0 { at } else { local.at };
                 let ty = self.g.tyname(ty);
                 wrong.push((at, Some(493), format!("destructor of `{ty}` cannot be evaluated at compile-time")));
