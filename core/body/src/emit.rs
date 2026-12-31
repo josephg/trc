@@ -1752,26 +1752,30 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let (a, b) = (self.sig_pointer(a)?, self.sig_pointer(b)?);
         let is_unsafe = |ty| matches!(self.sol.ty.a.terms.kind(ty), TermKind::FnPointer(header, _) if !header.safe);
         Some(if is_unsafe(b) && !is_unsafe(a) {
-            self.as_unsafe(a)
+            self.with_safety(a, false)
         } else {
             a
         })
     }
-    fn as_unsafe(&mut self, pointer: Ty) -> Ty {
+    fn with_safety(&mut self, pointer: Ty, safe: bool) -> Ty {
         let TermKind::FnPointer(header, count) = self.sol.ty.a.terms.kind(pointer) else {
             return pointer;
         };
         let parts = self.sol.ty.a.terms.children(pointer).to_vec();
         self.sol
             .ty
-            .mk(TermKind::FnPointer(FnHeader { safe: false, ..header }, count), &parts)
+            .mk(TermKind::FnPointer(FnHeader { safe, ..header }, count), &parts)
     }
     /// The function pointer that a function or closure can become.
     fn sig_pointer(&mut self, ty: Ty) -> Option<Ty> {
         match self.sol.ty.kind(ty) {
             TyKind::FnDef(id, tys) => {
                 let sig = self.sol.door.signature(id)?.signature.erased;
-                Some(self.sol.inst(sig, tys))
+                let pointer = self.sol.inst(sig, tys);
+                // One that asks for features of the processor is safe where these are there.
+                let func = self.sol.func(id);
+                let is_safe = func.has_features && !func.is_unsafe && !self.sol.door.lacks_features_of(self.body, id);
+                Some(if is_safe { self.with_safety(pointer, true) } else { pointer })
             }
             TyKind::Closure(d, _) => {
                 let sig = self.sol.closure(d)?.sig_var;

@@ -219,6 +219,8 @@ pub fn parse(args: &[String]) -> Opts {
     };
 
     let kinds = Kinds::new(&words, types, target);
+    // The compiler runs a proc macro and catches its panics, whatever the programs of the user do. rustc has a warning.
+    let unwind = unwind || kinds.procmac;
     let opt = optimisations(&words, level, effort, target, asserts);
     check_panic(&words, target);
     let (body_order, layout) = (body_order(&words), layout_seed(&words, target));

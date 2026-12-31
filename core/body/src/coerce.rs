@@ -828,6 +828,8 @@ impl<W: Door> Solver<'_, W> {
                 let of = self.door.inherent_impl(id);
                 let args = match self.ty.a.fit_type(of.self_ty.erased, &of.generics.kinds, own) {
                     Fit::Args(args) => args,
+                    // The receiver may be a subtype: `B<fn(T)>` has the methods for a `B<for<'a> fn(&'a u8)>`.
+                    Fit::No if self.binds_lifetimes(own) => return None,
                     Fit::No => return Some(None),
                     Fit::Unify => return None,
                 };
@@ -864,6 +866,16 @@ impl<W: Door> Solver<'_, W> {
             }
             _ => None,
         }
+    }
+    /// Is there a `for<..>` with lifetimes in this type?
+    fn binds_lifetimes(&mut self, ty: Ty) -> bool {
+        let (ty, mut found) = (self.ty.resolve(ty), false);
+        self.ty.a.terms.visit(ty, &mut |part| {
+            use TermKind::{DynAssoc, DynTrait, FnPointer};
+            found |= matches!(self.ty.a.terms.kind(part), FnPointer(_, 1..) | DynTrait(_, 1..) | DynAssoc(_, 1..));
+            !found
+        });
+        found
     }
     /// `false` if the result of an inherent impl's method names an associated type that is not there: such a method is
     /// not seen, as in rustc, which normalizes the result for its candidates.
@@ -907,14 +919,14 @@ impl<W: Door> Solver<'_, W> {
     fn takes_by_trial(&mut self, c: &Candidate, recv: Ty) -> bool {
         let func = self.func(c.id);
         let param = func.params[0];
-        if !self.ty.fits(param, recv) {
+        if !self.ty.fits(param, recv) && !self.binds_lifetimes(recv) {
             return false;
         }
         self.trying(|sol| {
             let first = sol.s.fresh.len();
             let args = sol.method_args(c.id, c.of);
             let wanted = sol.inst(param, args);
-            if !sol.ty.unify(wanted, recv) {
+            if !sol.relate(recv, wanted) {
                 return false;
             }
             match (func.container, c.of) {
