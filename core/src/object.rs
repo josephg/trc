@@ -19,7 +19,7 @@ impl Object {
 pub struct Parts<'g> {
     pub tr: Option<TraitId>,
     /// What the trait gets behind `Self`.
-    pub args: &'g [Ty],
+    pub args: std::borrow::Cow<'g, [Ty]>,
     /// The associated types that are given, and what they are.
     pub items: Vec<(ATyId, Ty)>,
     pub autos: Vec<TraitId>,
@@ -41,15 +41,27 @@ impl G {
     pub fn is_dyn(&self, t: Ty) -> bool {
         mods(t) == 0 && !t.is_local() && matches!(self.itself(t), Some(Tk::Dyn(..)))
     }
+    /// Without the lifetimes that it binds, as `ptr_sig`.
     pub fn parts_of_object(&self, ob: Object) -> Parts<'_> {
-        let mut parts = Parts { tr: None, args: &[], items: vec![], autos: vec![] };
+        self.parts_within(ob, &|types, binds| self.out_of_binder(types, binds))
+    }
+    /// `out` gets types as they are within the object, with the number of lifetimes that this binds.
+    pub fn parts_within<'g>(
+        &'g self,
+        ob: Object,
+        out: &dyn Fn(&'g [Ty], u16) -> std::borrow::Cow<'g, [Ty]>,
+    ) -> Parts<'g> {
+        let mut parts = Parts { tr: None, args: [].as_slice().into(), items: vec![], autos: vec![] };
         // The first is its lifetime.
         for part in &self.children(ob.0)[1..] {
             let children = self.children(*part);
             match self.terms.kind(part.term()) {
-                Kind::DynTrait(id, _) => (parts.tr, parts.args) = (Some(TraitId::at(id.0)), children),
-                Kind::DynAssoc(id, _) => {
-                    parts.items.push((ATyId::at(id.0), *children.last().expect("the value comes last")))
+                Kind::DynTrait(id, binds) => {
+                    (parts.tr, parts.args) = (Some(TraitId::at(id.0)), out(children, binds))
+                }
+                Kind::DynAssoc(id, binds) => {
+                    let value = out(&children[children.len() - 1..], binds)[0];
+                    parts.items.push((ATyId::at(id.0), value))
                 }
                 Kind::DynAuto(id) => parts.autos.push(TraitId::at(id.0)),
                 kind => unreachable!("an object has no {kind:?}"),
@@ -75,7 +87,7 @@ impl G {
     /// The trait of `dyn` type `t`, about `me`.
     pub fn dyn_ref(&self, t: Ty, me: Ty) -> Option<Bound> {
         let parts = self.parts_of_object(Object::of(t));
-        Some(Bound { tr: parts.tr?.into(), args: self.on_self(me, parts.args) })
+        Some(Bound { tr: parts.tr?.into(), args: self.on_self(me, &parts.args) })
     }
     /// All that holds for `dyn` type `t` because it is one: its trait with the supertraits, what its associated types
     /// are, its auto traits.

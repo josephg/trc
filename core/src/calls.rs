@@ -61,9 +61,20 @@ pub fn abi_text(m: u8) -> String {
 
 impl G {
     /// Of a fn pointer: parameters, result, and what a call must know: `erased::marks_of`.
-    pub fn ptr_sig(&self, sig: FnSig) -> (&[Ty], Ty, u8) {
-        let (ret, params) = self.list(sig.types).split_last().expect("the result comes last");
-        (params, *ret, crate::door::erased::marks_of(sig.header))
+    /// What is taken out of the pointer is a type of its own: a lifetime that the pointer binds is erased there.
+    pub fn ptr_sig(&self, sig: FnSig) -> (std::borrow::Cow<'_, [Ty]>, Ty, u8) {
+        let types = self.out_of_binder(self.list(sig.types), sig.binds);
+        let marks = crate::door::erased::marks_of(sig.header);
+        match types {
+            std::borrow::Cow::Borrowed(types) => {
+                let (ret, params) = types.split_last().expect("the result comes last");
+                (params.into(), *ret, marks)
+            }
+            std::borrow::Cow::Owned(mut types) => {
+                let ret = types.pop().expect("the result comes last");
+                (types.into(), ret, marks)
+            }
+        }
     }
     /// The signature of the fn pointer `t`.
     pub fn sig_of(&self, t: Ty) -> FnSig {
@@ -77,7 +88,7 @@ impl G {
     pub fn ptr_csig(&self, l: FnSig, rest: &[Ty]) -> Option<crate::cabi::CFn> {
         let (p, r, m) = self.ptr_sig(l);
         (m & 1 != 0)
-            .then(|| ([p, rest].concat(), r, if m & 4 != 0 { p.len() as u32 } else { NONE }, self.win_abi(m as usize)))
+            .then(|| ([&p, rest].concat(), r, if m & 4 != 0 { p.len() as u32 } else { NONE }, self.win_abi(m as usize)))
     }
     /// Skips the name of an ABI. Is it C's? Else it is that of all fns.
     pub fn abi(&self, p: u32) -> (u32, bool) {
@@ -236,7 +247,7 @@ impl G {
                 if m & 6 != 0 || self.no_size(r) {
                     return None;
                 }
-                Some((CallBy::Fn, self.plist(p), r))
+                Some((CallBy::Fn, self.plist(&p), r))
             }
             Tk::FnDef(f, a) => {
                 let f = &self.fns[f];

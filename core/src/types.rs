@@ -139,6 +139,12 @@ pub enum Length {
     Type(Ty),
 }
 impl Len {
+    /// Whether the type that stands for it is a local one.
+    const LOCAL: u32 = 1 << 30;
+    const fn of_type(self) -> Ty {
+        let is_local = self.0 & Self::LOCAL != 0;
+        Ty::of_bits((is_local as u32) << 31 | self.0 & !(Self::END | Self::LOCAL))
+    }
     /// One more than the largest number.
     pub const END: u32 = 1 << 31;
     pub const ZERO: Len = Len(0);
@@ -151,14 +157,15 @@ impl Len {
     /// `G::len_of` makes a number of a type whose value is known.
     #[inline(always)]
     pub const fn of_ty(t: Ty) -> Len {
-        Len(Self::END | t.bits())
+        debug_assert!((t.bits() & !LOCAL) >> 28 == 0, "no pointer is a length");
+        Len(Self::END | (t.bits() >> 31) * Self::LOCAL | t.bits() & !LOCAL)
     }
     #[inline(always)]
     pub const fn get(self) -> Length {
         if self.0 < Self::END {
             Length::Number(self.0)
         } else {
-            Length::Type(Ty::of_bits(self.0 & !Self::END))
+            Length::Type(self.of_type())
         }
     }
     #[inline(always)]
@@ -167,7 +174,7 @@ impl Len {
     }
     #[inline(always)]
     pub fn ty(self) -> Option<Ty> {
-        (self.0 >= Self::END).then(|| Ty::of_bits(self.0 & !Self::END))
+        (self.0 >= Self::END).then(|| self.of_type())
     }
     /// The number, where it must be one: there are no parameters any more, and the array is not too large.
     #[inline(always)]
@@ -815,6 +822,15 @@ impl G {
             Tk::Dyn(..) => 1 << 25 | 11,
             _ => t.bits(),
         }
+    }
+    /// These types, which stand right within a `for<..>` with so many lifetimes, without it.
+    pub fn out_of_binder<'a>(&self, types: &'a [Ty], binds: u16) -> std::borrow::Cow<'a, [Ty]> {
+        if !types.iter().any(|t| self.terms.is_open(t.0)) {
+            return types.into();
+        }
+        let any = vec![Term::ERASED; binds.into()];
+        let mut terms = derust_traits::terms::Terms::new(&self.terms);
+        types.iter().map(|t| Ty(terms.open(t.0, &any))).collect()
     }
     /// The arguments of trait reference `args`, `Self` first.
     pub fn trargs<'a>(&'a self, tr: TraitId, args: &'a Ty) -> &'a [Ty] {

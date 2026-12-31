@@ -530,7 +530,7 @@ impl<'a> Writer<'a> {
             Tk::FnPtr(l) => {
                 let (p, r, _) = g.ptr_sig(l);
                 self.put("fn(");
-                self.args(p, env);
+                self.args(&p, env);
                 self.put(")");
                 if r != t::UNIT {
                     self.put(" -> ");

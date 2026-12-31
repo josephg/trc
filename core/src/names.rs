@@ -53,7 +53,9 @@ impl G {
             Tk::Array(e, n) => format!("[{}; {}]", self.long(e), n.said(|n| self.long(n))),
             Tk::Slice(e) => format!("[{}]", self.long(e)),
             Tk::FnPtr(sig) => {
-                let (p, r, m) = self.ptr_sig(sig);
+                // As they are within the pointer: the lifetimes that it binds show.
+                let (r, p) = self.list(sig.types).split_last().expect("the result comes last");
+                let (r, m) = (*r, self.ptr_sig(sig).2);
                 let p: Vec<String> =
                     p.iter().map(|x| self.long(*x)).chain((m & 4 != 0).then(|| "...".into())).collect();
                 format!(
@@ -79,12 +81,12 @@ impl G {
                 p
             }
             Tk::Dyn(ob) => {
-                let parts = self.parts_of_object(ob);
+                let parts = self.parts_within(ob, &|types, _| types.into());
                 let mut p = vec![];
                 if let Some(tr) = parts.tr {
                     let x = &self.traits[tr];
                     let n = self.item_path(x.module, x.tok, x.name);
-                    let takes = match (tr, parts.args) {
+                    let takes = match (tr, &*parts.args) {
                         (FN | FNMUT | FNONCE, [takes]) if matches!(self.itself(*takes), Some(Tk::Tuple(_))) || *takes == t::UNIT => {
                             Some(*takes)
                         }

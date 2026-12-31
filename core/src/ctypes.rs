@@ -236,7 +236,7 @@ impl Types<'_> {
                 if m & 1 == 0 {
                     return bad();
                 }
-                for x in p {
+                for x in p.iter() {
                     if let Type(n) = self.of(*x) {
                         return Type(n);
                     }

@@ -233,7 +233,7 @@ impl G {
                 Tk::Val(ty, ..) => ty,
                 _ => of,
             }),
-            Part::Input => signature().map(|of| nth(of.0, i)).transpose()?,
+            Part::Input => signature().map(|of| nth(&of.0, i)).transpose()?,
             Part::Output => signature().map(|of| of.1),
             Part::Field => {
                 nth(&self.fields_at(t, i)?, j)?;
