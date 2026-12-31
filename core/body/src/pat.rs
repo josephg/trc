@@ -633,7 +633,8 @@ impl<W: Door> Check<'_, '_, W> {
                 None
             }
             path => {
-                let known = matches!(path, Path0::Missing) && self.is_value(start) || !matches!(path, Path0::Missing);
+                let is_missing = matches!(path, Path0::Missing);
+                let known = !is_missing || self.is_value(start) || self.s.unnamed.why == Wrong::NotAValue;
                 let code = match (subs, known) {
                     (Some((true, ..)), false) => Wrong::NoSuchStruct,
                     (Some((true, ..)), true) => Wrong::NotAStruct,

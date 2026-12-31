@@ -177,6 +177,8 @@ pub enum Native {
     ConcatBytes,
     /// `#[rustc_builtin_macro]`: what the compiler has under this name.
     Item,
+    /// The same, `panic!` of std: it takes any value where that of core takes texts.
+    StdPanic,
     // Programs of their own, see pm.rs.
     Derive,
     Attribute,

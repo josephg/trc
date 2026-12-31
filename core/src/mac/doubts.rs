@@ -39,7 +39,7 @@ impl<'g> X<'g> {
     #[inline]
     pub(super) fn check_stable(&self, m: &Macro, q: u32) {
         if self.module >= self.g.root.peek()
-            && (m.native == Native::Item || m.open != 0 && !m.native.foreign() && !self.g.mine(m.open))
+            && (matches!(m.native, Native::Item | Native::StdPanic) || m.open != 0 && !m.native.foreign() && !self.g.mine(m.open))
         {
             self.check_stable1(m, q);
         }

@@ -552,6 +552,13 @@ impl<W: Door> Solver<'_, W> {
         if self.ty.is_open(way.steps[0].ty) {
             return Err(NoMethod::Open);
         }
+        // `p as *const _`: what it leads to might have such a method. rustc: `reached_raw_pointer`.
+        if let TyKind::Ptr { to, .. } = self.ty.kind(way.steps[0].ty)
+            && way.edition >= 2018
+            && self.ty.is_open(to)
+        {
+            return Err(NoMethod::Open);
+        }
         if self.ty.has_open(way.steps[0].ty) || self.door.has_odd_method(name) {
             while self.step_on(way)? {}
         }

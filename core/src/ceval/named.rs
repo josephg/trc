@@ -175,6 +175,7 @@ fn head(g: &G, fx: &mut Fx, c: ConstId) {
     }
     k.ty.set(ty);
     fx.p = g.end_of_type(fx.p + 1);
+    lent::check_empty(g, k.kind, fx.p);
 }
 /// Goes behind the `=` at the cursor, if there is one.
 fn behind_sign(g: &G, fx: &mut Fx) -> bool {
