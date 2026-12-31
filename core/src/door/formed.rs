@@ -487,6 +487,16 @@ enum Look {
     ConstsOfTrait,
     ConstsOfFn,
 }
+impl G {
+    /// Was something wrong found in what this impl is of and for?
+    pub fn has_wrong_header(&self, id: TImplId) -> bool {
+        self.broken.peek() && {
+            let at = self.timpls[id].tok;
+            let begins = (1..at).rev().find(|q| self.tok(*q) == kw(s::IMPL)).unwrap_or(at);
+            self.is_wrong_within(begins..self.skip_ty(at))
+        }
+    }
+}
 impl Judge<'_> {
     fn look_at(&mut self, what: Look, n: usize) {
         let g = self.g;
@@ -497,9 +507,7 @@ impl Judge<'_> {
             Look::Impl => {
                 let id = TImplId::new(n);
                 // One that may not be there at all, as neither trait nor type are of this crate, is told as that only.
-                let at = g.timpls[id].tok;
-                let begins = || (1..at).rev().find(|q| g.tok(*q) == kw(s::IMPL)).unwrap_or(at);
-                if g.broken.peek() && g.is_wrong_within(begins()..at + 1) {
+                if g.has_wrong_header(id) {
                     return;
                 }
                 self.impl_fits(id);

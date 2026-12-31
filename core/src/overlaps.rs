@@ -46,42 +46,9 @@ pub fn overlaps(g: &G) {
         .filter(|i| head(&g.timpls[*i]) == ANY)
         .nth(g.crowds.limits.1 as usize)
         .is_some();
+    // One conflict is told of each impl.
     for i in g.own_timpls() {
-        let a = g.timpls[i];
-        if a.part {
-            continue;
-        }
-        if a.neg && !g.is_auto(a.tr) {
-            negative(g, i);
-            continue;
-        }
-        let mut one = |j: TImplId| {
-            if !g.timpls[j].part {
-                compare(g, special, &mut pairs, i, j);
-            }
-        };
-        let mut l = g.rivals(i, many);
-        while let Some((c, _)) = l.next(g) {
-            one(c);
-        }
-        // An associated type may be any type.
-        if g.is_proj(Ty::of_bits(head(&a))) && !a.neg {
-            for j in g.impls_of(a.tr).into_iter() {
-                if j != i && !g.timpls[j].neg {
-                    one(j);
-                }
-            }
-        }
-        // Those for all types in this crate test this one; those of other crates do not.
-        if first.row() != 0 && head(&a) != ANY {
-            let mut next = g.first_impl(a.tr, ANY);
-            while let Some(c) = next {
-                if c < first {
-                    one(c);
-                }
-                next = g.next_impl(c);
-            }
-        }
+        gather(g, || rivals(g, i, special, many, &mut pairs));
     }
     if special {
         // `default impl`s are in no list.
@@ -99,6 +66,48 @@ pub fn overlaps(g: &G) {
             if g.traits[a.tr].is_always() {
                 fail(a.tok, "implementing `rustc_specialization_trait` traits is unstable");
             }
+        }
+    }
+}
+
+/// Compares impl `i` with the others that may be for the same type.
+fn rivals(g: &G, i: TImplId, special: bool, many: bool, pairs: &mut Pairs) {
+    let first = g.base.timpls;
+    let of_self = |x: &TImpl| g.trargs(x.tr, &x.args)[0];
+    let head = |x: &TImpl| g.head(of_self(x));
+    let a = g.timpls[i];
+    if a.part || g.has_wrong_header(i) {
+        return;
+    }
+    if a.neg && !g.is_auto(a.tr) {
+        negative(g, i);
+        return;
+    }
+    let mut one = |j: TImplId| {
+        if !g.timpls[j].part && !g.has_wrong_header(j) {
+            compare(g, special, pairs, i, j);
+        }
+    };
+    let mut l = g.rivals(i, many);
+    while let Some((c, _)) = l.next(g) {
+        one(c);
+    }
+    // An associated type may be any type.
+    if g.is_proj(Ty::of_bits(head(&a))) && !a.neg {
+        for j in g.impls_of(a.tr).into_iter() {
+            if j != i && !g.timpls[j].neg {
+                one(j);
+            }
+        }
+    }
+    // Those for all types in this crate test this one; those of other crates do not.
+    if first.row() != 0 && head(&a) != ANY {
+        let mut next = g.first_impl(a.tr, ANY);
+        while let Some(c) = next {
+            if c < first {
+                one(c);
+            }
+            next = g.next_impl(c);
         }
     }
 }
