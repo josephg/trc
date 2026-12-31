@@ -502,6 +502,7 @@ impl<W: Door> Check<'_, '_, W> {
                 Late::Bin(late) => self.settle_operator(late),
                 Late::Assign(late) => self.settle_assign(late),
                 Late::Call(late) => self.settle_closure_call(late),
+                Late::Borrow(late) => self.settle_borrow(late),
             }
         }
         self.s.late = late;

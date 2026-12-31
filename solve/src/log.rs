@@ -179,6 +179,25 @@ impl Log {
         self.mentions.push(Mention { what: at * 2 + gone as u32, next });
     }
 
+    /// The value of `v` is gone after these places, too, which are in order, but may lie before others that are known.
+    pub fn gone_too(&mut self, v: u32, places: &[u32]) {
+        if places.is_empty() {
+            return;
+        }
+        let mut all: Vec<u32> = places.iter().map(|at| at * 2 + 1).collect();
+        let mut at = std::mem::replace(&mut self.vars[v as usize].mention, NONE);
+        while at != NONE {
+            let mention = &self.mentions[at as usize];
+            all.push(mention.what);
+            at = mention.next
+        }
+        all.sort_unstable();
+        all.dedup();
+        for what in all {
+            self.mention(v, what / 2, what % 2 != 0)
+        }
+    }
+
     /// Something conflicts with the loan here.
     #[inline]
     pub fn conflict(&mut self, loan: u32, at: u32) {

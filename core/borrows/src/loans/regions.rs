@@ -4,12 +4,13 @@
 use super::formed::Implied;
 use crate::steps::Spot;
 use derust_body::door::Door;
+use derust_body::told::LEFT_OUT;
 use derust_traits::ids::{AdtId, CoroutineId, EnvId};
 use derust_traits::items::{Items, ParamKind, Variance};
 use derust_traits::solve::{Asker, Relation, RelationKind};
 use derust_traits::term::{Flags, Kind, Term};
 use rustc_hash::FxHashMap;
-use solve::log::Log;
+use solve::log::{Log, NONE};
 use std::rc::Rc;
 
 /// The placeholders from here on are those that were made here.
@@ -136,6 +137,8 @@ pub struct Regions<'w, W: Door> {
     /// The parameters that are constants: these have no lifetimes.
     consts: Vec<u32>,
     pub known_outlives: Vec<Implied>,
+    /// How many of these the bounds in scope say: they hold in the closures, too.
+    pub known_by_bounds: usize,
     pub of_adts: FxHashMap<AdtId, Rc<[Implied]>>,
 }
 
@@ -156,6 +159,7 @@ impl<'w, W: Door> Regions<'w, W> {
             placeholders: 0,
             consts: vec![],
             known_outlives: vec![],
+            known_by_bounds: 0,
             of_adts: FxHashMap::default(),
         }
     }
@@ -168,11 +172,14 @@ impl<'w, W: Door> Regions<'w, W> {
         self.asker.next_body();
         self.placeholders = 0;
         self.known_outlives.clear();
+        self.known_by_bounds = 0;
         self.of_adts.clear();
         self.env = env;
     }
     /// Ready for a function of it.
     pub fn begin(&mut self) {
+        // What the types of a closure say is known only in there.
+        self.known_outlives.truncate(self.known_by_bounds);
         self.log.clear();
         self.edges.clear();
         self.outside.clear();
@@ -297,12 +304,19 @@ impl<'w, W: Door> Regions<'w, W> {
         let mut came: Vec<Option<usize>> = vec![None; self.log.regions.len()];
         let mut queue = std::collections::VecDeque::from([from]);
         let mut found = None;
+        let mut out = vec![];
         while let Some(region) = queue.pop_front() {
             if region != from && is_it(region) {
                 found = Some(region);
                 break;
             }
-            for (n, edge) in self.edges.iter().enumerate().filter(|(_, edge)| edge.longer == region) {
+            // The log has the relations out of each lifetime, the last one first, with the numbers that they have here.
+            out.clear();
+            let first = self.log.regions[region.0 as usize].rel;
+            let next = |n: &u32| Some(self.log.rels[*n as usize].next).filter(|n| *n != NONE);
+            out.extend(std::iter::successors(Some(first).filter(|n| *n != NONE), next));
+            for n in out.iter().rev().map(|n| *n as usize) {
+                let edge = &self.edges[n];
                 let before = &mut came[edge.shorter.0 as usize];
                 if before.is_none() && edge.shorter != from {
                     *before = Some(n);
@@ -334,6 +348,26 @@ impl<'w, W: Door> Regions<'w, W> {
             return erased;
         }
         self.asker.with_new_lifetimes(erased)
+    }
+    /// A written type with new lifetimes for those that have a number only within it: see `LEFT_OUT`.
+    pub fn with_numbered(&mut self, written: Term) -> Term {
+        if !self.asker.terms.has(written, Flags::PLACEHOLDER) {
+            return written;
+        }
+        let mut numbered = vec![];
+        for part in self.lifetimes_in(written) {
+            if let Kind::Placeholder(LEFT_OUT..) = self.asker.terms.kind(part)
+                && !numbered.iter().any(|(old, _)| *old == part)
+            {
+                numbered.push((part, self.new_lifetime()))
+            }
+        }
+        self.asker
+            .terms
+            .map(written, &mut |terms, t, _| match numbered.iter().find(|(old, _)| *old == t) {
+                Some((_, new)) => Some(*new),
+                None => (!terms.has(t, Flags::PLACEHOLDER)).then_some(t),
+            })
     }
     /// The opaque types in it with a place for each lifetime that they capture.
     fn with_captures(&mut self, ty: Term) -> Term {

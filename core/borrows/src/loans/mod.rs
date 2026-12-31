@@ -5,6 +5,7 @@
 //! - `walk`: goes over the steps of one function and writes down what lives where, what is lent and what is done.
 //! - `values`: what an instruction does with the types of its operands.
 //! - `drops`: which lifetimes a value still needs when it is dropped.
+//! - `moved`: on which ways a variable has nothing to drop any more, though its drop comes.
 //! - `formed`: what types say of lifetimes by being there.
 //! - `graph`, `scopes`: the way through the function, and what ends on it.
 //! - `conflicts`: which loans something is in the way of.
@@ -14,6 +15,7 @@ mod conflicts;
 mod drops;
 mod formed;
 mod graph;
+mod moved;
 mod outside;
 mod regions;
 mod scopes;

@@ -64,8 +64,27 @@ impl<W: Door> Regions<'_, W> {
                 let of_it = self.implied_among(&clauses);
                 said(self, &of_it)
             }
-            // What these bind has no name out here.
-            Kind::FnPointer(..) | Kind::Dyn | Kind::Closure(_) => return,
+            Kind::Closure(_) => return,
+            // `dyn A<'a> + 'b` with `trait A<'a>: 'a` says that `'b: 'a`.
+            Kind::Dyn => {
+                for part in &children {
+                    let Kind::DynTrait(id, 0) = self.asker.terms.kind(*part) else { continue };
+                    let mut goal = vec![ty];
+                    goal.extend_from_slice(self.asker.terms.children(*part));
+                    let goal = self.asker.terms.make(Kind::Trait(id), &goal);
+                    let shorter = self.demanded_by(id, goal);
+                    to.extend(shorter.into_iter().map(|shorter| Implied(children[0], shorter)))
+                }
+            }
+            // What these bind has no name out here, but `dyn Fn(&'a T)` says that `T: 'a`.
+            Kind::FnPointer(..) | Kind::DynTrait(..) | Kind::DynAssoc(..) | Kind::UnsafeBinder(_) => {
+                let before = to.len();
+                children.into_iter().for_each(|child| self.add_implied(child, to));
+                let within = to.split_off(before);
+                let terms = &self.asker.terms;
+                let has_name = |Implied(longer, shorter): &Implied| !terms.is_open(*longer) && !terms.is_open(*shorter);
+                return to.extend(within.into_iter().filter(has_name));
+            }
             _ => {}
         }
         children.into_iter().for_each(|child| self.add_implied(child, to))
@@ -200,18 +219,30 @@ impl<W: Door> Regions<'_, W> {
         }
         shorter
     }
-    /// How long the trait says that whatever has it lives, for these arguments: `trait A<'a>: 'a`.
+    /// How long the trait says that whatever has it lives, for these arguments: `trait A<'a>: 'a`, or by one above it.
     fn demanded_by(&mut self, id: TraitId, goal: Term) -> Vec<Term> {
         if self.is_for_ever(id, 0) {
             return vec![self.asker.terms.make(Kind::Static, &[])];
         }
-        let args = self.asker.terms.children(goal).to_vec();
-        let supers = Items::trait_(self.items, id).map_or(vec![], |row| row.supers.clone());
+        let me = self.asker.terms.child(goal, 0);
         let mut found = vec![];
-        for above in supers {
-            if self.asker.terms.kind(above.written) == Kind::TypeOutlives {
+        for goal in self.with_all_above(goal) {
+            let terms = &self.asker.terms;
+            let Kind::Trait(id) = terms.kind(goal) else { continue };
+            // `trait A where Self::B: 'a` is another matter.
+            if terms.child(goal, 0) != me {
+                continue;
+            }
+            let args = terms.children(goal).to_vec();
+            for above in Items::trait_(self.items, id).map_or(vec![], |row| row.supers.clone()) {
+                if self.asker.terms.kind(above.written) != Kind::TypeOutlives {
+                    continue;
+                }
                 let above = self.asker.written_with(above, &args);
-                let than = self.asker.terms.child(above, 1);
+                let (of, than) = (self.asker.terms.child(above, 0), self.asker.terms.child(above, 1));
+                if of != me {
+                    continue;
+                }
                 // `for<'a> A<'a>`: as long as any lifetime.
                 let is_any = matches!(self.asker.terms.kind(than), Kind::Bound(..));
                 found.push(if is_any {
@@ -222,6 +253,37 @@ impl<W: Door> Regions<'_, W> {
             }
         }
         found
+    }
+    /// `T: A<'a>` and what the traits above say of `T`, with their lifetimes, which `Asker::supertraits` leaves out.
+    pub fn with_all_above(&mut self, goal: Term) -> Vec<Term> {
+        let mut all = vec![goal];
+        let mut next = 0;
+        while let Some(&goal) = all.get(next) {
+            next += 1;
+            let Kind::Trait(id) = self.asker.terms.kind(goal) else {
+                continue;
+            };
+            let args = self.asker.terms.children(goal).to_vec();
+            for above in Items::trait_(self.items, id).map_or(vec![], |row| row.supers.clone()) {
+                if let Kind::Trait(_) = self.asker.terms.kind(self.asker.terms.inside_for(above.erased)) {
+                    let above = self.asker.written_with(above, &args);
+                    let above = self.for_static(above);
+                    if !all.contains(&above) {
+                        all.push(above)
+                    }
+                }
+            }
+        }
+        all
+    }
+    /// What holds `for<'a>` holds for `'static`: `T: for<'a> A<'a>` with `trait A<'a>: 'a` lives for ever.
+    pub fn for_static(&mut self, clause: Term) -> Term {
+        let Kind::ForAll(count) = self.asker.terms.kind(clause) else {
+            return clause;
+        };
+        let for_ever = self.asker.terms.make(Kind::Static, &[]);
+        let inside = self.asker.terms.child(clause, 0);
+        self.asker.terms.open(inside, &vec![for_ever; count.into()])
     }
     /// `trait A: 'static`, or by a trait above it.
     pub fn is_for_ever(&self, id: TraitId, depth: usize) -> bool {
@@ -248,6 +310,10 @@ impl<W: Door> Regions<'_, W> {
     }
     /// The bounds in scope that say of a type how long it lives.
     pub fn knows(&mut self, clause: Term) {
+        self.add_known(clause);
+        self.known_by_bounds = self.known_outlives.len()
+    }
+    fn add_known(&mut self, clause: Term) {
         let inside = match self.asker.terms.kind(clause) {
             Kind::ForAll(count) => {
                 let some: Vec<Term> = (0..count).map(|_| self.new_lifetime()).collect();

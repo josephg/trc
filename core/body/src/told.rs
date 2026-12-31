@@ -28,6 +28,15 @@ use crate::ty_parse::Takes;
 use crate::types::Ty;
 use rustc_hash::FxHashMap;
 
+/// In a written type: the placeholders from here on are lifetimes that are left out, each with a number of its own in
+/// that type. They mean something new for each type. A closure binds those of its parameters.
+pub const LEFT_OUT: u32 = 1 << 25;
+/// The same for the lifetimes of objects, as in `Arc<dyn A>`, which no closure binds: the body tells what they are.
+pub const FOUND_OUT: u32 = 1 << 26;
+/// The same for an object right behind a lifetime that is left out, as in `&dyn A`, with the number of that one: a
+/// closure binds them as one, but elsewhere the body tells what each is.
+pub const BESIDE: u32 = 3 << 25;
+
 id!(
     /// A scope of variables or temporaries, numbered within its function or closure. A copied guard has the same
     /// scopes.

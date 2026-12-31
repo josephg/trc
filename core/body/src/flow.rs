@@ -12,10 +12,11 @@ use crate::pat::{Pat, PatId, PatOf, When};
 use crate::problem::{Missing, Wrong};
 use crate::solve::{ClosureSig, OfAsync, Tri};
 use crate::token::{Kind, Tok};
-use crate::told::{Level, Tell, Written};
+use crate::told::{Level, Tell, Written, BESIDE, FOUND_OUT, LEFT_OUT};
 use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
 use derust_traits::ids::AsyncClosureId;
 use derust_traits::term::{Flags, Kind as TermKind, Primitive};
+use rustc_hash::FxHashMap;
 
 /// A condition with its ways out: each label, and how much was scheduled there since the condition began.
 pub struct Cond {
@@ -332,9 +333,14 @@ impl<W: Door> Check<'_, '_, W> {
         if empty {
             let place = self.place_id(pl);
             self.note_use(pl, place, How::Read);
-            self.s
-                .exhaust
-                .push(Exhaust { pats: Vec::new(), arms: Vec::new(), ty, is_there, tok, wrong: Wrong::NotAllArms });
+            self.s.exhaust.push(Exhaust {
+                pats: Vec::new(),
+                arms: Vec::new(),
+                ty,
+                is_there,
+                tok,
+                wrong: Wrong::NotAllArms,
+            });
             self.emit_unreachable();
             self.s.f.live = false;
             self.s.f.diverges = true;
@@ -1227,11 +1233,18 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// The signature of an `async` closure that gives this coroutine.
     pub fn sig_of_async(&mut self, id: ClosureId, coroutine: Ty) {
-        let Some(SigOfAsync { count, params, returns }) = self.s.sig_of_async.take() else { return };
+        let Some(SigOfAsync { count, params, returns }) = self.s.sig_of_async.take() else {
+            return;
+        };
         let own = self.sol.s.closures[id.index()].of_async.expect("it is one").returns;
         let told = self.sol.ty.shallow(own);
         let is_own = |part| part == own || part == told;
-        let ret = self.sol.ty.a.terms.map_children(coroutine, |_, part| if is_own(part) { returns } else { part });
+        let ret = self
+            .sol
+            .ty
+            .a
+            .terms
+            .map_children(coroutine, |_, part| if is_own(part) { returns } else { part });
         self.tell_sig(id, count, params, ret)
     }
     /// The variable of a pattern that is no more than a name.
@@ -1260,18 +1273,28 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// Lifetimes that were left out become bound by the closure.
     fn bind_lives(&mut self, ty: Ty, count: &mut u16) -> Ty {
-        if !self.sol.ty.a.terms.has(ty, Flags::LIFETIME) || !self.sol.door.binds_lifetimes() {
+        let any = Flags::LIFETIME.or(Flags::PLACEHOLDER);
+        if !self.sol.ty.a.terms.has(ty, any) || !self.sol.door.binds_lifetimes() {
             return ty;
         }
+        let erased = self.sol.ty.plain.erased;
+        let mut numbered = FxHashMap::default();
         let bound = self.sol.ty.a.terms.map(ty, &mut |ts, t, depth| {
-            if !ts.has(t, Flags::LIFETIME) {
-                Some(t)
-            } else if ts.kind(t) == TermKind::Erased {
-                *count += 1;
-                Some(ts.make(TermKind::Bound(depth, *count - 1), &[]))
-            } else {
-                None
+            if !ts.has(t, any) {
+                return Some(t);
             }
+            let mut new = || {
+                *count += 1;
+                *count - 1
+            };
+            let which = match ts.kind(t) {
+                TermKind::Erased => new(),
+                TermKind::Placeholder(FOUND_OUT..BESIDE) => return Some(erased),
+                TermKind::Placeholder(n @ BESIDE..) => *numbered.entry(n - BESIDE).or_insert_with(new),
+                TermKind::Placeholder(n @ LEFT_OUT..) => *numbered.entry(n - LEFT_OUT).or_insert_with(new),
+                _ => return None,
+            };
+            Some(ts.make(TermKind::Bound(depth, which), &[]))
         });
         // One with a name is some lifetime from outside.
         let bound = self.sol.ty.a.terms.erase(bound);
