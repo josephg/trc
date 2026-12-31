@@ -57,6 +57,8 @@ pub struct TyParser<'a, 'w, W> {
     /// `Self` in the trait of an impl: the type that was just read, which has its left out lifetimes from the outermost
     /// binder.
     of_header: Option<Ty>,
+    /// An object that begins at the first of these tokens takes no `+` without brackets. The second is the `&` before it.
+    alone: (usize, usize),
 }
 
 type Res<T> = Result<T, Problem>;
@@ -157,6 +159,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             of_assocs: Vec::new(),
             impls: Vec::new(),
             of_header: None,
+            alone: (usize::MAX, 0),
         }
     }
     /// Gives a type as it is written: with the lifetimes that have a name, and with associated types and aliases as
@@ -493,11 +496,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     }
     /// `&'a mut T`, `&&T`
     fn ref_ty(&mut self) -> Res<Ty> {
+        let begins = self.at;
         let double = self.peek() == Kind::AndAnd;
         self.at += 1;
         let outer = if double { Some(self.lifetime_left_out()) } else { None };
         let life = self.lifetime();
         let mutable = self.eat(Kind::Mut);
+        self.alone = (self.at, begins);
         // `&'a (dyn Trait)` lives for `'a`, too.
         let to = self.ty_near(Some(life))?;
         let ty = self.sol.ty.mk(TermKind::Ref(mutability(mutable)), &[life, to]);
@@ -549,6 +554,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     }
     /// `dyn Trait<..> + Send + 'a`; until edition 2021 the `dyn` may be missing.
     fn dyn_ty(&mut self) -> Res<Ty> {
+        let (start, has_word) = (self.at, self.peek() == Kind::Dyn);
         self.eat(Kind::Dyn);
         let mut parts = Vec::new();
         let mut autos = Vec::new();
@@ -605,6 +611,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             if paren {
                 self.expect(Kind::CloseParen)?
+            }
+            if self.alone.0 == start && self.peek() == Kind::Plus {
+                let (wrong, at) = match has_word {
+                    true => (Wrong::AmbiguousPlus, start),
+                    false => (Wrong::PlusBehindType, self.alone.1),
+                };
+                self.sol.error(wrong, self.tape.toks.at(at));
+                self.alone.0 = usize::MAX;
             }
             // A `+` may stand at the end.
             if !self.eat(Kind::Plus) || !self.may_begin_bound() {
@@ -1542,6 +1556,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             args = self.of_name(last, filled)?;
             for (name, ty) in named {
                 let (assoc, args) = self.assoc_of_trait(of, &args, name)?;
+                if assocs.iter().any(|told| told.0 == assoc && told.1 == args) {
+                    self.at = name.1 - 1;
+                    return Err(Wrong::AssocTwice.into());
+                }
                 assocs.push((assoc, args, ty));
             }
             for (name, at) in bounded {

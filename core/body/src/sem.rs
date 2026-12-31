@@ -1543,6 +1543,13 @@ impl<W: Door> Check<'_, '_, W> {
             true,
             None,
         );
+        // `self` by value, of an object: whoever implements the trait may have it so.
+        if found.auto.is_none()
+            && matches!(self.sol.ty.kind(recv.ty), TyKind::Dyn(..) | TyKind::Slice(_) | TyKind::Str)
+            && !self.sol.door.has_named_feature(self.scope_id(), "unsized_fn_params")
+        {
+            self.error(Wrong::UnsizedSelf, first)
+        }
         let id = found.id;
         let args = self.fn_args(id, found.of, None, own, at);
         // What a dereference of a type that is not known yet gives is another variable each time it is looked up: that of

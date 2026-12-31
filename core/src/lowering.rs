@@ -471,6 +471,14 @@ impl<'g> Fx<'g> {
         let of_loans = (LOANS.load(Relaxed) && g.is_own_body(body)).then_some(body);
         let faults = derust_borrows::check_at(g, of_loans, &core.checked.code, rules, |n| core.reader.place(n));
         if !faults.is_empty() {
+            // What a header leaves out no body can keep to.
+            let has_wrong_header = |f: FnId| {
+                let f = &g.fns[f];
+                g.is_wrong_within(f.sig..if f.has_body() { f.body() } else { f.sig })
+            };
+            if self.cur.is_some_and(has_wrong_header) {
+                CompileError::echo().raise()
+            }
             let words =
                 |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g, params }, &core.checked.code, fault);
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));

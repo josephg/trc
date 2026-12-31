@@ -203,14 +203,9 @@ impl G {
                 && self.dyn_bounds(me).iter().any(|b| self.trait_of_bound(*b) == Some(x.tr))
                 && !projected(x.tok)
             {
-                fail(
-                    x.tok,
-                    format!(
-                        "the object type `{}` automatically implements the trait `{}`",
-                        self.tyname(me),
-                        self.name(self.traits[x.tr].name)
-                    ),
-                );
+                let (me, of) = (self.tyname(me), self.name(self.traits[x.tr].name));
+                let msg = format!("the object type `{me}` automatically implements the trait `{of}`");
+                self.note_wrong(CompileError::new(x.tok, msg));
             }
         }
     }

@@ -628,6 +628,10 @@ impl<W: Door> TyParser<'_, '_, W> {
             return Ok(());
         }
         if is_relaxed {
+            if demands.relaxed.contains(&subject) {
+                self.at = due.at;
+                return Err(Wrong::RelaxedTwice.into());
+            }
             demands.relaxed.push(subject);
             return Ok(());
         }

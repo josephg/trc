@@ -271,21 +271,25 @@ impl W<'_> {
         if let Some(c) = self.takes(q) {
             if c != n {
                 let of = self.meant(q).map_or("item", |x| crate::wording::kind_of_def(self.g, x));
-                wrong_count(q, of, "", "lifetime", (c, c), n).raise();
+                self.g.note_wrong(wrong_count(q, of, "", "lifetime", (c, c), n));
             }
         }
+    }
+    /// What was wrong at `q`; there may be more.
+    fn note(&self, q: u32, msg: impl Into<String>) {
+        self.g.note_wrong(CompileError::new(q, msg.into()))
     }
     fn left(&mut self, q: u32, m: M, path: u32) {
         match m {
             M::Any => {}
             M::Head => {
                 if path != 0 {
-                    wrong(q, "implicit elided lifetime not allowed here");
+                    self.note(q, "implicit elided lifetime not allowed here");
                 }
             }
-            M::Bound => wrong(q, unnamed(self.g, q)),
+            M::Bound => self.note(q, unnamed(self.g, q)),
             M::Fail => self.left.extend((0..path.max(1)).map(|_| q)),
-            M::Count if path != 0 && self.asyn => wrong(q, "implicit elided lifetime not allowed here"),
+            M::Count if path != 0 && self.asyn => self.note(q, "implicit elided lifetime not allowed here"),
             M::Count => {
                 for _ in 0..path.max(1) {
                     self.fresh += 1;
@@ -401,7 +405,7 @@ impl W<'_> {
         let left = std::mem::replace(&mut self.left, around);
         if let Some(first) = left.first() {
             let many = if left.len() > 1 { "s" } else { "" };
-            wrong(*first, format!("{MISSING}{many}"));
+            self.note(*first, format!("{MISSING}{many}"));
         }
     }
     /// `(..) -> T` of a type, with the cursor at `(`. Returns its end.
@@ -1300,15 +1304,17 @@ pub fn check(g: &G) {
     for x in g.aliases.slice(g.base.aliases, g.own_aliases().len()) {
         w.names.clear();
         w.module = x.module;
-        let l = x.lt.max(x.gt & !GC);
-        w.generics(l);
-        let q = if l == 0 { 0 } else { g.skip_angles(l) };
-        if q != 0 && g.tok(q) == kw(s::WHERE) {
-            w.scan(q + 1, x.tok - 1, M::Bound);
-        }
-        let e = w.semi(x.tok);
-        w.all = true;
-        w.scan(x.tok, e, M::Bound);
+        gather(g, || {
+            let l = x.lt.max(x.gt & !GC);
+            w.generics(l);
+            let q = if l == 0 { 0 } else { g.skip_angles(l) };
+            if q != 0 && g.tok(q) == kw(s::WHERE) {
+                w.scan(q + 1, x.tok - 1, M::Bound);
+            }
+            let e = w.semi(x.tok);
+            w.all = true;
+            w.scan(x.tok, e, M::Bound);
+        });
         w.all = false;
     }
     let [im, adts, fns, consts] = &l;

@@ -128,8 +128,9 @@ impl Build<'_> {
         let (g, job, o) = (self.g, self.job, self.job.o);
         let size = self.declarations(len, at)?;
         let errs = Errors::default();
-        for wrong in std::mem::take(&mut *g.wrong.lock().unwrap()) {
-            errs.add(g, wrong);
+        // They stay, for the bodies whose headers are among them; each is told once.
+        for wrong in g.wrong.lock().unwrap().iter() {
+            errs.add(g, wrong.clone());
         }
         if job.only_lib || job.win.no != 0 {
             errs.tell(g)?;
