@@ -15,4 +15,5 @@ const fn by_match(mut l: V<'static>) -> V<'static> { match &mut l { V::U8(n) => 
 const fn by_loop() -> V<'static> { let mut l = V::U8(3); let mut i = 0; while i < 2 { let r = &mut l; touch(r); i += 1 } l }
 const D: V<'_> = V::B(&[V::U8(1), V::B(&[V::M(M::d())]), V::O(None)]);
 const E: &[V<'_>] = &[V::U8(1), V::S(String::new())];
-fn main() { println!("{:?} {:?} {:?} {:?} {:?} {}", L, called(), by_match(V::U8(1)), by_loop(), D, E.len()); }
+const F: &[V<'_>] = { const G: V<'_> = V::B(&[V::M(M::d()), V::U8(1), V::M(M::d()), V::U8(2), V::M(M::d())]); &[G] };
+fn main() { println!("{:?} {:?} {:?} {:?} {:?} {} {:?}", L, called(), by_match(V::U8(1)), by_loop(), D, E.len(), F); }
