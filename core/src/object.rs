@@ -663,7 +663,7 @@ impl G {
             let r = l.iter().find_map(|x| {
                 if x.tr == Asks::item(OUTPUT) {
                     let (a, r) = self.pair(x.args);
-                    (a == b.args).then_some(r)
+                    (self.children(a) == self.children(b.args)).then_some(r)
                 } else {
                     None
                 }

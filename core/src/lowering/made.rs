@@ -151,7 +151,7 @@ impl Callee {
         self.of.push(gives);
         self.bounds.push(Bound { tr: by.trait_id().into(), args });
         self.bounds
-            .push(Bound { tr: crate::keys::Asks::item(OUTPUT), args: g.intern_tuple(&[args, ty]) });
+            .push(Bound { tr: crate::keys::Asks::item(OUTPUT), args: g.intern_tuple(&[g.proj_ty(OUTPUT, g.tuple_of(args)), ty]) });
         ty
     }
     /// It is called by this method of the `Fn` traits. What it gives then. One that can be called again is, also where

@@ -529,7 +529,8 @@ impl<'g> Rows<'g> {
                 fail(fun.sig, "unsupported: async without the traits of core")
             };
             let (me, gives) = (self.ty(future, kinds, fun.sig), self.ty(gives, kinds, fun.sig));
-            let output = Bound { tr: Asks::item(g.traits[tr].t0), args: g.intern_tuple(&[me, gives]) };
+            let itself = g.proj_ty(g.traits[tr].t0, &[me]);
+            let output = Bound { tr: Asks::item(g.traits[tr].t0), args: g.intern_tuple(&[itself, gives]) };
             enter(future, vec![Bound { tr: tr.into(), args: me }, output]);
         }
     }
