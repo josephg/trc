@@ -231,6 +231,16 @@ pub struct LastField {
     /// Fields of the struct are aligned to no more than this.
     pub packed: Option<u32>,
 }
+/// How the arguments behind the parameters of a variadic C fn are found.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Rest {
+    /// There are none.
+    No,
+    /// All of them lie one behind the other, and a `VaList` is their address.
+    OneByOne,
+    /// Of the C convention of x86-64: some are in registers, which the prologue writes to memory.
+    InRegisters,
+}
 /// Who calls a fn, and how.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Convention {

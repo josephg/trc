@@ -243,6 +243,8 @@ pub mod param {
     pub const LOW: u32 = 1 << 30;
     pub const HIGH: u32 = 2 << 30;
     pub const BY_INSTANCE: u32 = 3 << 30;
+    /// The last one of a variadic C fn: what its prologue leaves for the arguments behind the parameters.
+    pub const REST: u32 = 2 << 30;
 }
 
 #[derive(Clone, Copy, Debug)]

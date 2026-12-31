@@ -86,11 +86,25 @@ impl Judge<'_> {
     fn params_named(&mut self, fun: &Func) {
         let g = self.g;
         let patterns = g.param_patterns(fun.sig).unwrap_or_default();
-        // Until edition 2018 a trait may say only the type of a parameter.
-        if fun.of_trait().is_none() || g.edition(fun.sig) != "2015" {
-            if let Some(unnamed) = patterns.iter().find(|pattern| pattern.is_empty()) {
-                let msg = "expected one of `:`, `@`, or `|` behind the name of a parameter";
-                self.tell(CompileError::new(unnamed.start, msg));
+        // Until edition 2018 a trait may say only the type of a parameter. What a macro has written has its edition.
+        let must_be_named = |pattern: &&std::ops::Range<u32>| {
+            let of_old_trait = fun.of_trait().is_some() && g.edition(pattern.start) == "2015";
+            pattern.is_empty() && !of_old_trait && g.tok(pattern.start) != k::DOT2
+        };
+        if let Some(unnamed) = patterns.iter().find(must_be_named) {
+            let msg = "expected one of `:`, `@`, or `|` behind the name of a parameter";
+            self.tell(CompileError::new(unnamed.start, msg));
+        }
+        if fun.vari && (fun.has_body() || fun.of_trait().is_some()) {
+            if let Some(unnamed) = patterns.last().filter(|pattern| pattern.is_empty()) {
+                self.tell(CompileError::new(unnamed.start, "missing pattern for `...` argument"));
+            }
+            if fun.asyn {
+                self.tell(CompileError::new(fun.sig, "functions cannot be both `async` and C-variadic"));
+            }
+            if fun.konst && !g.writes("const_c_variadic") {
+                let msg = "c-variadic const function definitions are unstable";
+                self.tell(CompileError::new(fun.sig, msg).with_code(658));
             }
         }
         if fun.has_body() {

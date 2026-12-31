@@ -9,7 +9,7 @@ use crate::pointers::Access;
 use crate::resting::Resting;
 use crate::rows::{Class, Form, Passing, RowId, Rows, Tail, Tells};
 use crate::states::States;
-use crate::target::{no, Convention, Known, Overflow, Refused, Target};
+use crate::target::{no, Convention, Known, Overflow, Refused, Rest, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
     chain_of, BinOp, Borrow, By, ClosureId, Code, Coercion, Const, DropState, FnCode, Inst, InstId, Op, Operand,
@@ -78,6 +78,8 @@ pub struct Wanted<'a> {
     pub ret: Option<Term>,
     /// Of the body itself; closures are always called as Rust does.
     pub convention: Convention,
+    /// Its last parameter stands for the arguments behind the others.
+    pub rest: Rest,
     pub unwinds: bool,
     /// See `pointers.rs`.
     pub checks_pointers: bool,
@@ -170,6 +172,7 @@ impl<S: Shape> Lowerer<S> {
             id: ClosureId::new(n),
             owner: fun.like.unwrap_or(ClosureId::new(n)),
             convention: if n == 0 { wanted.convention } else { Convention::Rust },
+            rest: if n == 0 { wanted.rest } else { Rest::No },
             ret: None,
             ret_at: None,
             env: None,
@@ -216,6 +219,7 @@ impl<S: Shape> Lowerer<S> {
             params: &[],
             ret: None,
             convention: Convention::Rust,
+            rest: Rest::No,
             unwinds,
             checks_pointers: false,
             names_constants: false,
@@ -258,6 +262,7 @@ pub(crate) struct Pass<'a, T: Target> {
     /// The fn whose locals it has: mostly itself.
     pub owner: ClosureId,
     pub convention: Convention,
+    pub rest: Rest,
     pub ret: Option<RowId>,
     /// Where the result goes, if that is an address.
     pub ret_at: Option<Ref>,
@@ -390,7 +395,11 @@ impl<'a, T: Target> Pass<'a, T> {
         };
         let params = first..first + self.fun.params as usize;
         for n in params.clone() {
-            self.param(n)?;
+            if self.rest != Rest::No && n + 1 == params.end {
+                self.rest_param(n)?
+            } else {
+                self.param(n)?
+            }
         }
         // All of them are there from the start, so none goes to memory before the last one has its registers.
         for n in params {
@@ -405,6 +414,33 @@ impl<'a, T: Target> Pass<'a, T> {
                 self.write(place, value)?;
             }
         }
+        Ok(())
+    }
+    /// `mut args: ...`, a `VaList`.
+    fn rest_param(&mut self, n: usize) -> Res<()> {
+        let id = self.row_of(self.code.locals[n].ty)?;
+        let list = self.w.new_memory(self.s.rows.row(id).ty);
+        let word = self.k.usize_;
+        if self.rest == Rest::InRegisters {
+            // The prologue writes: where the arguments on the stack begin, how much of the registers the parameters
+            // have taken, then the 6 registers for numbers and the 8 vector registers.
+            let words = self.t.array(word, 2 + 6 + 8 * 2);
+            let saved = self.w.new_memory(words);
+            self.w.b.params.push(saved.n() | ir::param::REST);
+            // C's `va_list` has the second first.
+            for (from, to) in [(0, 8), (8, 0)] {
+                let value = self.w.load(word, saved, from);
+                self.w.store(word, list, to, value)
+            }
+            let registers = self.w.address(saved, 16);
+            self.w.store(word, list, 16, registers)
+        } else {
+            let local = self.w.new_local(word, 0);
+            self.w.b.params.push(local | ir::param::REST);
+            self.w.store(word, list, 0, Ref::local(local))
+        }
+        let home = &mut self.s.homes[n];
+        (home.row, home.spot, home.has_begun) = (Some(id), Some(Spot::At(list, 0)), true);
         Ok(())
     }
     fn param(&mut self, n: usize) -> Res<()> {

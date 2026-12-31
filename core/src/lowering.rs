@@ -10,7 +10,7 @@ use derust_body::token::{Literal, Symbol};
 use derust_borrows::Rules;
 use derust_lower::ir as li;
 use derust_lower::{
-    CallBy as By, Callee, Check, Class, Constants, Convention, Ends, Field, ForeignAbi, Form, FormatArg, Glue,
+    CallBy as By, Callee, Check, Class, Constants, Convention, Rest, Ends, Field, ForeignAbi, Form, FormatArg, Glue,
     Intrinsic, Known, LastField, Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags,
     Tail, Target, Tells, Unary, Unsized, Variant, Wanted,
 };
@@ -63,8 +63,6 @@ pub enum NotTaken {
     NotShown(crate::door::NotShown),
     /// The crate has no `core` with the items that the reader knows by their paths.
     NoCore,
-    /// `extern "C" fn f(..)` with `...`, which reads its arguments one by one.
-    VariadicFn,
     /// A constant or `const fn` does what only the running program can. With the place of each.
     NotConst(Vec<(u32, Option<u16>, String)>),
     /// With its place.
@@ -222,9 +220,6 @@ impl<'g> Fx<'g> {
         let fun = &g.fns[f];
         self.can_be_read()?;
         let body = g.can_enter(f).map_err(NotTaken::NotShown)?;
-        if fun.vari {
-            return Err(NotTaken::VariadicFn);
-        }
         let mut core = self.core();
         let open = fun.body();
         let whose = Of { body, module: fun.module, open: Some(open), is_const: fun.konst };
@@ -558,6 +553,16 @@ impl<'g> Fx<'g> {
                 Convention::C
             } else {
                 Convention::Rust
+            },
+            rest: match self.cur.map(|f| self.g.fns[f].vari) {
+                Some(true) if body.owner == derust_body::items::Owner::Fn => {
+                    if self.g.target.arch == crate::target::Arch::X64 && !self.b.win {
+                        Rest::InRegisters
+                    } else {
+                        Rest::OneByOne
+                    }
+                }
+                _ => Rest::No,
             },
             unwinds: self.unw,
             checks_pointers: self.ub,
