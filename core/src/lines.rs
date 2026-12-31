@@ -342,8 +342,8 @@ pub struct Ready {
     names: &'static [u8],
 }
 /// Only to find something quickly: numbers of closures and types differ from run to run.
-fn by_number(f: CallableBits, ty: Ty) -> (u32, u32) {
-    (f.bits(), ty.bits())
+fn by_number(f: CallableBits, ty: Ty) -> u64 {
+    u64::from(f.bits()) << 32 | u64::from(ty.bits())
 }
 impl Ready {
     fn of(b: &'static [u8]) -> Ready {
