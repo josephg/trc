@@ -553,10 +553,31 @@ impl<'w, W: Door> Solver<'w, W> {
     /// A type that somebody has written: what it demands of its arguments must hold. rustc: `register_wf_obligation`.
     pub fn must_make_sense(&mut self, ty: Ty, tok: u32) {
         let has_parts = !self.ty.a.terms.children(self.ty.shallow(ty)).is_empty();
+        if self.ty.a.terms.has(ty, Flags::OBJECT) && self.leaves_out_items(ty) {
+            self.error(Wrong::UntoldInObject, tok)
+        }
         if has_parts && !self.ty.has_error(ty) {
             let goal = self.ty.mk(TermKind::WellFormed, &[ty]);
             self.register(goal, tok, None)
         }
+    }
+    /// Is there an object in it that does not say what an associated type is?
+    #[cold]
+    fn leaves_out_items(&mut self, ty: Ty) -> bool {
+        let (terms, door) = (&self.ty.a.terms, &self.door);
+        let mut is_one = false;
+        terms.visit(self.ty.shallow(ty), &mut |part| {
+            if matches!(terms.kind(part), TermKind::Dyn) {
+                let parts = || terms.children(part).iter().map(|part| terms.kind(*part));
+                let is_told = |id: &AssocId| parts().any(|part| matches!(part, TermKind::DynAssoc(told, _) if told == *id));
+                is_one |= parts().any(|part| match part {
+                    TermKind::DynTrait(of, _) => !door.asked_of_object(of).iter().all(is_told),
+                    _ => false,
+                })
+            }
+            !is_one
+        });
+        is_one
     }
     /// All that the use of a function demands. The callee wants to know the impl of the first that is about the
     /// function's own trait.

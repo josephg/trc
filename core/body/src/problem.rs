@@ -6,6 +6,8 @@
 pub enum Missing {
     /// A constant that a type needs, as a length or an argument, and that must be worked out.
     ConstantOfType,
+    /// The same, and that failed, which was told.
+    WrongConstant,
     /// `pattern_type!(u32 is 1..)` in a declaration.
     PatternType,
     /// An `impl Trait` where nobody can say what it stands for.
@@ -174,6 +176,9 @@ wrongs! {
     PrivateField 451 "field is private",
     /// A question about traits that leads to itself.
     Endless 275 "overflow evaluating a requirement",
+    /// It was told when the constant was worked out.
+    InConstant 0 "a constant in this body is wrong",
+    UntoldInObject 191 "the value of an associated type of this trait must be specified",
     NotDynCompatible 38 "the trait is not dyn compatible",
     ConstantOfOtherType 0 "the constant is not of the type of its parameter",
     FutureNotSent 0 "future cannot be sent between threads safely",

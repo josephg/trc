@@ -873,7 +873,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             return Err(Wrong::GenericInConst.into());
         }
         self.at = end;
-        Ok(self.sol.door.value_in(self.scope, is, &mut text, ty)?)
+        self.sol.door.value_in(self.scope, is, &mut text, ty).map_err(|missing| match missing {
+            Missing::WrongConstant => Wrong::InConstant.into(),
+            missing => missing.into(),
+        })
     }
     /// Whether constants without a name may compute with parameters.
     fn may_compute(&self) -> bool {

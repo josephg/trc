@@ -189,6 +189,10 @@ pub trait Door: Items {
     fn may_call_drop(&self, _: BodyId) -> bool {
         false
     }
+    /// The associated types that an object of this trait has to name.
+    fn asked_of_object(&self, _: TraitId) -> &[AssocId] {
+        &[]
+    }
     /// Is `==` derived for this type?
     fn is_structural(&self, _: AdtId) -> bool {
         true
@@ -632,6 +636,9 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn has_named_feature(&self, of: ScopeId, name: &str) -> bool {
         self.door.symbol(name).is_some_and(|name| self.door.has_feature(of, name))
+    }
+    pub fn asked_of_object(&self, of: TraitId) -> &'w [AssocId] {
+        self.door.asked_of_object(of)
     }
     pub fn is_structural(&self, id: AdtId) -> bool {
         self.door.is_structural(id)
