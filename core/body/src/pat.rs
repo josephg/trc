@@ -845,7 +845,8 @@ impl<W: Door> Check<'_, '_, W> {
         let item = self.sol.adt(adt);
         let args = args.unwrap_or_else(|| self.sol.ty.vars_for(&item.generics.kinds));
         let whole = self.sol.ty.make(TyKind::Adt(adt, args));
-        let fits = self.sol.ty.try_unify(whole, ty);
+        // Types that differ in the lifetimes of a `for` alone are the borrow checker's business, as in rustc.
+        let fits = self.sol.ty.try_unify(whole, ty) || self.sol.are_same_but_for_lifetimes(whole, ty);
         if !fits {
             self.wrong_type(ty, tok)
         }

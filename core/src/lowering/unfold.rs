@@ -529,7 +529,12 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             self.panic(q, &String::from_utf8_lossy(&text));
             return Ok(());
         }
-        let has_std = !g.feat(Feature::NoStd) && g.real_std("rt", "begin_panic", 1).is_some();
+        // `std::panic!(..)` is that of std also in a crate that is `no_std` and names std itself.
+        let names_std = || {
+            let open = g.srcpos(arg.start).saturating_sub(1);
+            (open.saturating_sub(6)..open).any(|q| g.tok(q) == crate::lex::tok(k::IDENT, s::STD))
+        };
+        let has_std = (!g.feat(Feature::NoStd) || names_std()) && g.real_std("rt", "begin_panic", 1).is_some();
         if is_entered {
             self.path_in_core(q, &["panicking", "unreachable_display"]);
         } else if has_std && !self.whose.is_const {

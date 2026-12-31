@@ -48,6 +48,10 @@ impl<I: Items> Asker<'_, I> {
             (Opaque(_), _) if self.mode == Mode::Code => true,
             (Primitive(p), IntVar(_)) => p.is_integer(),
             (Primitive(p), FloatVar(_)) => p.is_float(),
+            // How many lifetimes it binds may show once an associated type in it is replaced: `for<'a> fn(T::Item<'a>)`.
+            (FnPointer(a, _), FnPointer(b, _)) if self.terms.has(pattern, Flags::ASSOC) => {
+                a == b && self.all_fit(pattern, term, |x, y| self.may_fit_in(x, y, patience))
+            }
             (a, b) => a == b && self.all_fit(pattern, term, |x, y| self.may_fit_in(x, y, patience)),
         }
     }

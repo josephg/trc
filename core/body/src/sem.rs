@@ -1543,7 +1543,8 @@ impl<W: Door> Check<'_, '_, W> {
         if !found.exact || found.derefs > 0 && self.sol.ty.has_open(recv.ty) {
             let func = self.sol.func(id);
             let self_param = self.sol.inst(func.params[0], args);
-            if !self.sol.ty.unify(self_param, recv.ty) {
+            // It may also be a subtype, see `takes_self`.
+            if !self.sol.ty.try_unify(self_param, recv.ty) && !self.sol.relate(recv.ty, self_param) {
                 self.mismatch(recv)
             }
             self.flush();

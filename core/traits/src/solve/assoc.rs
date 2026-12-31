@@ -93,7 +93,13 @@ impl<I: Items> Asker<'_, I> {
         for (new, &child) in new.iter_mut().zip(children.iter()) {
             *new = self.normalize_in(child, p, out, what, done);
         }
-        let kind = self.terms.kind(term);
+        let kind = match self.terms.kind(term) {
+            // `for<'a> fn(T::This<'a>)` has come to `for<'a> fn(u32)`, which is `fn(u32)`.
+            Kind::FnPointer(header, 1..) if *new != *children && !new.iter().any(|part| self.terms.is_open(*part)) => {
+                Kind::FnPointer(header, 0)
+            }
+            kind => kind,
+        };
         let term = if *new == *children {
             term
         } else {
@@ -278,7 +284,7 @@ impl<I: Items> Asker<'_, I> {
     }
 
     /// The goal that the trait of an associated type holds.
-    pub(super) fn trait_goal_of(&mut self, assoc_type: Term) -> Term {
+    pub fn trait_goal_of(&mut self, assoc_type: Term) -> Term {
         let Kind::Assoc(id) = self.terms.kind(assoc_type) else {
             unreachable!("an associated type")
         };

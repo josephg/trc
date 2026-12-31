@@ -617,6 +617,9 @@ impl Door for G {
         if there.is_some_and(|m| self.gives_several(m, sym, ns)) {
             return None;
         }
+        if x.is_none() && space == Space::Values && sym == s::SELFTY {
+            return self.outer_constructor(from);
+        }
         self.body_def(x, space)
     }
     fn name_of_crate(&self, from: bi::ScopeId, at: u32, space: Space, name: Symbol) -> Option<BodyDef> {
@@ -1087,6 +1090,18 @@ impl Door for G {
             .peek()
             .as_trait()
             .map(|tr| ids::TraitId(tr.bits()))
+    }
+    fn names_opaque_types(&self) -> bool {
+        ["type_alias_impl_trait", "impl_trait_in_assoc_type"].iter().any(|name| self.feature(name))
+    }
+    fn between_threads(&self, id: ids::TraitId) -> Option<derust_body::door::BetweenThreads> {
+        use derust_body::door::BetweenThreads::{Sent, Shared};
+        let row = &self.traits[TraitId::at(id.0)];
+        match self.name(row.name) {
+            "Send" if row.auto => Some(Sent),
+            "Sync" if row.auto => Some(Shared),
+            _ => None,
+        }
     }
     fn is_auto_trait(&self, id: ids::TraitId) -> bool {
         self.traits[TraitId::at(id.0)].auto && !self.traits[TraitId::at(id.0)].is(La::FNPTR)

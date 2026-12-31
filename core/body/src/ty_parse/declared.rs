@@ -703,7 +703,13 @@ impl<W: Door> TyParser<'_, '_, W> {
     /// says.
     pub(super) fn impl_trait(&mut self) -> Res<Ty> {
         let at = self.tape.toks[self.at].at;
-        let is = self.sol.door.impl_trait(self.scope, at).ok_or(Missing::ImplTrait)?;
+        let Some(is) = self.sol.door.impl_trait(self.scope, at) else {
+            return Err(if self.sol.door.names_opaque_types() {
+                Missing::ImplTrait.into()
+            } else {
+                Wrong::ImplNotAllowed.into()
+            });
+        };
         self.at += 1;
         self.impls.push((is, self.at));
         loop {

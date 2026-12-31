@@ -1212,8 +1212,9 @@ impl W<'_> {
     }
 }
 #[cold]
+/// It is told, and the rest looked at as if it were declared.
 fn undeclared(g: &G, q: u32) {
-    wrong(q, format!("use of undeclared lifetime name `'{}`", g.name(g.tok(q).payload())))
+    g.note_wrong(CompileError::new(q, format!("use of undeclared lifetime name `'{}`", g.name(g.tok(q).payload()))))
 }
 /// An error at `q` that says nothing about the lifetimes behind it.
 #[cold]
@@ -1293,7 +1294,7 @@ pub fn check(g: &G) {
     for x in g.traits.slice(nt, g.traits.len() - nt.row()) {
         w.names.clear();
         (w.me, w.module) = (0, x.module);
-        w.tr(x);
+        gather(g, || w.tr(x));
     }
     for x in g.aliases.slice(g.base.aliases, g.own_aliases().len()) {
         w.names.clear();
@@ -1322,7 +1323,7 @@ pub fn check(g: &G) {
         let x = &g.adts[AdtId::at(*i)];
         w.names.clear();
         w.module = x.module;
-        w.adt(x);
+        gather(g, || w.adt(x));
     }
     // Those of impls need the names there.
     let (mut fset, mut cset) = (vec![0u64; g.fns.len() / 64 + 1], vec![0u64; g.consts.len() / 64 + 1]);
@@ -1338,7 +1339,7 @@ pub fn check(g: &G) {
             fset[*i as usize / 64] |= 1 << (i % 64);
         } else {
             w.module = x.module;
-            w.func(x);
+            gather(g, || w.func(x));
         }
     }
     for i in consts {
@@ -1348,12 +1349,12 @@ pub fn check(g: &G) {
             cset[*i as usize / 64] |= 1 << (i % 64);
         } else if x.home.is_own() {
             w.module = x.module;
-            w.konst(x.tok, M::Any);
+            gather(g, || w.konst(x.tok, M::Any));
         }
     }
     if !owned {
         for i in im {
-            w.imp(&g.impls[ImplId::at(*i)]);
+            gather(g, || w.imp(&g.impls[ImplId::at(*i)]));
         }
         return;
     }
@@ -1375,7 +1376,7 @@ pub fn check(g: &G) {
             l[i / 64] >> (i % 64) & 1 != 0
         };
         if head {
-            w.imp(x);
+            gather(g, || w.imp(x));
         }
         let mut named = head;
         for (_, y, _) in g.items(x) {
@@ -1387,9 +1388,9 @@ pub fn check(g: &G) {
                 named = true;
             }
             if dk(*y) == d::FN {
-                w.func(&g.fns[FnId::of(*y)]);
+                gather(g, || w.func(&g.fns[FnId::of(*y)]));
             } else {
-                w.konst(g.consts[ConstId::of(*y)].tok, M::Head);
+                gather(g, || w.konst(g.consts[ConstId::of(*y)].tok, M::Head));
             }
         }
     }

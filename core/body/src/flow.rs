@@ -1014,6 +1014,8 @@ impl<W: Door> Check<'_, '_, W> {
                             if found.params.is_none() {
                                 (found.count, found.params) = (count, self.tuple_parts(args))
                             }
+                            // `Fn() -> &'r ()`: only the result has the lifetime, which is an error elsewhere.
+                            found.count = found.count.max(count);
                             if is_value {
                                 found.returns = Some(value)
                             } else {
@@ -1488,7 +1490,8 @@ impl<W: Door> Check<'_, '_, W> {
         // One that is not told yet, or a parameter, may be more than one.
         let count = self.sol.ty.len_of(len).unwrap_or(u32::MAX.into());
         // BACK: whether it is `Copy` is asked at the end.
-        if count > 1 && !item && self.sol.is_copy(val.ty) != Tri::Yes {
+        // That it must be may tell an open part of the type.
+        if count > 1 && !item && (self.sol.ty.has_open(val.ty) || self.sol.is_copy(val.ty) != Tri::Yes) {
             self.s
                 .repeats
                 .push(Repeated { ty: val.ty, len, tok: self.s.tape.tok(val.first).at })

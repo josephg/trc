@@ -208,6 +208,11 @@ impl<'g> Fx<'g> {
                 .collect(),
             NotTaken::NotConst(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
             NotTaken::Borrows(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
+            NotTaken::Lacks(what, at)
+                if let Some((_, code, words)) = what.needs_feature().filter(|needs| !self.g.feature(needs.0)) =>
+            {
+                vec![CompileError::new(*at, words).with_code(code)]
+            }
             _ => {
                 let at = if let NotTaken::Lacks(_, at) = why { at } else { at };
                 vec![CompileError::not_yet(at, &why.words())]
