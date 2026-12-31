@@ -166,6 +166,7 @@ pub struct BodyState {
     pub path: Vec<Option<PathId>>,
     pub loose: Vec<bool>,
     pub guard_copies: Vec<GuardCopy>,
+    pub sig_of_async: Option<crate::flow::SigOfAsync>,
     /// Of each local: if it is a temporary, the value that was stored there.
     pub holds: Vec<Operand>,
     pub paths: Paths,
@@ -228,6 +229,7 @@ impl BodyState {
             path,
             loose,
             guard_copies,
+            sig_of_async,
             holds,
             paths,
             f,
@@ -273,6 +275,7 @@ impl BodyState {
         path.clear();
         loose.clear();
         guard_copies.clear();
+        *sig_of_async = None;
         holds.clear();
         paths.clear();
         for mut f in outer.drain(..).chain(done.drain(..).flatten()) {

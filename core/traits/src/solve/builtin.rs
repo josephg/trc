@@ -339,7 +339,18 @@ impl<I: Items> Asker<'_, I> {
         let mut output = output;
         if gives == Gives::Whole && matches!(self.terms.kind(me), Kind::AsyncClosure(_)) {
             let whole = self.shallow(async_closure_parts(&children).whole);
-            output = self.terms.child(whole, 1);
+            let taken = self.shallow(self.terms.child(whole, 1));
+            // It comes to the same as the other coroutine, with the lifetimes of this call, and holds something else.
+            let lent = self.shallow(output);
+            output = match (self.terms.kind(taken), self.terms.kind(lent)) {
+                (Kind::Coroutine(_), Kind::Coroutine(_)) => {
+                    let mut parts = self.children_of(lent).to_vec();
+                    let holds = *self.children_of(taken).last().expect("what it holds");
+                    *parts.last_mut().expect("what it holds") = holds;
+                    self.terms.make(self.terms.kind(taken), &parts)
+                }
+                _ => taken,
+            };
         }
         // A closure's signature has them as a tuple already.
         let input = if is_closure {
