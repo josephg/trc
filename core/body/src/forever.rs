@@ -202,6 +202,10 @@ impl<'w, W: Door> Check<'_, 'w, W> {
                     (_, Op::Use) if self.loses_size(was, inst.ty) => Const::Coerce { coercion: Coercion::Unsize, of },
                     // The name of a fn is no pointer yet.
                     (true, Op::Use) if !matches!(self.sol.ty.kind(was), TyKind::FnDef(..)) => return Ok(of),
+                    // `None as Option<u8>`: only a coercion, to the very type.
+                    (_, Op::Use) if matches!(self.sol.ty.kind(inst.ty), TyKind::Adt(..) | TyKind::Tuple(_) | TyKind::Array(..)) => {
+                        return Ok(of);
+                    }
                     (true, _) if !self.is_address(inst.ty) => return Err(Not::Constant),
                     _ => Const::Cast(of),
                 }

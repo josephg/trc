@@ -49,6 +49,9 @@ def main():
             code, said = git(*step)
             if code:
                 sys.exit(f"ready.sh: git {step[0]} needs you: {said}")
+        # The tree is tested as it lies there, so what came into it while this waited would be tested, but not pushed.
+        if git("diff", "--quiet", "HEAD")[0]:
+            sys.exit("ready.sh: there are changes that are not committed")
         tested = git("rev-parse", "HEAD")[1]
         if subprocess.run([f"{ROOT}/tools/ready.sh"]).returncode:
             sys.exit("ready.sh: nothing was pushed")

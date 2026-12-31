@@ -136,6 +136,14 @@ impl<'w, W: Items> Infer<'w, W> {
         let ty = self.a.resolve(ty);
         self.a.without_trial(ty)
     }
+    /// The type as it stands in finished code, with what is behind the opaque types that the body defines. `is_open`
+    /// becomes true if nothing has told all of it: then the code may not leave, as others know nothing of its
+    /// variables.
+    pub fn finished(&mut self, ty: Ty, hidden: &[(Ty, Ty)], is_open: &mut bool) -> Ty {
+        let ty = if ty.is_local() { self.closed(ty) } else { ty };
+        *is_open |= ty.is_local() && self.a.terms.has(ty, Flags::VAR);
+        self.with_hidden(ty, hidden)
+    }
     /// With these types in the place of the opaque ones that they are behind.
     pub fn with_hidden(&mut self, ty: Ty, hidden: &[(Ty, Ty)]) -> Ty {
         if hidden.is_empty() || !self.a.terms.has(ty, Flags::OPAQUE) {

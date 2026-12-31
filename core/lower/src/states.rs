@@ -386,8 +386,9 @@ impl<T: Target> Pass<'_, T> {
         };
         let (_, field, row) = self.s.states.results[at];
         let value = self.s.values[self.inst as usize];
+        // That is looked up again.
         if matches!(value.way, Way::Variant(_)) {
-            return no(Refused::VariantAsValue);
+            return Ok(());
         }
         self.release(value.way);
         let place = self.own_field(field, row)?;
@@ -397,6 +398,11 @@ impl<T: Target> Pass<'_, T> {
         let Ok(at) = self.s.states.results.binary_search_by_key(&inst, |kept| kept.0) else {
             return Ok(None);
         };
+        let x = self.fun.insts[inst.index()];
+        if x.op == Op::Variant {
+            // Its place stays as it is while the arms of a `match` ask, one after the other, and their guards rest.
+            return self.variant_of(x).map(Some);
+        }
         let (_, field, row) = self.s.states.results[at];
         let place = self.own_field(field, row)?;
         Ok(Some(self.read(place)))

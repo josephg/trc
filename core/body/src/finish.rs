@@ -119,9 +119,8 @@ impl<W: Door> Check<'_, '_, W> {
                 return Some(self.refusal());
             }
         };
-        self.close_types(&hidden);
-        if let Some(at) = self.open_type() {
-            self.error_at(Wrong::TypeNotKnown, at);
+        if self.close_types(&hidden) {
+            self.error_at(Wrong::TypeNotKnown, self.open_type());
             return Some(self.refusal());
         }
         for id in 0..self.s.done.len() {
@@ -172,7 +171,11 @@ impl<W: Door> Check<'_, '_, W> {
                 continue;
             }
             // First as a coercion, which a cast may be, then what only a cast can do.
-            let coerced = if self.points_to_same_trait(from, to) { None } else { self.sol.coerce(from, to) };
+            let coerced = if self.points_to_same_trait(from, to) {
+                None
+            } else {
+                self.sol.coerce(from, to)
+            };
             match coerced {
                 Some(Adj { last, derefs, .. }) => {
                     let is_reference = matches!(self.sol.ty.kind(from), TyKind::Ref { .. });
@@ -662,16 +665,13 @@ impl<W: Door> Check<'_, '_, W> {
     /// Each type with a variable is replaced by the one it came to be, which all bodies share. Of nearly all
     /// instructions only the number is looked at.
     /// `hidden`: what is behind the opaque types that the body defines. Within it their values are of that type.
-    fn close_types(&mut self, hidden: &[(Ty, Ty)]) {
+    /// Whether one has stayed open that nothing asked for. rustc: `WritebackCx::resolve`.
+    fn close_types(&mut self, hidden: &[(Ty, Ty)]) -> bool {
+        let mut is_open = false;
         // BACK: one look at each instruction, as an open type stands in it by its own number. The solver keeps with a
         // type what it came to be.
         let ty = &mut self.sol.ty;
-        let mut close = |of: &mut Ty| {
-            if of.is_local() {
-                *of = ty.closed(*of)
-            }
-            *of = ty.with_hidden(*of, hidden)
-        };
+        let mut close = |of: &mut Ty| *of = ty.finished(*of, hidden, &mut is_open);
         for done in self.s.done.iter_mut().flatten() {
             for inst in &mut done.code.insts {
                 close(&mut inst.ty)
@@ -720,31 +720,54 @@ impl<W: Door> Check<'_, '_, W> {
         // Type arguments go with the body, in one list.
         for n in 0..self.s.out.callees.len() {
             self.s.out.callees[n] = match self.s.out.callees[n] {
-                Callee::Fn { id, args, by } => Callee::Fn { id, args: self.close_args(args, hidden), by },
-                Callee::Closure { of, args } => Callee::Closure { of, args: self.close_args(args, hidden) },
+                Callee::Fn { id, args, by } => Callee::Fn { id, args: self.close_args(args, hidden, &mut is_open), by },
+                Callee::Closure { of, args } => {
+                    Callee::Closure { of, args: self.close_args(args, hidden, &mut is_open) }
+                }
                 Callee::Value => Callee::Value,
             };
         }
         for n in 0..self.s.out.consts.len() {
             use crate::code::Const::{Call, Item};
             if let Item(_, tys) | Call { args: tys, .. } = self.s.out.consts[n].1 {
-                let closed = self.close_args(tys, hidden);
+                let closed = self.close_args(tys, hidden, &mut is_open);
                 if let Item(_, tys) | Call { args: tys, .. } = &mut self.s.out.consts[n].1 {
                     *tys = closed
                 }
             }
         }
+        is_open
     }
-    /// Where a type has stayed open that nothing asked for. rustc: `WritebackCx::resolve`.
-    fn open_type(&self) -> Option<u32> {
+    /// The place in the text of a type that has stayed open.
+    fn open_type(&self) -> u32 {
         let is_open = |ty: Ty| ty.is_local() && self.sol.ty.a.terms.has(ty, Flags::VAR);
         let local = self.s.out.locals.iter().find(|local| is_open(local.ty) && local.name.is_some());
         let in_code = || {
             let codes = self.s.done.iter().flatten().map(|done| &done.code);
             let mut insts = codes.flat_map(|code| code.insts.iter().zip(&code.at));
-            insts.find(|(inst, _)| is_open(inst.ty)).map(|(_, at)| self.place_of(*at))
+            let has_open = |args: Tys| self.s.out.types(args).iter().any(|ty| is_open(*ty));
+            let is_it = |inst: &Inst| {
+                let mut found = is_open(inst.ty);
+                if inst.op == Op::Call
+                    && let Callee::Fn { args, .. } | Callee::Closure { args, .. } = self.s.out.callees[inst.b as usize]
+                {
+                    found |= has_open(args)
+                }
+                self.s.out.each_operand(inst, |op| {
+                    if let View::Const(at) = op.view() {
+                        let (ty, value) = &self.s.out.consts[at.index()];
+                        let args = match value {
+                            crate::code::Const::Item(_, args) | crate::code::Const::Call { args, .. } => Some(*args),
+                            _ => None,
+                        };
+                        found |= is_open(*ty) || args.is_some_and(has_open)
+                    }
+                });
+                found
+            };
+            insts.find(|(inst, _)| is_it(inst)).map(|(_, at)| self.place_of(*at))
         };
-        local.map(|local| local.at).or_else(in_code)
+        local.map(|local| local.at).or_else(in_code).unwrap_or(0)
     }
     /// Fills `Code::ways`.
     fn tell_ways(&mut self) {
@@ -819,12 +842,11 @@ impl<W: Door> Check<'_, '_, W> {
         let item = self.sol.const_(id);
         item.is_static.then_some(item.is_mut)
     }
-    fn close_args(&mut self, args: Tys, hidden: &[(Ty, Ty)]) -> Tys {
+    fn close_args(&mut self, args: Tys, hidden: &[(Ty, Ty)], is_open: &mut bool) -> Tys {
         let at = self.s.out.tys.len() as u32;
         for i in 0..args.len {
             let ty = self.sol.ty.item(args, i);
-            let ty = self.sol.ty.closed(ty);
-            let ty = self.sol.ty.with_hidden(ty, hidden);
+            let ty = self.sol.ty.finished(ty, hidden, is_open);
             // A bound with a `for<..>` was opened with lifetimes of this body.
             let ty = if ty.is_local() {
                 self.sol.ty.a.terms.erase(ty)
