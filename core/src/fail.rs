@@ -274,6 +274,13 @@ impl CompileError {
     pub fn raise(self) -> ! {
         std::panic::resume_unwind(Box::new(self))
     }
+    /// All of these, told one after the other.
+    pub fn all(errors: impl IntoIterator<Item = CompileError>) -> Option<CompileError> {
+        let mut errors = errors.into_iter();
+        let mut first = errors.next()?;
+        first.more.get_or_insert_default().next.extend(errors);
+        Some(first)
+    }
     /// The size of a type was asked for that has none here: see `G::has_no_layout`.
     pub fn has_no_layout(&self) -> bool {
         self.msg.starts_with(NO_LAYOUT)

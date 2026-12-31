@@ -182,6 +182,7 @@ wrongs! {
     LifetimeArgCount 107 "wrong number of lifetime arguments",
     FnAsPattern 164 "expected tuple struct or tuple variant, found another item",
     NoSuchAssocType 220 "associated type not found",
+    BreakInClosure 267 "`break` or `continue` inside of a closure",
     OutsideLoop 268 "`break` or `continue` outside of a loop",
     /// A field in a pattern or value that is not visible here.
     PrivateField 451 "field is private",

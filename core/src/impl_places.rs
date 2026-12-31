@@ -24,7 +24,8 @@ struct Open {
 /// The errors in the signatures of the fns of this crate.
 pub fn misplaced(g: &G) -> Vec<CompileError> {
     let mut found = vec![];
-    for f in around::own_fns(g).filter(|f| f.sig != 0) {
+    // Constructors and what a derive makes have no such text.
+    for f in around::own_fns(g).filter(|f| around::name_of(g, f).is_some()) {
         signature(g, f, &mut found)
     }
     found
@@ -32,7 +33,7 @@ pub fn misplaced(g: &G) -> Vec<CompileError> {
 
 fn signature(g: &G, f: &Func, found: &mut Vec<CompileError>) {
     let close = g.behind_tree(f.sig) - 1;
-    let is_end = |q: u32| matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EOF) || g.tok(q) == kw(s::WHERE);
+    let is_end = |q: u32| matches!(g.tok(q).kind(), k::LC | k::RC | k::SEMI | k::EOF) || g.tok(q) == kw(s::WHERE);
     let mut end = close + 1;
     while !is_end(end) {
         end = g.behind_tree(end);
