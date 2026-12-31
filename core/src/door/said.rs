@@ -172,10 +172,8 @@ impl G {
     /// The parameters of fn `f`, which has a text, and its result behind them, for its parameters as `kinds` has them.
     /// The lifetimes that a call chooses are erased.
     pub(super) fn types_of_fn(&self, f: FnId, kinds: &[ParamKind]) -> Vec<Term> {
-        let w = &self.answers().terms;
         let read = self.signature_of_fn(f);
-        let parts = w.children(read.pointer).iter();
-        parts.map(|part| self.type_in_fn(read, *part, kinds)).collect()
+        read.parts.iter().map(|part| self.renumbered(*part, &read.header.kinds, kinds)).collect()
     }
     /// The same for a borrow checker: with all lifetimes, and for all parameters of the text.
     pub(super) fn all_said(&self, f: FnId) -> Option<bi::Said<'_>> {

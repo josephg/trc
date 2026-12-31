@@ -130,6 +130,10 @@ impl<'g> X<'g> {
         x.space.of_evaluator = true;
         x
     }
+    /// Has something been expanded since the last `reset`?
+    pub fn is_used(&self) -> bool {
+        self.space.is_used()
+    }
     /// All of it but the crate. Its piece goes back to that.
     pub fn put_aside(mut self) -> XRoom {
         self.reset();
