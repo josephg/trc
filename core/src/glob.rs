@@ -423,18 +423,6 @@ impl Adt {
         self.lang.is(lang)
     }
 }
-/// What `G::note_life` is told about, each with the table that the number is of.
-#[derive(Clone, Copy)]
-pub enum LifeIn {
-    /// `G::impls`
-    Impl,
-    /// `G::adts`
-    Adt,
-    /// `G::fns`
-    Fn,
-    /// `G::consts`
-    Const,
-}
 /// `TestFn::flags`.
 pub const IGNORE: u32 = 1;
 pub const SHOULD_PANIC: u32 = 2;
@@ -1463,10 +1451,6 @@ pub struct G {
     pub put_off: Mutex<Vec<FnId>>,
 
     // ---- Noted while the items are read, for checks that come later.
-    /// Tokens of lifetimes named in bodies.
-    pub lifes: Mutex<Vec<u32>>,
-    /// What `note_life` was told, per `LifeIn`.
-    pub lifeq: Mutex<[Vec<u32>; LifeIn::Const as usize + 1]>,
     /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
     pub vispaths: std::sync::Mutex<Vec<(u32, ModId, ModId)>>,
     /// Where the `default` items of this crate are: of fns `sig`, of consts `tok`, of types the token behind the name.

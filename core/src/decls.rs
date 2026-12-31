@@ -9,7 +9,7 @@ use crate::{
     entry, fx,
     glob::{self, *},
     impls::{coercions, for_proj, impl_types, inherent_impl, link_impl, plain_heads, trait_impl},
-    inside, lex, life,
+    inside, lex,
     overlaps::{cands, overlaps},
     structs::{discs, drop_bounds, finite, laid, occur, occur_lifetimes, packed_tail, unions},
     subt,
@@ -407,7 +407,6 @@ fn what_else_is_wrong(g: &G) {
         gather(g, || overlaps(g));
     }
     gather(g, || check_impls(g, 1));
-    gather(g, || life::check(g));
 }
 /// Whether bodies can be looked at after an error in a declaration. What an opaque type of an alias is they say only
 /// together.
@@ -530,8 +529,6 @@ pub fn signatures(g: &G, lib: bool, threads: usize) {
     g.nstr0.put(g.objs.len() as u32);
     constants(g, lib, needs_std);
     subt("consts");
-    life::check(g);
-    subt("lifetimes");
     // In a project objects of all crates lie side by side. A program has those that it reaches.
     g.nstr1.put(if g.win.no == 0 {
         g.objs.len() as u32
@@ -596,7 +593,7 @@ pub fn impls_early(g: &G) {
     let mut early = EarlyImpls { read: vec![false; impls.len()], clash: vec![] };
     let mut rows = Rows::new(g);
     for (i, im) in impls.iter().enumerate() {
-        early.read[i] = without_constants(|| impl_header(g, &mut rows, i, im, &mut early.clash)).is_some();
+        early.read[i] = without_constants(|| impl_header(g, &mut rows, im, &mut early.clash)).is_some();
     }
     for i in (0..impls.len()).filter(|i| early.read[*i]) {
         link_header(g, impls, i);
@@ -605,13 +602,12 @@ pub fn impls_early(g: &G) {
 }
 
 /// Reads the header of impl `i`, which is `im`.
-fn impl_header(g: &G, rows: &mut Rows, i: usize, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
+fn impl_header(g: &G, rows: &mut Rows, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
     if im.for_tok != 0 {
         trait_impl(g, rows, im);
     } else {
         inherent_impl(g, rows, im, clash);
     }
-    g.note_life(LifeIn::Impl, i);
 }
 
 /// Lets others find impl `i`, whose header has been read, if it is one of a trait.
@@ -633,7 +629,7 @@ fn impl_headers(g: &G, impls: &[Impl]) {
         &mut Rows::new(g),
         |rows, i, clash| {
             if !is_early(i) {
-                impl_header(g, rows, i, &impls[i], clash);
+                impl_header(g, rows, &impls[i], clash);
             }
         },
         |late| {
@@ -764,10 +760,8 @@ fn layouts(g: &G) {
         gather(g, || {
             let Err(error) = guard(|| placed(a.tok, lay)) else { return };
             // A field may be of a type that is not there, as a bound of it does not hold: that is what is wrong.
-            let mut wrong = if error.has_no_layout() { g.wrong_type(i).into_iter() } else { vec![].into_iter() };
-            let Some(mut first) = wrong.next() else { error.raise() };
-            first.more.get_or_insert_default().next.extend(wrong);
-            first.raise()
+            let wrong = if error.has_no_layout() { g.wrong_type(i) } else { vec![] };
+            CompileError::all(wrong).unwrap_or(error).raise()
         });
     }
     subt("layouts");
@@ -778,6 +772,7 @@ fn check_impls(g: &G, threads: usize) {
     // Those of std are right.
     if !inside() && !g.old.making {
         let wrong = crate::conditional::misplaced(g).into_iter().chain(crate::parameters::repeated(g));
+        let wrong = wrong.chain(crate::impl_places::misplaced(g));
         let wrong = wrong.chain(g.wrong_declarations(threads));
         wrong.for_each(|wrong| g.note_wrong(wrong));
     }

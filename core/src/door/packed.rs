@@ -5,7 +5,7 @@ use crate::{attr, La};
 use derust_body::code::{Borrow, Code, Op, Place, Proj};
 
 impl G {
-    /// The first borrow in a body of such a field, with its place in the text.
+    /// The borrows in a body of such fields, with their places in the text.
     pub fn borrow_of_packed(
         &self,
         code: &Code,
@@ -18,8 +18,8 @@ impl G {
         }
         let is_reference = |flags: u8| matches!(Borrow::of_byte(flags), Some(Borrow::Shared | Borrow::Mut));
         let mut asker = None;
-        let mut insts = code.fns.iter().flat_map(|f| f.insts.iter().zip(&f.at));
-        insts.find_map(|(inst, at)| {
+        let insts = code.fns.iter().flat_map(|f| f.insts.iter().zip(&f.at));
+        CompileError::all(insts.filter_map(|(inst, at)| {
             let is_wrong = inst.op == Op::Borrow
                 && is_reference(inst.flags)
                 // A whole variable lies as it should.
@@ -30,7 +30,7 @@ impl G {
                 };
             let error = || CompileError::new(place(*at), "reference to field of packed struct is unaligned");
             is_wrong.then(|| error().with_code(793))
-        })
+        }))
     }
     fn is_unaligned(&self, asker: &mut Asker<G>, code: &Code, place: Place, kinds: &[ParamKind], env: ids::EnvId) -> bool {
         let mut ty = code.locals[place.local.0 as usize].ty.term();

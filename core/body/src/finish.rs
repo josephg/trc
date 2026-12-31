@@ -175,6 +175,11 @@ impl<W: Door> Check<'_, '_, W> {
                 Problem::Wrong(wrong) => errors.push(Error { wrong, at }),
             }
         }
+        // rustc's borrow checker tells it, of bodies that have no other errors.
+        let is_told_last = |error: &Error| error.wrong == Wrong::UnsizedSelf;
+        if !errors.iter().all(is_told_last) {
+            errors.retain(|error| !is_told_last(error))
+        }
         Verdict::Wrong(errors)
     }
 

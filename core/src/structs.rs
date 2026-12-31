@@ -105,7 +105,7 @@ pub fn occur_lifetimes(g: &G) {
             }
             if t.kind() == k::LIFE && first {
                 let in_body = (open..end).any(|p| g.tok(p) == t || g.tok(p).kind() == k::MACID);
-                // One that is not declared is told instead, by life.rs.
+                // One that is not declared is told instead.
                 let other = || {
                     (open..end).any(|p| {
                         g.tok(p).kind() == k::LIFE

@@ -1,5 +1,8 @@
 //! Why a body gives no code: it is wrong, or it has something in it that the reader does not know yet.
 
+use crate::door::Defaults;
+use crate::token::Symbol;
+
 /// What the reader does not know yet, a variant for each construct. There is none for "other": who meets something new
 /// gives it a name. None of these is an error of the program.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -113,6 +116,8 @@ macro_rules! wrongs {
             Syntax,
             /// `ref`, `mut` or `&` in a pattern below a reference that was not written. rustc has no code for it.
             BindingMode,
+            /// It is about names of lifetimes.
+            OfLifetime(OfLifetime),
             $($(#[$doc])* $name,)*
         }
         impl Wrong {
@@ -120,15 +125,17 @@ macro_rules! wrongs {
             pub fn code(self) -> Option<u16> {
                 match self {
                     Wrong::Syntax | Wrong::BindingMode => None,
+                    Wrong::OfLifetime(wrong) => wrong.code(),
                     // 0: rustc has none.
                     $(Wrong::$name => Some($code).filter(|code| *code != 0),)*
                 }
             }
-            /// In plain words, without the names and types that it is about.
+            /// In plain words, without the names and types that it is about: a `*` stands for each of `names`.
             pub fn words(self) -> &'static str {
                 match self {
                     Wrong::Syntax => "syntax error",
                     Wrong::BindingMode => "`ref`, `mut` or `&` under a default binding mode",
+                    Wrong::OfLifetime(wrong) => wrong.words(),
                     $(Wrong::$name => $words,)*
                 }
             }
@@ -163,6 +170,11 @@ wrongs! {
     ReturnOutsideFn 572 "return statement outside of function body",
     ReturnWithoutValue 69 "`return;` in a function whose return type is not `()`",
     AssignToNoPlace 70 "invalid left-hand side of assignment",
+    AmbiguousPlus 0 "ambiguous `+` in a type",
+    PlusBehindType 178 "expected a path on the left-hand side of `+`",
+    AssocTwice 719 "the value of an associated type is already specified",
+    RelaxedTwice 203 "duplicate relaxed `Sized` bounds",
+    UnsizedSelf 161 "cannot move a value whose size is not known",
     VariantWithBase 436 "functional record update syntax requires a struct",
     ConstParamAsPattern 158 "constant parameters cannot be referenced in patterns",
     GenericPattern 158 "constant pattern cannot depend on generic parameters",
@@ -177,6 +189,7 @@ wrongs! {
     LifetimeArgCount 107 "wrong number of lifetime arguments",
     FnAsPattern 164 "expected tuple struct or tuple variant, found another item",
     NoSuchAssocType 220 "associated type not found",
+    BreakInClosure 267 "`break` or `continue` inside of a closure",
     OutsideLoop 268 "`break` or `continue` outside of a loop",
     /// A field in a pattern or value that is not visible here.
     PrivateField 451 "field is private",
@@ -204,6 +217,7 @@ wrongs! {
     NoAssignOp 368 "binary assignment operation cannot be applied to this type",
     NoBinaryOp 369 "binary operation cannot be applied to this type",
     NoSuchTrait 405 "cannot find this trait in this scope",
+    BoundInAnotherWay 409 "variable is bound inconsistently across alternatives separated by `|`",
     NotInAllAlternatives 408 "variable is not bound in all patterns",
     NameTwiceInPattern 416 "identifier is bound more than once in the same pattern",
     NoSuchStruct 422 "cannot find this struct, variant or union type in this scope",
@@ -302,6 +316,111 @@ wrongs! {
     AwaitOutsideAsync 728 "`await` is only allowed inside `async` functions and blocks",
     /// The type behind an `impl Trait` is that itself, or has it in it.
     OpaqueOfItself 720 "cannot resolve opaque type",
+}
+
+/// What is wrong with a lifetime, or with one that is left out.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum OfLifetime {
+    NotDeclared(Symbol),
+    /// Nothing says what one that is left out is; or several of them, in a result.
+    LeftOut,
+    SeveralLeftOut,
+    /// A path has some, and does not show it, where it has to.
+    Hidden,
+    /// `'_` or `&` where each has to have a name.
+    Placeholder,
+    LeftOutOfRef,
+    /// `fn f(_: impl Iterator<Item = &u8>)`
+    InArgument,
+    /// `'static` or `'_` as the name of a parameter.
+    NoName(Symbol),
+    Shadows(Symbol),
+    /// `for<'a> fn() -> &'a u8`
+    OnlyInResult(Symbol),
+    /// `for<'a> Iterator<Item = &'a u8>`: the item, and the lifetime.
+    OnlyInItem(Symbol, Symbol),
+    /// `for<'a> T: for<'b> A<'a, 'b>`
+    ForInFor,
+    SeveralOfObject,
+    /// Several bounds say how long an object lives.
+    ObjectUnclear,
+    /// `dyn Fn(&u8) -> impl A`; `impl for<'a> A<'a, B = impl C + 'a>`
+    CapturedFromObject,
+    CapturedFromImpl,
+    /// `use<'static>`
+    CapturesStatic,
+    /// `&'a self::S: &S`
+    InPattern(Symbol),
+    /// Of an item that takes so many, another number is given.
+    Count { of: Defaults, takes: u32, given: u32 },
+}
+impl OfLifetime {
+    fn code(self) -> Option<u16> {
+        use OfLifetime::*;
+        Some(match self {
+            NotDeclared(_) => 261,
+            LeftOut | SeveralLeftOut => 106,
+            Hidden => 726,
+            Placeholder | LeftOutOfRef => 637,
+            InArgument => 658,
+            NoName(_) => 262,
+            Shadows(_) => 496,
+            OnlyInResult(_) => 581,
+            OnlyInItem(..) => 582,
+            ForInFor => 316,
+            SeveralOfObject => 226,
+            ObjectUnclear => 228,
+            CapturedFromObject | CapturedFromImpl => 657,
+            Count { .. } => 107,
+            CapturesStatic | InPattern(_) => return None,
+        })
+    }
+    fn words(self) -> &'static str {
+        use OfLifetime::*;
+        match self {
+            NotDeclared(_) => "use of undeclared lifetime name `'*`",
+            LeftOut => "missing lifetime specifier",
+            SeveralLeftOut => "missing lifetime specifiers",
+            Hidden => "implicit elided lifetime not allowed here",
+            Placeholder => "`'_` cannot be used here",
+            LeftOutOfRef => "`&` without an explicit lifetime name cannot be used here",
+            InArgument => "anonymous lifetimes in `impl Trait` are unstable",
+            NoName(_) => "invalid lifetime parameter name: `'*`",
+            Shadows(_) => "lifetime name `'*` shadows a lifetime name that is already in scope",
+            OnlyInResult(_) => {
+                "return type references lifetime `'*`, which is not constrained by the fn input types"
+            }
+            OnlyInItem(..) => {
+                "binding for associated type `*` references lifetime `'*`, which does not appear in the trait input types"
+            }
+            ForInFor => "nested quantification of lifetimes",
+            SeveralOfObject => "only a single explicit lifetime bound is permitted",
+            ObjectUnclear => "cannot deduce the lifetime bound for this trait object type from context",
+            CapturedFromObject => "`impl Trait` cannot capture higher-ranked lifetime from `dyn` type",
+            CapturedFromImpl => "`impl Trait` cannot capture higher-ranked lifetime from outer `impl Trait`",
+            Count { .. } => "wrong number of lifetime arguments",
+            InPattern(_) => "unexpected lifetime `'*` in pattern",
+            CapturesStatic => {
+                "expected lifetime parameter in `use<...>` precise captures list, found `'static`"
+            }
+        }
+    }
+}
+impl Wrong {
+    /// The names that `words` leaves open.
+    pub fn names(self) -> Vec<Symbol> {
+        use OfLifetime::*;
+        match self {
+            Wrong::OfLifetime(NotDeclared(name) | NoName(name) | Shadows(name) | OnlyInResult(name) | InPattern(name)) => vec![name],
+            Wrong::OfLifetime(OnlyInItem(item, name)) => vec![item, name],
+            _ => vec![],
+        }
+    }
+}
+impl From<OfLifetime> for Problem {
+    fn from(wrong: OfLifetime) -> Self {
+        Problem::Wrong(Wrong::OfLifetime(wrong))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

@@ -77,8 +77,6 @@ fn read(g: &G, adt: AdtId) {
         g.spoiled.lock().unwrap().push(adt);
     }
     let found = reader.found;
-    // Its lifetimes are looked at once more, by its text.
-    g.note_life(LifeIn::Adt, adt.row());
     let f0 = g.fields.extend(&found);
     (x.f0, x.nf) = (f0, found.len() as u32);
     x.fields = f0.nth(x.fields.bits());
@@ -131,7 +129,8 @@ impl Reader<'_> {
         let vis = if !a.is_enum() {
             crate::collect::vis_at(g, a.module, &mut p)
         } else if g.tok(p) == kw(s::PUB) {
-            crate::definitions::no_visibility(g, p, crate::definitions::OF_ENUM)
+            crate::definitions::no_visibility(g, p, crate::definitions::OF_ENUM);
+            a.vis
         } else {
             a.vis
         };

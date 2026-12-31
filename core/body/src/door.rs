@@ -16,6 +16,8 @@ pub enum ObjectLifetime {
     Static,
     /// This lifetime of the same item.
     Param(u32),
+    /// There are bounds with several lifetimes.
+    Unclear,
 }
 
 /// All that a body can ask about things outside of itself, beside what the solver asks for it. Whoever implements it

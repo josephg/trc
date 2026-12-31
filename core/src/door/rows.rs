@@ -394,7 +394,6 @@ impl<'g> Rows<'g> {
             }
         }
         self.enter_opaques(f, read, of_trait, &opaques);
-        g.note_life(LifeIn::Fn, f.row());
     }
     /// Makes the rows of the opaque types of a fn, unless they are there.
     pub fn opaques_of_result(&mut self, f: FnId) {

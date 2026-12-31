@@ -702,6 +702,8 @@ impl<W: Door> Check<'_, '_, W> {
             self.error(
                 if name.is_some() {
                     Wrong::NoSuchLabel
+                } else if self.s.f.id != ClosureId(0) {
+                    Wrong::BreakInClosure
                 } else {
                     Wrong::OutsideLoop
                 },
