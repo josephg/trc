@@ -90,10 +90,6 @@ pub fn of_struct(a: AdtId) -> ids::FnId {
 pub fn of_variant(v: VariantId) -> ids::FnId {
     ids::FnId(marked(2, v.bits()))
 }
-/// A coroutine of which only the row is there, as it is one of another crate. Others are counted when they are read.
-pub fn of_row_of_coroutine(c: CloId) -> ids::CoroutineId {
-    ids::CoroutineId(marked(1, c.bits()))
-}
 pub fn row_of_coroutine(id: ids::CoroutineId) -> Option<CloId> {
     row_of_closure(ids::ClosureId(id.0))
 }

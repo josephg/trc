@@ -125,7 +125,11 @@ impl<'g> Collect<'g> {
             fail(p, format!("cannot find a built-in macro with name `{}`", g.name(name)));
         }
         let mut m = if attributes.builtin_macro() {
-            Macro::builtin(name, depth)
+            let mut m = Macro::builtin(name, depth);
+            if crate::inside() && !g.is_core() && g.name(name) == "panic" {
+                m.native = Native::StdPanic
+            }
+            m
         } else {
             define(g, name, open, DefinedIn::Items, depth)
         };

@@ -64,7 +64,7 @@ pub enum Does {
     Stops,
     /// Nothing: it says something of what is before or behind it.
     Says,
-    /// Not in a finished body: `Fx::elab` and `Fx::states` replace it.
+    /// Not in a finished body, where something else stands for it.
     Early,
 }
 /// What there is to know of a kind.

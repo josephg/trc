@@ -144,11 +144,6 @@ pub struct Room {
     /// Checks of raw pointers; and those of the crate `theirs.0`: for overflow, for undefined behaviour.
     ub: bool,
     theirs: (Option<ModId>, bool, bool),
-    /// Which of two ways is written, see `leaves_overflow_open`.
-    one_way: Option<wide::Checks>,
-    /// The body is read again because of an error in it, see recover.rs.
-    pub telling: bool,
-    pub lnt: Option<Box<crate::lint::Facts>>,
 }
 pub fn prec(t: u32) -> u8 {
     PREC[t as usize]
@@ -250,9 +245,6 @@ impl<'g> Fx<'g> {
                 unw: false,
                 ub: false,
                 theirs: (None, false, false),
-                one_way: None,
-                telling: false,
-                lnt: None,
             },
         }
     }

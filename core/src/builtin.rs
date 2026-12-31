@@ -172,7 +172,6 @@ pub const FMOVED: FnId = FnId::at(5);
 /// struct of one pointer.
 pub const FADDR: FnId = FnId::at(6);
 /// Of a value with metadata: its size and its alignment, given the metadata, and what drops it, given its address too.
-/// See `Fx::with_meta`.
 pub const FSIZE: FnId = FnId::at(7);
 pub const FALIGN: FnId = FnId::at(8);
 pub const FDROPM: FnId = FnId::at(9);

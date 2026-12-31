@@ -24,12 +24,6 @@ enum Count {
     Is(u16),
     Arg(usize),
 }
-#[derive(Clone, Copy, PartialEq)]
-enum Lit {
-    No,
-    Tok(u32),
-    Obj(u32),
-}
 enum Piece {
     Text(Vec<u8>),
     Arg {
@@ -409,7 +403,7 @@ impl Fx<'_> {
         FnId::of(found)
     }
     /// Templates, the text behind the last of them, and the arguments that they name in order, each with its kind.
-    fn encoded(g: &G, out: &[Piece], lits: &[Lit]) -> (Vec<u8>, Vec<u8>, Vec<(usize, u8)>) {
+    fn encoded(out: &[Piece]) -> (Vec<u8>, Vec<u8>, Vec<(usize, u8)>) {
         let (mut code, mut text, mut slots) = (vec![], vec![], vec![]);
         let mut slot = |x: (usize, u8)| {
             slots.iter().position(|y| *y == x).unwrap_or_else(|| {
@@ -439,21 +433,6 @@ impl Fx<'_> {
         for x in out {
             match x {
                 Piece::Text(s) => text.extend(s),
-                Piece::Arg { arg, kind: 0, flags: PLAIN, .. } if lits[*arg] != Lit::No => {
-                    let t = match lits[*arg] {
-                        Lit::Tok(t) => t,
-                        Lit::Obj(o) => {
-                            text.extend(&g.ob(o as usize).bytes);
-                            continue;
-                        }
-                        Lit::No => unreachable!(),
-                    };
-                    if t.kind() == k::INT {
-                        text.extend(t.payload().to_string().as_bytes())
-                    } else {
-                        text.extend(str_bytes(g.lit(t.payload()), 0))
-                    }
-                }
                 &Piece::Arg { arg, kind, flags, width, prec } => {
                     flush(&mut code, &mut text);
                     let at = code.len();
@@ -512,7 +491,7 @@ impl Fx<'_> {
         if !captured.is_empty() {
             return None;
         }
-        let (code, text, slots) = Self::encoded(self.g, &out, &vec![Lit::No; count]);
+        let (code, text, slots) = Self::encoded(&out);
         Some(if code.is_empty() { Err(text) } else { Ok((code, slots)) })
     }
     /// Does the target have an instruction for this one of LLVM's?

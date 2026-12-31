@@ -1,6 +1,5 @@
 //! Associated types with parameters of their own. Lifetimes are none: `type Item<'a>` is like any other. With types or
-//! constants the arguments of the `Tk::Proj` are a pair: those of the trait, and a tuple of the type's own
-//! (`G::own_split`). Its parameters come behind those of the trait or impl.
+//! constants the arguments of the `Tk::Proj` are a pair: those of the trait, and a tuple of the type's own. Its parameters come behind those of the trait or impl.
 use super::*;
 
 /// A type with a lifetime that methods only give away as `Self::Item<'l>` of a `&'l self` must have `where Self: 'a`,

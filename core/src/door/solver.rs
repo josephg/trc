@@ -1,5 +1,5 @@
 //! What the solver asks.
-use super::*;
+use super::{kept::part, *};
 
 impl si::Items for G {
     fn terms(&self) -> &Global {
@@ -12,7 +12,8 @@ impl si::Items for G {
         &self.answers().envs
     }
     fn known(&self, rules: Rules, mode: Mode) -> &Known {
-        &self.answers().known[Known::index(rules, mode)]
+        let index = Known::index(rules, mode);
+        self.answers().known[index].get_or_init(|| Known::table(index))
     }
     fn allows_objects(&self, id: ids::TraitId) -> bool {
         *self.answers().objects.get(id.0, || {
@@ -242,6 +243,14 @@ impl si::Items for G {
             let w = &self.terms;
             let is_it = |kind: Kind| kind == Kind::Opaque(id);
             let of_fn = match x.of.peek().get() {
+                // In an alias or an impl.
+                _ if x.said != 0 => self.kept(x.said, part::HEAD).map(|(me, goals): (Term, Vec<Term>)| {
+                    let mut said = self.schemes(&goals);
+                    if x.has_size {
+                        said.extend(self.is_sized(self.as_written(me).erased));
+                    }
+                    (me, said)
+                }),
                 Giver::Fn(f) if self.has_text(f) => {
                     let fun = &self.fns[f];
                     match fun.of_trait() {
@@ -437,7 +446,7 @@ impl si::Items for G {
             let terms = Terms::new(&self.terms);
             let mut l = vec![];
             // Those for `*const T is !null` are among those for `*const T`.
-            for list in old {
+            if let Some(list) = old {
                 let mut next = self.first_impl(tr, list & !HEAD);
                 while let Some(i) = next {
                     if is_listed(self, &self.timpls[i]) {
@@ -585,7 +594,7 @@ impl G {
         };
         let is_final = !im.dfl || self.iitems[(at + tr.nf + tr.nc + tr.nt) as usize] != ImplItem::DEFAULT;
         // By the text, as this may be asked before the rows of the items are there.
-        let told = im.written.get().filter(|_| !im.shown).and_then(|id| {
+        let told = im.written.get().and_then(|id| {
             if self.atys[it].name == s::IMPL {
                 self.value_of_unnamed(i, it)
             } else {

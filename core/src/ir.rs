@@ -7,7 +7,7 @@ use crate::{
     keys::CallableBits,
     lines::{Notes, NO_NOTES},
 };
-/// The drops of all `return`s with many values due, written once behind the body: see `tails.rs`.
+/// The drops of all `return`s with many values due, written once behind the body.
 #[derive(Default)]
 pub struct Far {
     /// How they all end, and the locals with what they give.
@@ -78,7 +78,7 @@ pub struct Body {
     /// With unwinding: which of `nodes` is due from an instruction on that may panic, or `NONE`.
     pub due: Vec<(u32, u32)>,
     pub nodes: Vec<Node>,
-    /// See `tails.rs`.
+    /// Where it is left, see `Out`.
     pub outs: Vec<Out>,
     pub far: Far,
     /// See `Ir::open`.

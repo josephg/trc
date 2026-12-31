@@ -27,6 +27,34 @@ impl std::fmt::Debug for Term {
         write!(f, "Term({})", self.bits)
     }
 }
+/// A term of the project, whose number means the same wherever it is read. What leaves a body holds these: of one that
+/// belongs to the body, another one would make whatever has its number there.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[repr(transparent)]
+pub struct Settled(Term);
+impl Settled {
+    #[inline(always)]
+    pub fn term(self) -> Term {
+        self.0
+    }
+}
+/// `()`
+impl Default for Settled {
+    fn default() -> Settled {
+        Settled(Term::UNIT)
+    }
+}
+impl From<Settled> for Term {
+    #[inline(always)]
+    fn from(settled: Settled) -> Term {
+        settled.0
+    }
+}
+impl<T: From<Held>> Holds<T> for Settled {
+    fn each_held(&self, found: &mut dyn FnMut(T)) {
+        self.0.each_held(found)
+    }
+}
 impl<T: From<Held>> Holds<T> for Term {
     fn each_held(&self, found: &mut dyn FnMut(T)) {
         found(Held::Term(*self).into())
@@ -120,6 +148,13 @@ impl Term {
     pub fn is_local(self) -> bool {
         self.bits & Self::LOCAL != 0
     }
+    /// The same, known to be of the project.
+    #[inline]
+    #[track_caller]
+    pub fn settled(self) -> Settled {
+        assert!(!self.is_local(), "a type of a body leaves it");
+        Settled(self)
+    }
     pub(crate) fn generation(self) -> Generation {
         self.generation
     }
@@ -132,10 +167,6 @@ impl Term {
     }
     pub(crate) fn place(self) -> usize {
         (self.bits & Self::NUMBER) as usize
-    }
-    /// For a place that has no room for more. `Terms::of_bits` leads back.
-    pub(crate) fn bits(self) -> u32 {
-        self.bits
     }
     /// Its place among the terms of the project, for tables beside those. Not of one that belongs to a body.
     #[inline]

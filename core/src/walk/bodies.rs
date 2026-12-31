@@ -112,7 +112,7 @@ impl Collect<'_> {
     #[inline(never)]
     pub(super) fn items_in_bodies(&mut self) {
         let (module, after) = (self.m, self.p);
-        let piece = PieceAt { chunks: self.chunk_lengths().ended, pieces: self.done.len() };
+        let piece = PieceAt { chunks: self.ended_chunks(), pieces: self.done.len() };
         for body in std::mem::take(&mut self.bodies) {
             let statements = self.statements(body.open, body.end, false);
             if statements.iter().all(|x| x.is == StatementIs::Macro) {
@@ -123,7 +123,7 @@ impl Collect<'_> {
             }
             self.read_statements(&statements, false);
         }
-        if self.chunk_lengths().ended == piece.chunks {
+        if self.ended_chunks() == piece.chunks {
             self.m = module;
         }
         self.p = after;

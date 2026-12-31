@@ -471,6 +471,10 @@ impl<'g> X<'g> {
     /// The macro to expand for `m`, called by the name at `q`: of one that is only a name, what the compiler has.
     fn real(&self, m: Found, q: u32) -> Found {
         match m.native {
+            Native::StdPanic => {
+                let panic = self.g.syms.find("__std_panic").expect("the prelude has it");
+                Found::Shared(self.builtin(q, panic))
+            }
             Native::Item if self.g.name(m.name) != "iter" => Found::Shared(self.builtin(q, m.name)),
             _ => m,
         }

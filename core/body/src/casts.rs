@@ -1,6 +1,6 @@
 //! Which `a as B` there are, beside what is a coercion. rustc: `CastCheck::do_check`.
 use crate::check::Check;
-use crate::code::Inst;
+use crate::code::open::Inst;
 use crate::door::Door;
 use crate::problem::Wrong;
 use crate::solve::Tri;

@@ -513,7 +513,7 @@ impl<'a> Graph<'a> {
     /// How many elements the array has out of which this step leads.
     fn elements(&self, way: Option<PlaceId>, step: usize) -> Option<u64> {
         let way = self.code.way(way?);
-        match kind(&Terms::new(self.terms), way.get(step)?.of) {
+        match kind(&Terms::new(self.terms), way.get(step)?.of.term()) {
             TyKind::Array(_, len) => length_of(self.terms, len),
             _ => None,
         }

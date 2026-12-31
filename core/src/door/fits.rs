@@ -40,8 +40,8 @@ impl Judge<'_> {
     pub fn impl_fits(&mut self, id: TImplId) {
         let g = self.g;
         let im = &g.timpls[id];
-        // What `#[derive]` makes fits; a copy for what is behind an opaque type stands for an impl that is looked at.
-        if im.neg || im.shown || im.written.get().is_none() {
+        // What `#[derive]` makes fits.
+        if im.neg || im.written.get().is_none() {
             return;
         }
         let (kinds, head, said) = g.said_by_impl(id);
@@ -192,8 +192,7 @@ impl Judge<'_> {
         let sign = (list..).find(|q| matches!(g.tok(*q).kind(), k::EQ | k::SEMI | k::EOF)).unwrap_or(list);
         // Behind the `=`, which `>=` has taken in.
         let at = if g.tok(sign) == k::EQ { sign + 1 } else { list };
-        let read = Reader::new(g).of_value(g.impl_at(written), name_end, g.header_of_impl(written));
-        let read = declared::read_or_fail(read);
+        let read = g.value_at(g.impl_at(written), name_end, g.header_of_impl(written));
         let Some(value) = read.value else { return };
         let what = ("associated type", g.atys[it].name);
         let counts = Counts::of(&read.header.kinds[own.kinds.len()..], 0);

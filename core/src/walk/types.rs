@@ -235,7 +235,6 @@ impl Collect<'_> {
             lt,
             np: self.g.lifes_of(lt).len() as u32 + generics.n,
             bad: Told::new(t::UNIT),
-            dy: Told::new(false),
         });
         self.define(name, id.def(), Def::NONE, h.vis, h.at);
         self.skip_to_semi();

@@ -2,13 +2,14 @@
 use super::*;
 use derust_traits::known::Verdict;
 use derust_traits::solve::Pending;
+use derust_traits::term::Settled;
 
 impl G {
     /// A body whose item has the parameters `kinds` has been read and says what is behind these. An opaque type gets
     /// the parameters of its fn without the lifetimes.
-    pub fn tell_hidden(&self, found: &[(ids::OpaqueId, Term)]) {
+    pub fn tell_hidden(&self, found: &[(ids::OpaqueId, Settled)]) {
         for (id, ty) in found {
-            self.answers().hidden.get(id.0, || same(*ty));
+            self.answers().hidden.get(id.0, || same(ty.term()));
         }
     }
     /// The same of a coroutine: what it keeps while it rests.

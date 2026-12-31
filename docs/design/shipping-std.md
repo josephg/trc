@@ -103,7 +103,7 @@ those that differ. It stops where a person has to do something, and says what. T
 The text is rustc's own, on all targets. Until 30 December 2026 a file, `std.patch`, replaced what the compiler could not take. What rustc itself puts beside the text stands in modules of ours that
 the compiler adds: to core the bodies of intrinsics (`lib/intrins.rs`, `lib/simd.rs`), to alloc what drops a `Box` with its content (`lib/boxes.rs`).
 
-A body that the compiler can't read becomes one that stops the program with its name. `tests/std_bodies.py` names them; what is left only unstable features reach: SVE (vectors of a length that only the
+A body of std that can't be compiled is an error when its image is made. `LACKING` in enter.rs names the few fns that are left out, all of which only unstable features reach; calling one is an error of the program. `tests/std_bodies.py` makes std for each target. They are SVE (vectors of a length that only the
 processor knows), the 24 fns of AMX that leave the choice of a tile to the compiler, and waiting for other threads on wasm.
 
 ## Licences

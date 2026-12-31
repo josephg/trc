@@ -1,6 +1,7 @@
 //! What a constant or a `const fn` may not do: call what is not `const` (E0015) or not yet (E0658), and drop what has
 //! a destructor that is not (E0493). rustc: `check_consts`.
 use super::*;
+use derust_traits::term::Settled;
 
 /// Where, the number of the error, and its words.
 type Wrong = (u32, Option<u16>, String);
@@ -32,10 +33,10 @@ impl Fx<'_> {
     /// The address of a pointer is known only when the program runs.
     fn not_of_pointers(inst: &lc::Inst) -> Option<&'static str> {
         match inst.op {
-            lc::Op::Cast if inst.flags == lc::Inst::OF_ADDRESS => {
+            lc::Op::Cast if inst.flags == <lc::Inst>::OF_ADDRESS => {
                 Some("pointers cannot be cast to integers during const eval")
             }
-            lc::Op::Bin if inst.n == lc::Inst::OF_ADDRESSES => {
+            lc::Op::Bin if inst.n == <lc::Inst>::OF_ADDRESSES => {
                 Some("pointers cannot be reliably compared during const eval")
             }
             _ => None,
@@ -54,14 +55,14 @@ impl Fx<'_> {
                 let may = self.g.feature("const_async_blocks");
                 (!may).then(|| (at, Some(658), format!("`async` blocks are not allowed in {place}")))
             }
-            lc::Op::Call if inst.flags == lc::Inst::OF_PATTERN => {
+            lc::Op::Call if inst.flags == <lc::Inst>::OF_PATTERN => {
                 let lc::Callee::Fn { args, .. } = code.callees[inst.b as usize] else {
                     return None;
                 };
                 let terms = derust_traits::items::Items::terms(self.g);
-                let is_text = |ty: &Term| {
+                let is_text = |ty: &Settled| {
                     let text = derust_traits::term::Kind::Primitive(derust_traits::term::Primitive::Str);
-                    terms.kind(*ty) == text
+                    terms.kind(ty.term()) == text
                 };
                 // rustc goes through the elements of all others.
                 let is_text = code.types(args).first().is_some_and(is_text) && !self.g.feature("const_cmp");
@@ -124,7 +125,7 @@ impl Fx<'_> {
         let mut wrong = vec![];
         for (local, at) in found {
             let local = &code.locals[local.index()];
-            let Ok(ty) = types.of(local.ty, &mut |ty| self.with_items(ty)) else {
+            let Ok(ty) = types.of(local.ty.term(), &mut |ty| self.with_items(ty)) else {
                 continue;
             };
             if !self.const_drop(ty, &|ty| self.g.is_copy_in(ty, env)) {

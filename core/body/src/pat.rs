@@ -2,7 +2,7 @@
 //! bindings. The tree stays for the check that all cases are covered.
 
 use crate::check::*;
-use crate::code::Const;
+use crate::code::open::{Const, Inst};
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
@@ -633,7 +633,8 @@ impl<W: Door> Check<'_, '_, W> {
                 None
             }
             path => {
-                let known = matches!(path, Path0::Missing) && self.is_value(start) || !matches!(path, Path0::Missing);
+                let is_missing = matches!(path, Path0::Missing);
+                let known = !is_missing || self.is_value(start) || self.s.unnamed.why == Wrong::NotAValue;
                 let code = match (subs, known) {
                     (Some((true, ..)), false) => Wrong::NoSuchStruct,
                     (Some((true, ..)), true) => Wrong::NotAStruct,

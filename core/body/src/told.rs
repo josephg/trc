@@ -26,6 +26,7 @@ use crate::items::Generics;
 use crate::pat::PatId;
 use crate::ty_parse::Takes;
 use crate::types::Ty;
+use derust_traits::term::Settled;
 use rustc_hash::FxHashMap;
 
 /// In a written type: the placeholders from here on are lifetimes that are left out, each with a number of its own in
@@ -56,7 +57,7 @@ pub enum Tells {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Tell {
+pub enum Tell<T = Settled> {
     Open(LiveScope),
     Close(LiveScope),
     /// It may have been written before: the place in which arms meet begins behind them.
@@ -74,17 +75,41 @@ pub enum Tell {
     Read(Place),
     /// `let name: T;`, or the parameter of a closure: with its lifetimes, the type is this one. So it is for all types
     /// from here on: `Erased` is a lifetime that is left out, and associated types are not replaced.
-    Typed(LocalId, Ty),
+    Typed(LocalId, T),
     /// The same of a value: `let _: T = value;`, `value as T`.
-    Valued(Operand, Ty),
+    Valued(Operand, T),
     /// The same of the value that lies in a place now, and is read or looked at next.
-    ValuedAt(Place, Ty),
+    ValuedAt(Place, T),
     /// `let _: T;`: the type has to make sense.
-    Stated(Ty),
+    Stated(T),
     /// `|..| -> T`
-    Result(Ty),
+    Result(T),
     /// A type or lifetime that a path names, for what the path leads to.
-    Named(PathTo, PathPart, Ty),
+    Named(PathTo, PathPart, T),
+}
+
+impl<T> Tell<T> {
+    /// The same with other types.
+    #[inline]
+    pub fn with<U>(self, f: &mut impl FnMut(T) -> U) -> Tell<U> {
+        match self {
+            Tell::Open(scope) => Tell::Open(scope),
+            Tell::Close(scope) => Tell::Close(scope),
+            Tell::Begin(local, scope) => Tell::Begin(local, scope),
+            Tell::End(local) => Tell::End(local),
+            Tell::Taken(place) => Tell::Taken(place),
+            Tell::Label(label) => Tell::Label(label),
+            Tell::Look(place, at) => Tell::Look(place, at),
+            Tell::Mention(place) => Tell::Mention(place),
+            Tell::Read(place) => Tell::Read(place),
+            Tell::Typed(local, ty) => Tell::Typed(local, f(ty)),
+            Tell::Valued(op, ty) => Tell::Valued(op, f(ty)),
+            Tell::ValuedAt(place, ty) => Tell::ValuedAt(place, f(ty)),
+            Tell::Stated(ty) => Tell::Stated(f(ty)),
+            Tell::Result(ty) => Tell::Result(f(ty)),
+            Tell::Named(to, part, ty) => Tell::Named(to, part, f(ty)),
+        }
+    }
 }
 
 /// What a path has led to.
@@ -144,7 +169,7 @@ pub struct Telling {
     lives: Vec<LocalId>,
     taken: Option<PlaceId>,
     /// With the number of instructions that stand before it.
-    pub list: Vec<(u32, Tell)>,
+    pub list: Vec<(u32, Tell<Ty>)>,
 }
 
 impl Telling {
@@ -163,7 +188,7 @@ impl Telling {
 }
 
 impl<W: Door> Check<'_, '_, W> {
-    fn tell(&mut self, tell: Tell) {
+    fn tell(&mut self, tell: Tell<Ty>) {
         let f = &mut *self.s.f;
         let id = TellId::new(f.telling.list.len());
         f.telling.list.push((f.code.insts.len() as u32, tell));
@@ -372,7 +397,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// The value is a place, and nothing is done with it. Not told of a variable outside of the closure: that would
     /// have to be captured for it, which it is not.
-    pub fn tell_place(&mut self, val: &Val, tell: impl FnOnce(Place) -> Tell) {
+    pub fn tell_place(&mut self, val: &Val, tell: impl FnOnce(Place) -> Tell<Ty>) {
         if self.s.f.telling.on
             && self.s.f.live
             && let Is::Place(pl) = val.is
@@ -385,12 +410,12 @@ impl<W: Door> Check<'_, '_, W> {
 }
 
 /// What was told, in the order in which the code runs.
-pub fn in_running_order(f: &FnCx) -> Vec<(u32, Tell)> {
+pub fn in_running_order(f: &FnCx, settle: &mut impl FnMut(Ty) -> Settled) -> Vec<(u32, Tell)> {
     if f.telling.list.is_empty() {
         return Vec::new();
     }
     if f.moved.is_empty() {
-        return f.telling.list.clone();
+        return f.telling.list.iter().map(|(at, tell)| (*at, tell.with(settle))).collect();
     }
     // Instructions and events are counted together, so that pieces of code take along what was told in them.
     let whole = Position { inst: f.code.insts.len() as u32, event: f.events.len() as u32 };
@@ -415,7 +440,7 @@ pub fn in_running_order(f: &FnCx) -> Vec<(u32, Tell)> {
         for event in &f.events[from.event as usize..to.event as usize] {
             if let What::Told(id) = event {
                 let (inst, tell) = f.telling.list[id.index()];
-                told.push((ran + inst - from.inst, tell))
+                told.push((ran + inst - from.inst, tell.with(settle)))
             }
         }
         ran += to.inst - from.inst

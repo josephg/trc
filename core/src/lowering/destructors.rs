@@ -175,11 +175,11 @@ impl Held<'_> {
     /// The same for the result of `inst`, which is about to run: what it moves is still there.
     fn makes_droppable(&self, inst: &Inst, state: &State, made: &[bool]) -> bool {
         match inst.op {
-            Op::Make if !(self.has_own_drop)(inst.ty) => self.code.lists[inst.a as usize..][..inst.b as usize]
+            Op::Make if !(self.has_own_drop)(inst.ty.term()) => self.code.lists[inst.a as usize..][..inst.b as usize]
                 .iter()
                 .any(|part| self.may_drop(*part, state, made)),
             Op::Use | Op::Coerce | Op::Repeat => self.may_drop(Operand::of_bits(inst.a), state, made),
-            Op::Make | Op::Closure | Op::Call => (self.may_type_drop)(inst.ty),
+            Op::Make | Op::Closure | Op::Call => (self.may_type_drop)(inst.ty.term()),
             _ => false,
         }
     }
@@ -187,12 +187,12 @@ impl Held<'_> {
         let (ty, value) = &self.code.consts[at.index()];
         match value {
             Const::Tree { parts, .. } => {
-                (self.has_own_drop)(*ty) || parts.iter().any(|part| self.constant_may_drop(*part))
+                (self.has_own_drop)(ty.term()) || parts.iter().any(|part| self.constant_may_drop(*part))
             }
-            Const::Empty => (self.has_own_drop)(*ty),
+            Const::Empty => (self.has_own_drop)(ty.term()),
             Const::Item(id, _) => (self.constant_drops)(*id),
             Const::Int(_) | Const::Float(_) | Const::Str(_) | Const::Ref(_) => false,
-            _ => (self.may_type_drop)(*ty),
+            _ => (self.may_type_drop)(ty.term()),
         }
     }
 }

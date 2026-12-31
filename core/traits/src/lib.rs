@@ -1,5 +1,4 @@
-//! Answers questions about traits and associated types, by the rules of rustc's two solvers. No part of the compiler
-//! uses it yet; `designs/CORE.md` says what it is for.
+//! Answers questions about traits and associated types, by the rules of rustc's two solvers.
 //!
 //! What it knows of the project it asks through the trait `Items`. Types, lifetimes and goals are terms (`term.rs`).
 //! Questions without inference variables are answered once for the project (`known.rs`).
