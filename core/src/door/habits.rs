@@ -18,7 +18,11 @@ impl G {
                 match inst.op {
                     Op::Bin if inst.n != <Inst>::BY_PATTERN => self.look_at_comparison(code, inst, (here.place)(*at)),
                     Op::Store if self.is_null(code, own, Operand::of_bits(inst.b)) => {
-                        nulls.push(code.places[inst.a as usize].local)
+                        // Only where it is followed at once, as rustc has it.
+                        let local = code.places[inst.a as usize].local;
+                        if code.locals[local.index()].name.is_none() {
+                            nulls.push(local)
+                        }
                     }
                     _ => {}
                 }

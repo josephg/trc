@@ -1537,8 +1537,10 @@ impl<W: Door> Check<'_, '_, W> {
                 self.note_lint(crate::lints::Lint::PointerIntoTemporary { ty, by: found.id }, at)
             }
         }
+        // Of an array whose method is that of a slice rustc says nothing.
         if let Some(mutable) = found.auto
             && recv.place
+            && !found.unsize
         {
             self.look_at_receiver(&recv, mutable, found.id, first)
         }

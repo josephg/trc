@@ -276,7 +276,9 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let mut unreached = Vec::new();
         for asked in 0..own.len() {
-            let rows = before.iter().chain(&own[..asked]).map(|p| Row { parts: vec![p.clone()], is_asked: false });
+            // A guard may refuse what fits the first, and be asked once more for the next.
+            let own_before = if arms[n].1 { 0 } else { asked };
+            let rows = before.iter().chain(&own[..own_before]).map(|p| Row { parts: vec![p.clone()], is_asked: false });
             let mut rows: Vec<Row> = rows.collect();
             rows.push(Row { parts: vec![own[asked].at_most()], is_asked: true });
             self.s.lints.steps_left = 5_000;
