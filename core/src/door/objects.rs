@@ -48,11 +48,17 @@ impl G {
             let itself = self.header_of_trait(TraitId::at(of.0)).of.expect("a trait has one").1;
             let above = self.elaborated(vec![self.as_written(itself)]);
             let (mut asked, mut told) = (vec![], Vec::<(ids::AssocId, Term)>::new());
-            // `where Self: Other` may be what no object has.
+            // `where Self: Other` is what no object has if `Other` is of types with a size.
             let me = w.make(Kind::Param(0), &[]);
             let needs_more = |it: ATyId| {
                 let row = si::Items::assoc(self, ids::AssocId(it.bits()));
-                row.is_some_and(|row| row.clauses.iter().any(|clause| self.subject(clause.erased) == me))
+                let is_of_sized = |clause: &Scheme| match w.kind(clause.erased) {
+                    Kind::Trait(id) => self.self_sized(TraitId::at(id.0)),
+                    _ => false,
+                };
+                row.is_some_and(|row| {
+                    row.clauses.iter().any(|clause| self.subject(clause.erased) == me && is_of_sized(clause))
+                })
             };
             for clause in above {
                 let inside = Terms::new(w).inside_for(clause.erased);

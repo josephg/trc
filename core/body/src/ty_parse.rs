@@ -891,6 +891,15 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             self.at = at;
             return Err(Wrong::GenericInConst.into());
         }
+        if is != Unnamed::Repeat
+            && let Some(at) = (from..end).find(|at| self.tape.kind(*at as u32) == Kind::SelfType)
+            && let Some(Def::Type(me)) = self.ask(Space::Types, self.tape.toks.tok(at))
+            && self.sol.ty.a.terms.has(me.written, Flags::PARAM.or(Flags::NAMED))
+            && !self.may_compute()
+        {
+            self.at = at;
+            return Err(Wrong::SelfInConst.into());
+        }
         self.at = end;
         self.sol.door.value_in(self.scope, is, !self.in_declaration, &mut text, ty).map_err(|missing| match missing {
             Missing::WrongConstant => Wrong::InConstant.into(),
@@ -1234,10 +1243,23 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.assoc_named_of(ty, name)
     }
     fn assoc_named_of(&mut self, ty: Ty, name: Symbol) -> Option<(AssocId, Tys)> {
+        let mut found = None;
         for (of, goal) in self.sol.bounds_on(ty) {
-            if let Some((assoc, _)) = self.sol.door.trait_(of).assocs.iter().find(|a| a.0 == name).map(|a| (a.1, ())) {
-                return Some((assoc, self.sol.ty.kids(goal)));
+            let Some((_, assoc)) = self.sol.door.trait_(of).assocs.iter().find(|a| a.0 == name).copied() else {
+                continue;
+            };
+            match found {
+                None => found = Some((assoc, self.sol.ty.kids(goal))),
+                Some((first, _)) if first != assoc => {
+                    let at = self.tape.toks.at(self.at - 1);
+                    self.sol.error(Wrong::AssocOfSeveral, at);
+                    break;
+                }
+                _ => {}
             }
+        }
+        if found.is_some() {
+            return found;
         }
         let trait_ref = self.sol.own_trait?;
         let (assoc, pattern) = self.sol.door.assoc_named(trait_ref.0, name)?;
@@ -1366,6 +1388,16 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         Ok(args)
     }
 
+    /// Does a default name `Self`?
+    fn is_by_self(&self, of: Scheme) -> bool {
+        let ts = &self.sol.ty.a.terms;
+        let mut names = false;
+        ts.visit(of.erased, &mut |part| {
+            names |= ts.kind(part) == TermKind::Param(0);
+            !names
+        });
+        names
+    }
     /// Adds defaults, or holes, for arguments that were left out. `args` begin with parameter `from`.
     pub fn fill_up(&mut self, of: Defaults, generics: &Generics, mut args: Vec<Ty>, from: usize) -> Res<Vec<Ty>> {
         let kinds = &generics.kinds[from..generics.kinds.len() - generics.unnamed];
@@ -1378,6 +1410,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         while args.len() < kinds.len() {
             let default = self.sol.door.default_of(of, (from + args.len()) as u32);
             let ty = match default {
+                // `dyn Add`, whose `Rhs` is `Self`
+                Some(ty) if matches!(of, Defaults::Trait(_)) && args[0] == self.sol.ty.plain.erased && self.is_by_self(ty) => {
+                    return Err(Wrong::DefaultNamesSelf.into());
+                }
                 Some(ty) if written || !self.in_expr => self.declared(ty, &args),
                 None if kinds[args.len()] != ParamKind::Lifetime && (is_told || !self.in_expr) => {
                     return Err(Wrong::GenericArgCount.into());

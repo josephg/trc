@@ -430,6 +430,8 @@ impl G {
                 if !self.holds(tr.into(), of, 0) {
                     self.unmet(Written::NOWHERE, tr, of).raise()
                 }
+                // `impl W<C> {}` with `const C: <A as Tr>::Name`: the impl that says the name may not be read yet.
+                CompileError::not_yet(0, "a constant for an impl, whose type another impl says").raise()
             }
             _ => {}
         }

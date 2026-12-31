@@ -96,6 +96,11 @@ impl<'g> Judge<'g> {
             let msg = "expected one of `:`, `@`, or `|` behind the name of a parameter";
             self.tell(CompileError::new(unnamed.start, msg));
         }
+        if fun.vari && !fun.cabi && !fun.has_body() {
+            let at = g.fn_word(fun).unwrap_or(fun.sig);
+            let msg = "C-variadic functions with the \"Rust\" calling convention are not supported";
+            self.tell(CompileError::new(at, msg).with_code(45));
+        }
         if fun.vari && (fun.has_body() || fun.of_trait().is_some()) {
             if let Some(unnamed) = patterns.last().filter(|pattern| pattern.is_empty()) {
                 self.tell(CompileError::new(unnamed.start, "missing pattern for `...` argument"));

@@ -167,6 +167,7 @@ impl<W: Door> Check<'_, '_, W> {
                 && within == Within::Scope
                 && let Some(local) = self.local_named(tok)
             {
+                self.takes_no_args();
                 return Path0::Local(local);
             }
             let mut def = self.lookup(within, if types { Space::Types } else { Space::Values }, tok);
@@ -240,7 +241,16 @@ impl<W: Door> Check<'_, '_, W> {
                 let ty = self.sol.normal(ty.erased);
                 self.adt_def(ty)
             }
-            Some(Def::SelfCtor(ty)) => self.adt_def(ty),
+            Some(Def::SelfCtor(ty)) => {
+                self.takes_no_args();
+                self.adt_def(ty)
+            }
+            // An alias of a struct is no name of its constructor.
+            Some(Def::Alias(_)) if self.s.tape.kind(self.behind_args()) != Kind::OpenBrace => {
+                self.pass_args();
+                self.s.unnamed = NoName { why: Wrong::NotAValue, at: start };
+                Path0::Missing
+            }
             Some(Def::Alias(_)) => {
                 self.jump(start);
                 let ty = self.with_types(|p| {
@@ -257,6 +267,12 @@ impl<W: Door> Check<'_, '_, W> {
                 self.pass_args();
                 Path0::Missing
             }
+        }
+    }
+    /// Arguments behind the last name are an error.
+    fn takes_no_args(&mut self) {
+        if let Some(own) = self.pass_args() {
+            self.error(Wrong::ArgsNotAllowed, own + 2)
         }
     }
     /// Goes on behind a name that is no module: with an item of a type or trait.
@@ -297,7 +313,7 @@ impl<W: Door> Check<'_, '_, W> {
                 });
                 let ty = self.sol.ty.mk(TermKind::Adt(adt), &args);
                 self.expect(Kind::PathSep);
-                return match self.path_after(ty) {
+                return match self.path_behind(ty, true) {
                     Path0::Def(def, args) => Path0::Def(def, PathArgs { by_type: false, ..args }),
                     path => path,
                 };
@@ -354,7 +370,11 @@ impl<W: Door> Check<'_, '_, W> {
         Path0::Def(Def::Adt(adt), PathArgs { of_type: Some(args), own: None, by_type: false })
     }
     /// Behind `Type::`.
-    fn path_after(&mut self, mut ty: Ty) -> Path0 {
+    fn path_after(&mut self, ty: Ty) -> Path0 {
+        self.path_behind(ty, false)
+    }
+    /// `by_name`: the type is an enum or a struct that was named itself.
+    fn path_behind(&mut self, mut ty: Ty, by_name: bool) -> Path0 {
         loop {
             let name = self.tok();
             self.next();
@@ -365,6 +385,10 @@ impl<W: Door> Check<'_, '_, W> {
                 {
                     // Arguments behind the variant are those of the enum.
                     let own = self.pass_args();
+                    // Of an alias they can't be.
+                    if let Some(own) = own.filter(|_| !by_name) {
+                        self.error(Wrong::ArgsNotAllowed, own + 2);
+                    }
                     let args = own.map_or(args, |own| self.args_of_adt(own, adt));
                     return Path0::Def(
                         Def::Variant(adt, variant as u32),
@@ -744,6 +768,7 @@ impl<W: Door> Check<'_, '_, W> {
             Path0::Def(Def::ConstParam(n), _) => {
                 let generics = &self.sol.door.body(self.body).generics;
                 let ty = generics.const_type(*n as usize).unwrap_or(self.sol.ty.plain.error);
+                let ty = self.sol.normal(ty);
                 let param = self.sol.ty.mk(TermKind::Param(*n), &[]);
                 let op = self.constant(ty, Const::Param(param));
                 return self.val(ty, Is::Op(op));

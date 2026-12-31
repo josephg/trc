@@ -172,12 +172,17 @@ fn head(g: &G, fx: &mut Fx, c: ConstId) {
     if g.tok(fx.p) != k::COLON {
         fail(fx.p, "expected `:`");
     }
-    let ty = crate::door::rows::Rows::new(g).const_type(c);
+    let mut ty = crate::door::rows::Rows::new(g).const_type(c);
+    if !g.hasp(ty) {
+        // `const C: <u8 as Trait>::Name`
+        ty = g.subst(ty, &[]);
+    }
     if k.import.is_none() && g.lacking(ty) {
         fail(fx.p + 1, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty)));
     }
     k.ty.set(ty);
     fx.p = g.end_of_type(fx.p + 1);
+    lent::check_empty(g, k.kind, fx.p);
 }
 /// Goes behind the `=` at the cursor, if there is one.
 fn behind_sign(g: &G, fx: &mut Fx) -> bool {

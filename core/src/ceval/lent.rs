@@ -5,6 +5,9 @@ use std::collections::HashSet;
 const CELL_LENT: &str = "interior mutable shared borrows of temporaries that have their lifetime extended until the \
     end of the program are not allowed";
 
+const MUT_LENT: &str =
+    "mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed";
+
 /// The `&` that begins the value of the constant whose name is before `tk`, if its value is a block that ends in that.
 #[cold]
 fn lent_at(g: &G, tk: u32) -> Option<u32> {
@@ -81,16 +84,24 @@ pub(super) fn check_text(g: &G, c: &Konst) {
     }
 }
 
+/// `= &mut [];` at `q`, the end of the type of a constant or static: it is not promoted as it would be anywhere else.
+#[inline]
+pub(super) fn check_empty(g: &G, kind: ConstKind, q: u32) {
+    let is_empty_list = g.tok(q) == k::EQ
+        && g.tok(q + 1) == k::AND
+        && g.tok(q + 2) == kw(s::MUT)
+        && g.tok(q + 3) == tok(k::LB, 1)
+        && g.tok(q + 5) == k::SEMI;
+    if is_empty_list && kind != ConstKind::StaticMut {
+        fail(q + 1, MUT_LENT);
+    }
+}
+
 /// Checks the value of type `ty` in object `o`, of a constant or static (`kind`) whose name is before `tk`. (Of `*const
 /// T` nobody knows what was borrowed.)
 #[cold]
 #[inline(never)]
 pub(super) fn check(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
-    // `= &mut [];`, which is not promoted as it would be anywhere else.
-    let is_empty_list = {
-        let q = value_at(g, tk);
-        g.tok(q) == k::AND && g.tok(q + 1) == kw(s::MUT) && g.tok(q + 2) == tok(k::LB, 1) && g.tok(q + 4) == k::SEMI
-    };
     // The places to look at, and whether a `&` leads there.
     let mut todo = vec![(Place::whole(g, o, ty), false)];
     let mut seen = HashSet::new();
@@ -111,16 +122,11 @@ pub(super) fn check(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
         }
         // `&mut []` is one to nothing.
         let is_nothing = target.bytes.is_empty()
-            && !is_empty_list
             && mods(to) == 0
             && to != t::UNIT
             && !matches!(g.itself(to), Some(Tk::Struct(_) | Tk::Tuple(..)));
         if kind != ConstKind::StaticMut && (pointer == MUTREF || pointer == MPTR) && !is_nothing {
-            fail(
-                tk,
-                "mutable borrows of temporaries that have their lifetime extended until the end of the \
-                program are not allowed",
-            );
+            fail(tk, MUT_LENT);
         }
         if !seen.insert((x, at, to)) {
             continue;

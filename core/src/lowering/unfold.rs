@@ -12,6 +12,10 @@ use crate::mac::{self, Expansion, X};
 use derust_body::token::{Kind, Text, NO_MARK};
 use std::ops::Range;
 
+/// What stands behind the mark of a `panic!` of std, and of one in an `assert!`: see `PRELUDE`.
+const STD_PANIC: u32 = 5;
+const ASSERTED: u32 = 6;
+
 /// What stands between two brackets, or what a macro made.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Around {
@@ -515,16 +519,16 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         }
         const ENTERED: &str = "internal error: entered unreachable code";
         match g.tok(q + 1).payload() {
-            0 if args.is_empty() => self.panic(q, "explicit panic"),
+            0 | STD_PANIC | ASSERTED if args.is_empty() => self.panic(q, "explicit panic"),
             1 if args.is_empty() => self.panic(q, ENTERED),
-            what @ (0 | 1) => {
+            what @ (0 | 1 | STD_PANIC | ASSERTED) => {
                 // Until 2018 a message alone is no format string, and may be any value.
                 if g.edition_of(args.start) < "2021" && mac::arguments(g, args.start, args.end).len() == 1 {
-                    self.old_panic(q, args, what == 1)?;
+                    self.old_panic(q, args, what)?;
                     return Ok(after);
                 }
                 // As rustc has it for constants, which can't format anything else.
-                if let (0, Some(shown)) = (what, self.shown_alone(args.clone())) {
+                if let Some(shown) = self.shown_alone(args.clone()).filter(|_| what != 1) {
                     self.path_in_core(q, &["panicking", "panic_display"]);
                     self.sign(k::LP, q);
                     self.lent(q, shown)?;
@@ -557,20 +561,18 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         Ok(after)
     }
     /// `panic!(message)` or `unreachable!(message)` until edition 2018.
-    fn old_panic(&mut self, q: u32, arg: Range<u32>, is_entered: bool) -> Result<(), NotTaken> {
+    fn old_panic(&mut self, q: u32, arg: Range<u32>, what: u32) -> Result<(), NotTaken> {
         let g = self.g;
+        let is_entered = what == 1;
         if !is_entered && self.is_text(arg.start) {
             let mut text = vec![];
             self.x.piece(arg.start, false, &mut text);
             self.panic(q, &String::from_utf8_lossy(&text));
             return Ok(());
         }
-        // `std::panic!(..)` is that of std also in a crate that is `no_std` and names std itself.
-        let names_std = || {
-            let open = g.srcpos(arg.start).saturating_sub(1);
-            (open.saturating_sub(6)..open).any(|q| g.tok(q) == crate::lex::tok(k::IDENT, s::STD))
-        };
-        let has_std = (!g.feat(Feature::NoStd) || names_std()) && g.real_std("rt", "begin_panic", 1).is_some();
+        // An `assert!` calls the `panic!` that every module has.
+        let is_of_std = what == STD_PANIC || what == ASSERTED && !g.feat(Feature::NoStd);
+        let has_std = is_of_std && g.real_std("rt", "begin_panic", 1).is_some();
         if is_entered {
             self.path_in_core(q, &["panicking", "unreachable_display"]);
         } else if has_std && !self.whose.is_const {
