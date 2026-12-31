@@ -38,7 +38,11 @@ pub fn need(g: &G, v: VariantId) -> i64 {
         x.state.set(DiscIs::Evaluating);
         let around = Around::of_type(a.ty);
         let text = Unnamed { p: x.tok, module: a.module, around, ty, is_operand: false };
-        let (value, p) = text.number(g);
+        let (value, p) = crate::fail::guard(|| text.number(g)).unwrap_or_else(|error| {
+            // Whoever asks again hears the same.
+            x.state.set(DiscIs::Unknown);
+            error.raise()
+        });
         if g.tok(p) != k::COMMA && g.tok(p).kind() != k::RC {
             fail(p, "expected one of `,` or `}`");
         }

@@ -170,9 +170,14 @@ impl G {
         for clause in clauses.iter_mut().filter(|c| has_types(c)) {
             let new = self.with_types_told(clause.erased, env);
             if new != clause.erased {
-                *clause = same(new)
+                let written = self.with_types_told(clause.written, env);
+                let is_known = Asker::new(self, Rules::Old, Mode::Check).terms.erase(written) == new;
+                *clause = if is_known { Scheme { erased: new, written } } else { same(new) }
             }
         }
+        // `T::Item: Bound<'a>` may say now what `T: Bound<'a>` says: once is enough, or neither would be chosen.
+        let mut seen = rustc_hash::FxHashSet::default();
+        clauses.retain(|c| seen.insert(*c));
         clauses
     }
     /// A goal with what the associated types in it are, as far as this can be told: `env` says what is known. What `<T

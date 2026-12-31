@@ -204,6 +204,7 @@ wrongs! {
     NoSuchLabel 426 "use of undeclared label",
     NoSuchPath 433 "failed to resolve this path",
     SliceCount 527 "pattern requires another number of elements than the array has",
+    SliceOfUnknownLen 730 "cannot pattern-match on an array without a fixed length",
     SliceTooShort 528 "pattern requires more elements than the array has",
     SliceOfOthers 529 "expected an array or slice",
     BindsLikeStatic 530 "bindings cannot shadow this item",
@@ -249,6 +250,7 @@ wrongs! {
     PatternTooComplex 0 "reached pattern complexity limit",
     ConstantForType 747 "constant provided when a type was expected",
     ImplNotAllowed 562 "`impl Trait` is not allowed outside of function and inherent method argument and return types",
+    SelfInConstParam 0 "cannot use `Self` in const parameter type",
     PlaceholderInItem 121 "the placeholder `_` is not allowed within types on item signatures",
     /// Several globs give it.
     AmbiguousName 659 "this name is ambiguous",

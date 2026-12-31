@@ -274,6 +274,10 @@ impl CompileError {
     pub fn raise(self) -> ! {
         std::panic::resume_unwind(Box::new(self))
     }
+    /// The size of a type was asked for that has none here: see `G::has_no_layout`.
+    pub fn has_no_layout(&self) -> bool {
+        self.msg.starts_with(NO_LAYOUT)
+    }
     /// Is it no error of the program, but something that the compiler could not do?
     pub fn is_internal(&self) -> bool {
         self.msg.starts_with(INTERNAL)
@@ -349,6 +353,8 @@ pub fn too_big(msg: &str) -> bool {
     msg.starts_with("values of t") && msg.contains("too big for the target")
         || msg.starts_with("unsupported: `") && msg.ends_with("a type of 2 GiB or more")
 }
+/// How the text of an error begins that has met a type without a layout.
+pub const NO_LAYOUT: &str = "internal: the size of";
 /// How the text of an error begins that is the compiler's own.
 pub const INTERNAL: &str = "internal compiler error";
 /// Runs `f`; an error comes back as one. A crash comes back only beside errors that are known, and then it has been
