@@ -202,9 +202,10 @@ pub fn occur(g: &G) {
         };
         let all = |a: List, inv| g.list(a).iter().fold(0, |m, t| m | of(g, seen, *t, inv));
         match g.kind(t) {
-            Tk::Param(i) => 1 << i,
+            // Those behind the first 64 are taken for used.
+            Tk::Param(i) => 1u64.checked_shl(i).unwrap_or(0),
             Tk::App(d, a) if d >= g.base.adts && !inv => (0..a.len())
-                .filter(|i| seen[d.behind(g.base.adts) as usize] >> i & 1 != 0)
+                .filter(|i| seen[d.behind(g.base.adts) as usize].checked_shr(*i).unwrap_or(1) & 1 != 0)
                 .fold(0, |m, i| m | of(g, seen, g.list(a)[i as usize], false)),
             Tk::App(_, a) | Tk::Tuple(a) => all(a, inv),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Pattern(e, ..) => of(g, seen, e, inv),
@@ -236,7 +237,7 @@ pub fn occur(g: &G) {
     for i in b..g.adts.len() {
         let a = &g.adts[AdtId::new(i)];
         // One of the fields that can't be read may have it.
-        if !a.is_generic() || seen[i - b].count_ones() >= a.np || g.is_spoiled(AdtId::new(i)) {
+        if !a.is_generic() || seen[i - b].count_ones() >= a.np.min(64) || g.is_spoiled(AdtId::new(i)) {
             continue;
         }
         // `F: Fn() -> T` says what `T` is, if there is an `F`.
@@ -253,7 +254,7 @@ pub fn occur(g: &G) {
         // Behind its lifetimes.
         let mut n = g.adt_lifes(AdtId::new(i));
         g.generics(a.gt, |sym, q| {
-            if seen[i - b] >> n & 1 == 0 && g.tok(q - 1) != lex::kw(lex::s::CONST) {
+            if n < 64 && seen[i - b] >> n & 1 == 0 && g.tok(q - 1) != lex::kw(lex::s::CONST) {
                 let msg = format!("type parameter `{}` is never used", g.name(sym));
                 crate::fail::gather(g, || fail(q, msg));
             }
@@ -282,7 +283,7 @@ pub fn finite(g: &G) {
             }
             let g = self.g;
             match g.look(t) {
-                Tk::Param(i) => 1 << i,
+                Tk::Param(i) => 1u64.checked_shl(i).unwrap_or(0),
                 Tk::Array(e, _) => self.ty(e),
                 Tk::Tuple(a) => g.list(a).iter().fold(0, |m, t| m | self.ty(*t)),
                 Tk::Struct(a) | Tk::Enum(a) => {
@@ -292,7 +293,7 @@ pub fn finite(g: &G) {
                 Tk::App(d, a) => {
                     self.adt(d);
                     (0..a.len())
-                        .filter(|i| self.held.get(d.row()) >> i & 1 != 0)
+                        .filter(|i| self.held.get(d.row()).checked_shr(*i as u32).unwrap_or(1) & 1 != 0)
                         .collect::<Vec<_>>()
                         .into_iter()
                         .fold(0, |m, i| m | self.ty(g.list(a)[i as usize]))

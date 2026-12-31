@@ -889,7 +889,7 @@ impl<'a> Ir<'a> {
         let a = g.all_of(targs);
         let args = g.list(a);
         // Passing on all of one's own arguments is common: the other methods of an impl.
-        let own_args = |t| g.canon(t) && matches!(g.itself(t), Some(Tk::Tuple(k)) if k.len() == a.len());
+        let own_args = |t| matches!(g.itself(t), Some(Tk::Tuple(k)) if k.len() == a.len()) && g.canon(t);
         own.ltres.clear();
         own.params.clear();
         for &t in self.ltres {
