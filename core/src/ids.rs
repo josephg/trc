@@ -38,12 +38,12 @@ impl Owner {
     pub const fn of_trait(tr: TraitId) -> Owner {
         Owner(Self::TRAIT | tr.bits())
     }
-    /// For `Fx::cached` alone: what every module can see of this one.
+    /// What every module can see of this one.
     #[inline(always)]
     pub const fn from_afar(module: ModId) -> Owner {
         Owner(Self::FAR | module.bits())
     }
-    /// For `Fx::cached` alone, with a `sym` that no name has: any item.
+    /// Any item, with a `sym` that no name has.
     #[inline(always)]
     pub const fn of_item(x: Def) -> Owner {
         Owner(x.bits())
@@ -56,7 +56,7 @@ impl Owner {
     pub fn as_module(self) -> Option<ModId> {
         (self.0 < Self::TRAIT).then_some(ModId::at(self.0))
     }
-    /// With a name the key of an entry, here and in `Fx::cached`. Never 0.
+    /// With a name the key of an entry, here. Never 0.
     #[inline(always)]
     pub fn key(self, sym: u32) -> u64 {
         (self.0 as u64) << 32 | (sym as u64 + 1)

@@ -40,8 +40,8 @@ impl Judge<'_> {
     pub fn impl_fits(&mut self, id: TImplId) {
         let g = self.g;
         let im = &g.timpls[id];
-        // What `#[derive]` makes fits; a copy for what is behind an opaque type stands for an impl that is looked at.
-        if im.neg || im.shown || im.written.get().is_none() {
+        // What `#[derive]` makes fits.
+        if im.neg || im.written.get().is_none() {
             return;
         }
         let (kinds, head, said) = g.said_by_impl(id);

@@ -396,14 +396,11 @@ impl Said {
 /// What `Fx` notes about the bodies that it reads.
 #[derive(Default)]
 pub struct Facts {
-    /// Where the name last asked for by `bsym` is, and by the number of a variable where its name is.
-    last: (u32, u32),
-    names: Vec<u32>,
     /// By the place of the name of a variable: is it read, may it be changed?
     vars: HashMap<u32, u8>,
     /// The outermost `unsafe` block around, or 0. By place: whether it is needed.
     pub block: u32,
-    /// In the body of an `unsafe fn`, what needs a block is told, see `Fx::risky`.
+    /// In the body of an `unsafe fn`, what needs a block is told.
     pub open: bool,
     blocks: std::cell::RefCell<HashMap<u32, bool>>,
     /// Statements and expressions that are never reached.
@@ -414,12 +411,11 @@ pub struct Facts {
     outer: Vec<u32>,
     /// Was something told that is not reached because of what ended last?
     pub told: bool,
-    /// The fns called last, with the ends of the arguments; values that are not used but should be.
-    calls: Vec<(FnId, u32)>,
+    /// Values that are not used but should be.
     unused: Vec<(u32, String)>,
     /// Statements that are only a path, and whether they drop a value.
     paths: Vec<(u32, bool)>,
-    /// See exh.rs. The places of the nodes of patterns; arms, and those of a whole `match`; patterns that are never
+    /// The places of the nodes of patterns; arms, and those of a whole `match`; patterns that are never
     /// reached. Lets that are a condition by themselves, or have an `else`: where the pattern is, and whether it has no
     /// parts. Was there a branch on a constant? Where the last call of a method ends that gave the reference it was
     /// called for, and where its name is.
@@ -461,8 +457,6 @@ impl Facts {
     }
 }
 
-impl crate::fx::Fx<'_> {
-}
 /// What was noted while a body was read. It names tokens that macros have made, and these are there only for as long as
 /// that reading counts: when the body is read again others may come to stand at the same places, or it gets other
 /// places. So this goes with the reading, and the crate gets it when that was the last one.
@@ -1413,8 +1407,6 @@ fn asked(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
                 }),
         );
     }
-}
-impl crate::fx::Fx<'_> {
 }
 /// What the bodies name, see `Facts`: fields, those that are only filled, methods with their traits, fns.
 type NamedThere = (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, Option<TraitId>)>, Vec<(u32, Option<FnId>)>);

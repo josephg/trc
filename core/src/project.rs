@@ -153,7 +153,6 @@ pub struct Left {
     exports: Vec<(LinkedBits, u32)>,
     firsts: Vec<(ConstId, u32)>,
     ctors: Vec<(Def, FnId)>,
-    oimpls: Vec<TImplId>,
     kdefs: Vec<(ConstId, ATyId)>,
     pub log: (ToldRef<&'static [(u32, u32)]>, &'static [(u32, u32)]),
     pub made: Vec<(u32, u32, u32)>,
@@ -455,7 +454,7 @@ pub fn enter(old: &G, new: &G, base: &Image) {
         l.extend(old.$f.lock().unwrap().iter().copied());
         l.extend(below().flat_map(|x| x.$f.iter().copied()));
     })* } }
-    merge! { exports firsts oimpls kdefs }
+    merge! { exports firsts kdefs }
     let mut ctors = new.ctors.lock().unwrap();
     ctors.extend(old.ctors.lock().unwrap().iter().map(|(a, b)| (*a, *b)));
     ctors.extend(below().flat_map(|x| x.ctors.iter().copied()));
@@ -499,7 +498,6 @@ pub fn finish(g: &G, id: u64) {
             .filter(|x| own(x.1.bits()))
             .map(|(a, b)| (*a, *b))
             .collect(),
-        oimpls: g.oimpls.lock().unwrap().iter().filter(|x| own(x.bits())).copied().collect(),
         kdefs: g.kdefs.lock().unwrap().iter().filter(|x| own(x.0.bits())).copied().collect(),
         log: g
             .mac

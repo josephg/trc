@@ -20,9 +20,9 @@ pub static ON: std::sync::LazyLock<bool> =
 pub enum Step {
     /// `Fx` has read it, and all types are known. What is due has not been looked at.
     Read,
-    /// `Fx::elab` has said what each `DROP` drops.
+    /// It has been said what each `DROP` drops.
     Drops,
-    /// `Fx::states` has made one that stops into one that goes on.
+    /// One that stops has been made into one that goes on.
     States,
     /// It is as others get it: the generators, the optimiser, the evaluator.
     Finished,
@@ -270,8 +270,7 @@ impl crate::fx::Fx<'_> {
     /// Checks the body that is being made, in builds that do.
     #[inline]
     pub fn verify(&self, step: Step) {
-        // One that is only read to find more errors has parts left out, and never becomes code.
-        if *ON && !self.telling {
+        if *ON {
             verify(self.g, &self.b.ir(), step, false);
         }
     }

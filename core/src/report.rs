@@ -162,10 +162,6 @@ pub struct Told {
     of_opaque: bool,
     /// What is told behind it.
     pub next: Vec<Told>,
-    /// Is its place known? Else it is the start of the crate.
-    pub placed: bool,
-    /// Is it told of a token of the program, and not of one that a macro has made?
-    of_program: bool,
     pub named: Named,
     /// Was it found while a body was read, and not in a declaration?
     pub of_body: bool,
@@ -650,8 +646,6 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         order,
         turn,
         of_body: false,
-        placed: e.tok != 0 || e.at.is_some(),
-        of_program: e.tok < crate::X0,
         of_opaque: gives_opaque(g, e.tok),
         derive: g
             .derive_asking(&e)

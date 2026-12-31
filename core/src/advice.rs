@@ -1,6 +1,4 @@
-//! Lints about bodies that rustc only warns of: they are looked for if the program or the command line asks for lints,
-//! so `Fx::lnt` is there. What depends on types is noted in `Fx::sures` and told by `settle_advice` once these are
-//! known.
+//! Lints about bodies that rustc only warns of: they are looked for if the program or the command line asks for lints.
 use super::*;
 use crate::lint::{close, extent, regions};
 

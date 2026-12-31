@@ -74,8 +74,6 @@ pub enum NotTaken {
     Lacks(Missing, u32),
     /// `core/lower` can't write it; if it has one, the name of the fn that it is about.
     Refused(Refused, String),
-    /// It names something with this error.
-    Names(String),
     /// It has errors.
     Wrong(Vec<lc::Error>),
     /// What the borrow checker says, each with its token.
@@ -99,7 +97,6 @@ impl NotTaken {
             NotTaken::Lacks(what, _) => of(format!("{what:?}")),
             NotTaken::Refused(what, detail) if detail.is_empty() => of(format!("{what:?}")),
             NotTaken::Refused(what, detail) => format!("{} ({detail})", of(format!("{what:?}"))),
-            NotTaken::Names(error) => format!("something it names: {error}"),
             NotTaken::Wrong(errors) => errors
                 .first()
                 .map_or(String::new(), |error| format!("called wrong: {}", error.wrong.words())),
@@ -431,7 +428,7 @@ impl<'g> Fx<'g> {
         let faults = derust_borrows::check_at(g, of_loans, &core.checked.code, rules, |n| core.reader.place(n));
         if !faults.is_empty() {
             let words =
-                |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g, params }, &core.checked.code, fault);
+                |fault| derust_borrows::words::words(g, &crate::door::survey::Called { g }, &core.checked.code, fault);
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
             return Err(NotTaken::Borrows(told.collect()));
         }
