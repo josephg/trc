@@ -14,6 +14,7 @@ use crate::{
     structs::{discs, drop_bounds, finite, laid, occur, occur_lifetimes, packed_tail, unions},
     subt,
 };
+use crate::{fail::gather, impls::has_row};
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
 /// Reads the signature of `f`, for a constant that comes before all are read. That happens again later, with the same
@@ -48,18 +49,20 @@ fn fn_signatures(g: &G) {
     let mut rows = Rows::new(g);
     let mut late = vec![];
     for f in g.own_fns().filter(|f| *f < g.dfn0.peek()) {
-        if without_constants(|| rows.signature(f)).is_none() {
-            late.push(f)
-        }
+        gather(g, || {
+            if without_constants(|| rows.signature(f)).is_none() {
+                late.push(f)
+            }
+        });
     }
     for f in late {
-        rows.signature(f);
+        gather(g, || rows.signature(f));
     }
     for a in g.own_aliases() {
         // What is wrong in an alias when its constant runs is an error only where the alias is used.
         if let Err(error) = guard(|| alias(g, &mut rows, a)) {
             if !error.is_of_run {
-                error.raise()
+                gather(g, || error.raise())
             }
         }
     }
@@ -249,7 +252,12 @@ fn traits(g: &G) {
         }
     }
     for i in g.own_traits() {
-        read_trait(g, i);
+        gather(g, || read_trait(g, i));
+        let state = &mut g.traits.at(i).state;
+        if *state == BoundsAre::Unread {
+            // It has an error, and stays without bounds.
+            *state = BoundsAre::Read;
+        }
     }
     // Objects of these ask for something, see `Fx::wf_object`.
     let own = g.traits.slice(g.base.traits, g.own_traits().len());
@@ -339,14 +347,17 @@ fn each<R>(
     before: impl FnOnce(&[usize]),
 ) -> Vec<R> {
     let (mut out, mut late) = (vec![], vec![]);
+    let g = rows.g();
     for i in 0..n {
-        if without_constants(|| f(rows, i, &mut out)).is_none() {
-            late.push(i);
-        }
+        gather(g, || {
+            if without_constants(|| f(rows, i, &mut out)).is_none() {
+                late.push(i);
+            }
+        });
     }
     before(&late);
     for i in late {
-        f(rows, i, &mut out);
+        gather(g, || f(rows, i, &mut out));
     }
     out
 }
@@ -380,6 +391,23 @@ fn big_signatures(g: &G, lib: bool) {
             }
         }
     }
+}
+
+/// Something is wrong with what is declared: no code will be made. What asks the rows as a whole would find what only
+/// follows from that, so all that is left to do is to look at each declaration by itself, and then at the bodies.
+#[cold]
+fn what_else_is_wrong(g: &G) {
+    if g.ready.peek() < 3 {
+        g.ready.put(3);
+        fn_signatures(g);
+    }
+    g.sigs.put(true);
+    gather(g, || check_impls(g, 1));
+}
+/// Whether bodies can be looked at after an error in a declaration. What an opaque type of an alias is they say only
+/// together.
+pub fn has_readable_bodies(g: &G) -> bool {
+    !g.aliased.load(Relaxed) && g.definers.lock().unwrap().is_empty()
 }
 
 /// `f()`; an error without a place is at `tok`.
@@ -416,7 +444,7 @@ pub fn signatures(g: &G, lib: bool, threads: usize) {
     let first_derived = TImplId::new(g.timpls.len());
     if g.has_our_core() {
         subt(" headers");
-        derives(g);
+        gather(g, || derives(g));
         subt(" derives");
     } else if let Some(a) = own_adts(g).iter().find(|a| a.der & 127 != 0) {
         fail(a.tok, "unsupported derive without our core");
@@ -431,9 +459,9 @@ pub fn signatures(g: &G, lib: bool, threads: usize) {
     }
     g.ready.put(2);
     if traits {
-        plain_heads(g, impls);
+        gather(g, || plain_heads(g, impls));
     }
-    plain_owners(g);
+    gather(g, || plain_owners(g));
     adt_bounds(g);
     // What a constant means may depend on which impl goes before the other.
     let special = traits && g.feat(Feature::MinSpecialization);
@@ -443,6 +471,9 @@ pub fn signatures(g: &G, lib: bool, threads: usize) {
     subt("impls");
 
     fields(g, first_derived);
+    if g.broken.peek() {
+        return what_else_is_wrong(g);
+    }
     layouts(g);
     g.ready.put(3);
     for a in own_adts(g) {
@@ -456,6 +487,9 @@ pub fn signatures(g: &G, lib: bool, threads: usize) {
 
     collect::within_check(g);
     fn_signatures(g);
+    if g.broken.peek() {
+        return what_else_is_wrong(g);
+    }
     if g.bigs.load(Relaxed) {
         big_signatures(g, lib);
     }
@@ -579,7 +613,7 @@ fn impl_header(g: &G, rows: &mut Rows, i: usize, im: &Impl, clash: &mut Vec<(Ty,
 /// Lets others find impl `i`, whose header has been read, if it is one of a trait.
 fn link_header(g: &G, impls: &[Impl], i: usize) {
     let im = &impls[i];
-    if im.for_tok != 0 && !for_proj(g, im) {
+    if im.for_tok != 0 && has_row(g, im) && !for_proj(g, im) {
         link_impl(g, im);
     }
 }
@@ -628,8 +662,8 @@ fn what_drops(g: &G) {
 
 fn associated_types(g: &G, impls: &[Impl]) {
     let mut rows = Rows::new(g);
-    for im in impls.iter().filter(|im| im.for_tok != 0) {
-        impl_types(g, &mut rows, im, im.id);
+    for im in impls.iter().filter(|im| im.for_tok != 0 && has_row(g, im)) {
+        gather(g, || impl_types(g, &mut rows, im, im.id));
     }
 }
 
@@ -659,12 +693,13 @@ fn adt_bounds(g: &G) {
         if a.np == 0 && a.wh == 0 {
             continue;
         }
-        let l = rows.bounds_of_type(i);
-        if l.is_empty() {
-            continue;
-        }
-        let x = g.adts.at(i);
-        (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
+        gather(g, || {
+            let l = rows.bounds_of_type(i);
+            if !l.is_empty() {
+                let x = g.adts.at(i);
+                (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
+            }
+        });
     }
 }
 
@@ -673,18 +708,22 @@ fn adt_bounds(g: &G) {
 fn fields(g: &G, first_derived: TImplId) {
     // A constant that one of these needs may need others.
     for i in g.own_adts() {
-        placed(g.adts[i].tok, || crate::fields::need(g, i));
+        gather(g, || placed(g.adts[i].tok, || crate::fields::need(g, i)));
+        // One whose list can't be read has none.
+        g.adts.at(i).state = FieldsAre::Read;
     }
-    occur_lifetimes(g);
-    occur(g);
-    finite(g);
+    gather(g, || {
+        occur_lifetimes(g);
+        occur(g);
+        finite(g);
+    });
     subt("fields");
-    crate::derives::asks(g);
+    gather(g, || crate::derives::asks(g));
     if first_derived.row() != g.timpls.len() {
-        derived_bounds(g, first_derived);
+        gather(g, || derived_bounds(g, first_derived));
     }
     for a in own_adts(g).iter().filter(|a| a.nvariants != 0) {
-        discs(g, a);
+        gather(g, || discs(g, a));
     }
     subt("discs");
 }
@@ -734,7 +773,7 @@ fn layouts(g: &G) {
 fn check_impls(g: &G, threads: usize) {
     // Those of std are right.
     if !inside() && !g.old.making {
-        g.wrong.lock().unwrap().extend(g.wrong_declarations(threads));
+        g.wrong_declarations(threads).into_iter().for_each(|wrong| g.note_wrong(wrong));
     }
     if g.feat(Feature::ConstTraitImpl) {
         fx::cond::places(g);

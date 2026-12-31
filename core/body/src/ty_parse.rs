@@ -2,7 +2,7 @@
 
 use crate::door::{Defaults, Door, ObjectLifetime};
 use crate::index::Tape;
-use crate::items::{Def, Generics, ParamKind, ScopeId, Space, TraitId, Unnamed};
+use crate::items::{Def, Generics, ModuleId, ParamKind, ScopeId, Space, TraitId, Unnamed};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Text, Tok};
@@ -38,6 +38,10 @@ pub struct TyParser<'a, 'w, W> {
     is_written: Option<usize>,
     /// See `declaring`.
     in_declaration: bool,
+    /// See `going_on`.
+    goes_on: bool,
+    /// Both the lifetimes and the other arguments were too few or too many in the list that was just read.
+    of_both: bool,
     /// In a declaration: the bounds that are known by now, as they are written.
     assumed: Vec<Ty>,
     /// Of `Trait<Name: Bound>` that was just read: the associated type, the arguments of its trait, and where its
@@ -110,20 +114,19 @@ impl Counts {
     }
 }
 impl Takes {
-    fn allows(self, given: Counts, wanted: Counts) -> Res<()> {
-        let is_right = match self {
-            Takes::OfFn => given.others == 0 || given.others == wanted.others,
-            Takes::OfType => {
-                given.others <= wanted.others && (given.lifetimes == 0 || given.lifetimes == wanted.lifetimes)
-            }
-            Takes::OfTrait => given.others <= wanted.others,
-            Takes::OfItem => given == wanted,
+    /// Whether there may be so many lifetimes, and so many types and constants.
+    fn allows(self, given: Counts, wanted: Counts) -> (bool, bool) {
+        let lifetimes = match self {
+            Takes::OfFn | Takes::OfTrait => true,
+            Takes::OfType => given.lifetimes == 0 || given.lifetimes == wanted.lifetimes,
+            Takes::OfItem => given.lifetimes == wanted.lifetimes,
         };
-        if is_right {
-            Ok(())
-        } else {
-            Err(Wrong::GenericArgCount.into())
-        }
+        let others = match self {
+            Takes::OfFn => given.others == 0 || given.others == wanted.others,
+            Takes::OfType | Takes::OfTrait => given.others <= wanted.others,
+            Takes::OfItem => given.others == wanted.others,
+        };
+        (lifetimes, others)
     }
 }
 
@@ -141,6 +144,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             holes: Vec::new(),
             is_written: None,
             in_declaration: false,
+            goes_on: false,
+            of_both: false,
             assumed: Vec::new(),
             of_assocs: Vec::new(),
             impls: Vec::new(),
@@ -360,7 +365,43 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         Some((depth, which))
     }
 
+    /// What is wrong with a type is noted with its place, and the reading goes on behind it.
+    pub fn going_on(self) -> Self {
+        TyParser { goes_on: true, ..self }
+    }
+    /// Notes what is wrong here, if the reading goes on then. Where something ends that is no Rust nobody can tell.
+    fn note(&mut self, problem: Problem) -> Res<()> {
+        match problem {
+            Problem::Wrong(wrong) if self.goes_on && wrong != Wrong::Syntax => {
+                let at = self.at.min(self.tape.toks.len().saturating_sub(2));
+                let at = self.tape.toks[at].at;
+                if std::mem::take(&mut self.of_both) {
+                    self.sol.error(Wrong::LifetimeArgCount, at)
+                }
+                self.sol.error(wrong, at);
+                Ok(())
+            }
+            other => Err(other),
+        }
+    }
     pub fn ty(&mut self) -> Res<Ty> {
+        if !self.goes_on {
+            return self.ty_or_wrong();
+        }
+        let (from, half, near, binders) = (self.at, self.half, self.near, self.binders.len());
+        self.ty_or_wrong().or_else(|problem| {
+            self.note(problem)?;
+            (self.at, self.half, self.near) = (from, half, near);
+            self.binders.truncate(binders);
+            let has_bounds = matches!(self.peek(), Kind::Dyn | Kind::Impl);
+            self.skip_one();
+            while has_bounds && self.eat(Kind::Plus) {
+                self.skip_one()
+            }
+            Ok(self.sol.ty.plain.error)
+        })
+    }
+    fn ty_or_wrong(&mut self) -> Res<Ty> {
         match self.peek() {
             Kind::OpenNone => {
                 self.at += 1;
@@ -368,6 +409,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.expect(Kind::CloseNone)?;
                 Ok(ty)
             }
+            Kind::Underscore if self.in_declaration => Err(Wrong::PlaceholderInItem.into()),
             Kind::Underscore => {
                 self.at += 1;
                 Ok(self.hole(ParamKind::Type))
@@ -969,7 +1011,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         {
             def = Some(Def::Type(plain));
         }
+        let mut within = None;
         while let Some(Def::Module(module)) = def {
+            within = Some(module);
             self.no_args()?;
             self.expect(Kind::PathSep)?;
             let name = self.tape.toks[self.at];
@@ -979,6 +1023,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 .door
                 .within(self.tape.scope_of(name.mark), module, Space::Types, name.sym);
         }
+        let last = self.at - 1;
         match def {
             Some(Def::Param(n)) => {
                 self.no_args()?;
@@ -1011,14 +1056,16 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             Some(Def::Adt(adt)) => {
                 let generics = self.sol.door.generics_of(Defaults::Adt(adt));
                 let args = self.args_of(Some(Defaults::Adt(adt)), generics, 0, Takes::OfType)?;
-                let args = self.fill_up(Defaults::Adt(adt), generics, args, 0)?;
+                let args = self.fill_up(Defaults::Adt(adt), generics, args, 0);
+                let args = self.of_name(last, args)?;
                 let ty = self.sol.ty.mk(TermKind::Adt(adt), &args);
                 self.assoc_after(ty)
             }
             Some(Def::Alias(d)) => {
                 let alias = self.sol.door.alias(d);
                 let args = self.args_of(Some(Defaults::Alias(d)), &alias.generics, 0, Takes::OfType)?;
-                let args = self.fill_up(Defaults::Alias(d), &alias.generics, args, 0)?;
+                let args = self.fill_up(Defaults::Alias(d), &alias.generics, args, 0);
+                let args = self.of_name(last, args)?;
                 let ty = self.declared(alias.ty, &args);
                 self.assoc_after(ty)
             }
@@ -1026,9 +1073,34 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.at = start;
                 self.dyn_ty()
             }
-            Some(_) => Err(Wrong::NotAType.into()),
-            None => Err(Wrong::NoSuchName.into()),
+            Some(Def::Trait(_)) if self.peek() == Kind::PathSep => {
+                self.at = start;
+                Err(Wrong::AmbiguousAssocType.into())
+            }
+            Some(Def::Trait(_)) => {
+                self.at = last;
+                Err(Wrong::TraitAsType.into())
+            }
+            Some(_) => {
+                self.at = last;
+                Err(Wrong::NotAType.into())
+            }
+            None => {
+                let goes_on = self.peek() == Kind::PathSep;
+                self.at = last;
+                Err(match self.why_unnamed(within) {
+                    Wrong::NoSuchName if goes_on => Wrong::NoSuchPath,
+                    wrong => wrong,
+                }
+                .into())
+            }
         }
+    }
+    /// Why the name here means nothing, in this module or else in the scope.
+    fn why_unnamed(&self, within: Option<ModuleId>) -> Wrong {
+        let name = self.tape.toks[self.at];
+        let from = if within.is_some() { self.tape.scope_of(name.mark) } else { Some(self.scope) };
+        self.sol.door.why_unnamed(from, within, name, Space::Types)
     }
 
     /// May the name of a trait, `first` at `start`, be a type? For `&$x` with an `$x:path` rustc asks for the edition of
@@ -1048,7 +1120,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let Some((assoc, args)) = self.assoc_named(ty, name) else {
             // In a declaration nobody does. The bound that tells it may stand further behind.
             if self.in_declaration {
-                return Err(Wrong::NoSuchAssocType.into());
+                self.at += 1;
+                return Err(match self.kind(ty) {
+                    TyKind::Param(_) => Wrong::NoSuchAssocType,
+                    TyKind::Adt(adt, _) if self.sol.adt(adt).is_enum => Wrong::NoSuchVariant,
+                    _ => Wrong::AmbiguousAssocType,
+                }
+                .into());
             }
             return Ok(ty);
         };
@@ -1123,9 +1201,29 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     fn args_of(&mut self, of: Option<Defaults>, generics: &Generics, from: usize, takes: Takes) -> Res<Vec<Ty>> {
         // `size_of::<A>()`: within the brackets stand types, for which defaults count.
         let in_expr = std::mem::take(&mut self.in_expr);
+        let name = self.at - 1;
         let args = self.args_in_brackets(of, generics, from, takes);
         self.in_expr = in_expr;
+        self.of_name(name, args)
+    }
+    /// That the number of arguments is wrong is said of the name before them.
+    fn of_name<T>(&mut self, name: usize, args: Res<T>) -> Res<T> {
+        if matches!(args, Err(Problem::Wrong(Wrong::GenericArgCount | Wrong::LifetimeArgCount))) {
+            self.at = name
+        }
         args
+    }
+    fn are_as_many(&mut self, takes: Takes, given: Counts, wanted: Counts) -> Res<()> {
+        match takes.allows(given, wanted) {
+            (true, true) => Ok(()),
+            (true, false) => Err(Wrong::GenericArgCount.into()),
+            (false, true) => Err(Wrong::LifetimeArgCount.into()),
+            // Each is told.
+            (false, false) => {
+                self.of_both = true;
+                Err(Wrong::GenericArgCount.into())
+            }
+        }
     }
     fn args_in_brackets(
         &mut self,
@@ -1142,7 +1240,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let mut given = Counts::default();
         let wanted = Counts::of(kinds);
         if !self.open_angle() {
-            takes.allows(given, wanted)?;
+            self.are_as_many(takes, given, wanted)?;
             return Ok(args);
         }
         while !self.at_close_angle() {
@@ -1175,7 +1273,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
         }
         self.close_angle()?;
-        takes.allows(given, wanted)?;
+        self.are_as_many(takes, given, wanted)?;
         Ok(args)
     }
 
@@ -1208,7 +1306,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// The trait at the end of the path here, without its arguments.
     fn trait_named(&mut self) -> Res<TraitId> {
         let mut def = self.first_of_path();
+        let mut within = None;
         while let Some(Def::Module(module)) = def {
+            within = Some(module);
             self.expect(Kind::PathSep)?;
             let name = self.tape.toks[self.at];
             self.at += 1;
@@ -1218,7 +1318,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 .within(self.tape.scope_of(name.mark), module, Space::Types, name.sym);
         }
         let Some(Def::Trait(of)) = def else {
-            return Err(Wrong::NoSuchTrait.into());
+            self.at -= 1;
+            return Err(match self.why_unnamed(within) {
+                _ if def.is_some() => Wrong::NotATrait,
+                Wrong::NoSuchName => Wrong::NoSuchTrait,
+                Wrong::NotAType => Wrong::NotATrait,
+                wrong => wrong,
+            }
+            .into());
         };
         Ok(of)
     }
@@ -1227,6 +1334,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     #[allow(clippy::type_complexity)]
     pub fn trait_ref(&mut self, self_ty: Option<Ty>) -> Res<(TraitId, Vec<Ty>, Vec<(AssocId, Vec<Ty>, Ty)>)> {
         let of = self.trait_named()?;
+        let last = self.at - 1;
         let placeholder = self_ty.unwrap_or(self.sol.ty.plain.erased);
         let generics = self.sol.door.generics_of(Defaults::Trait(of));
         let mut args = vec![placeholder];
@@ -1296,7 +1404,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 }
             }
             self.close_angle()?;
-            args = self.fill_up(Defaults::Trait(of), generics, args, 0)?;
+            let filled = self.fill_up(Defaults::Trait(of), generics, args, 0);
+            args = self.of_name(last, filled)?;
             for (name, ty) in named {
                 let (assoc, args) = self.assoc_of_trait(of, &args, name)?;
                 assocs.push((assoc, args, ty));
@@ -1306,7 +1415,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.of_assocs.push((assoc, args, at));
             }
         }
-        let args = self.fill_up(Defaults::Trait(of), generics, args, 0)?;
+        let args = self.fill_up(Defaults::Trait(of), generics, args, 0);
+        let args = self.of_name(last, args)?;
         Ok((of, args, assocs))
     }
 

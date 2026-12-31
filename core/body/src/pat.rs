@@ -629,7 +629,7 @@ impl<W: Door> Check<'_, '_, W> {
                     (_, true) => Wrong::NoPattern,
                     _ => Wrong::NoSuchPattern,
                 };
-                self.error(code, start);
+                self.error_of_unnamed(code, start);
                 None
             }
         };
