@@ -6,6 +6,7 @@ description = "Answers questions about traits and associated types, by the rules
 
 [dependencies]
 derust-holding = { path = "../holding" }
+derust-rows = { path = "../rows" }
 rustc-hash = "2"
 hashbrown = { version = "0.17", default-features = false }
 
@@ -14,4 +15,5 @@ hashbrown = { version = "0.17", default-features = false }
 trial = ["derust-holding/generations"]
 
 [lints.rust]
-unsafe_code = "forbid"
+# `derust_rows::zeroed!` has a check of the compiler in place of a promise.
+unsafe_code = "deny"

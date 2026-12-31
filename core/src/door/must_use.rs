@@ -17,7 +17,7 @@ impl G {
         if ty.is_local() || depth > 8 {
             return None;
         }
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let parts = w.children(ty);
         match w.kind(ty) {
             Kind::Adt(id) => {
@@ -50,7 +50,7 @@ impl G {
         }
     }
     fn trait_must_use(&self, bound: Term) -> Option<String> {
-        match self.answers().terms.kind(bound) {
+        match self.terms.kind(bound) {
             Kind::Trait(id) => self.trait_named(id).map(|name| format!("implementer of `{name}`")),
             _ => None,
         }

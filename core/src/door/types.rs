@@ -61,12 +61,12 @@ impl<'g> Types<'g> {
     }
     /// Those of them that are no lifetimes.
     pub fn all(&mut self, terms: &[Term], settle: &mut dyn FnMut(Ty) -> Ty) -> Result<Vec<Ty>, NoType> {
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let is_type = |t: &&Term| t.is_local() || !w.kind(**t).is_lifetime();
         terms.iter().filter(is_type).map(|t| self.of(*t, settle)).collect()
     }
     fn make(&mut self, term: Term, settle: &mut dyn FnMut(Ty) -> Ty) -> Result<Ty, NoType> {
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let is_marked = matches!(w.kind(term), Kind::FnPointer(..) | Kind::Dyn);
         if is_marked && !self.is_within_marked && w.has(term, Flags::ASSOC) {
             // Its mark counts the places of what the text says: so it is made of that, and settled as a whole.
@@ -81,7 +81,7 @@ impl<'g> Types<'g> {
     }
     fn make_of_parts(&mut self, term: Term, settle: &mut dyn FnMut(Ty) -> Ty) -> Result<Ty, NoType> {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let kids = w.children(term);
         Ok(match w.kind(term) {
             Kind::Primitive(p) => type_of(p),
@@ -127,7 +127,7 @@ impl<'g> Types<'g> {
                 let last = kids.len() as u32 - 1;
                 let numbered = kids.iter().zip(0..).map(|(kid, n)| (if n == last { RET } else { n }, *kid));
                 let mark = self.mark(numbered)?;
-                let marks = terms::marks_of(header, &w.text_of(header.abi));
+                let marks = terms::marks_of(header, header.abi.name());
                 l.extend(std::iter::repeat_n(t::CABI, marks as usize));
                 g.intern(Tk::FnPtr(g.intern_tuple(&l), mark))
             }
@@ -159,7 +159,7 @@ impl<'g> Types<'g> {
             }
             Kind::Value(text) => {
                 let of = self.of(kids[0], settle)?;
-                self.constant(of, &w.text_of(text)).ok_or(NoType::Constant)?
+                self.constant(of, w.text_of(text)).ok_or(NoType::Constant)?
             }
             Kind::Pattern(text) => {
                 let of = self.of(kids[0], settle)?;
@@ -218,7 +218,7 @@ impl<'g> Types<'g> {
     }
     fn dyn_type(&mut self, parts: &[Term], settle: &mut dyn FnMut(Ty) -> Ty) -> Result<Ty, NoType> {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let (mut main, mut args, mut items, mut values, mut autos) = (None, vec![], vec![], vec![], vec![]);
         // What a mark counts, in its order.
         let mut marked = vec![];
@@ -280,7 +280,7 @@ impl<'g> Types<'g> {
     /// further out, if it is one of that.
     fn places(&self, term: Term, depth: u16, out: &mut Vec<Option<u16>>) -> Result<(), NoType> {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let kids = w.children(term);
         let which = |lifetime: Term| match w.kind(lifetime) {
             Kind::Bound(outwards, which) if outwards == depth => Some(which),

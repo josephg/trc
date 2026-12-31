@@ -3,7 +3,7 @@
 //!
 //! What it knows of the project it asks through the trait `Items`. Types, lifetimes and goals are terms (`term.rs`).
 //! Questions without inference variables are answered once for the project (`known.rs`).
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod arena;
 pub mod env;

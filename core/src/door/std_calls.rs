@@ -68,7 +68,7 @@ impl G {
         };
         let at = call.at;
         let order = |msg: String| found(self, at, l::invalid_atomic_ordering, msg);
-        let w = &self.answers().terms;
+        let w = &self.terms;
         match is {
             Known::Load if matches!(self.ordering(call, 1), Some("Release" | "AcqRel")) => {
                 order("atomic loads cannot have `Release` or `AcqRel` ordering".into())
@@ -139,7 +139,7 @@ impl G {
     }
     /// `let _ = lock.lock();` lets go of the lock at once.
     pub fn look_at_let_nothing(&self, ty: Term, at: u32) {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let mut held = None;
         if ty.is_local() {
             return;
@@ -172,10 +172,10 @@ impl G {
     }
     fn is_manually_drop(&self, ty: Term) -> bool {
         !ty.is_local()
-            && matches!(self.answers().terms.kind(ty), Kind::Adt(id) if self.is_lang(AdtId::at(id.0), La::MANUALLY))
+            && matches!(self.terms.kind(ty), Kind::Adt(id) if self.is_lang(AdtId::at(id.0), La::MANUALLY))
     }
     fn is_copy_term(&self, ty: Term, env: ids::EnvId) -> bool {
-        let goal = self.answers().terms.make(Kind::Trait(ids::TraitId(COPY.bits())), &[ty]);
+        let goal = self.terms.make(Kind::Trait(ids::TraitId(COPY.bits())), &[ty]);
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         asker.try_all(vec![Pending::new(goal, env)]).verdict == Verdict::Yes
     }
@@ -183,7 +183,7 @@ impl G {
     fn ordering(&self, call: &Call, n: usize) -> Option<&str> {
         let View::Const(c) = call.arg(n)?.view() else { return None };
         let (ty, Const::Tree { variant, .. }) = &call.code.consts[c.index()] else { return None };
-        let Kind::Adt(id) = self.answers().terms.kind(*ty) else { return None };
+        let Kind::Adt(id) = self.terms.kind(*ty) else { return None };
         let a = &self.adts[AdtId::at(id.0)];
         a.is_enum().then(|| self.name(self.variants[a.variants.nth(*variant)].name))
     }

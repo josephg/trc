@@ -45,7 +45,7 @@ impl Judge<'_> {
             return;
         }
         let (kinds, head, said) = g.said_by_impl(id);
-        let args = g.answers().terms.children(head.erased).to_vec();
+        let args = g.terms.children(head.erased).to_vec();
         let own = OfImpl { id, kinds, said, args };
         self.assume(&own.kinds, own.said.clone());
         self.look(im.tok, |judge| judge.trait_allows(&own));
@@ -82,7 +82,7 @@ impl Judge<'_> {
         for clause in &g.elaborated(row.clauses.clone()) {
             let goal = self.asker.instantiate(*clause, &own.args);
             if let Some(failure) = self.fails(goal) {
-                let is_of_self = g.subject(clause.erased) == g.answers().terms.make(Kind::Param(0), &[]);
+                let is_of_self = g.subject(clause.erased) == g.terms.make(Kind::Param(0), &[]);
                 let at = if is_of_self { crate::spans::self_type(g, im.tok) } else { im.tok };
                 let error = self.unmet(goal, failure, at);
                 self.tell(error);
@@ -92,7 +92,7 @@ impl Judge<'_> {
     /// The arguments of an item of the trait, as an item of the impl with the parameters `kinds` has them: those of the
     /// trait, then the item's own.
     fn args_of_item(&mut self, own: &OfImpl, of_trait: &[ParamKind], kinds: &[ParamKind]) -> Vec<Term> {
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let mut args = own.args.clone();
         let first = own.kinds.len();
         let numbers = |wanted: bool| {
@@ -115,7 +115,7 @@ impl Judge<'_> {
         of_trait: &[ParamKind],
         kinds: &[ParamKind],
     ) -> Vec<Term> {
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let mut args = w.children(header.of.expect("it is an impl of a trait").1).to_vec();
         let first = header.kinds.len();
         let of_kind = |is_lifetime: bool| {
@@ -169,7 +169,7 @@ impl Judge<'_> {
         let own = own.consts.iter().filter(|param| param.number as usize >= first);
         let asked = asked.consts.iter().filter(|param| param.number as usize >= of_trait);
         for (own, asked) in own.zip(asked) {
-            let has_params = |ty: Term| g.answers().terms.has(ty, derust_traits::term::Flags::PARAM);
+            let has_params = |ty: Term| g.terms.has(ty, derust_traits::term::Flags::PARAM);
             if own.ty != asked.ty && !has_params(own.ty) && !has_params(asked.ty) {
                 let (kind, name, tr) = (what.0, g.name(what.1), g.name(g.traits[tr].name));
                 let msg = format!("{kind} `{name}` has an incompatible generic parameter for trait `{tr}`");
@@ -211,7 +211,7 @@ impl Judge<'_> {
         let mut sized = vec![];
         g.sized_by_header(&read.header, &mut sized);
         let is_own = |of: Term| {
-            matches!(g.answers().terms.kind(of), Kind::Param(n) if n as usize >= own.kinds.len())
+            matches!(g.terms.kind(of), Kind::Param(n) if n as usize >= own.kinds.len())
         };
         let sized = sized.into_iter().filter(|clause| is_own(g.subject(clause.erased)));
         let needs: Vec<Scheme> = g.schemes(&read.needs).into_iter().chain(sized).collect();
@@ -233,7 +233,7 @@ impl Judge<'_> {
             }
         }
         // Said of the type itself, for whatever the impl gives as it: that is this value.
-        let me = g.answers().terms.make(Kind::Assoc(id), &args);
+        let me = g.terms.make(Kind::Assoc(id), &args);
         let value = g.as_written(value).erased;
         if let Some(leak) = g.leak_of_impl(g.header_of_impl(written).of.expect("it is an impl of a trait").1, value, name_end - 1) {
             self.tell(leak)
@@ -280,7 +280,7 @@ impl Judge<'_> {
         let (fun, of_trait) = (&g.fns[f], &g.fns[asked]);
         let (is, wanted) = (g.signature_of_fn(f), g.signature_of_fn(asked));
         // Nobody can tell whether that would fit.
-        let has_error = |of: &Signature| g.answers().terms.has(of.pointer, derust_traits::term::Flags::ERROR);
+        let has_error = |of: &Signature| g.terms.has(of.pointer, derust_traits::term::Flags::ERROR);
         if has_error(is) || has_error(wanted) {
             return;
         }
@@ -377,7 +377,7 @@ impl Judge<'_> {
     }
     fn signature_fits(&mut self, own: &OfImpl, own_fn: (FnId, &Signature), asked: (FnId, &Signature), args: &[Term]) {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let (f, is) = own_fn;
         let fun = &g.fns[f];
         // Bounds that are the trait's, for each parameter that is the fn's own.

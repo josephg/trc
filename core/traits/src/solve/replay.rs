@@ -13,7 +13,7 @@ impl<I: Items> Asker<'_, I> {
         let env = self.cut_env(goal, env);
         self.answer(goal, env, 0);
         let table = self.table();
-        let id = table.find(self.terms.node(goal), goal, env);
+        let id = table.find(self.items.notes(), goal, env);
         let kept = |id| table.get(id).made().and_then(|made| made.lifetimes.get());
         if let Some((id, there)) = id.and_then(|id| Some((id, kept(id)?))) {
             let read = Read::lifetimes(Known::index(self.rules, self.mode), id);

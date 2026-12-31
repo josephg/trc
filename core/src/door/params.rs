@@ -73,7 +73,7 @@ impl G {
         self.with_params(term, &|n| number_in_rows(kinds, n))
     }
     fn with_params(&self, term: Term, number: &dyn Fn(u32) -> u32) -> Term {
-        Terms::new(&self.answers().terms).map(term, &mut |terms, part, _| match terms.kind(part) {
+        Terms::new(&self.terms).map(term, &mut |terms, part, _| match terms.kind(part) {
             Kind::Param(n) => Some(terms.make(Kind::Param(number(n)), &[])),
             _ => None,
         })
@@ -84,7 +84,7 @@ impl G {
         let mut all = vec![];
         for kind in kinds {
             match kind {
-                ParamKind::Lifetime => all.push(self.answers().terms.erased()),
+                ParamKind::Lifetime => all.push(self.terms.erased()),
                 _ => all.extend(types.next()),
             }
         }
@@ -97,7 +97,7 @@ impl G {
     }
     /// The item for its own parameters, with erased lifetimes.
     pub(super) fn declared_args(&self, kinds: &[ParamKind]) -> Vec<Term> {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let own = |(n, kind): (u32, &ParamKind)| match kind {
             ParamKind::Lifetime => w.erased(),
             _ => w.make(Kind::Param(n), &[]),
@@ -117,7 +117,7 @@ impl G {
     /// `Self` as the declaration of a type says it.
     pub(super) fn declared_type(&self, a: AdtId) -> Term {
         let args = self.declared_args(&self.kinds_of_type(a));
-        self.answers().terms.make(Kind::Adt(ids::AdtId(a.bits())), &args)
+        self.terms.make(Kind::Adt(ids::AdtId(a.bits())), &args)
     }
     pub(super) fn only_kinds(l: &[(u32, ParamKind)]) -> Box<[ParamKind]> {
         l.iter().map(|x| x.1).collect()
@@ -181,7 +181,7 @@ impl G {
     }
     /// Bounds of an item with the parameters `kinds`, without the two marks of a constant parameter.
     pub(super) fn clauses(&self, l: &[Bound], kinds: &[ParamKind], out: &mut Vec<Scheme>) {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let mut add = |goal: Term| {
             if !out.iter().any(|c| c.erased == goal) {
                 out.push(same(goal));
@@ -222,7 +222,7 @@ impl G {
     /// and never too little. A demand stays as it is.
     pub(super) fn as_fact(&self, fact: Scheme) -> Scheme {
         let mut count = 0;
-        let general = Terms::new(&self.answers().terms).map(fact.written, &mut |terms, part, depth| {
+        let general = Terms::new(&self.terms).map(fact.written, &mut |terms, part, depth| {
             (terms.kind(part) == Kind::Erased).then(|| {
                 count += 1;
                 terms.make(Kind::Bound(depth, count - 1), &[])
@@ -231,18 +231,18 @@ impl G {
         if count == 0 {
             return fact;
         }
-        Scheme { written: self.answers().terms.make(Kind::ForAll(count), &[general]), ..fact }
+        Scheme { written: self.terms.make(Kind::ForAll(count), &[general]), ..fact }
     }
     /// The bounds in scope of a body, with what their associated types are, as in rustc: in an impl with `type Item =
     /// u8` the bound `F: Fn(Self::Item)` is one on `Fn(u8)`. What can't be told, or hangs on a lifetime of a `for`,
     /// stays.
     pub(super) fn with_types_resolved(&self, mut clauses: Vec<Scheme>) -> Vec<Scheme> {
         let t = self.answers();
-        let has_types = |c: &Scheme| t.terms.has(c.erased, Flags::ASSOC);
+        let has_types = |c: &Scheme| self.terms.has(c.erased, Flags::ASSOC);
         if !clauses.iter().any(has_types) {
             return clauses;
         }
-        let env = t.envs.add(&t.terms, clauses.clone());
+        let env = t.envs.add(&self.terms, clauses.clone());
         for clause in clauses.iter_mut().filter(|c| has_types(c)) {
             let new = self.with_types_told(clause.erased, env);
             if new != clause.erased {
@@ -257,14 +257,14 @@ impl G {
         let t = self.answers();
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         let inside = asker.terms.inside_for(whole);
-        let about = match t.terms.kind(inside) {
-            Kind::Equal => Some(t.terms.children(inside)[0]),
+        let about = match self.terms.kind(inside) {
+            Kind::Equal => Some(self.terms.children(inside)[0]),
             _ => None,
         };
         let mut found = vec![];
         asker.terms.visit(whole, &mut |part| {
-            let is_type = matches!(t.terms.kind(part), Kind::Assoc(_)) && Some(part) != about;
-            if is_type && !t.terms.has(part, Flags::SLOT) && !found.contains(&part) {
+            let is_type = matches!(self.terms.kind(part), Kind::Assoc(_)) && Some(part) != about;
+            if is_type && !self.terms.has(part, Flags::SLOT) && !found.contains(&part) {
                 found.push(part)
             }
             !is_type
@@ -287,12 +287,12 @@ impl G {
     }
     pub(super) fn is_sized(&self, ty: Term) -> Option<Scheme> {
         let t = self.answers();
-        Some(self.as_written(t.terms.make(Kind::Trait(t.lang.sized?), &[ty])))
+        Some(self.as_written(self.terms.make(Kind::Trait(t.lang.sized?), &[ty])))
     }
     /// `T: Sized` for the parameters that have it: `relaxed` has a bit for each that has not.
     pub(super) fn sized_params(&self, kinds: &[ParamKind], relaxed: u64, out: &mut Vec<Scheme>) {
         for n in self.sized_numbers(kinds, relaxed) {
-            out.extend(self.is_sized(self.answers().terms.make(Kind::Param(n), &[])));
+            out.extend(self.is_sized(self.terms.make(Kind::Param(n), &[])));
         }
     }
     pub(super) fn sized_numbers(&self, kinds: &[ParamKind], relaxed: u64) -> Vec<u32> {

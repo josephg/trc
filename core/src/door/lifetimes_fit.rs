@@ -23,7 +23,7 @@ impl Judge<'_> {
     /// `args`: what the trait's fn gets, with lifetimes, for the parameters of the impl's.
     pub(super) fn lifetimes_of_fn_fit(&mut self, of_impl: &Header, is: &Signature, asked: &Signature, args: &[Term], at: u32) {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let mut relating = Relating::new(g);
         let count = |pointer: Term| match w.kind(pointer) {
             Kind::FnPointer(_, count) => u32::from(count),
@@ -107,7 +107,7 @@ impl Judge<'_> {
 
 impl<'g> Relating<'g> {
     fn new(g: &'g G) -> Self {
-        Relating { g, terms: Terms::new(&g.answers().terms), known: vec![], asked: vec![], free: vec![] }
+        Relating { g, terms: Terms::new(&g.terms), known: vec![], asked: vec![], free: vec![] }
     }
     /// A term for these arguments, with their lifetimes.
     fn with_args(&mut self, term: Term, args: &[Term]) -> Term {

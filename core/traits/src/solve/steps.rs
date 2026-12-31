@@ -560,8 +560,7 @@ impl<I: Items> Asker<'_, I> {
     /// What in a type must outlive what the type must outlive: its lifetimes, and its parameters as a whole.
     pub(super) fn add_parts_that_outlive(&self, term: Term, parts: &mut Vec<Term>) {
         const ANY: Flags = Flags::LIFETIME.or(Flags::PLACEHOLDER).or(Flags::PARAM);
-        let node = self.terms.node(term);
-        let children = &node.children;
+        let (node, children) = self.terms.node_and_children(term);
         let counts: &[Term] = match node.kind {
             Kind::Bound(..) => &[],
             Kind::Param(_) if !self.is_replaying() => &[],
@@ -627,20 +626,20 @@ impl<I: Items> Asker<'_, I> {
     /// known.
     pub fn waits_for(&self, goal: Term) -> Option<Term> {
         const ANY: Flags = Flags::ASSOC.or(Flags::OPAQUE);
-        let node = self.terms.node(goal);
+        let (node, children) = self.terms.node_and_children(goal);
         if !node.flags.any_of(Flags::VAR) || self.is_replaying() {
             return None;
         }
         let about = match node.kind {
-            Kind::Trait(_) | Kind::NotTrait(_) | Kind::WellFormed if !node.flags.any_of(ANY) => node.children[0],
+            Kind::Trait(_) | Kind::NotTrait(_) | Kind::WellFormed if !node.flags.any_of(ANY) => children[0],
             Kind::Equal => {
-                let assoc_type = self.terms.node(node.children[0]);
+                let (assoc_kind, assoc_args) = self.terms.kind_and_children(children[0]);
                 let is_odd = |&t: &Term| self.terms.has(t, ANY);
-                let is_assoc = matches!(assoc_type.kind, Kind::Assoc(_));
-                if !is_assoc || is_odd(&node.children[1]) || assoc_type.children.iter().any(is_odd) {
+                let is_assoc = matches!(assoc_kind, Kind::Assoc(_));
+                if !is_assoc || is_odd(&children[1]) || assoc_args.iter().any(is_odd) {
                     return None;
                 }
-                assoc_type.children[0]
+                assoc_args[0]
             }
             _ => return None,
         };

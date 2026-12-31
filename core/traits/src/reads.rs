@@ -360,6 +360,9 @@ impl<'w, I: Items> Rows<'w, I> {
     pub fn terms(&self) -> &'w Global {
         self.items.terms()
     }
+    pub fn notes(&self) -> &'w Notes {
+        self.items.notes()
+    }
     pub fn envs(&self) -> &'w Envs {
         self.items.envs()
     }

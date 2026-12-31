@@ -79,7 +79,7 @@ impl<'g> Judge<'g> {
     }
     /// A bound that speaks of no parameter and never holds.
     pub(super) fn is_vain(&mut self, clause: Term) -> bool {
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let mut is_closed = !matches!(w.kind(clause), Kind::ForAll(_));
         self.asker.terms.visit(clause, &mut |part| {
             is_closed &= !matches!(w.kind(part), Kind::Param(_) | Kind::Named(_));
@@ -111,7 +111,7 @@ impl<'g> Judge<'g> {
     }
     /// What must hold for `term` to make sense.
     pub(super) fn needs_of(&mut self, term: Term) -> Vec<Term> {
-        if self.g.answers().terms.children(term).is_empty() {
+        if self.g.terms.children(term).is_empty() {
             return vec![];
         }
         self.asker.demands_of_type(term, self.env)

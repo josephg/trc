@@ -5,7 +5,7 @@ use super::*;
 impl G {
     /// The objects in a type.
     pub(super) fn objects_in(&self, ty: Term) -> Vec<Term> {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let mut found = vec![];
         if !ty.is_local() {
             Terms::new(w).visit(ty, &mut |part| {
@@ -19,7 +19,7 @@ impl G {
     }
     /// The error of an object that leaves something out.
     pub(super) fn untold_in_object(&self, object: Term, at: u32) -> Option<CompileError> {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let parts = w.children(object);
         let of = parts.iter().find_map(|part| match w.kind(*part) {
             Kind::DynTrait(id, _) => Some(id),
@@ -47,7 +47,7 @@ impl G {
     /// What an object of this trait has to say, and what its bounds say already.
     pub(super) fn items_of_object(&self, of: ids::TraitId) -> &(Vec<ids::AssocId>, Vec<(ids::AssocId, Term)>) {
         self.answers().asked_of_objects.get(of.0, || {
-            let w = &self.answers().terms;
+            let w = &self.terms;
             let itself = self.header_of_trait(TraitId::at(of.0)).of.expect("a trait has one").1;
             let above = self.elaborated(vec![self.as_written(itself)]);
             let (mut asked, mut told) = (vec![], Vec::<(ids::AssocId, Term)>::new());

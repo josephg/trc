@@ -117,7 +117,7 @@ impl<'g> Rows<'g> {
     /// The rows of one clause.
     fn bounds_of(&self, clause: Term, kinds: &[ParamKind], at: u32, out: &mut Vec<Bound>) {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let mut types = Types::new(g, kinds);
         let clause = Terms::new(w).inside_for(clause);
         let parts = w.children(clause);
@@ -161,14 +161,14 @@ impl<'g> Rows<'g> {
         out
     }
     fn param_of(&self, term: Term, kinds: &[ParamKind]) -> Option<u32> {
-        match self.g.answers().terms.kind(term) {
+        match self.g.terms.kind(term) {
             Kind::Param(n) => Some(params::number_in_rows(kinds, n)),
             _ => None,
         }
     }
     /// Of a clause `T: Trait` on a parameter: which one, if the trait is this one.
     fn param_with(&self, clause: Term, lang: &[La], kinds: &[ParamKind]) -> Option<u32> {
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let Kind::Trait(id) = w.kind(clause) else { return None };
         let of = self.g.traits[TraitId::at(id.0)].lang.get()?;
         lang.contains(&of).then(|| self.param_of(w.children(clause)[0], kinds)).flatten()
@@ -199,7 +199,7 @@ impl<'g> Rows<'g> {
         let g = self.g;
         let x = &g.traits[tr];
         let header = g.header_of_trait(tr);
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let me = header.me.expect("a trait has one");
         let kinds = &header.kinds;
         // The type that a clause is about.
@@ -258,7 +258,7 @@ impl<'g> Rows<'g> {
     }
     fn item_row(&self, item: OfItem, around: usize, at: u32) -> ItemRow {
         let kinds = &item.header.kinds;
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let is_relaxing = |clause: &Term| match w.kind(*clause) {
             Kind::Trait(id) => self.g.traits[TraitId::at(id.0)].lang.get() == Some(La::PSIZED),
             _ => false,
@@ -289,7 +289,7 @@ impl<'g> Rows<'g> {
         let g = self.g;
         let header = self.header_of_impl(im);
         let of = header.of.map(|(id, goal)| {
-            let args = self.tuple(&mut Types::new(g, &header.kinds), g.answers().terms.children(goal), im.ty_tok);
+            let args = self.tuple(&mut Types::new(g, &header.kinds), g.terms.children(goal), im.ty_tok);
             (TraitId::at(id.0), g.on_self(args[0], &args[1..]))
         });
         ImplHead {
@@ -309,21 +309,21 @@ impl<'g> Rows<'g> {
     }
     pub fn type_at(&mut self, header: &Header, module: ModId, at: u32) -> Ty {
         let term = read_or_fail(self.reader.type_at(header, module, at));
-        self.met_error |= self.g.answers().terms.has(term, derust_traits::term::Flags::ERROR);
+        self.met_error |= self.g.terms.has(term, derust_traits::term::Flags::ERROR);
         self.ty(term, &header.kinds, at)
     }
     pub fn alias(&mut self, a: AliasId) -> Ty {
         let g = self.g;
         let (header, ty, said) = read_or_fail(self.reader.of_alias(a));
         let (kinds, at) = (&header.kinds, g.aliases[a].tok);
-        let _w = &g.answers().terms;
+        let _w = &g.terms;
         self.enter_said(&said, &header.clauses, kinds, at);
         self.ty(ty, kinds, at)
     }
     /// Enters what is said of the opaque types of an alias, or of an associated type in an impl.
     fn enter_said(&self, said: &Demands, needs: &[Term], kinds: &[ParamKind], at: u32) {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let about = |clause: &Term| {
             let mut about = g.subject(*clause);
             // `impl A<B: C>` says something of an associated type.
@@ -378,12 +378,12 @@ impl<'g> Rows<'g> {
         let none = Header::default();
         let around = g.header_around(f).unwrap_or(&none);
         let (header, kinds) = (&read.header, &read.header.kinds);
-        let types = self.tuple(&mut Types::new(g, kinds), g.answers().terms.children(read.pointer), fun.sig);
+        let types = self.tuple(&mut Types::new(g, kinds), g.terms.children(read.pointer), fun.sig);
         let (ret, params) = types.split_last().expect("the result comes last");
         let count = |kinds: &[ParamKind]| kinds.iter().filter(|kind| **kind != ParamKind::Lifetime).count() as u16;
         (fun.nig, fun.np, fun.anon) = (count(&around.kinds), count(kinds), read.unnamed != 0);
         (fun.params, fun.ret, fun.has_self) = (g.add_list(params), *ret, read.has_self);
-        fun.vari = matches!(g.answers().terms.kind(read.pointer), Kind::FnPointer(how, _) if how.variadic);
+        fun.vari = matches!(g.terms.kind(read.pointer), Kind::FnPointer(how, _) if how.variadic);
         let own = self.bounds(&header.clauses[read.outer..], kinds, fun.sig);
         let asks_size = |clause: &Term| self.param_with(*clause, &[La::TSIZED], kinds) == Some(0);
         fun.sized = of_trait.is_some()
@@ -427,7 +427,7 @@ impl<'g> Rows<'g> {
     }
     fn enter_opaques(&self, f: FnId, read: &declared::Signature, of_trait: Option<TraitId>, own: &[ATyId]) {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let kinds = &read.header.kinds;
         let (fun, clauses) = (&g.fns[f], &read.of_opaques.clauses);
         let about = |clause: Term| {

@@ -12,7 +12,7 @@ fn header(w: &Global, marks: u8) -> FnHeader {
     } else {
         ABIS[marks as usize >> 3]
     };
-    FnHeader { abi: w.text(abi), safe: marks & UNSAFE == 0, variadic: marks & VARIADIC != 0 }
+    FnHeader { abi: Abi::of(abi), safe: marks & UNSAFE == 0, variadic: marks & VARIADIC != 0 }
 }
 /// The other way. `abi`: the text in the header.
 pub fn marks_of(header: FnHeader, abi: &str) -> u8 {
@@ -25,14 +25,14 @@ pub fn marks_of(header: FnHeader, abi: &str) -> u8 {
 /// The header of a fn itself.
 pub fn header_of(w: &Global, fun: &Func) -> FnHeader {
     let abi = if fun.cabi { ABIS[fun.abi as usize] } else { "Rust" };
-    FnHeader { abi: w.text(abi), safe: !fun.unsaf && !fun.feat, variadic: fun.vari }
+    FnHeader { abi: Abi::of(abi), safe: !fun.unsaf && !fun.feat, variadic: fun.vari }
 }
 
 impl G {
     pub(crate) fn term(&self, ty: Ty) -> Term {
         let t = self.answers();
         if ty.is_param() && mods(ty) == 0 {
-            return t.terms.make(Kind::Param(ty.param_number()), &[]);
+            return self.terms.make(Kind::Param(ty.param_number()), &[]);
         }
         // What a closure is, of a body that is still being read, is not known yet: that may not stay.
         if self.unread(ty) {
@@ -74,7 +74,7 @@ impl G {
     /// mean those of the declaration.
     fn with_identity(&self, it: ATyId, mut l: Vec<Term>) -> Vec<Term> {
         let all = self.traits[self.trait_of(it)].np + self.atys[it].np;
-        l.extend((l.len() as u32..all).map(|n| self.answers().terms.make(Kind::Param(n), &[])));
+        l.extend((l.len() as u32..all).map(|n| self.terms.make(Kind::Param(n), &[])));
         l
     }
     /// The parameters from `first` on get a number that is higher by `count`.
@@ -82,7 +82,7 @@ impl G {
         if count == 0 {
             return term;
         }
-        Terms::new(&self.answers().terms).map(term, &mut |terms, part, _| match terms.kind(part) {
+        Terms::new(&self.terms).map(term, &mut |terms, part, _| match terms.kind(part) {
             Kind::Param(n) if n >= first => Some(terms.make(Kind::Param(n + count), &[])),
             _ => None,
         })
@@ -106,7 +106,7 @@ struct Slots<'g> {
 }
 impl Slots<'_> {
     fn lifetime(&mut self) -> Term {
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let here = self.next;
         self.next += 1;
         let Some((_, of, which)) = self.bound.iter().find(|bound| bound.0 == here) else {
@@ -143,7 +143,7 @@ impl Slots<'_> {
     }
     fn term(&mut self, ty: Ty) -> Term {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         if ty.is_param() && mods(ty) == 0 {
             return w.make(Kind::Param(ty.param_number()), &[]);
         }
@@ -288,7 +288,7 @@ impl Slots<'_> {
                 let of_closure = |ty: Ty| g.term(g.subst(ty, args));
                 let captured: Vec<Term> = g.list(x.real.peek()).iter().map(|ty| of_closure(*ty)).collect();
                 let signature = [x.params.peek(), x.ret.peek()].map(of_closure);
-                let header = FnHeader { abi: w.text("rust-call"), safe: true, variadic: false };
+                let header = FnHeader { abi: Abi::RUST_CALL, safe: true, variadic: false };
                 let mut l = g.terms_of(args);
                 l.extend([
                     w.primitive(kind_of(by)),
@@ -309,11 +309,11 @@ impl Slots<'_> {
         let count = self.g.adt_lifes(a);
         let mut l: Vec<Term> = (0..count).map(|_| self.lifetime()).collect();
         l.extend(self.parts(types));
-        self.g.answers().terms.make(Kind::Adt(ids::AdtId(a.bits())), &l)
+        self.g.terms.make(Kind::Adt(ids::AdtId(a.bits())), &l)
     }
     fn object(&mut self, ty: Ty, d: u32, l: Ty) -> Term {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let (tr, items, autos) = g.shape(d);
         let l = g.tuple_of(l);
         let (args, values) = l.split_at(l.len() - items.len());

@@ -154,6 +154,11 @@ impl<T, X: Holds<T>> Holds<T> for Option<X> {
         self.iter().for_each(|x| x.each_held(found));
     }
 }
+impl<T, X: Holds<T> + ?Sized> Holds<T> for &X {
+    fn each_held(&self, found: &mut dyn FnMut(T)) {
+        (**self).each_held(found);
+    }
+}
 /// Each `Arc` holds for itself.
 impl<T, X: Holds<T> + ?Sized> Holds<T> for Arc<X> {
     fn each_held(&self, found: &mut dyn FnMut(T)) {

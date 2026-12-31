@@ -236,13 +236,13 @@ impl Known {
 
     /// The answer to a goal, if it is a yes that is not deep.
     #[inline]
-    pub(crate) fn yes(&self, goal: &Node, env: EnvId) -> Option<AnswerId> {
-        let note = Note(goal.note.load(Acquire));
+    pub(crate) fn yes(&self, notes: &Notes, goal: Term, env: EnvId) -> Option<AnswerId> {
+        let note = Note(notes.note(goal).load(Acquire));
         (note.place() == self.note(env, 0).as_yes().place()).then(|| note.answer())
     }
 
-    pub(crate) fn find(&self, node: &Node, goal: Term, env: EnvId) -> Option<AnswerId> {
-        let note = Note(node.note.load(Acquire));
+    pub(crate) fn find(&self, notes: &Notes, goal: Term, env: EnvId) -> Option<AnswerId> {
+        let note = Note(notes.note(goal).load(Acquire));
         if note.without_yes().place() == self.note(env, 0).place() {
             return Some(note.answer());
         }
@@ -261,7 +261,7 @@ impl Known {
     }
 
     /// Enters an answer, unless another thread was quicker.
-    pub(crate) fn put(&self, node: &Node, answer: Answer) -> AnswerId {
+    pub(crate) fn put(&self, notes: &Notes, answer: Answer) -> AnswerId {
         let (goal, env) = (answer.goal, answer.env);
         let hash = Self::hash(goal, env);
         let mut answer = Some(answer);
@@ -272,7 +272,7 @@ impl Known {
         let entered = self.ids.enter(hash, same, || self.all.push(answer.take().expect("made once")));
         let there = match entered {
             Entered::New(i) => {
-                self.note_in(node, i);
+                self.note_in(notes, i);
                 return AnswerId(i);
             }
             Entered::There(i) => i,
@@ -281,7 +281,7 @@ impl Known {
         let old = self.all.get(there);
         let Err(made) = made.map_or(Ok(()), |made| old.made.set(made)) else {
             // An edit had emptied it.
-            self.note_in(node, there);
+            self.note_in(notes, there);
             return AnswerId(there);
         };
         // "Too deep" gives way to an answer that was allowed to go deeper.
@@ -292,18 +292,19 @@ impl Known {
         }
         let new = self.all.push(Answer { goal, env, made: OnceLock::from(made) });
         self.ids.replace(hash, there, new);
-        let _ = node
-            .note
+        let _ = notes
+            .note(goal)
             .compare_exchange(self.note(env, there).0, self.note_of(new).0, Release, Relaxed);
         AnswerId(new)
     }
     /// Notes in a goal where its answer is, unless it has a note of another one: if it was asked before in another
     /// table or under other bounds, which is no harm.
-    fn note_in(&self, node: &Node, answer: u32) {
-        let plain = self.note(self.all.get(answer).env, answer);
+    fn note_in(&self, notes: &Notes, answer: u32) {
+        let Answer { goal, env, .. } = self.all.get(answer);
+        let plain = self.note(*env, answer);
         for free in [Note::NONE, Note::ELSEWHERE, plain] {
-            if node
-                .note
+            if notes
+                .note(*goal)
                 .compare_exchange(free.0, self.note_of(answer).0, Release, Relaxed)
                 .is_ok()
             {
@@ -352,23 +353,23 @@ impl Known {
         (new, std::mem::take(self.with_lifetimes.get_mut().unwrap()))
     }
     /// The question stays, its answer is taken out.
-    pub(crate) fn empty(&mut self, terms: &Global, id: AnswerId, trial: Trial) -> Option<Made> {
+    pub(crate) fn empty(&mut self, notes: &Notes, id: AnswerId, trial: Trial) -> Option<Made> {
         let answer = self.all.get_mut(id.0);
         let (goal, env) = (answer.goal, answer.env);
         let made = answer.made.take()?;
         // Who has the goal must not take it for a yes any more.
-        let note = Note(terms.node(goal).note.load(Relaxed));
+        let note = Note(notes.note(goal).load(Relaxed));
         let plain = self.note(env, id.0);
         if note.without_yes() == plain && !trial.has(Mistake::YesStays) {
-            terms.node(goal).note.store(plain.0, Relaxed);
+            notes.note(goal).store(plain.0, Relaxed);
         }
         Some(made)
     }
     /// As it was before it was emptied, if nobody has asked since.
-    pub(crate) fn restore(&mut self, terms: &Global, id: AnswerId, made: Made) {
+    pub(crate) fn restore(&mut self, notes: &Notes, id: AnswerId, made: Made) {
         let answer = self.all.get(id.0);
         if answer.made.set(made).is_ok() {
-            self.note_in(terms.node(answer.goal), id.0);
+            self.note_in(notes, id.0);
         }
     }
     pub(crate) fn restore_lifetimes(&mut self, id: AnswerId, found: Box<OfLifetimes>) {
@@ -380,11 +381,11 @@ impl Known {
         self.all.get_mut(id.0).made.get_mut()?.lifetimes.take()
     }
     /// Gives a question up that nobody holds. Its goal must still be there.
-    pub(crate) fn take(&mut self, terms: &Global, id: AnswerId, trial: Trial) -> Answer {
+    pub(crate) fn take(&mut self, notes: &Notes, id: AnswerId, trial: Trial) -> Answer {
         let note = self.note(self.all.get(id.0).env, id.0);
         let answer = self.all.take(id.0);
         self.ids.remove(Self::hash(answer.goal, answer.env), id.0);
-        let in_goal = &terms.node(answer.goal).note;
+        let in_goal = notes.note(answer.goal);
         if Note(in_goal.load(Relaxed)).without_yes() == note && !trial.has(Mistake::AnswerNoteStays) {
             in_goal.store(Note::ELSEWHERE.0, Relaxed);
         }

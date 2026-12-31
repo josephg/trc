@@ -2,6 +2,7 @@
 use crate::{ids::Item, term::*};
 use hashbrown::HashTable;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::Cell;
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Properties of a type that are worked out once and kept with it, by where their two bits stand in `Node::marks`.
@@ -22,7 +23,13 @@ const HOLDS_NOT: u8 = 2;
 #[derive(Default)]
 struct Local {
     nodes: Vec<Node>,
+    /// The children of those that have many.
+    kids: Vec<Term>,
     ids: HashTable<u32>,
+    /// What each came to be, see `Terms::resolved`.
+    resolved: Vec<Cell<(u32, Term)>>,
+    /// See `Noted`.
+    marks: Vec<Cell<u8>>,
 }
 
 impl Local {
@@ -31,16 +38,29 @@ impl Local {
 
     fn clear(&mut self) {
         self.nodes.clear();
+        self.kids.clear();
+        self.resolved.clear();
+        self.marks.clear();
         if self.ids.capacity() > Self::KEPT {
             self.ids = HashTable::default();
         } else {
             self.ids.clear();
         }
     }
+    fn children<'a>(&'a self, node: &'a Node) -> &'a [Term] {
+        node.children(|first, count| &self.kids[first as usize..][..count as usize])
+    }
+    fn push(&mut self, node: Node) -> usize {
+        self.nodes.push(node);
+        self.resolved.push(Cell::new((0, Term::ERASED)));
+        self.marks.push(Cell::new(0));
+        self.nodes.len() - 1
+    }
 }
 
 pub struct Terms<'w> {
     pub global: &'w Global,
+    notes: Option<&'w Notes>,
     local: Local,
 }
 
@@ -52,7 +72,11 @@ type Replaced = FxHashMap<(Term, u16), Term>;
 
 impl<'w> Terms<'w> {
     pub fn new(global: &'w Global) -> Self {
-        Terms { global, local: Local::default() }
+        Terms { global, notes: None, local: Local::default() }
+    }
+    /// Those that keep in `notes` what is found out about them.
+    pub fn with_notes(global: &'w Global, notes: &'w Notes) -> Self {
+        Terms { notes: Some(notes), ..Self::new(global) }
     }
     /// Forgets the terms of the body.
     pub(crate) fn clear(&mut self) {
@@ -73,16 +97,30 @@ impl<'w> Terms<'w> {
     }
     #[inline]
     pub fn children(&self, term: Term) -> &[Term] {
-        &self.node(term).children
+        if term.is_local() {
+            self.local.children(&self.local.nodes[term.place()])
+        } else {
+            self.global.children(term)
+        }
     }
     #[inline]
     pub fn kind_and_children(&self, term: Term) -> (Kind, &[Term]) {
-        let node = self.node(term);
-        (node.kind, &node.children)
+        let (node, children) = self.node_and_children(term);
+        (node.kind, children)
+    }
+    #[inline]
+    pub(crate) fn node_and_children(&self, term: Term) -> (&Node, &[Term]) {
+        if term.is_local() {
+            let node = &self.local.nodes[term.place()];
+            (node, self.local.children(node))
+        } else {
+            let node = self.global.node(term);
+            (node, self.global.children_of(node))
+        }
     }
     #[inline]
     pub fn child(&self, term: Term, i: usize) -> Term {
-        self.node(term).children[i]
+        self.children(term)[i]
     }
     #[inline(always)]
     pub fn has(&self, term: Term, flags: Flags) -> bool {
@@ -111,29 +149,16 @@ impl<'w> Terms<'w> {
 
     // ---- what a term with variables came to be
 
-    /// Of one that is there.
-    #[inline]
-    fn of_bits(&self, bits: u32) -> Term {
-        let local = Term::local(bits as usize);
-        if local.bits() == bits {
-            local
-        } else {
-            self.global.term(bits)
-        }
-    }
     /// What the term was with all bindings put in, and how many bindings there had been then.
     pub(crate) fn resolved(&self, term: Term) -> (u32, Term) {
         if !term.is_local() {
             return (0, term);
         }
-        let note = self.node(term).note.load(Relaxed);
-        ((note >> 32) as u32, self.of_bits(note as u32))
+        self.local.resolved[term.place()].get()
     }
     pub(crate) fn set_resolved(&self, term: Term, bindings: u32, to: Term) {
         if term.is_local() {
-            self.node(term)
-                .note
-                .store(u64::from(bindings) << 32 | u64::from(to.bits()), Relaxed);
+            self.local.resolved[term.place()].set((bindings, to))
         }
     }
 
@@ -141,7 +166,12 @@ impl<'w> Terms<'w> {
 
     /// Whether the type has a property, if somebody has noted that.
     pub fn noted(&self, term: Term, what: Noted) -> Option<bool> {
-        match self.node(term).marks.load(Relaxed) >> what as u8 & (HOLDS | HOLDS_NOT) {
+        let marks = if term.is_local() {
+            self.local.marks[term.place()].get()
+        } else {
+            self.notes?.marks(term).load(Relaxed)
+        };
+        match marks >> what as u8 & (HOLDS | HOLDS_NOT) {
             0 => None,
             bits => Some(bits == HOLDS),
         }
@@ -149,7 +179,13 @@ impl<'w> Terms<'w> {
     /// For a type with variables it is right only as long as it cannot change with them.
     pub fn note(&self, term: Term, what: Noted, holds: bool) {
         let bits = if holds { HOLDS } else { HOLDS_NOT };
-        self.node(term).marks.fetch_or(bits << what as u8, Relaxed);
+        let bits = bits << what as u8;
+        if term.is_local() {
+            let marks = &self.local.marks[term.place()];
+            marks.set(marks.get() | bits)
+        } else if let Some(notes) = self.notes {
+            notes.marks(term).fetch_or(bits, Relaxed);
+        }
     }
 
     // ---- making terms
@@ -162,40 +198,45 @@ impl<'w> Terms<'w> {
             return self.global.make(kind, children);
         }
         let hash = hash_of(kind, children);
-        let nodes = &self.local.nodes;
-        if let Some(&i) = self.local.ids.find(hash, |&i| nodes[i as usize].is(kind, children)) {
+        let local = &self.local;
+        let is_it = |node: &Node| node.kind == kind && same(local.children(node), children);
+        if let Some(&i) = local.ids.find(hash, |&i| is_it(&local.nodes[i as usize])) {
             return Term::local(i as usize);
         }
-        let new = nodes.len();
-        let node = Node::new(kind, children, |t| self.node(t));
-        self.local.nodes.push(node);
-        let nodes = &self.local.nodes;
-        self.local.ids.insert_unique(hash, new as u32, |&i| {
-            let node = &nodes[i as usize];
-            hash_of(node.kind, &node.children)
+        let first = local.kids.len() as u32;
+        let node = Node::new(kind, children, |t| self.node(t).said(), |_| first);
+        if children.len() > Node::FEW {
+            self.local.kids.extend_from_slice(children);
+        }
+        let new = self.local.push(node);
+        let mut ids = std::mem::take(&mut self.local.ids);
+        ids.insert_unique(hash, new as u32, |&i| {
+            let node = &self.local.nodes[i as usize];
+            hash_of(node.kind, self.local.children(node))
         });
+        self.local.ids = ids;
         Term::local(new)
     }
     /// A term of this kind with the children of another one.
     pub fn make_with_children_of(&mut self, kind: Kind, other: Term) -> Term {
-        let children = self.node(other).children.clone();
+        let children = self.children(other).to_vec();
         self.make(kind, &children)
     }
     /// A term of the body without children, which only the caller will find again.
     pub(crate) fn make_unlisted(&mut self, kind: Kind) -> Term {
-        let node = Node::new(kind, &[], |t| self.node(t));
-        self.local.nodes.push(node);
-        Term::local(self.local.nodes.len() - 1)
+        let node = Node::new(kind, &[], |t| self.node(t).said(), |_| 0);
+        Term::local(self.local.push(node))
     }
     /// `&to` or `&mut to`, with any lifetime. Asked for so often that a type of the project keeps both, where a goal
     /// has its answer.
     pub fn reference(&mut self, mutability: Mutability, to: Term) -> Term {
         let erased = self.global.erased();
         // An associated type is a type and a goal: its answer goes first.
-        if to.is_local() || matches!(self.kind(to), Kind::Assoc(_)) {
+        let is_noted = !to.is_local() && !matches!(self.kind(to), Kind::Assoc(_));
+        let Some(notes) = self.notes.filter(|_| is_noted) else {
             return self.make(Kind::Ref(mutability), &[erased, to]);
-        }
-        let note = &self.global.node(to).note;
+        };
+        let note = notes.note(to);
         let shift = reference_shift(mutability);
         let there = (note.load(Relaxed) >> shift) as u32;
         // No reference is the very first term, so 0 says that there is none yet.
@@ -231,8 +272,8 @@ impl<'w> Terms<'w> {
         if let Some(new) = f(self, term, depth) {
             return new;
         }
-        let node = self.node(term);
-        if node.children.is_empty() {
+        let (node, children) = self.node_and_children(term);
+        if children.is_empty() {
             return term;
         }
         let inside = depth + u16::from(node.kind.binds());
@@ -245,15 +286,15 @@ impl<'w> Terms<'w> {
     /// The term with other children.
     pub fn map_children(&mut self, term: Term, mut f: impl FnMut(&mut Self, Term) -> Term) -> Term {
         const FEW: usize = 7;
-        let node = self.node(term);
-        let (kind, len) = (node.kind, node.children.len());
+        let (node, children) = self.node_and_children(term);
+        let (kind, len) = (node.kind, children.len());
         let (mut few, mut many) = ([term; FEW], vec![]);
         // First the old ones, as `f` may add terms.
         let new = if let Some(few) = few.get_mut(..len) {
-            few.copy_from_slice(&node.children);
+            few.copy_from_slice(children);
             few
         } else {
-            many.extend_from_slice(&node.children);
+            many.extend_from_slice(children);
             &mut many[..]
         };
         let mut same = true;

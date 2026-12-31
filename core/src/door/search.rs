@@ -21,7 +21,7 @@ impl G {
     }
     fn goal_of(&self, tr: TraitId, args: Ty) -> Term {
         let of = Kind::Trait(ids::TraitId(tr.bits()));
-        self.answers().terms.make(of, &self.trait_args(tr, &args))
+        self.terms.make(of, &self.trait_args(tr, &args))
     }
     /// By what the type has the trait, if it does.
     pub fn proof_of(&self, tr: TraitId, args: Ty) -> Sel {

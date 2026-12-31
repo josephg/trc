@@ -203,7 +203,7 @@ impl Follow<'_> {
         let is_float = || {
             !inst.ty.is_local()
                 && matches!(
-                    self.g.answers().terms.kind(inst.ty),
+                    self.g.terms.kind(inst.ty),
                     Kind::Primitive(Primitive::F16 | Primitive::F32 | Primitive::F64 | Primitive::F128)
                 )
         };
@@ -292,7 +292,7 @@ impl Follow<'_> {
                     return None;
                 }
                 let ty = self.code.locals[of.local.index()].ty;
-                let is_array = !ty.is_local() && g.answers().terms.kind(ty) == Kind::Array;
+                let is_array = !ty.is_local() && g.terms.kind(ty) == Kind::Array;
                 let ty = is_array.then(|| types::Types::new(g, &[]).of(ty, &mut |ty| ty).ok()).flatten()?;
                 let Tk::Array(_, len) = g.kind(ty) else { return None };
                 if len.ty().is_none() && at >= g.count(len).into() {
@@ -313,7 +313,7 @@ impl Follow<'_> {
             }
             View::Const(c) => {
                 let (ty, value) = &self.code.consts[c.index()];
-                let is_bool = !ty.is_local() && self.g.answers().terms.kind(*ty) == Kind::Primitive(Primitive::Bool);
+                let is_bool = !ty.is_local() && self.g.terms.kind(*ty) == Kind::Primitive(Primitive::Bool);
                 match value {
                     Const::Int(n) if is_bool => Some(n.cast_signed()),
                     Const::Int(n) => self.int_type(*ty).map(|_| n.cast_signed()),
@@ -327,7 +327,7 @@ impl Follow<'_> {
         if ty.is_local() {
             return None;
         }
-        let Kind::Primitive(primitive) = self.g.answers().terms.kind(ty) else { return None };
+        let Kind::Primitive(primitive) = self.g.terms.kind(ty) else { return None };
         let word = self.g.pw * 8;
         let (bits, is_signed) = match primitive {
             I8 => (8, true),

@@ -141,7 +141,7 @@ impl G {
     pub(super) fn item_named(&self, of: ids::TraitId, name: Symbol) -> Option<(ids::AssocId, Term)> {
         let mut tr = TraitId::at(of.0);
         let (way, it) = self.way_to_item(tr, tokens::old(name)?)?;
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let mut goal = w.make(Kind::Trait(of), &Reader::own_args(self, self.trait_kinds(tr)));
         let mut terms = Terms::new(w);
         for n in way {

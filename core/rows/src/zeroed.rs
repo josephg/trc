@@ -64,3 +64,5 @@ macro_rules! zeroed { ($($t:ident $(<$($of:ident),*>)? { $($field:ident)* })*) =
         unsafe impl $(<$($of),*>)? $crate::zeroed::Zeroed for $t $(<$($of),*>)? {}
     };
 )* } }
+
+zeroed_by! { derust_holding::Generation = derust_holding::Generation::FIRST; }

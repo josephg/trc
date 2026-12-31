@@ -52,6 +52,7 @@ pub enum Held {
 
 pub struct Tables {
     pub terms: Global,
+    pub notes: Notes,
     pub envs: Envs,
     pub known: [Known; Known::TABLES],
     edits: Option<Box<Edits>>,
@@ -198,6 +199,7 @@ impl Tables {
         Tables {
             envs: Envs::new(&terms, sized),
             terms,
+            notes: Notes::default(),
             known: Known::tables(),
             edits: None,
             trial: Trial::default(),
@@ -292,12 +294,12 @@ impl Tables {
             let mut parts = vec![];
             let mut add = |part| parts.push(part);
             match what {
-                Held::Term(term) | Held::Mark(term) => self.terms.take(term, self.trial).each_held(&mut add),
-                Held::Text(id) => self.terms.take_text(id),
+                Held::Term(term) | Held::Mark(term) => self.terms.free(&self.notes, term, self.trial).each_held(&mut add),
+                Held::Text(id) => self.terms.free_text(id),
                 Held::Env(id) => self.envs.take(id, self.trial).into_iter().for_each(add),
                 Held::Answer(table, id) => {
                     // Nobody holds what it says about lifetimes, or that would hold the answer.
-                    let answer = self.known[table].take(&self.terms, id, self.trial);
+                    let answer = self.known[table].take(&self.notes, id, self.trial);
                     let lifetimes = answer.made().and_then(|made| made.lifetimes.get());
                     lifetimes.into_iter().for_each(|found| found.each_held(&mut add));
                     edits.old.remove(&(table, id)).each_held(&mut add);
@@ -341,7 +343,7 @@ impl Tables {
         // First all that is new holds its parts.
         edits.unswept.extend(self.terms.take_new_texts().into_iter().map(Held::Text));
         for term in self.terms.take_new() {
-            self.terms.node(term).each_held(&mut |part| edits.hold(part));
+            self.terms.parts(term).each_held(&mut |part| edits.hold(part));
             edits.unswept.push(Held::Term(term));
         }
         for id in self.envs.take_new() {
@@ -476,9 +478,6 @@ impl Tables {
             self.sort_readers(edits.readers.len());
         }
         // Nobody reads the tables now, so their rows can grow.
-        if self.terms.is_crowded() {
-            self.terms.settle(self.terms.end() as usize / 2);
-        }
         if self.envs.is_crowded() {
             self.envs.settle(self.envs.end() as usize / 2);
         }
@@ -595,7 +594,7 @@ impl Tables {
                 return false;
             }
             if seen[term.place()] == Has::Unknown {
-                let has = is_changed(node.kind) || node.children.iter().any(|&t| look(terms, t, is_changed, seen));
+                let has = is_changed(node.kind) || terms.children(term).iter().any(|&t| look(terms, t, is_changed, seen));
                 seen[term.place()] = if has { Has::It } else { Has::Not };
             }
             seen[term.place()] == Has::It
@@ -606,8 +605,8 @@ impl Tables {
         let mut seen = vec![Has::Unknown; self.terms.end() as usize];
         let mut changed = vec![];
         for (term, node) in self.terms.iter() {
-            if node.marks.load(Relaxed) != 0 && look(&self.terms, term, &is_changed, &mut seen) {
-                node.marks.store(0, Relaxed);
+            if self.notes.marks(term).load(Relaxed) != 0 && look(&self.terms, term, &is_changed, &mut seen) {
+                self.notes.marks(term).store(0, Relaxed);
                 changed.push(Read::mark(term));
             }
         }
@@ -665,7 +664,7 @@ impl Tables {
                     if let Some(lifetimes) = lifetimes {
                         let _ = made.lifetimes.set(lifetimes);
                     }
-                    known.restore(&self.terms, slot.1, made)
+                    known.restore(&self.notes, slot.1, made)
                 }
                 // Somebody has asked again, but not for the lifetimes.
                 Old::Lifetimes(found) => known.restore_lifetimes(slot.1, found),
@@ -690,7 +689,7 @@ impl Tables {
                     }
                     was.or(lifetimes.map(Old::Lifetimes))
                 }
-                (Part::Found, was) => match known.empty(&self.terms, id, self.trial) {
+                (Part::Found, was) => match known.empty(&self.notes, id, self.trial) {
                     None => was,
                     Some(made) => {
                         count += 1;
@@ -916,13 +915,13 @@ impl Tables {
                 _ => again.hold(what),
             }
         }
-        for (_, node) in self.terms.iter() {
-            for &child in node.children.iter() {
+        for (term, node) in self.terms.iter() {
+            for &child in self.terms.children(term) {
                 if self.terms.find_node(child).is_none() {
                     return Err(format!("a term of the kind {:?} has a child that is gone", node.kind));
                 }
             }
-            node.each_held(&mut |part| again.hold(part));
+            self.terms.parts(term).each_held(&mut |part| again.hold(part));
         }
         for (_, env) in self.envs.iter() {
             env.each_held(&mut |part| again.hold(part));
@@ -939,7 +938,7 @@ impl Tables {
                             .for_each(|found| found.each_held(&mut |part| again.hold(part)));
                     }
                 }
-                if known.find(self.terms.node(answer.goal), answer.goal, answer.env) != Some(id) {
+                if known.find(&self.notes, answer.goal, answer.env) != Some(id) {
                     return Err(format!("the answer {id:?} in table {table} is not found by its goal"));
                 }
             }
@@ -972,7 +971,7 @@ impl Tables {
             compare("answer", &edits.answers[table], &again.answers[table], is_there)?;
         }
         self.check_reached(&again)?;
-        self.terms.check_notes()?;
+        self.terms.check_notes(&self.notes)?;
         self.envs.check_cuts()
     }
 }

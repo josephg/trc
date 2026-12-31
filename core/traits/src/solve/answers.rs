@@ -152,7 +152,7 @@ impl<'w, I: Items> Asker<'w, I> {
         if node.flags.any_of(ODD) || !matches!(node.kind, Kind::Trait(_)) {
             return None;
         }
-        let known = self.table().yes(node, self.cut_env(goal, env));
+        let known = self.table().yes(self.items.notes(), goal, self.cut_env(goal, env));
         if let Some(id) = known {
             self.note_answer(id);
         }
@@ -231,7 +231,7 @@ impl<'w, I: Items> Asker<'w, I> {
             (own.found, own.allowed, None)
         } else {
             let table = self.table();
-            let id = table.find(self.terms.node(goal), goal, env)?;
+            let id = table.find(self.items.notes(), goal, env)?;
             let made = table.get(id).made()?;
             if made.is_late {
                 self.items.use_late(Read::answer(Known::index(self.rules, self.mode), id));
@@ -344,7 +344,7 @@ impl<'w, I: Items> Asker<'w, I> {
         };
         let answer = Answer::new(goal, env, found, left, reads);
         let is_late = answer.is_late(false);
-        let id = self.table().put(self.terms.node(goal), answer);
+        let id = self.table().put(self.items.notes(), answer);
         self.note_answer(id);
         self.hand_up(is_late);
         // If the cycle holds, so does everybody on it, for each needs all the others.
@@ -360,7 +360,7 @@ impl<'w, I: Items> Asker<'w, I> {
             if member.is_plain && member.found.verdict == Verdict::Yes && !self.is_about_own(goal) {
                 let found = Found { height: found.height, ..member.found };
                 let answer = Answer::new(goal, env, found, left, of_member.into());
-                self.table().put(self.terms.node(goal), answer);
+                self.table().put(self.items.notes(), answer);
             }
         }
         found

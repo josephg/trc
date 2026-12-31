@@ -16,7 +16,7 @@ use derust_traits::ids;
 use derust_traits::items::{self as si, LangAssoc, LangTrait, ParamKind, Scheme, Variance};
 use derust_traits::known::{Known, Mode, Rules};
 use derust_traits::solve::{Asker, Own, Pending};
-use derust_traits::term::{FnHeader, Global, Kind, Mutability, Primitive, Term};
+use derust_traits::term::{Abi, FnHeader, Notes, Global, Kind, Mutability, Primitive, Term};
 use derust_traits::terms::Terms;
 use numbers::ImplRow;
 pub use numbers::{body_row, BodyRow, FnRow};
@@ -95,7 +95,7 @@ const _: () = assert!(!derust_traits::trial::IS_ON);
 
 /// All that the new parts have been told about a crate, and what the solver has found out from it.
 pub struct Answers {
-    terms: Arc<Global>,
+    notes: Notes,
     envs: Envs,
     known: [Known; Known::TABLES],
     lang: si::Lang,
@@ -238,21 +238,10 @@ impl Answers {
             .all_impls()
             .map(|i| &g.timpls[i])
             .filter(|im| im.par.is_some() && is_listed(g, im));
-        // Nine crates have come to a term for each 30 of their tokens, small ones to more.
-        let own_tokens: usize = g
-            .files
-            .all()
-            .into_iter()
-            .filter(|c| c.base >= g.base.tok)
-            .map(|c| c.n as usize)
-            .sum();
-        let new_terms = || Arc::new(Global::with_room((own_tokens / 24).max(1 << 11)));
-        let terms = before.map_or_else(new_terms, |before| before.terms.clone());
-        // The tables of what is known are new.
-        terms.forget_notes();
         Some(Answers {
-            envs: Envs::new(&terms, lang.sized),
-            terms,
+            envs: Envs::new(&g.terms, lang.sized),
+            // The tables of what is known are new, so this is.
+            notes: Notes::default(),
             known: Known::tables(),
             lang,
             body_lang,

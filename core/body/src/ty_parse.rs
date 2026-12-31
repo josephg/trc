@@ -739,7 +739,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         };
         let mut tys = read();
         let count = self.end_binder(tys.as_deref_mut().unwrap_or_default());
-        let header = FnHeader { abi: self.sol.door.global().text(&abi), safe, variadic };
+        let header = FnHeader { abi: derust_traits::term::Abi::of(&abi), safe, variadic };
         Ok(self.sol.ty.mk(TermKind::FnPointer(header, count), &tys?))
     }
 

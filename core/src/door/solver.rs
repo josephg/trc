@@ -3,7 +3,10 @@ use super::*;
 
 impl si::Items for G {
     fn terms(&self) -> &Global {
-        &self.answers().terms
+        &self.terms
+    }
+    fn notes(&self) -> &Notes {
+        &self.answers().notes
     }
     fn envs(&self) -> &Envs {
         &self.answers().envs
@@ -63,7 +66,7 @@ impl si::Items for G {
             };
             let mut supers = self.implied_by(tr);
             if x.sized {
-                supers.extend(self.is_sized(self.answers().terms.make(Kind::Param(0), &[])));
+                supers.extend(self.is_sized(self.terms.make(Kind::Param(0), &[])));
             }
             let mut clauses = self.schemes(&self.header_of_trait(tr).clauses);
             for above in &supers {
@@ -73,7 +76,7 @@ impl si::Items for G {
             }
             let mut sized = vec![];
             self.sized_by_header(self.header_of_trait(tr), &mut sized);
-            let me = self.answers().terms.make(Kind::Param(0), &[]);
+            let me = self.terms.make(Kind::Param(0), &[]);
             clauses.extend(sized.into_iter().filter(|clause| self.subject(clause.erased) != me));
             let is_sized = matches!(lang, Some(LangTrait::Sized | LangTrait::MetaSized));
             let is_auto = x.auto && lang != Some(LangTrait::FnPtr);
@@ -115,7 +118,7 @@ impl si::Items for G {
             let tr = self.trait_ready(of);
             let x = &self.atys[it];
             let kinds: Box<[ParamKind]> = self.assoc_kinds(it).into();
-            let w = &self.answers().terms;
+            let w = &self.terms;
             let mut clauses = vec![];
             let mut all = if x.name == s::IMPL {
                 let is_it = |kind: Kind| kind == Kind::Assoc(id);
@@ -243,7 +246,7 @@ impl si::Items for G {
         }
         Some(self.answers().opaques.get(id.0, || {
             let x = &self.atys[it];
-            let w = &self.answers().terms;
+            let w = &self.terms;
             let is_it = |kind: Kind| kind == Kind::Opaque(id);
             let of_fn = match x.of.peek().get() {
                 Giver::Fn(f) if self.has_text(f) => {
@@ -291,7 +294,7 @@ impl si::Items for G {
     fn signature(&self, id: ids::FnId) -> Option<&si::FnItem> {
         Some(self.answers().fns.get(id, || {
             let f = Door::func(self, id);
-            let w = &self.answers().terms;
+            let w = &self.terms;
             let f_kinds = &f.generics.kinds;
             let (signature, header) = match self.fn_row(id) {
                 FnRow::Fn(row) if self.has_text(row) => {
@@ -301,7 +304,7 @@ impl si::Items for G {
                 }
                 FnRow::Fn(row) => (None, terms::header_of(w, &self.fns[row])),
                 FnRow::Constructor(..) => {
-                    (None, FnHeader { abi: w.text("Rust"), safe: true, variadic: false })
+                    (None, FnHeader { abi: Abi::RUST, safe: true, variadic: false })
                 }
             };
             let is_callable = match self.fn_row(id) {
@@ -356,7 +359,7 @@ impl si::Items for G {
     fn impl_(&self, id: ids::ImplId) -> &si::Impl {
         let t = self.answers();
         t.impls.get(id, || {
-            let w = &t.terms;
+            let w = &self.terms;
             if let ImplRow::Derived(a, tr) = numbers::impl_row(id) {
                 let x = &self.adts[a];
                 let kinds = self.kinds_of_type(a);
@@ -443,7 +446,7 @@ impl si::Items for G {
                 Some(_) => None,
             };
             let mut b = Bucket::default();
-            let terms = Terms::new(&t.terms);
+            let terms = Terms::new(&self.terms);
             let mut l = vec![];
             // Today's rows list those for `*const T is !null` under the type that stands for patterns, here they are
             // among those for `*const T`.
@@ -529,7 +532,7 @@ impl G {
     /// parameters of its declaration, says it: `for<'b> Self::Item<'x>: Tr<'b>`. `None`: it is about something else, or
     /// not about all such types. rustc: `remap_gat_vars_and_recurse_into_nested_projections`.
     fn said_for_all(&self, clause: Scheme, me: Term) -> Option<Scheme> {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let Kind::ForAll(count) = w.kind(clause.written) else { return None };
         let inside = w.children(clause.written)[0];
         let mut about = self.subject(inside);

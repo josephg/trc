@@ -2,18 +2,16 @@
 //!  Terms without inference variables are global and shared by all threads (`Global`). A term with a variable belongs
 //! to the body that owns the variable: its number has the top bit set and means something only in the `Terms` of that
 //! body.
-use crate::{arena::Arena, ids::*, shared::Entered, shared::SharedIds, tables::Held, trial::*};
-use derust_holding::{holds, holds_nothing, Generation, Holds, Weak};
-use rustc_hash::{FxBuildHasher, FxHashMap};
-use std::{
-    hash::BuildHasher,
-    sync::{
-        atomic::{AtomicU64, AtomicU8, Ordering::Relaxed},
-        Mutex, OnceLock,
-    },
-};
+use crate::{ids::*, tables::Held};
+use derust_holding::{holds, holds_nothing, Generation, Holds};
+use rustc_hash::FxBuildHasher;
+use std::hash::BuildHasher;
+
+mod table;
+pub use table::{Global, Notes};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(C)]
 pub struct Term {
     bits: u32,
     /// Of a term of the project.
@@ -37,6 +35,23 @@ impl<T: From<Held>> Holds<T> for Term {
 
 impl Term {
     const LOCAL: u32 = 1 << 31;
+    const fn first(number: u32) -> Term {
+        Term { bits: number, generation: Generation::FIRST }
+    }
+    // Those that every project has, in this order.
+    pub const ERASED: Term = Term::first(0);
+    /// `()`.
+    pub const UNIT: Term = Term::first(1);
+    pub const ERROR: Term = Term::first(2);
+    /// `&str` with an erased lifetime.
+    pub const STR_REF: Term = Term::first(3 + Primitive::ALL.len() as u32);
+    pub const fn primitive(which: Primitive) -> Term {
+        Term::first(3 + which as u32)
+    }
+    /// The lengths of arrays that are used most: from this one on, `MOST_LENGTHS` and 0.
+    const LENGTHS: u32 = Self::STR_REF.bits + 1;
+    const MOST_LENGTHS: u32 = 64;
+    const PINNED: u32 = Self::LENGTHS + Self::MOST_LENGTHS + 1;
 
     /// Whether it has inference variables and so belongs to one body.
     #[inline]
@@ -47,7 +62,7 @@ impl Term {
         self.generation
     }
     /// One of the project, by both.
-    pub(crate) fn of_generation(number: u32, generation: Generation) -> Self {
+    pub(crate) const fn of_generation(number: u32, generation: Generation) -> Self {
         Term { bits: number, generation }
     }
     pub(crate) fn local(place: usize) -> Self {
@@ -69,6 +84,7 @@ impl Term {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u32)]
 pub enum Kind {
     // ---- lifetimes
     /// "Some lifetime": in an erased term, every free one.
@@ -175,7 +191,7 @@ holds! { impl<T: From<Held>> Holds<T> for enum Kind {
     ConstEqual, Ambiguous, ForAll(lifetimes), Other,
 } }
 holds! { impl<T: From<Held>> Holds<T> for struct FnHeader { abi, safe, variadic } }
-holds_nothing!(Mutability, VarKind, Primitive, Flags, Params);
+holds_nothing!(Mutability, VarKind, Primitive, Abi, Flags, Params);
 
 impl Kind {
     /// Whether the children stand inside a binder of this node.
@@ -208,6 +224,7 @@ impl Kind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
 pub enum Mutability {
     Not,
     Mut,
@@ -215,13 +232,42 @@ pub enum Mutability {
 
 /// What stands before the arguments of a function pointer.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(C)]
 pub struct FnHeader {
-    pub abi: TextId,
+    pub abi: Abi,
     pub safe: bool,
     pub variadic: bool,
 }
 
+/// How a function is called, by the place of its name in `Abi::ALL`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(transparent)]
+pub struct Abi(u8);
+impl Abi {
+    pub const RUST: Abi = Abi(0);
+    pub const RUST_CALL: Abi = Abi(1);
+    pub const C: Abi = Abi(2);
+    /// The text in the program is no name of one, which is an error that others tell.
+    pub const UNKNOWN: Abi = Abi(3);
+    const ALL: [&'static str; 41] = [
+        "Rust", "rust-call", "C", "?", "system", "cdecl", "sysv64", "efiapi", "C-unwind", "system-unwind",
+        "cdecl-unwind", "sysv64-unwind", "win64", "win64-unwind", "custom", "Swift", "aapcs", "aapcs-unwind",
+        "avr-interrupt", "avr-non-blocking-interrupt", "cmse-nonsecure-call", "cmse-nonsecure-entry", "fastcall",
+        "fastcall-unwind", "gpu-kernel", "msp430-interrupt", "ptx-kernel", "riscv-interrupt-m", "riscv-interrupt-s",
+        "stdcall", "stdcall-unwind", "thiscall", "thiscall-unwind", "vectorcall", "vectorcall-unwind", "x86-interrupt",
+        "interrupt", "rust-cold", "rust-preserve-none", "rust-intrinsic", "unadjusted",
+    ];
+    pub fn of(name: &str) -> Abi {
+        let place = Self::ALL.iter().position(|known| *known == name);
+        place.map_or(Self::UNKNOWN, |n| Abi(n as u8))
+    }
+    pub fn name(self) -> &'static str {
+        Self::ALL[self.0 as usize]
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[repr(u8)]
 pub enum VarKind {
     Type,
     Integer,
@@ -231,6 +277,7 @@ pub enum VarKind {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 #[rustfmt::skip]
+#[repr(u8)]
 pub enum Primitive {
     Bool, Char, Str, Never,
     I8, I16, I32, I64, I128, Isize, U8, U16, U32, U64, U128, Usize,
@@ -260,6 +307,7 @@ impl Primitive {
 
 /// What occurs anywhere in a term.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(transparent)]
 pub struct Flags(u16);
 
 impl Flags {
@@ -283,6 +331,8 @@ impl Flags {
     pub const STATIC: Flags = Flags(1 << 11);
     /// `dyn Trait`.
     pub const OBJECT: Flags = Flags(1 << 12);
+    /// Of an empty place in the table.
+    const GONE: Flags = Flags(1 << 15);
     /// Lifetimes that a term of a try that relates them may have where others have an erased one.
     pub const TOLD_LIFETIME: Flags = Flags::LIFETIME_VAR.or(Flags::NAMED).or(Flags::STATIC);
 
@@ -323,6 +373,7 @@ impl Flags {
 
 /// The parameters that something mentions, one bit for each; all from the 64th on share one.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[repr(transparent)]
 pub struct Params(u64);
 
 impl Params {
@@ -348,73 +399,49 @@ impl Params {
     }
 }
 
-/// The children of a term. Up to five stand in the term itself, so that it fits a cache line together with the lock of
-/// its place in the table.
-#[derive(Clone, Debug)]
-pub(crate) enum Children {
-    Few(u8, [Term; Children::FEW]),
-    Many(Box<[Term]>),
-}
-
-impl Children {
-    const FEW: usize = 5;
-}
-
-impl From<&[Term]> for Children {
-    fn from(all: &[Term]) -> Self {
-        if all.len() > Self::FEW {
-            return Children::Many(all.into());
-        }
-        let mut few = [Term::local(0); Self::FEW];
-        few[..all.len()].copy_from_slice(all);
-        Children::Few(all.len() as u8, few)
-    }
-}
-
-impl std::ops::Deref for Children {
-    type Target = [Term];
-    #[inline]
-    fn deref(&self) -> &[Term] {
-        match self {
-            Children::Few(n, few) => &few[..*n as usize],
-            Children::Many(all) => all,
-        }
-    }
-}
-
-#[derive(Debug)]
+/// A term as it lies in the table. Up to six children stand in the term itself; more lie in a row, of which it says the
+/// beginning.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
 pub(crate) struct Node {
     pub kind: Kind,
-    pub children: Children,
+    few: [Term; Node::FEW],
+    count: u32,
     pub params: Params,
+    /// Where its children are, if they are more.
+    first: u32,
     pub flags: Flags,
     /// How many binders outside of it it refers to.
     pub outer: u8,
-    /// See `terms::Noted`.
-    pub marks: AtomicU8,
-    /// For a goal and an associated type: where its answer is, see `Known`. For any other type of the project: the
-    /// references to it, see `Terms::reference`. For a term of a body: what it came to be, see `Terms::resolved`.
-    /// The term holds nothing of it: what goes is taken out here.
-    pub note: Weak<AtomicU64>,
+    unused: u8,
+    generation: Generation,
 }
-holds! { impl<T: From<Held>> Holds<T> for struct Node { kind, children, params, flags, outer, marks, note } }
-impl<T: From<Held>> Holds<T> for Children {
-    fn each_held(&self, found: &mut dyn FnMut(T)) {
-        (**self).each_held(found);
-    }
+const _: () = assert!(Generation::ARE_CHECKED || size_of::<Node>() == 56);
+derust_rows::zeroed_by! {
+    Abi = Abi::RUST;
+    Flags = Flags::NONE;
+    Params = Params(0);
+    Term = Term::ERASED;
 }
-
-// With the lock around it a node takes one cache line.
-const _: () = assert!(Generation::ARE_CHECKED || size_of::<OnceLock<Node>>() == 64);
+derust_rows::zeroed_by! { Kind: u32 = Kind::Erased }
+derust_rows::zeroed! { Node { kind few count params first flags outer unused generation } }
 
 impl Node {
-    pub fn new<'a>(kind: Kind, children: &[Term], node_of: impl Fn(Term) -> &'a Node) -> Node {
+    pub const FEW: usize = 6;
+
+    /// `more`: where children lie that are more than have room in it.
+    pub fn new(
+        kind: Kind,
+        children: &[Term],
+        flags_of: impl Fn(Term) -> (Flags, u8, Params),
+        more: impl FnOnce(&[Term]) -> u32,
+    ) -> Node {
         let (mut flags, mut outer, mut params) = (Flags::of(kind), 0, Params::default());
         for &child in children {
-            let child = node_of(child);
-            flags = flags.or(child.flags);
-            outer = outer.max(child.outer);
-            params = params.and(child.params);
+            let of = flags_of(child);
+            flags = flags.or(of.0);
+            outer = outer.max(of.1);
+            params = params.and(of.2);
         }
         match kind {
             Kind::Param(i) => params = Params::one(i),
@@ -422,319 +449,37 @@ impl Node {
             _ if kind.binds() => outer = outer.saturating_sub(1),
             _ => {}
         }
-        Node {
-            kind,
-            children: children.into(),
-            params,
-            flags,
-            outer,
-            marks: AtomicU8::new(0),
-            note: Weak(AtomicU64::new(0)),
+        let (mut few, mut first) = ([Term::ERASED; Self::FEW], 0);
+        match few.get_mut(..children.len()) {
+            Some(few) => few.copy_from_slice(children),
+            None => first = more(children),
+        }
+        let count = children.len() as u32;
+        Node { kind, few, count, params, first, flags, outer, unused: 0, generation: Generation::FIRST }
+    }
+    #[inline]
+    pub fn said(&self) -> (Flags, u8, Params) {
+        (self.flags, self.outer, self.params)
+    }
+    /// `more`: the rows of those that have more of them.
+    #[inline]
+    pub fn children<'a>(&'a self, more: impl FnOnce(u32, u32) -> &'a [Term]) -> &'a [Term] {
+        match self.few.get(..self.count as usize) {
+            Some(few) => few,
+            None => more(self.first, self.count),
         }
     }
-    pub fn is(&self, kind: Kind, children: &[Term]) -> bool {
-        // One by one: most have one or two, for which a call that compares memory takes longer than the comparison.
-        let same = |(a, b): (&Term, &Term)| a == b;
-        self.kind == kind && self.children.len() == children.len() && self.children.iter().zip(children).all(same)
-    }
+}
+/// Whether two lists are the same, one by one: most have one or two, for which a call that compares memory takes longer.
+#[inline]
+pub(crate) fn same(a: &[Term], b: &[Term]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a == b)
 }
 
 pub(crate) fn hash_of(kind: Kind, children: &[Term]) -> u64 {
     FxBuildHasher.hash_one((kind, children))
 }
 
-/// The terms of the project.
-pub struct Global {
-    nodes: Arena<Node>,
-    ids: SharedIds,
-    texts: Mutex<Texts>,
-    common: OnceLock<Common>,
-}
-
-#[derive(Default)]
-struct Texts {
-    numbers: FxHashMap<Box<str>, TextId>,
-    /// Empty places have numbers that are free.
-    all: Vec<Option<Box<str>>>,
-    free: Vec<TextId>,
-    /// Those that were given out since `take_new_texts` was called last.
-    new: Vec<TextId>,
-}
-
-/// Terms that are asked for everywhere.
-struct Common {
-    erased: Term,
-    unit: Term,
-    primitives: [Term; Primitive::ALL.len()],
-    error: Term,
-    /// `&str` with an erased lifetime.
-    str_ref: Term,
-    /// By number: the lengths of arrays that are used most.
-    lengths: Vec<Term>,
-}
-/// Lengths of arrays up to this one are known without a search.
-const MOST_LENGTHS: u64 = 64;
-
-impl Default for Global {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Global {
-    pub fn new() -> Self {
-        Self::with_room(1 << 12)
-    }
-    /// With places for so many terms where they are read quickest. Making them writes to each, so it should be about as
-    /// many as there will be.
-    pub fn with_room(count: usize) -> Self {
-        let terms = Global {
-            nodes: Arena::new(count),
-            ids: SharedIds::with_room(count),
-            texts: Mutex::default(),
-            common: OnceLock::new(),
-        };
-        let erased = terms.make(Kind::Erased, &[]);
-        let unit = terms.make(Kind::Tuple, &[]);
-        let primitives = Primitive::ALL.map(|p| terms.make(Kind::Primitive(p), &[]));
-        let usize = primitives[Primitive::Usize as usize];
-        let lengths = (0..=MOST_LENGTHS).map(|n| terms.new_length(usize, n)).collect();
-        let error = terms.make(Kind::Error, &[]);
-        let str_ref = terms.make(Kind::Ref(Mutability::Not), &[erased, primitives[Primitive::Str as usize]]);
-        let _ = terms.common.set(Common { erased, unit, primitives, error, str_ref, lengths });
-        terms
-    }
-    fn new_length(&self, usize: Term, n: u64) -> Term {
-        self.make(Kind::Value(self.text(&format!("{n:x}/8"))), &[usize])
-    }
-    /// A number as the length of an array: a constant of the type `usize`.
-    pub fn length(&self, n: u64) -> Term {
-        let common = self.lengths_known().get(usize::try_from(n).unwrap_or(usize::MAX)).copied();
-        common.unwrap_or_else(|| self.new_length(self.primitive(Primitive::Usize), n))
-    }
-    /// The number that a constant stands for. `None`: it is not known.
-    pub fn length_of(&self, term: Term) -> Option<u64> {
-        let Kind::Value(text) = self.kind(term) else {
-            return None;
-        };
-        // They were made one after the other.
-        let known = self.lengths_known();
-        let place = term.bits.wrapping_sub(known[0].bits);
-        if known.get(place as usize) == Some(&term) {
-            return Some(u64::from(place));
-        }
-        u64::from_str_radix(self.text_of(text).split('/').next()?, 16).ok()
-    }
-    fn lengths_known(&self) -> &[Term] {
-        &self.common().lengths
-    }
-    fn common(&self) -> &Common {
-        self.common.get().expect("made by `new`")
-    }
-    pub fn erased(&self) -> Term {
-        self.common().erased
-    }
-    pub fn error(&self) -> Term {
-        self.common().error
-    }
-    /// `&str` with an erased lifetime.
-    pub fn str_ref(&self) -> Term {
-        self.common().str_ref
-    }
-    /// `()`.
-    pub fn unit(&self) -> Term {
-        self.common().unit
-    }
-    pub fn primitive(&self, which: Primitive) -> Term {
-        self.common().primitives[which as usize]
-    }
-    /// Whether something with these flags is in a term of the table. Unlike `Terms::has` it also finds the variables
-    /// that the tests write into the table, in the questions of a file and in what is compared: an `Asker` gets
-    /// neither.
-    pub fn has(&self, term: Term, flags: Flags) -> bool {
-        self.node(term).flags.any_of(flags)
-    }
-
-    #[inline]
-    /// Whether it names a lifetime of a binder that stands outside of it.
-    pub fn is_open(&self, term: Term) -> bool {
-        self.node(term).outer > 0
-    }
-    pub(crate) fn node(&self, term: Term) -> &Node {
-        self.nodes.get_of(term.bits, term.generation)
-    }
-    #[inline]
-    pub fn kind(&self, term: Term) -> Kind {
-        self.node(term).kind
-    }
-    #[inline]
-    pub fn children(&self, term: Term) -> &[Term] {
-        &self.node(term).children
-    }
-    /// The term of this kind with these children, none of which belongs to a body.
-    pub fn make(&self, kind: Kind, children: &[Term]) -> Term {
-        let hash = hash_of(kind, children);
-        let same = |i| self.nodes.get(i).is(kind, children);
-        if let Some(there) = self.ids.find(hash, same) {
-            return self.term(there);
-        }
-        let make = || self.nodes.push(Node::new(kind, children, |t| self.node(t)));
-        match self.ids.enter(hash, same, make) {
-            Entered::New(i) | Entered::There(i) => self.term(i),
-        }
-    }
-    /// In test builds: panics if the number means another term by now.
-    #[inline]
-    pub(crate) fn check(&self, term: Term) {
-        if Generation::ARE_CHECKED {
-            self.nodes.get_of(term.bits, term.generation);
-        }
-    }
-    /// The one that has this number now, and that is there.
-    #[inline(always)]
-    pub(crate) fn term(&self, number: u32) -> Term {
-        Term { bits: number, generation: self.nodes.generation(number) }
-    }
-    /// The term with this number, as `Debug` shows it.
-    pub fn nth(&self, number: u32) -> Option<Term> {
-        self.nodes.find(number).map(|_| self.term(number))
-    }
-    /// How many terms there are.
-    pub fn len(&self) -> u32 {
-        self.nodes.count()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn text(&self, text: &str) -> TextId {
-        let mut texts = self.texts.lock().unwrap();
-        if let Some(&there) = texts.numbers.get(text) {
-            return there;
-        }
-        let new = match texts.free.pop() {
-            Some(id) => {
-                texts.all[id.0 as usize] = Some(text.into());
-                id
-            }
-            None => {
-                texts.all.push(Some(text.into()));
-                TextId(texts.all.len() as u32 - 1)
-            }
-        };
-        texts.numbers.insert(text.into(), new);
-        texts.new.push(new);
-        new
-    }
-    pub fn text_of(&self, id: TextId) -> String {
-        let texts = self.texts.lock().unwrap();
-        texts.all[id.0 as usize].as_deref().unwrap_or("?").to_string()
-    }
-
-    /// Makes room where terms are read quickest, for so many more than there are.
-    pub fn settle(&mut self, more: usize) {
-        self.nodes.settle(more);
-    }
-    /// Takes away all that was noted in terms because of answers and declarations. Goes together with new tables of
-    /// `Known`, at a time when nobody asks.
-    pub fn forget_notes(&self) {
-        for (_, node) in self.nodes.iter() {
-            node.marks.store(0, Relaxed);
-            node.note.store(0, Relaxed);
-        }
-    }
-}
-
-// ---- giving terms up, see `tables.rs`
-impl Global {
-    /// Those that every project has.
-    pub(crate) fn pinned(&self) -> impl Iterator<Item = Term> + '_ {
-        let Common { erased, unit, primitives, error, str_ref, lengths } = self.common();
-        [*erased, *unit, *error, *str_ref].into_iter().chain(primitives.iter().copied()).chain(lengths.iter().copied())
-    }
-    /// For tests: all that are there.
-    pub fn all(&self) -> impl Iterator<Item = Term> + '_ {
-        self.iter().map(|(term, _)| term)
-    }
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (Term, &Node)> {
-        self.nodes.iter().map(|(i, node)| (self.term(i), node))
-    }
-    /// One more than the highest number.
-    pub(crate) fn end(&self) -> u32 {
-        self.nodes.len()
-    }
-    pub(crate) fn text_end(&mut self) -> usize {
-        self.texts.get_mut().unwrap().all.len()
-    }
-    pub(crate) fn take_new(&mut self) -> Vec<Term> {
-        let new = self.nodes.take_new();
-        new.into_iter().map(|number| self.term(number)).collect()
-    }
-    /// `None`: it was given up.
-    pub(crate) fn find_node(&self, term: Term) -> Option<&Node> {
-        let node = self.nodes.find(term.bits)?;
-        (self.nodes.generation(term.bits) == term.generation).then_some(node)
-    }
-    /// Gives a term up that nobody holds. Its children are still held by it.
-    pub(crate) fn take(&mut self, term: Term, trial: Trial) -> Node {
-        self.nodes.generation(term.bits).check(term.generation);
-        let node = self.nodes.take(term.bits);
-        self.ids.remove(hash_of(node.kind, &node.children), term.bits);
-        // The type that it refers to knows the reference by its number.
-        if let (Kind::Ref(mutability), &[_, to]) = (node.kind, &node.children[..]) {
-            let shift = reference_shift(mutability);
-            let is_goal = matches!(self.kind(to), Kind::Assoc(_));
-            let note = self.nodes.get_mut(to.bits).note.get_mut();
-            if !is_goal && (*note >> shift) as u32 == term.bits && !trial.has(Mistake::ReferenceStays) {
-                *note &= !(0xFFFF_FFFF << shift);
-            }
-        }
-        node
-    }
-    pub(crate) fn take_new_texts(&mut self) -> Vec<TextId> {
-        std::mem::take(&mut self.texts.get_mut().unwrap().new)
-    }
-    pub(crate) fn has_text(&self, id: TextId) -> bool {
-        self.texts
-            .lock()
-            .unwrap()
-            .all
-            .get(id.0 as usize)
-            .is_some_and(|text| text.is_some())
-    }
-    /// Whether each reference that a type knows is there and is one to it.
-    pub(crate) fn check_notes(&self) -> Result<(), String> {
-        for (term, node) in self.iter() {
-            let is_goal = matches!(node.kind, Kind::Assoc(_) | Kind::Trait(_) | Kind::NotTrait(_))
-                || matches!(node.kind, Kind::ForAll(_) | Kind::WellFormed);
-            let note = node.note.load(Relaxed);
-            for mutability in [Mutability::Not, Mutability::Mut] {
-                let known = (note >> reference_shift(mutability)) as u32;
-                if is_goal || known == 0 {
-                    continue;
-                }
-                let there = self.nodes.find(known);
-                if !there.is_some_and(|n| n.is(Kind::Ref(mutability), &[self.erased(), term])) {
-                    return Err(format!("the type {term:?} knows a reference {known} that is not one to it"));
-                }
-            }
-        }
-        Ok(())
-    }
-    pub(crate) fn text_count(&self) -> usize {
-        self.texts.lock().unwrap().numbers.len()
-    }
-    pub(crate) fn take_text(&mut self, id: TextId) {
-        let texts = self.texts.get_mut().unwrap();
-        if let Some(text) = texts.all[id.0 as usize].take() {
-            texts.numbers.remove(&text);
-            texts.free.push(id);
-        }
-    }
-    pub(crate) fn is_crowded(&self) -> bool {
-        self.nodes.is_crowded()
-    }
-}
 /// Where in the note of a type the reference to it stands.
 pub(crate) fn reference_shift(mutability: Mutability) -> u32 {
     match mutability {

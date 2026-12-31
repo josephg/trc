@@ -21,7 +21,7 @@ impl G {
     /// These bounds, with all that follows from them.
     pub(super) fn env_of(&self, said: Vec<Scheme>) -> ids::EnvId {
         let t = self.answers();
-        t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)))
+        t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)))
     }
     fn within(&self, said: Vec<Scheme>, kinds: Box<[ParamKind]>) -> Within {
         Within { env: self.env_of(said), kinds }
@@ -39,7 +39,7 @@ impl G {
     }
     /// `term` with what the associated types in it are, as far as these bounds and the impls tell.
     pub fn settled_by(&self, term: Term, env: ids::EnvId) -> Term {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         if term.is_local() || !w.has(term, Flags::ASSOC) || w.has(term, Flags::SLOT) {
             return term;
         }
@@ -98,14 +98,14 @@ impl G {
     }
     /// Is it sure that `ty`, for the parameters `kinds`, is `Copy`?
     pub fn is_copy_in(&self, ty: Ty, kinds: &[ParamKind], env: ids::EnvId) -> bool {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let goal = w.make(Kind::Trait(ids::TraitId(COPY.bits())), &self.trait_args(COPY, &ty));
         let goal = self.numbered(goal, kinds);
         Asker::new(self, Rules::Old, Mode::Check).try_all(vec![Pending::new(goal, env)]).verdict == Verdict::Yes
     }
     /// Is it sure that `args` has the trait not?
     pub fn is_refused(&self, within: &Within, tr: TraitId, args: Ty) -> bool {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let goal = w.make(Kind::Trait(ids::TraitId(tr.bits())), &self.trait_args(tr, &args));
         let goal = self.numbered(goal, &within.kinds);
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
@@ -162,12 +162,12 @@ impl G {
     pub fn is_within_impl(&self, a: TImplId, b: TImplId) -> bool {
         let t = self.answers();
         let [a, b] = [a, b].map(|id| si::Items::impl_(self, ids::ImplId(id.bits())));
-        let head = t.terms.children(a.head.erased);
+        let head = self.terms.children(a.head.erased);
         let mut said = a.clauses.clone();
-        if let Kind::Trait(_) = t.terms.kind(a.head.erased) {
+        if let Kind::Trait(_) = self.terms.kind(a.head.erased) {
             said.push(same(a.head.erased))
         }
-        let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)));
+        let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)));
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         let arguments = asker.fresh(&b.params);
         let wider = asker.instantiate(b.head, &arguments);

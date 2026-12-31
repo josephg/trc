@@ -20,14 +20,14 @@ impl G {
         if !inner.is_empty()
             || types
                 .iter()
-                .any(|ty| answers.terms.has(*ty, derust_traits::term::Flags::OPAQUE))
+                .any(|ty| self.terms.has(*ty, derust_traits::term::Flags::OPAQUE))
         {
             answers.nested.lock().unwrap().push((ids::CoroutineId(id.0), at))
         }
     }
     /// The coroutines that a value of this type has in it, and not behind a pointer or in a struct.
     fn coroutines_in(&self, ty: Term, out: &mut Vec<ids::CoroutineId>) {
-        let terms = &self.answers().terms;
+        let terms = &self.terms;
         match terms.kind(ty) {
             Kind::Coroutine(id) => out.push(id),
             // Those of other crates know nothing of this one. What the body told, and not the row: only there coroutines

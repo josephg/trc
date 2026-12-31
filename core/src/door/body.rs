@@ -148,10 +148,10 @@ impl G {
         }
         let mut said = self.needs_of(bounds, &kinds);
         self.sized_params(&kinds, 0, &mut said);
-        let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)));
+        let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)));
         let header = |(tr, args): (TraitId, Ty)| {
             let kind = Kind::Trait(ids::TraitId(tr.bits()));
-            (ids::TraitId(tr.bits()), t.terms.make(kind, &self.trait_args(tr, &args)))
+            (ids::TraitId(tr.bits()), self.terms.make(kind, &self.trait_args(tr, &args)))
         };
         let around = || self.trait_of_impl_around(module);
         let own_scope = own.of_impl.map(|x| x.0).or(own.of_trait).or_else(around);
@@ -196,7 +196,7 @@ impl G {
         let mut said = vec![];
         self.clauses(bounds, &kinds, &mut said);
         self.sized_params(&kinds, unsized_, &mut said);
-        let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)));
+        let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)));
         let generics = bi::Generics { kinds: kinds.into(), ..Default::default() };
         let params = params.iter().map(|ty| bi::Param { pattern: 0..0, ty: same(self.term(*ty)) });
         self.add_body(bi::Owner::Fn, params.collect(), 0..0, ret, generics, env, scope)
@@ -259,7 +259,7 @@ impl G {
     fn alias_alone(&self, it: ATyId) -> Option<Term> {
         let row = &self.atys[it];
         let is_alone = matches!(row.stands.get(), Stands::Alias) && row.alias.is_none();
-        is_alone.then(|| self.answers().terms.make(Kind::Opaque(ids::OpaqueId(it.bits())), &[]))
+        is_alone.then(|| self.terms.make(Kind::Opaque(ids::OpaqueId(it.bits())), &[]))
     }
     /// The result of a fn as its body sees it. In a trait an `impl Trait` there is an associated type, which an impl
     /// may give another value; for the body that stands in the trait it is an opaque type.
@@ -267,7 +267,7 @@ impl G {
         if own.is_empty() || fun.of_trait().is_none() {
             return ret;
         }
-        Terms::new(&self.answers().terms).map(ret, &mut |terms, part, _| {
+        Terms::new(&self.terms).map(ret, &mut |terms, part, _| {
             let Kind::Assoc(id) = terms.kind(part) else { return None };
             let of_body = self.atys[ATyId::at(id.0)].defines.get().filter(|it| own.contains(it))?;
             // It gets the types of the fn, and no lifetimes.
@@ -279,7 +279,7 @@ impl G {
     /// The type of the value of an `async` fn, or of the items of a `gen` fn, by its result as the body
     /// sees it: `impl Future<Output = T>`.
     fn value_of_async(&self, ret: Term) -> Term {
-        let id = match self.answers().terms.kind(ret) {
+        let id = match self.terms.kind(ret) {
             Kind::Opaque(id) => id,
             // Something is wrong in its declaration, which is told there.
             Kind::Error => return ret,
@@ -332,7 +332,7 @@ impl G {
         // Bounds in scope, with all that stands above them.
         let mut said = row.needs.clone();
         self.sized_params(&row.generics.kinds, self.relaxed_params(f), &mut said);
-        let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)));
+        let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(said)));
         // What stands for the arguments behind the parameters of a C fn is a parameter, too.
         let rest = fun.vari.then(|| same(self.term(self.adts[self.lang_adt(La::VALIST)].ty)));
         let types = row.params.iter().map(|ty| same(*ty)).chain(rest);
@@ -403,7 +403,7 @@ impl G {
         let clauses: Vec<Term> = said.clauses.iter().map(|clause| as_own(*clause)).collect();
         let mut known = self.schemes(&clauses);
         self.sized_params(own, self.relaxed_params(f), &mut known);
-        let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(known)));
+        let env = t.envs.add(&self.terms, self.with_types_resolved(self.elaborated(known)));
         Some(SaidOfBody {
             kinds: said.kinds.to_vec(),
             clauses,
@@ -441,7 +441,7 @@ impl G {
     /// The trait of an impl with its arguments.
     fn header_of(&self, im: &TImpl) -> Term {
         let kind = Kind::Trait(ids::TraitId(im.tr.bits()));
-        self.answers().terms.make(kind, &self.trait_args(im.tr, &im.args))
+        self.terms.make(kind, &self.trait_args(im.tr, &im.args))
     }
 }
 
@@ -883,10 +883,10 @@ impl Door for G {
                 }]
             };
             // For sure, if one of its variants has only what is so by itself.
-            let sure = |f: &bi::Field| match t.terms.kind(f.ty.erased) {
+            let sure = |f: &bi::Field| match self.terms.kind(f.ty.erased) {
                 Kind::Primitive(p) => p != Primitive::Never,
                 Kind::Ref(_) | Kind::Pointer(_) | Kind::Slice | Kind::Dyn | Kind::FnPointer(..) => true,
-                _ => f.ty.erased == t.terms.unit(),
+                _ => f.ty.erased == self.terms.unit(),
             };
             let inhabited = variants.iter().any(|v| v.fields.iter().all(sure));
             bi::Adt {
@@ -909,17 +909,17 @@ impl Door for G {
             let tr = TraitId::at(id.0);
             let x = self.trait_ready(tr);
             let generics = self.generics_at(x.module, Some(tr), [x.gt, 0]);
-            let own = t.terms.make(Kind::Trait(id), &self.declared_args(&generics.kinds));
+            let own = self.terms.make(Kind::Trait(id), &self.declared_args(&generics.kinds));
             let (mut supers, mut supers_for) = (vec![], vec![]);
             for goal in Asker::new(self, Rules::Old, Mode::Check).supertraits(own) {
-                let count = match t.terms.kind(goal) {
+                let count = match self.terms.kind(goal) {
                     Kind::ForAll(count) => count,
                     _ => 0,
                 };
-                let mut terms = Terms::new(&t.terms);
+                let mut terms = Terms::new(&self.terms);
                 let inside = terms.inside_for(goal);
-                let inside = terms.open(inside, &vec![t.terms.erased(); count as usize]);
-                if let Kind::Trait(of) = t.terms.kind(inside) {
+                let inside = terms.open(inside, &vec![self.terms.erased(); count as usize]);
+                if let Kind::Trait(of) = self.terms.kind(inside) {
                     supers.push((of, inside));
                     if count != 0 {
                         supers_for.push((of, goal))
@@ -1045,7 +1045,7 @@ impl Door for G {
             .filter_map(|n| if let BodyDef::Param(n) = n.2 { Some(n + 1) } else { None })
             .max();
         let kinds: Box<[_]> = vec![ParamKind::Type; last.unwrap_or(0) as usize].into();
-        let env = scope.env.unwrap_or_else(|| t.envs.add(&t.terms, vec![]));
+        let env = scope.env.unwrap_or_else(|| t.envs.add(&self.terms, vec![]));
         let generics = bi::Generics { kinds, ..Default::default() };
         let body = self.add_constant(0..0, ty, generics, env, scope);
         Ok(self.term(crate::ceval::value_of_text(self, module, body, text, ty)))
@@ -1068,7 +1068,7 @@ impl Door for G {
         let read = || {
             let (header, ty, _) = declared::read_or_fail(declared::Reader::new(self).of_alias(AliasId::at(id.0)));
             let consts = bi::const_params(
-                &self.answers().terms,
+                &self.terms,
                 &header.clauses.iter().map(|c| self.as_written(*c)).collect::<Vec<_>>(),
             );
             let generics = bi::Generics { kinds: header.kinds.into(), outer: 0, unnamed: 0, consts };
@@ -1131,7 +1131,7 @@ impl Door for G {
         self.item_named(of, name)
     }
     fn said_of(&self, ty: Term, out: &mut Vec<Scheme>) {
-        if let Kind::Assoc(id) = self.answers().terms.kind(ty) {
+        if let Kind::Assoc(id) = self.terms.kind(ty) {
             out.extend(self.said_of_item(ATyId::at(id.0)))
         }
     }

@@ -324,7 +324,7 @@ impl<'w, I: Items> Asker<'w, I> {
     pub fn new(items: &'w I, rules: Rules, mode: Mode) -> Self {
         Asker {
             items: Rows::new(items),
-            terms: Terms::new(items.terms()),
+            terms: Terms::with_notes(items.terms(), items.notes()),
             rules,
             mode,
             settings: Settings { limit: 4 * items.recursion_limit(), ..Settings::default() },
@@ -440,8 +440,8 @@ impl<'w, I: Items> Asker<'w, I> {
         self.terms.make(Kind::Trait(sized), &[of])
     }
     /// The children of a term, to be used while other terms are made.
-    fn children_of(&self, term: Term) -> Children {
-        self.terms.node(term).children.clone()
+    fn children_of(&self, term: Term) -> Vec<Term> {
+        self.terms.children(term).to_vec()
     }
 }
 

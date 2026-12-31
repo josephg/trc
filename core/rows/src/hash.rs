@@ -49,6 +49,8 @@ pub struct Ids<const P: usize = 1> {
     locks: [Alone<(Spin, AtomicUsize)>; P],
 }
 /// A table of `Ids`, as many slots as a power of two: 0, or hash (upper half) | id + 1.
+/// In a slot whose number was taken out: a search goes on behind it.
+const GONE: u32 = u32::MAX;
 #[derive(Clone, Copy)]
 pub struct Slots(&'static [AtomicU64]);
 impl Slots {
@@ -73,7 +75,7 @@ impl Slots {
             if e == 0 {
                 return None;
             }
-            if e >> 32 == h >> 32 && eq(e as u32 - 1) {
+            if e >> 32 == h >> 32 && e as u32 != GONE && eq(e as u32 - 1) {
                 return Some(e as u32 - 1);
             }
             i += 1;
@@ -88,7 +90,7 @@ impl Slots {
         self.at(i).store(e, Release);
     }
     fn all(self) -> impl Iterator<Item = u64> {
-        self.0.iter().map(|e| e.load(Relaxed)).filter(|e| *e != 0)
+        self.0.iter().map(|e| e.load(Relaxed)).filter(|e| *e != 0 && *e as u32 != GONE)
     }
 }
 impl<const P: usize> Default for Ids<P> {
@@ -151,6 +153,16 @@ impl<const P: usize> Ids<P> {
     }
     pub fn stand_on(&self, l: impl Iterator<Item = [Slots; P]>) {
         *self.old.get_mut() = l.collect();
+    }
+    /// Takes `id` out, which has the hash `h` and is in no table of an image.
+    pub fn remove(&self, h: u64, id: u32) {
+        let part = Self::part(h);
+        let _held = self.locks[part].0 .0.lock();
+        let table = self.table(part);
+        let slots = (0..table.0.len()).map(|i| table.at((h >> 32) as usize + i));
+        let mut seen = slots.map(|slot| (slot, slot.load(Relaxed))).take_while(|(_, e)| *e != 0);
+        let there = seen.find(|(_, e)| *e == h >> 32 << 32 | (id + 1) as u64);
+        there.expect("it is in the table").0.store(h >> 32 << 32 | GONE as u64, Release);
     }
     #[inline(never)]
     pub fn add(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 {

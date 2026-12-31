@@ -27,7 +27,7 @@ pub struct Plain {
 impl Plain {
     pub fn new(global: &Global) -> Plain {
         let str = global.primitive(Primitive::Str);
-        let safe = |abi: &str| FnHeader { abi: global.text(abi), safe: true, variadic: false };
+        let safe = |abi: &str| FnHeader { abi: derust_traits::term::Abi::of(abi), safe: true, variadic: false };
         Plain {
             unit: global.unit(),
             bool: global.primitive(Primitive::Bool),

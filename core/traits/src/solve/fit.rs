@@ -132,7 +132,8 @@ impl<I: Items> Asker<'_, I> {
     fn fit_in(&self, pattern: Term, term: Term, args: &mut [Option<Term>]) -> PartFit {
         const OPEN: Flags = Flags::VAR.or(Flags::PLACEHOLDER).or(Flags::TOLD_LIFETIME);
         let term = self.shallow(term);
-        let (of_pattern, of_term) = (self.terms.node(pattern), self.terms.node(term));
+        let (of_pattern, in_pattern) = self.terms.node_and_children(pattern);
+        let (of_term, in_term) = self.terms.node_and_children(term);
         if let Kind::Param(i) = of_pattern.kind {
             if of_term.outer > 0 {
                 return PartFit::No;
@@ -163,9 +164,9 @@ impl<I: Items> Asker<'_, I> {
         if is_unevaluated(of_pattern.kind) || is_unevaluated(of_term.kind) {
             return PartFit::Unify;
         }
-        if of_pattern.kind != of_term.kind || of_pattern.children.len() != of_term.children.len() {
+        if of_pattern.kind != of_term.kind || in_pattern.len() != in_term.len() {
             return PartFit::No;
         }
-        self.fit_all(&of_pattern.children, &of_term.children, args)
+        self.fit_all(in_pattern, in_term, args)
     }
 }

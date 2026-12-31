@@ -602,7 +602,7 @@ fn bound_outside(terms: &Terms, term: Term, depth: u16, found: &mut Vec<BoundOut
         }
     }
     let inside = depth + u16::from(node.kind.binds());
-    for &child in node.children.iter() {
+    for &child in terms.children(term) {
         bound_outside(terms, child, inside, found);
     }
 }

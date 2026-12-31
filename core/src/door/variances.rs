@@ -30,7 +30,7 @@ impl G {
     /// This type and all others with arguments that its fields name, and theirs, but for those that are known.
     fn types_within(&self, a: AdtId) -> Option<Vec<Open<'_>>> {
         let answers = self.answers();
-        let terms = Terms::new(&answers.terms);
+        let terms = Terms::new(&self.terms);
         let mut open = vec![self.open_type(a)?];
         let mut seen = FxHashSet::from_iter([a]);
         let mut next = 0;
@@ -93,7 +93,7 @@ impl G {
     }
     fn note_uses(&self, term: Term, at: Variance, known: (&[Open], &FxHashMap<AdtId, usize>), mine: &mut [Variance]) {
         let answers = self.answers();
-        let kind = answers.terms.kind(term);
+        let kind = self.terms.kind(term);
         let of_adt = match kind {
             Kind::Param(n) | Kind::Named(n) => {
                 if let Some(mine) = mine.get_mut(n as usize) {
@@ -107,7 +107,7 @@ impl G {
             },
             _ => &[],
         };
-        let children = answers.terms.children(term);
+        let children = self.terms.children(term);
         for (n, child) in children.iter().enumerate() {
             let inner = Variance::of_child(kind, n, children.len(), of_adt);
             self.note_uses(*child, at.within(inner), known, mine)

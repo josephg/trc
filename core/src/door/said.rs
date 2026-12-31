@@ -116,7 +116,7 @@ impl G {
 
     /// `T: Sized` for each type among the parameters of this header that does not say otherwise.
     pub(super) fn sized_by_header(&self, header: &Header, out: &mut Vec<Scheme>) {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let types = (0..).zip(&header.kinds).filter(|(_, kind)| **kind == ParamKind::Type);
         for param in types.map(|(n, _)| w.make(Kind::Param(n), &[])) {
             // `T: ?Sized`, or as std says it, `T: PointeeSized`.
@@ -136,7 +136,7 @@ impl G {
     pub(super) fn schemes(&self, goals: &[Term]) -> Vec<Scheme> {
         let mut all: Vec<Scheme> = vec![];
         for goal in goals {
-            if matches!(self.answers().terms.kind(*goal), Kind::Trait(id) if self.is_plain_trait(id)) {
+            if matches!(self.terms.kind(*goal), Kind::Trait(id) if self.is_plain_trait(id)) {
                 continue;
             }
             let scheme = self.as_written(*goal);
@@ -152,12 +152,12 @@ impl G {
         if from == to {
             return term;
         }
-        Terms::new(&self.answers().terms).map(term, &mut |terms, part, _| match terms.kind(part) {
+        Terms::new(&self.terms).map(term, &mut |terms, part, _| match terms.kind(part) {
             Kind::Param(n) => {
                 let n = params::number_among(to, params::number_in_rows(from, n));
                 Some(terms.make(Kind::Param(n), &[]))
             }
-            Kind::Named(n) if to.get(n as usize) != Some(&ParamKind::Lifetime) => Some(self.answers().terms.erased()),
+            Kind::Named(n) if to.get(n as usize) != Some(&ParamKind::Lifetime) => Some(self.terms.erased()),
             _ => None,
         })
     }
@@ -166,7 +166,7 @@ impl G {
         if from == to {
             return term;
         }
-        Terms::new(&self.answers().terms).map(term, &mut |terms, part, _| match terms.kind(part) {
+        Terms::new(&self.terms).map(term, &mut |terms, part, _| match terms.kind(part) {
             Kind::Param(n) => {
                 let n = params::number_among(to, params::number_in_rows(from, n));
                 Some(terms.make(Kind::Param(n), &[]))
@@ -212,10 +212,10 @@ impl G {
             }
             terms.make(kind, &children)
         }
-        let mut terms = Terms::new(&self.answers().terms);
-        let parts = self.answers().terms.children(pointer);
+        let mut terms = Terms::new(&self.terms);
+        let parts = self.terms.children(pointer);
         let parts: Vec<Term> = parts.iter().map(|part| add(self, &mut terms, f, captures, *part, 0)).collect();
-        self.answers().terms.make(self.answers().terms.kind(pointer), &parts)
+        self.terms.make(self.terms.kind(pointer), &parts)
     }
     /// How many lifetimes an opaque type captures, which stand behind its types for a borrow checker.
     pub(super) fn captured_by(&self, id: ids::OpaqueId) -> usize {
@@ -244,7 +244,7 @@ impl G {
         let Signature { header, late, .. } = self.signature_of_fn(f);
         let named = header.names.iter().filter(|name| name.0 == Space::Lifetimes).copied();
         let late = (header.kinds.len() as u32..).zip(late).filter_map(|(n, name)| {
-            let is = self.answers().terms.make(Kind::Named(n), &[]);
+            let is = self.terms.make(Kind::Named(n), &[]);
             name.map(|name| (Space::Lifetimes, name, BodyDef::Lifetime(is)))
         });
         named.chain(late).collect()
@@ -255,7 +255,7 @@ impl G {
         read.gives.map(|gives| self.type_in_fn(read, gives, kinds))
     }
     fn type_in_fn(&self, read: &Signature, part: Term, kinds: &[ParamKind]) -> Term {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let count = match w.kind(read.pointer) {
             Kind::FnPointer(_, count) => count,
             _ => 0,
@@ -276,7 +276,7 @@ impl G {
     /// What an impl demands that `#[derive]` makes of trait `tr` for type `a`: what the type does, and the trait for
     /// each type among its parameters and for the associated types of these in its fields.
     pub(super) fn demands_of_derive(&self, a: AdtId, tr: TraitId) -> Vec<Scheme> {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let (header, fields) = self.header_of_type(a);
         let mut goals = header.clauses.clone();
         // The variant that an enum has by default has no fields.
@@ -321,7 +321,7 @@ impl G {
         me: &dyn Fn(Kind) -> bool,
         kinds: &[ParamKind],
     ) -> Option<(Term, Vec<Scheme>)> {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let read = self.signature_of_fn(f);
         let itself = |term: Term| {
             let mut at = term;
@@ -389,7 +389,7 @@ impl G {
     }
     /// The parameters of an impl, the goal that it proves, and what it demands.
     pub(super) fn said_by_impl(&self, i: TImplId) -> (Box<[ParamKind]>, Scheme, Vec<Scheme>) {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let im = &self.timpls[i];
         let of = ids::TraitId(im.tr.bits());
         let proves = if im.neg { Kind::NotTrait(of) } else { Kind::Trait(of) };
@@ -441,7 +441,7 @@ impl G {
     /// The same for the item without a name that stands for an `impl Trait` in the result of one of the trait's fns:
     /// what the impl's fn has at that place. rustc: `collect_return_position_impl_trait_in_trait_tys`.
     pub(super) fn value_of_unnamed(&self, i: TImplId, id: WrittenId, it: ATyId) -> Option<Scheme> {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let im = &self.timpls[i];
         let x = &self.traits[im.tr];
         let is_it = |term: Term| w.kind(term) == Kind::Assoc(ids::AssocId(it.bits()));
@@ -487,7 +487,7 @@ impl G {
         if is_it(pattern) {
             return Some(term);
         }
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let (parts, beside) = (w.children(pattern), w.children(term));
         let sides = parts.iter().zip(beside).filter(|_| parts.len() == beside.len());
         sides
@@ -497,7 +497,7 @@ impl G {
     /// What the body in the trait itself makes such an item: its own opaque type, for the parameters of the item.
     pub(super) fn default_of_unnamed(&self, it: ATyId) -> Option<Scheme> {
         let own = self.atys[it].defines.get()?;
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let types = (0..)
             .zip(self.assoc_kinds(it))
             .filter(|(_, kind)| **kind != ParamKind::Lifetime);
@@ -559,7 +559,7 @@ impl G {
 
     /// The type that a clause is about, without any `for<..>`: `A` in `A: B` and in `<A as B>::C == D`.
     pub(super) fn subject(&self, clause: Term) -> Term {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let inside = Terms::new(w).inside_for(clause);
         let first = w.children(inside)[0];
         if w.kind(inside) == Kind::Equal {
@@ -570,7 +570,7 @@ impl G {
     }
     /// What holds for `Self` and its associated types wherever trait `tr` does.
     pub(super) fn implied_by(&self, tr: TraitId) -> Vec<Scheme> {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let header = self.header_of_trait(tr);
         let me = header.me.expect("a trait has one");
         let goals = header.clauses.iter().copied();
@@ -582,7 +582,7 @@ impl G {
     fn within_for(&self, declared: Term, args: &[Term], count: u16) -> Term {
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
         let goal = asker.instantiate(Scheme { erased: declared, written: declared }, args);
-        let mut terms = Terms::new(&self.answers().terms);
+        let mut terms = Terms::new(&self.terms);
         // Two binders become one: first its own lifetimes, then those from outside.
         let (inside, own) = match terms.kind(goal) {
             Kind::ForAll(own) => (terms.child(goal, 0), own),
@@ -606,7 +606,7 @@ impl G {
     }
     /// With all that the traits in them demand of `Self`, also of its associated types.
     pub(super) fn elaborated(&self, l: Vec<Scheme>) -> Vec<Scheme> {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         /// So many are looked through one by one: nearly always there are fewer.
         const FEW: usize = 16;
         let mut seen: FxHashSet<Scheme> = Default::default();

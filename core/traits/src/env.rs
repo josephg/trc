@@ -76,12 +76,13 @@ impl Env {
         for (i, clause) in clauses.iter().enumerate() {
             let node = terms.node(clause.erased);
             let inner = match node.kind {
-                Kind::ForAll(_) => terms.node(node.children[0]),
-                _ => node,
+                Kind::ForAll(_) => terms.children(clause.erased)[0],
+                _ => clause.erased,
             };
-            let about = match inner.kind {
-                Kind::Equal => terms.node(inner.children[0]).children[0],
-                _ => inner.children[0],
+            let first = terms.children(inner)[0];
+            let about = match terms.kind(inner) {
+                Kind::Equal => terms.children(first)[0],
+                _ => first,
             };
             let about = terms.node(about);
             if let (Kind::Trait(id), Kind::Param(param)) = (node.kind, about.kind) {

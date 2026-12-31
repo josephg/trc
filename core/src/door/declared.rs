@@ -92,7 +92,7 @@ impl<'g> Reader<'g> {
         Ok(self.reader.begin(&mut text))
     }
     fn lifetime(&self, n: u32) -> Term {
-        self.g.answers().terms.make(Kind::Named(n), &[])
+        self.g.terms.make(Kind::Named(n), &[])
     }
     /// Adds parameters behind those that are there, `late` ones aside: first the lifetimes.
     fn add_params(&self, header: &mut Header, params: &[(ParamKind, Symbol)], late: &[Symbol]) {
@@ -158,7 +158,7 @@ impl<'g> Reader<'g> {
 
     /// The parameters of an item with these kinds, as arguments.
     pub(super) fn own_args(g: &G, kinds: &[ParamKind]) -> Vec<Term> {
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let own = |(n, kind): (u32, &ParamKind)| match kind {
             ParamKind::Lifetime => w.make(Kind::Named(n), &[]),
             _ => w.make(Kind::Param(n), &[]),
@@ -179,7 +179,7 @@ impl<'g> Reader<'g> {
         let own = Self::own_args(g, &header.kinds);
         header.me = Some(own[0]);
         let of = ids::TraitId(tr.bits());
-        header.of = Some((of, g.answers().terms.make(Kind::Trait(of), &own)));
+        header.of = Some((of, g.terms.make(Kind::Trait(of), &own)));
         Ok(header)
     }
     /// Takes the text of a trait's header: where the bounds behind its `:` begin, its list and its `where`.
@@ -386,7 +386,7 @@ impl<'g> Reader<'g> {
     }
     fn item_itself(&self, it: ATyId, header: &Header) -> Term {
         let own = Self::own_args(self.g, &header.kinds);
-        self.g.answers().terms.make(Kind::Assoc(ids::AssocId(it.bits())), &own)
+        self.g.terms.make(Kind::Assoc(ids::AssocId(it.bits())), &own)
     }
     /// What parameter `param` of an item is if it is left out.
     pub(super) fn default_of(&mut self, of: Defaults, param: u32) -> Result<Option<Term>, Unread> {
@@ -474,7 +474,7 @@ impl<'g> Reader<'g> {
         // `impl From<[u8; Self::N]> for A`: a length there is a body of its own, which has to know what `Self` is.
         let names_self = |tok: &Tok| tok.kind == derust_body::token::Kind::SelfType;
         let scope = if im.for_tok != 0 && self.reader.tape().toks[at..me_at].iter().any(names_self) {
-            let w = &g.answers().terms;
+            let w = &g.terms;
             match self.read_on((&header, scope), me_at, false, |p| p.header_type()) {
                 Ok((me, count)) => {
                     let me = Terms::new(w).open(me, &vec![w.erased(); count as usize]);
@@ -529,7 +529,7 @@ impl<'g> Reader<'g> {
         if count == 0 {
             return;
         }
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let with: Vec<Term> = (0..count).map(|n| w.make(Kind::Named(named + n), &[])).collect();
         let mut ts = Terms::new(w);
         for term in terms {
@@ -544,7 +544,7 @@ impl<'g> Reader<'g> {
     pub fn of_fn(&mut self, f: FnId, around: &Header) -> Result<Signature, Unread> {
         let (signature, late) = self.of_fn_with(f, around, &[])?;
         // Of one that the result names and the parameters only within an associated type, no call could say what it is.
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let (result, params) = w.children(signature.pointer).split_last().expect("the result comes last");
         let (mut named, mut told) = (vec![], vec![]);
         self.bound_in(*result, 0, true, &mut named);
@@ -584,7 +584,7 @@ impl<'g> Reader<'g> {
     }
     /// The lifetimes in a term that the binder around it binds; `all`: also those within associated types.
     fn bound_in(&self, term: Term, depth: u16, all: bool, out: &mut Vec<u16>) {
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let kind = w.kind(term);
         match kind {
             Kind::Bound(outwards, n) if outwards == depth => out.push(n),
@@ -635,7 +635,7 @@ impl<'g> Reader<'g> {
             .filter(is_impl)
             .map(|tok| tok.at)
             .collect();
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let mut impls = vec![];
         for at in unnamed {
             impls.push((at, w.make(Kind::Param(header.kinds.len() as u32), &[])));
@@ -703,7 +703,7 @@ impl<'g> Reader<'g> {
         }
         let how = terms::header_of(w, fun);
         // Of an `unsafe fn` in the text; that of one with features is safe for its own type.
-        let abi = if g.rust_call(fun) { w.text("rust-call") } else { how.abi };
+        let abi = if g.rust_call(fun) { Abi::RUST_CALL } else { how.abi };
         let how = FnHeader { safe: !fun.unsaf, abi, ..how };
         let me = header.me;
         let (Signed { pointer, names, left_out }, more, of_opaques) = self.read((&header, scope), params_at, |p| {
@@ -764,7 +764,7 @@ impl<'g> Reader<'g> {
         said: &Demands,
     ) -> Vec<(Term, Term)> {
         use derust_body::token::Kind as T;
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let (first, erased) = (header.kinds.len() as u32, w.erased());
         // All that there are, as they are within the pointer and in what is said.
         let early = (0..).zip(&header.kinds).filter(|(_, kind)| **kind == ParamKind::Lifetime);
@@ -891,7 +891,7 @@ impl<'g> Reader<'g> {
         let value_at = is_given.then(|| self.reader.tape().toks.iter().position(is_sign)).flatten();
         let list = place(list);
         let me = it.map(|it| self.item_itself(it, &header));
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let own = (0..).zip(&header.kinds).filter(|(_, kind)| **kind != ParamKind::Lifetime);
         let own: Vec<Term> = own.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
         let is_here =
@@ -950,7 +950,7 @@ impl<'g> Reader<'g> {
         if let Some(im) = x.home.as_impl() {
             let im = &g.timpls[im];
             let of = ids::TraitId(im.tr.bits());
-            header.of = Some((of, g.answers().terms.make(Kind::Trait(of), &g.trait_args(im.tr, &im.args))));
+            header.of = Some((of, g.terms.make(Kind::Trait(of), &g.trait_args(im.tr, &im.args))));
         }
         let mut clauses = vec![];
         g.clauses(g.bounds.slice(x.b0, x.nb as usize), &header.kinds, &mut clauses);
@@ -978,7 +978,7 @@ impl<'g> Reader<'g> {
             .any(|tok| tok.kind == derust_body::token::Kind::Impl)
         {
             // Those of today's rows are for the types among its parameters.
-            let w = &g.answers().terms;
+            let w = &g.terms;
             let own = (0..).zip(&header.kinds).filter(|(_, kind)| **kind != ParamKind::Lifetime);
             let own: Vec<Term> = own.map(|(n, _)| w.make(Kind::Param(n), &[])).collect();
             for it in (0..g.atys.len()).map(ATyId::new).filter(|it| G::opaque(g, *it)) {
@@ -1019,7 +1019,7 @@ impl<'g> Reader<'g> {
             let params = listed_params(self.reader.tape(), 0).0;
             self.add_params(&mut header, &params, &[]);
         }
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let own: Vec<Term> = (0..)
             .zip(&header.kinds)
             .map(|(n, kind)| match kind {
@@ -1248,7 +1248,7 @@ fn error_of((why, at): Unread) -> CompileError {
 impl G {
     /// A term of a declaration, as it is written, also with its lifetimes erased.
     pub(super) fn as_written(&self, written: Term) -> Scheme {
-        Scheme { erased: Terms::new(&self.answers().terms).erase(written), written }
+        Scheme { erased: Terms::new(&self.terms).erase(written), written }
     }
 }
 
@@ -1368,7 +1368,7 @@ fn is_unnamed(g: &G, id: ids::AssocId) -> bool {
 }
 /// In the form that the driver for rustc has, see `Out::shown` there.
 fn shown(g: &G, term: Term) -> String {
-    let w = &g.answers().terms;
+    let w = &g.terms;
     let name = |item: ids::Item| si::Items::name(g, item);
     let how = |mutability: Mutability| (mutability == Mutability::Mut) as u8;
     let text = |id| w.text_of(id).to_string();
@@ -1384,7 +1384,7 @@ fn shown(g: &G, term: Term) -> String {
         Kind::Ref(m) => format!("ref {}", how(m)),
         Kind::Pointer(m) => format!("ptr {}", how(m)),
         Kind::Tuple => "tup".into(),
-        Kind::FnPointer(h, n) => format!("fnp {},{},{}:{n}", h.safe as u8, h.variadic as u8, text(h.abi)),
+        Kind::FnPointer(h, n) => format!("fnp {},{},{}:{n}", h.safe as u8, h.variadic as u8, h.abi.name()),
         Kind::Dyn => "dyn".into(),
         Kind::DynTrait(id, n) => format!("dt {}:{n}", name(ids::Item::Trait(id))),
         Kind::DynAssoc(id, n) => format!("dp {}:{n}", name(ids::Item::Assoc(id))),

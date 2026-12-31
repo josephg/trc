@@ -1248,6 +1248,8 @@ pub struct G {
 
     // ---- Types, and what is known of each: these are indexed by its base, as `tys`.
     pub tys: ByType<Tk>,
+    /// All types, see `Term`.
+    pub terms: derust_traits::term::Global,
     pub tylist: VArr<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: what is in it.

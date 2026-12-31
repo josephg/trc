@@ -26,7 +26,7 @@ impl G {
         if term.is_local() {
             return None;
         }
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let mut found = None;
         Terms::new(w).visit(term, &mut |part| {
             if let Kind::Adt(id) = w.kind(part) {
@@ -60,7 +60,7 @@ impl G {
                     return Some(found);
                 }
                 // The name of a fn has the types of its signature.
-                let Some(Kind::Function(id)) = (!ty.is_local()).then(|| self.answers().terms.kind(*ty)) else {
+                let Some(Kind::Function(id)) = (!ty.is_local()).then(|| self.terms.kind(*ty)) else {
                     return None;
                 };
                 let row = Door::func(self, id);
@@ -93,7 +93,7 @@ impl G {
     }
     /// The types and traits of this crate that `term` names, each with what it is, its name and where it can be named.
     fn each_own_name(&self, term: Term, f: &mut impl FnMut(&'static str, String, ModId)) {
-        let w = &self.answers().terms;
+        let w = &self.terms;
         let name = |name: u32| self.name(name).to_string();
         Terms::new(w).visit(term, &mut |part| {
             match w.kind(part) {

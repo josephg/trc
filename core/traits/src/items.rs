@@ -14,6 +14,8 @@ use rustc_hash::FxHashMap;
 pub trait Items: Sync {
     /// The project's table of terms.
     fn terms(&self) -> &Global;
+    /// What is noted beside these terms as long as the declarations are what they are now.
+    fn notes(&self) -> &Notes;
     fn envs(&self) -> &Envs;
     /// The table of answers with the number `Known::index(rules, mode)`.
     fn known(&self, rules: Rules, mode: Mode) -> &Known;

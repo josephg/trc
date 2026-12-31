@@ -10,7 +10,7 @@ impl Judge<'_> {
     /// The bounds of an item, for what they are made of.
     fn clauses_formed(&mut self, own: &[Term], at: u32) {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let may_be_vain = g.feature("trivial_bounds");
         for clause in own {
             let goal = g.as_written(*clause).erased;
@@ -46,7 +46,7 @@ impl Judge<'_> {
     }
     /// `?Sized` is said of the item's own parameters, which are those from `outer` on.
     fn relaxed_formed(&mut self, header: &declared::Header, outer: usize, at: u32) {
-        let w = &self.g.answers().terms;
+        let w = &self.g.terms;
         let is_own = |ty: &Term| matches!(w.kind(*ty), Kind::Param(n) if n as usize >= outer);
         if header.relaxed.iter().all(is_own) || self.g.feature("more_maybe_bounds") {
             return;
@@ -126,9 +126,9 @@ impl Judge<'_> {
     /// `extern "rust-call" fn f(self, all: (A, B))`
     fn takes_tuple(&mut self, fun: &Func, read: &declared::Signature) {
         let g = self.g;
-        let w = &g.answers().terms;
+        let w = &g.terms;
         let Kind::FnPointer(header, _) = w.kind(read.pointer) else { return };
-        if header.abi != w.text("rust-call") {
+        if header.abi != Abi::RUST_CALL {
             return;
         }
         let (_, parts) = read.parts.split_last().expect("the result comes last");
@@ -239,7 +239,7 @@ impl Judge<'_> {
             judge.assume(&header.kinds, said);
             judge.clauses_formed(&header.clauses, im.ty_tok);
             let parts = match header.of {
-                Some((_, goal)) => g.answers().terms.children(goal).to_vec(),
+                Some((_, goal)) => g.terms.children(goal).to_vec(),
                 None => vec![me],
             };
             for (i, part) in parts.into_iter().enumerate() {
@@ -285,7 +285,7 @@ impl Judge<'_> {
         }
         self.demand_formed(value, at);
         let own = g.declared_args(&read.header.kinds);
-        let me = g.answers().terms.make(Kind::Assoc(ids::AssocId(it.bits())), &own);
+        let me = g.terms.make(Kind::Assoc(ids::AssocId(it.bits())), &own);
         for clause in row.bounds.iter().chain(&row.inner_bounds) {
             let goal = self.asker.terms.map(clause.erased, &mut |_, part, _| (part == me).then_some(value));
             self.demand(goal, at);
@@ -298,7 +298,7 @@ impl Judge<'_> {
         let Some(written) = im.written.get().filter(|_| im.tr == DROP && !im.neg) else { return };
         let Some(a) = crate::impls::adt_no(g, im.args) else { return };
         self.look(im.tok, |judge| {
-            let w = &g.answers().terms;
+            let w = &g.terms;
             let of_impl = g.header_of_impl(written);
             let header = g.head_of_type(a);
             let mut said = g.schemes(&header.clauses);
@@ -345,7 +345,7 @@ impl Judge<'_> {
         self.look(x.tok, |judge| {
             let (kinds, head, said) = g.said_by_impl(id);
             judge.assume(&kinds, said);
-            let args = g.answers().terms.children(head.erased).to_vec();
+            let args = g.terms.children(head.erased).to_vec();
             let row = si::Items::trait_(g, ids::TraitId(im.tr.bits())).expect("each has a row");
             for clause in &row.clauses {
                 let goal = judge.asker.instantiate(*clause, &args);
@@ -385,7 +385,7 @@ impl Judge<'_> {
                 _ => return,
             };
             judge.objects_told(ty, x.tok);
-            let w = &g.answers().terms;
+            let w = &g.terms;
             let mut used = vec![];
             judge.asker.terms.visit(ty, &mut |part| {
                 if let Kind::Param(n) | Kind::Named(n) = w.kind(part) {
@@ -420,7 +420,7 @@ impl Judge<'_> {
         }
         let at = own & !GC;
         self.look(at, |judge| {
-            let w = &g.answers().terms;
+            let w = &g.terms;
             let has_types = ["adt_const_params", "unsized_const_params", "min_adt_const_params"].iter().any(|f| g.feature(f));
             for param in &g.generics_at(module, of_trait, lists).consts {
                 let ty = param.ty;
@@ -469,7 +469,7 @@ impl Judge<'_> {
             g.sized_by_header(&header, &mut said);
             if x.home.as_trait().is_some() {
                 // `Self` has a size only if the trait says so.
-                let of_self = g.is_sized(g.answers().terms.make(Kind::Param(0), &[]));
+                let of_self = g.is_sized(g.terms.make(Kind::Param(0), &[]));
                 said.retain(|scheme| Some(scheme) != of_self.as_ref());
                 said.extend(header.of.map(|of| g.as_written(of.1)));
             }
